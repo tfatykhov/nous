@@ -2094,6 +2094,7 @@ class TeamTools:
                     "work": work,
                     "work_keys": keys,
                     "attachments": attached,  # [] too: a file attached later makes this candidate stale
+                    "reader": review_runs.READER,  # an approval needs what it was shown (review_runs.reading_checked)
                 }
                 s.add(
                     GoalReview(

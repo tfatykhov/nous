@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
@@ -41,8 +42,17 @@ TOOLS = ("read_goal_file", "read_skill")  # a member's tools that read nothing p
 SKILL_TEXT = "Review with a reviewer and a critic. Every finding cites file:line and quotes it."
 
 
-async def ready(runner_env, tmp_path, *, skill: bool = True, model: str = "auto", **settings):  # noqa: F811
-    """A team goal whose one task finished with prices.csv, the skill in place, and the work declared ready."""
+async def ready(
+    runner_env,  # noqa: F811
+    tmp_path,
+    *,
+    skill: bool = True,
+    model: str = "auto",
+    text: str = TEXT,
+    **settings,
+):
+    """A team goal whose one task finished with prices.csv (``text``), the skill in place, and the work declared
+    ready."""
     w = await world(runner_env, tmp_path, **settings)
     w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
     w.env.settings._goal_review_model = model
@@ -52,7 +62,7 @@ async def ready(runner_env, tmp_path, *, skill: bool = True, model: str = "auto"
         )
     said, error = await assign(w)
     assert not error, said
-    w.rel = out_file(w, 1, "prices.csv", TEXT)
+    w.rel = out_file(w, 1, "prices.csv", text)
     await finish_runs(w)
     w.said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[w.rel])
     assert not error, w.said
@@ -65,10 +75,44 @@ async def turns(w) -> list[GoalReviewTurn]:
         return await review_runs.turns_of(s, row.id)
 
 
-async def answer(w, body: dict | None, *, status: str = "completed", outcome: str = "completed") -> str | None:
-    """The running role's run ends with ``body`` as its envelope; then one step of the review."""
+async def read_whole(w, turn: GoalReviewTurn) -> None:
+    """Record every frozen text of the review as shown whole to ``turn``'s run and sent, as read_goal_file and the
+    runner do."""
+    [row] = (await reviews(w))[-1:]
+    async with w.db.session() as s:
+        items = await review_runs.frozen_items(s, row)
+    files = {
+        **review_runs.read_frozen(w.env.settings.workspace_dir, items, {}, 1, review_runs.unreadable(row)),
+        **review_runs.texts(row),
+    }
+    await received(w, turn, {name: [[0, review_runs.ends_of(lines)[-1]]] for name, lines in files.items() if lines})
+
+
+async def received(w, turn: GoalReviewTurn, read: dict) -> None:
+    """Record ``read`` ({name: [[start, end]]}) as what ``turn``'s run was shown and sent, bound as the harness binds
+    it."""
+    [row] = (await reviews(w))[-1:]
+    async with w.db.session() as s:
+        items = await review_runs.frozen_items(s, row)
+    bound = review_runs.manifest(items, review_runs.texts(row))
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalReviewTurn)
+            .where(GoalReviewTurn.task_id == turn.task_id)
+            .values(coverage={**review_runs.binding(row, turn.role, turn.run_id, bound), "staged": [], "read": read})
+        )
+        await s.commit()
+
+
+async def answer(
+    w, body: dict | None, *, status: str = "completed", outcome: str = "completed", read: bool = True
+) -> str | None:
+    """The running role's run ends with ``body`` as its envelope, having read every frozen file whole unless not
+    ``read``; then one step of the review."""
     [row] = (await reviews(w))[-1:]
     running = next(t for t in await turns(w) if t.state == "running")
+    if read:
+        await read_whole(w, running)
     text = "My review." + (
         ""
         if body is None
@@ -318,8 +362,13 @@ async def test_a_review_run_reads_only_its_frozen_copies(runner_env, tmp_path): 
     got = await read(path=w.rel, _task=stamp, _review=True)
     text = got["content"][0]["text"]
     assert "teapot,19.50" in text and "changed after" not in text and "2| teapot" in text
-    other = await read(path=f"intentions/{w.root.id}/tasks/1/notes.md", _task=stamp, _review=True)
-    assert other.get("is_error") and "not one of the files of the work" in other["content"][0]["text"]
+    listed = (await read(_task=stamp, _review=True))["content"][0]["text"]
+    assert w.rel in listed and "INTENT" in listed and "it cannot be cited" in listed
+    # Any other path is read as a member reads it: a private builder's file is refused, its own folder's read.
+    private = await read(path=out_file(w, 1, "notes.md", "a note\n"), _task=stamp, _review=True)
+    assert private.get("is_error") and "reads private things" in private["content"][0]["text"]
+    other = await read(path=out_file(w, task.n, "notes.md", "a note of its own\n"), _task=stamp, _review=True)
+    assert not other.get("is_error") and other["content"][0]["text"].startswith("Context, cannot be cited: ")
 
 
 async def test_each_role_run_passes_the_run_check_and_sees_only_its_inputs(runner_env, tmp_path):  # noqa: F811
@@ -644,7 +693,7 @@ async def test_a_copy_restored_after_the_plan_read_it_goes_stale_never_held(runn
 
     copy.write_bytes(b"kettle,0.01\n")
     monkeypatch.setattr(review_runs, "plan", restored)
-    said = await answer(w, {"verdict": "approve"})
+    said = await answer(w, {"verdict": "approve"}, read=False)  # a damaged copy is not read
     assert said.startswith("stale: ") and "changed" in said, said
     goal = await goal_now(w)
     assert (await reviews(w))[0].state == "stale" and (await cycle_now(w)).state == "open"
@@ -859,3 +908,440 @@ async def test_a_citation_to_a_made_up_file_never_names_it_in_the_hold(runner_en
     async with w.db.session() as s:
         told = [r.body for r in await s.scalars(select(ResultInbox).where(ResultInbox.correlation_id == str(row.id)))]
     assert told and not [b for b in told if "MADE-UP" in b], told
+
+
+# ---- an approval counts only after every frozen file was read whole ------------------------------------------------
+
+LONG = "\n".join(["x" * 25_000, *(f"row {i}," + "y" * 70 for i in range(1, 1001))]) + "\n"  # a long line, ~5 pages
+
+
+async def read_pages(w, run_id, path: str, after: str = "", pages: int = 100, sent: bool = True) -> str:
+    """Up to ``pages`` pages of ``path`` read by the role's run through the dispatcher, from ``after``, as it is told
+    to go on, then (``sent``) carried by the run's next model request, as the runner counts them. The cursor the last
+    page gave, "" at the end."""
+    from nous.goals.team_work import task_loader
+
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    shown: list[str] = []
+    try:
+        role, dispatcher = await _context(w, run_id), _dispatcher(w)
+        for _ in range(pages):
+            text, error = await dispatcher.dispatch("read_goal_file", {"path": path, "after": after}, context=role)
+            assert not error, text
+            shown.append(text)
+            if "read_goal_file with after" not in text:
+                after = ""
+                break
+            after = text.rsplit('after "', 1)[1].split('"', 1)[0]
+        return after
+    finally:
+        team_task.set_task_loader(None)
+        if sent:
+            async with w.db.session() as s:
+                await review_runs.credit(s, role.team_task.task_id, shown)
+                await s.commit()
+
+
+async def test_an_approval_after_one_page_goes_back_naming_the_rest_and_counts_once_all_is_read(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await ready(runner_env, tmp_path, text=LONG)
+    [r1] = await turns(w)
+    rest = await read_pages(w, r1.run_id, w.rel, pages=1)
+    assert rest.startswith("0:")  # the first page ended inside the long line
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
+    first, again = await turns(w)
+    assert first.state == "failed" and "Not yet seen" in first.block
+    assert f'{w.rel} from after "{rest}" (lines 1-1001)' in first.block, first.block  # the rest of line 1, then all
+    async with w.db.session() as s:
+        brief = (await s.get(TeamTask, again.task_id)).brief
+    assert "Your last try at this turn was rejected" in brief and w.rel in brief
+    assert f'shown part of the frozen files; not yet: {w.rel} from after "{rest}"' in brief  # what it inherits
+
+    assert await read_pages(w, again.run_id, w.rel, after=rest) == ""  # the retry reads on from there: both count
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the critic, exchange 1"
+    assert await read_pages(w, (await turns(w))[-1].run_id, w.rel) == ""
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}, read=False) == "pass"
+
+
+async def test_a_critic_agreeing_with_an_approval_it_did_not_read_goes_back(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path, text=LONG)
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    agree = {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}
+    assert await answer(w, agree, read=False) == "started the critic, exchange 1"  # what R read is not C's
+    assert "agreed with the approval" in (await turns(w))[-2].block
+    assert await read_pages(w, (await turns(w))[-1].run_id, w.rel) == ""
+    assert await answer(w, agree, read=False) == "pass"
+
+
+async def test_a_reader_that_jumps_with_after_is_still_refused(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path, text=LONG)
+    [r1] = await turns(w)
+    await read_pages(w, r1.run_id, w.rel, pages=2)  # the long line, and the first rows after it
+    assert await read_pages(w, r1.run_id, w.rel, after="900") == ""  # then from line 901 to the end
+    await answer(w, {"verdict": "approve"}, read=False)
+    first = (await turns(w))[0]
+    gap = first.block.split(f"{w.rel} from after ", 1)[1].split("(lines ", 1)[1]
+    a, b = (int(x) for x in gap.split(")")[0].split("-"))
+    assert 2 < a < 900 and b == 900, first.block  # the rows it jumped over, and only those
+
+
+async def test_an_approval_never_read_holds_the_review_when_the_runs_are_used_up(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    approve = {"verdict": "approve"}
+    assert await answer(w, approve, read=False) == "started the reviewer, exchange 1"
+    assert await answer(w, None, read=False) == "started the reviewer, exchange 1"  # the one retry: still there
+    for _ in range(review_runs.ROLE_RUNS_MAX - 3):
+        assert await answer(w, approve, read=False) == "started the reviewer, exchange 1"
+    assert [t.block.startswith(review_runs.UNREAD) for t in await turns(w) if t.state == "failed"] == [
+        True,
+        False,
+        True,
+        True,
+        True,
+    ]
+    assert await answer(w, approve, read=False) == "held: reviewer_unavailable"  # the sixth run: no run left
+    cycle = await cycle_now(w)
+    assert (cycle.state, cycle.hold_reason) == ("held", "reviewer_unavailable")  # the review's means, not the work
+    [row] = await reviews(w)
+    assert "before every frozen file was read whole" in row.verdict["why"] and w.rel not in row.verdict["why"]
+
+
+async def test_an_agree_never_read_at_the_last_role_run_holds_not_unresolved(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    finding = {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong", **{**BUG, "file": w.rel}}
+    keep = [{"id": "F1", "action": "maintain", "why": "it is wrong", "cite": {**BUG, "file": w.rel}}]
+    drop = [{"id": "F1", "action": "withdraw", "why": "it is right", "cite": {**BUG, "file": w.rel}}]
+    doubt = {"verdicts": [{"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "I am not sure"}]}
+    assert await answer(w, {"verdict": "findings", "findings": [finding]}) == "started the critic, exchange 1"
+    assert await answer(w, doubt, read=False) == "started the reviewer, exchange 2"  # a doubt needs no reading
+    assert await answer(w, {"verdict": "findings", "responses": keep}) == "started the critic, exchange 2"
+    assert await answer(w, doubt, read=False) == "started the reviewer, exchange 3"
+    assert await answer(w, {"verdict": "approve", "responses": drop}) == "started the critic, exchange 3"
+    agree = {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}
+    assert await answer(w, agree, read=False) == "held: reviewer_unavailable"  # the sixth run: no retry left
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+
+
+async def test_a_team_file_read_by_its_path_is_still_no_citation(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    async with w.db.session() as s:
+        n = (await s.get(TeamTask, r1.task_id)).n
+    note = out_file(w, n, "notes.md", "kettle,9.99\nteapot,19.50\n")  # in the role's own folder
+    assert await read_pages(w, r1.run_id, note) == ""  # readable: the fall-through to a member's reader
+    finding = {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong", **{**BUG, "file": note}}
+    await answer(w, {"verdict": "findings", "findings": [finding]}, read=False)  # findings need no reading
+    first, again = await turns(w)
+    assert first.state == "failed" and "an invalid citation" in first.block and again.attempt == 2
+
+
+def test_what_a_page_shows_is_counted_by_the_text_it_holds():
+    lines = ["a" * 30_000, "short", ""]
+    total = 30_000 + 1 + 6 + 1
+    _head, _body, more, first = review_runs.page_span("f", lines, 0)
+    assert first[0] == 0 and 19_000 < first[1] < 20_000 and more  # the first part of line 1, no number or hint
+    _head, _body, end, rest = review_runs.page_span("f", lines, 0, first[1])
+    assert rest == (first[1], total) and end == ""
+    assert review_runs.owed({"f": lines}, {"f": [first]}) == {"f": [(first[1], total)]}
+    assert review_runs.owed({"f": lines}, {"f": [first, rest]}) == {}
+    assert review_runs.owed({"f": lines, "empty": []}, {"f": [(0, total - 1)]}) == {"f": [(total - 1, total)]}
+    assert review_runs.merged([(5, 9), (0, 3), (3, 5), (12, 14)]) == [(0, 9), (12, 14)]
+    words = review_runs.owed_words({"f": lines}, {"f": [(first[1], total)]})
+    assert words == f'f from after "0:{first[1]}" (lines 1-3)'
+    assert review_runs.place(lines, "") == (0, 0) and review_runs.place(lines, "1") == (1, 0)
+    assert review_runs.place(lines, f"0:{first[1]}") == (0, first[1])
+    for bad in ("3", "0:30001", "x", "-1", "1:", "1:x", "1.0"):  # past the end, or no place
+        assert review_runs.place(lines, bad) is None, bad
+    assert review_runs.place([], "") == (0, 0) and review_runs.place([], "1") is None
+    long_brief = f"... {review_runs.LONG.format(review_runs.INTENT_FILE)} ..."
+    cited = {review_runs.INTENT_FILE: ["Title: t"], review_runs.SUMMARY_FILE: ["done"]}
+    assert set(review_runs.required({"f": lines}, cited, [long_brief])) == {"f", review_runs.INTENT_FILE}
+    assert set(review_runs.required({"f": lines}, cited, ["inline", long_brief])) == {"f"}  # one brief held them
+    assert set(review_runs.required({}, cited, [])) == set(cited)  # no brief: not known to be shown
+
+
+def _envelope(row, role: str, exchange: int, **body) -> str:
+    return f"My review.\n{review_judge.MARKER}\n" + json.dumps(
+        {"role": role, "exchange": exchange, "digest": row.digest, **body}
+    )
+
+
+async def _role_loop(w, turn, responses, settings_over: dict | None = None, **loop) -> tuple[str, Any, Any]:
+    """``turn``'s run through the real tool loop, the model answering ``responses`` (each a list of (id, tool, input))
+    in turn, with read_goal_file and the report's check as a review run has them: what the loop said, the report
+    collector, and the API mock."""
+    import functools
+    from unittest.mock import AsyncMock, MagicMock
+
+    from nous.api.anthropic_client import ApiResponse
+    from nous.api.runner import AgentRunner, Conversation, Message
+    from nous.api.subtask_tools import SUBMIT_FINAL_REPORT_SCHEMA, SubtaskReportCollector
+    from nous.api.subtask_tools import make_submit_final_report_executor as executor_of
+    from nous.config import Settings
+    from nous.goals.team_work import task_loader
+
+    role, files = await _context(w, turn.run_id), _dispatcher(w)
+    settings = Settings(
+        _env_file=None,
+        **{
+            "agent_id": w.env.settings.agent_id,
+            "model": "claude-haiku-4-5-20251001",
+            "background_model": "claude-haiku-4-5-20251001",
+            "thinking_mode": "off",
+            "max_turns": 4,
+            "compaction_enabled": False,
+            "action_gating_enabled": False,
+            "claim_verification_enabled": False,
+            "execution_ledger_enabled": False,
+            "anti_hallucination_prompt": False,
+            "api_background_streaming_enabled": False,
+            "cache_split_system_prompt": False,
+            **(settings_over or {}),
+        },
+    )
+    runner = AgentRunner(cognitive=MagicMock(), brain=MagicMock(), heart=MagicMock(db=w.db), settings=settings)
+    runner._dispatcher = MagicMock()
+    runner._dispatcher.available_tools = MagicMock(return_value=files.tool_definitions())
+
+    async def dispatch(name, args, **_):
+        return await files.dispatch(name, args, context=role)
+
+    runner._dispatcher.dispatch = dispatch
+
+    def response(calls) -> ApiResponse:
+        blocks = [{"type": "tool_use", "id": f"t{n}", "name": name, "input": args} for n, name, args in calls]
+        return ApiResponse(content=blocks, stop_reason="tool_use", usage={"input_tokens": 10, "output_tokens": 5})
+
+    runner._api = AsyncMock()
+    runner._api.call = AsyncMock(side_effect=[response(calls) for calls in responses])
+    collector = SubtaskReportCollector()
+    check = functools.partial(review_runs.report_problem, w.db, w.env.settings, turn.task_id)
+    conversation = Conversation(session_id="s")
+    conversation.messages.append(Message(role="user", content="review"))
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    team_task.set_review_hooks(review_runs.hooks(w.db, w.env.settings))
+    try:
+        said, *_ = await runner._tool_loop(
+            system_prompt="sys",
+            conversation=conversation,
+            frame_id="task",
+            is_subtask=True,
+            extra_tools={"submit_final_report": (SUBMIT_FINAL_REPORT_SCHEMA, executor_of(collector, check))},
+            context=role,
+            **{"max_tool_calls": 10, **loop},
+        )
+    finally:
+        team_task.set_task_loader(None)
+        team_task.set_review_hooks(None)
+    return said, collector, runner._api.call
+
+
+async def test_a_last_page_read_and_an_approval_in_one_response_do_not_count(runner_env, tmp_path):  # noqa: F811
+    """The runner runs every call of a response before the model sees a result: the page is counted only once a later
+    request carried it, so the approval in the same response is refused and the next one is taken."""
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    said, collector, call = await _role_loop(
+        w,
+        r1,
+        [
+            [(1, "read_goal_file", {"path": w.rel}), (2, "submit_final_report", approve)],
+            [(3, "submit_final_report", approve)],
+        ],
+    )
+    assert said == "Report submitted." and call.await_count == 2
+    sent = call.await_args_list[1].args[0]["messages"][-1]["content"]
+    refused = next(b for b in sent if isinstance(b, dict) and b.get("tool_use_id") == "t2")
+    assert refused["is_error"] and "Not yet seen" in str(refused["content"]), refused
+    assert collector.get() == approve  # the approval of the next response, after the page was sent
+    async with w.db.session() as s:
+        coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
+    assert coverage[review_runs.REFUSED] is True and coverage["staged"] == [] and coverage["read"][w.rel]
+
+
+# Real source, about four pages: SmartCompress cuts a page of it to about a quarter (pruning and compaction would cut
+# more), so only the review's bypass lets its pages reach the model whole.
+SOURCE = (Path(review_runs.__file__).read_text(encoding="utf-8") * 2)[:75_000]
+
+
+async def test_a_long_source_file_read_page_by_page_is_counted_whole_with_compression_on(runner_env, tmp_path):  # noqa: F811
+    """With SmartCompress, pruning and compaction at their defaults, a review run's pages reach the model whole (the
+    review's bypass), so each counts, and the approval after the last of them is taken."""
+    w = await ready(runner_env, tmp_path, text=SOURCE)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    lines, cursors, at = SOURCE.splitlines(), [""], (0, 0)
+    while True:
+        _head, _body, more, _span = review_runs.page_span(w.rel, lines, *at)
+        if not more:
+            break
+        cursors.append(more.rsplit('after "', 1)[1].split('"', 1)[0])
+        at = review_runs.place(lines, cursors[-1])
+    assert len(cursors) >= 3
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    reads = [[(n, "read_goal_file", {"path": w.rel, "after": c})] for n, c in enumerate(cursors)]
+    said, collector, call = await _role_loop(
+        w,
+        r1,
+        [*reads, [(99, "submit_final_report", approve)]],
+        settings_over={"max_turns": 20, "compaction_enabled": True, "tool_pruning_enabled": True},
+    )
+    assert collector.get() == approve, said
+    async with w.db.session() as s:
+        coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
+    assert coverage["read"][w.rel] == [[0, review_runs.ends_of(lines)[-1]]] and coverage["staged"] == []
+
+
+@pytest.mark.parametrize("read", [True, False])
+async def test_the_closing_call_takes_an_approval_only_on_what_was_sent(runner_env, tmp_path, read):  # noqa: F811
+    """At its call limit a team's run makes one closing call, which carries the last round's results: a page read in
+    that round counts there; with nothing read the approval is refused and the run ends with no report."""
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    first = [(1, "read_goal_file", {"path": w.rel if read else ""})]  # the list counts nothing
+    said, collector, call = await _role_loop(
+        w, r1, [first, [(2, "submit_final_report", approve)]], max_tool_calls=1, token_cap=10**9
+    )
+    assert call.await_count == 2
+    assert collector.get() == (approve if read else None), said
+
+
+async def test_a_review_run_gets_the_report_check_only_with_the_hooks_bound(runner_env, tmp_path):  # noqa: F811
+    from nous.handlers.subtask_executor import _report_check
+
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    role = await _context(w, r1.run_id)
+    assert _report_check(role) is None  # goals off: no hooks
+    team_task.set_review_hooks(review_runs.hooks(w.db, w.env.settings))
+    try:
+        assert _report_check(role) is not None
+        async with w.db.session() as s:
+            builder = await s.scalar(select(TeamTask).where(TeamTask.goal_id == w.goal.id, TeamTask.n == 1))
+        assert _report_check(await _context(w, builder.run_id)) is None  # not a review run
+    finally:
+        team_task.set_review_hooks(None)
+
+
+async def test_a_report_refused_unread_at_the_last_role_run_holds_not_unresolved(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    finding = {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong", **{**BUG, "file": w.rel}}
+    keep = [{"id": "F1", "action": "maintain", "why": "it is wrong", "cite": {**BUG, "file": w.rel}}]
+    doubt = {"verdicts": [{"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "I am not sure"}]}
+    assert await answer(w, {"verdict": "findings", "findings": [finding]}) == "started the critic, exchange 1"
+    assert await answer(w, doubt, read=False) == "started the reviewer, exchange 2"
+    assert await answer(w, {"verdict": "findings", "responses": keep}) == "started the critic, exchange 2"
+    assert await answer(w, doubt, read=False) == "started the reviewer, exchange 3"
+    drop = [{"id": "F1", "action": "withdraw", "why": "it is right", "cite": {**BUG, "file": w.rel}}]
+    assert await answer(w, {"verdict": "approve", "responses": drop}) == "started the critic, exchange 3"
+    [row] = await reviews(w)
+    last = (await turns(w))[-1]
+    agree = {"summary": _envelope(row, "critic", 3, verdicts=[{"id": "approval", "verdict": "AGREE"}])}
+    problem = await review_runs.report_problem(w.db, w.env.settings, last.task_id, agree)
+    assert problem and "agreed with the approval" in problem and w.rel in problem
+    disagree = {
+        "summary": _envelope(row, "critic", 3, verdicts=[{"id": "approval", "verdict": "DISAGREE_CONCERN", "why": "?"}])
+    }
+    assert await review_runs.report_problem(w.db, w.env.settings, last.task_id, disagree) is None  # needs no reading
+    # the run ends without a report (its closing call was refused too): the sixth run, so a hold, never unresolved
+    assert await answer(w, None, status="failed", outcome="errored", read=False) == "held: reviewer_unavailable"
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+
+
+async def test_a_review_role_reads_only_its_frozen_files_and_team_task_files(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    from nous.goals.team_work import task_loader
+
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        role, dispatcher = await _context(w, r1.run_id), _dispatcher(w)
+
+        async def read(path: str, after: str = "") -> tuple[str, bool]:
+            return await dispatcher.dispatch("read_goal_file", {"path": path, "after": after}, context=role)
+
+        text, error = await read("")
+        assert not error and w.rel in text and "INTENT" in text and "cannot be cited" in text
+        absolute = str(Path(w.env.settings.workspace_dir, w.rel))
+        for alias in (f"./{w.rel}", w.rel.upper(), w.rel.replace("/", "\\"), absolute):  # the live file, respelled
+            text, error = await read(alias)
+            assert error and "not one of the files" in text, (alias, text)
+        text, error = await read(w.rel, "99")
+        assert error and "no place" in text
+        Path(w.env.settings.workspace_dir, "notes").mkdir(exist_ok=True)
+        Path(w.env.settings.workspace_dir, "notes", "plan.md").write_text("the owner's notes\n")
+        text, error = await read("notes/plan.md")  # outside every task's folder: never the owner's live files
+        assert error and "frozen files" in text, text
+        async with w.db.session() as s:
+            n = (await s.get(TeamTask, r1.task_id)).n
+        text, error = await read(out_file(w, n, "notes.md", "mine\n"))
+        assert not error and text.startswith("Context, cannot be cited: ") and "mine" in text
+        async with w.db.session() as s:  # a run its review no longer knows: nothing is read
+            await s.execute(delete(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))
+            await s.commit()
+        text, error = await read(w.rel)
+        assert error and "bound to no review" in text
+    finally:
+        team_task.set_task_loader(None)
+
+
+async def test_a_review_frozen_before_the_reading_check_keeps_its_reader(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    async with w.db.session() as s:
+        await s.execute(
+            text("UPDATE brain.goal_reviews SET request = request - 'reader' WHERE id = :id"), {"id": row.id}
+        )
+        await s.commit()
+    [r1] = await turns(w)
+    assert await read_pages(w, r1.run_id, w.rel) == ""
+    async with w.db.session() as s:
+        turn = await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))
+        assert turn.coverage is None  # nothing staged
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the critic, exchange 1"  # no check
+    text_, error = await _dispatcher(w).dispatch(
+        "read_goal_file", {"path": "notes.md"}, context=await _context(w, (await turns(w))[-1].run_id)
+    )
+    assert error and "not one of the files" in text_
+
+
+async def test_reading_bound_to_another_candidate_counts_nothing(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    await read_whole(w, r1)
+    async with w.db.session() as s:
+        turn = await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))
+        turn.coverage = {**turn.coverage, "digest": "0" * 64}
+        await s.commit()
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
+    assert "Not yet seen" in (await turns(w))[0].block
+
+
+def test_a_run_makes_progress_only_with_text_no_other_run_of_its_role_was_sent():
+    from types import SimpleNamespace
+
+    row = SimpleNamespace(agent_id="a", id="r", digest="d" * 64)
+    bound = {"f": "h"}
+
+    def turn(run: str, role: str, *spans) -> SimpleNamespace:
+        t = SimpleNamespace(role=role, run_id=run, state="done")
+        t.coverage = {
+            **review_runs.binding(row, role, run, bound),
+            "staged": [],
+            "read": {"f": [list(p) for p in spans]},
+        }
+        return t
+
+    first, critic = turn("1", "reviewer", (0, 100)), turn("2", "critic", (100, 200))
+    assert not review_runs.newly_credited(row, [first, critic, (now := turn("3", "reviewer", (20, 100)))], now, bound)
+    assert review_runs.newly_credited(row, [first, critic, (now := turn("3", "reviewer", (90, 101)))], now, bound)
+    assert not review_runs.newly_credited(row, [first, (now := turn("3", "reviewer"))], now, bound)  # nothing sent
+    now = turn("3", "reviewer", (150, 160))
+    now.coverage["digest"] = "e" * 64  # bound to another candidate: counts nothing
+    assert not review_runs.newly_credited(row, [first, now], now, bound)

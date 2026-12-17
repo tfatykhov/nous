@@ -176,15 +176,20 @@ def build_submit_final_report_schema(payload_property_enabled: bool) -> dict[str
 
 def make_submit_final_report_executor(
     collector: SubtaskReportCollector,
+    check: Callable[[dict[str, Any]], Awaitable[str | None]] | None = None,
 ) -> Callable[..., Awaitable[tuple[str, bool]]]:
     """Build an async executor matching ToolDispatcher's contract.
 
     Returns ``(result_text: str, is_error: bool)`` where ``is_error`` is True
-    only on duplicate-submission. The runner sees the successful first call
-    as ``tool_use`` content and short-circuits the loop.
+    on duplicate-submission, or when ``check`` (a review role's run:
+    ``review_runs.report_problem``) refuses the report before it is locked.
+    The runner sees the successful first call as ``tool_use`` content and
+    short-circuits the loop.
     """
 
     async def _executor(**kwargs: Any) -> tuple[str, bool]:
+        if check is not None and not collector.is_set() and (problem := await check(kwargs)) is not None:
+            return (f"ERROR: the report was not taken: {problem}. Send it again once that is done.", True)
         accepted = collector.set(kwargs)
         if accepted:
             return ("Report received. Subtask will terminate.", False)
