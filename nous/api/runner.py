@@ -3477,7 +3477,8 @@ class AgentRunner:
         try:
             return await self._call_api(**request(), call_context=call_context)
         except Exception as exc:
-            if not window.refused(_http_status(exc)):
+            # a team run's report as JSON (_tool_loop): its 400 is the format's, not the window's
+            if call_kwargs.get("output_format") is not None or not window.refused(_http_status(exc)):
                 raise
             self._tool_window_fallback(window, tool_loading.FALLBACK_REFUSED, None)
         return await self._call_api(**request(), call_context=call_context)
@@ -5490,8 +5491,6 @@ class AgentRunner:
                 logger.info("A team's run reached its token cap (session=%s)", session_id)
                 if ctx.review:  # no closing call: a role not done reading goes on in a fresh run
                     raise team_task.ReviewRunEnded("the run reached its token cap")
-                if text_ends == 2:  # told to give its report as JSON, it gets no closing call: it ends as before
-                    return ended_with, all_tool_results, total_usage, all_thinking_blocks
                 return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
             # F064.1 ping site 1 — top of every iteration. Fires for both
             # tool-using and text-only turns. asyncio.shield prevents a
@@ -5581,8 +5580,8 @@ class AgentRunner:
                 _call_kwargs["tail_notes"] = list(sent_notes)
             try:
                 api_response = await request(_call_kwargs, loop_call_context, window)
-            except RuntimeError:
-                if text_ends != 2:
+            except RuntimeError as exc:
+                if text_ends != 2 or _http_status(exc) != 400:  # only a refused format ends as before
                     raise
                 logger.warning("A team's run: its report as JSON was refused (session=%s)", session_id, exc_info=True)
                 return ended_with, all_tool_results, total_usage, all_thinking_blocks
@@ -5649,23 +5648,31 @@ class AgentRunner:
                     report = json.loads(ended_with)
                 except ValueError:
                     report = None
-                if not isinstance(report, dict):
+                if not isinstance(report, dict) or api_response.stop_reason != "end_turn":  # a refusal is no report
                     return ended_with, all_tool_results, total_usage, all_thinking_blocks
                 call = {"type": "tool_use", "id": f"toolu_json_{uuid4().hex[:12]}", "name": worker_options.FINAL_REPORT}
                 kept = [b for b in api_response.content if b.get("type") not in ("text", "tool_use")]
                 api_response = dataclasses.replace(api_response, content=[*kept, {**call, "input": report}])
             has_tool_use = any(b.get("type") == "tool_use" for b in api_response.content)
             if not has_tool_use:
-                if team_report and api_response.content and (text_ends == 0 or (text_ends == 1 and report_shape)):
+                said = self._extract_text(api_response.content)
+                # Words are asked for only after a reply that ended of itself (not a refusal, not cut off at
+                # max_tokens) and while a request may still follow (none at the last round or the token cap).
+                room = (
+                    api_response.stop_reason == "end_turn"
+                    and turns + 1 < max_turns
+                    and (token_cap is None or total_usage["input_tokens"] + total_usage["output_tokens"] < token_cap)
+                )
+                if team_report and said.strip() and room and (text_ends == 0 or (text_ends == 1 and report_shape)):
                     # a team's run delivers only through its report tool: told so, it goes on as any round does
                     text_ends += 1
-                    ended_with = self._extract_text(api_response.content)
+                    ended_with = said
                     messages.append({"role": "assistant", "content": api_response.content})
                     told = TEXT_END_NOTE if text_ends == 1 else REPORT_AS_JSON_NOTE
                     messages.append({"role": "user", "content": told})
                     turns += 1
                     continue
-                response_text = self._extract_text(api_response.content)
+                response_text = said
                 logger.debug(
                     "tool-loop terminal: stop=%s blocks=%s text_len=%d thinking=%d turns=%d toolcalls=%d",
                     api_response.stop_reason,
@@ -6169,6 +6176,8 @@ class AgentRunner:
                     all_thinking_blocks,
                 )
             if text_ends == 2:  # its report as JSON was refused: the run ends as before, with the refusal on record
+                if ctx.review and max_tool_calls and total_tool_calls >= max_tool_calls:  # as a refused call would
+                    raise team_task.ReviewRunEnded(f"the run reached its {max_tool_calls} tool calls")
                 return ended_with, all_tool_results, total_usage, all_thinking_blocks
 
             # 012.2: Enforce subtask tool call limit
@@ -6220,8 +6229,6 @@ class AgentRunner:
         logger.warning("Tool loop reached max_turns=%d", max_turns)
         if ctx.review:  # no closing call: a role not done reading goes on in a fresh run
             raise team_task.ReviewRunEnded(f"the run reached its {max_turns} rounds")
-        if text_ends == 2:  # told to give its report as JSON, it gets no closing call: it ends as before
-            return ended_with, all_tool_results, total_usage, all_thinking_blocks
         if token_cap is not None:
             return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
         # Make one final call without tools to get a text response
