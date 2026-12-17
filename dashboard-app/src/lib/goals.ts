@@ -182,6 +182,8 @@ export interface ReviewCycle {
   round: number;
   sched_date: string | null;
   held_reason: HeldReason | null;
+  /** The harness's words for a hold of its own (why the reviewer could not run); the server always sends it. */
+  held_why?: string | null;
   findings: string[];
   findings_total: number;
   checks: ReviewCheck[];

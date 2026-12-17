@@ -58,6 +58,7 @@
   {#if cycle.phase === 'held' && cycle.held_reason && HELD_REASON_WORDS[cycle.held_reason]}
     <p class="held">{HELD_REASON_WORDS[cycle.held_reason]}</p>
   {/if}
+  {#if cycle.phase === 'held' && cycle.held_why}<p class="line">{cycle.held_why}</p>{/if}
 
   {#if cycle.findings.length}
     <h4>{REVIEW_FINDINGS_TITLE}</h4>

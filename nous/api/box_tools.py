@@ -275,13 +275,15 @@ _UNAVAILABLE = {
 }
 _SHA = re.compile(r"[0-9a-f]{40}")
 _REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
-_FOUND = re.compile(r"(found|missing|unpushed) ([0-9a-f]{40})")
+_FOUND = re.compile(r"(found|missing|unpushed|unrelated) ([0-9a-f]{40})")
 FOUND_WORDS = {
     "found": "found on the code host.",
     "missing": "MISSING. The code host has no such commit on any branch: it was not pushed (push the work branch, not "
     "a merge, then call ready_for_review again) or the SHA is wrong.",
     "unpushed": "NOT PUSHED to a work branch. The code host has it, but no nous-box/ branch holds it: push the work "
     "branch, then call ready_for_review again.",
+    "unrelated": "NOT AFTER THE BASE. The base commit is not an ancestor of this head, so the range is not the work: "
+    "name the commit the work started from as the base, then call ready_for_review again.",
 }
 _EVIDENCE = """set -u
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat
@@ -297,6 +299,10 @@ g rev-list --remotes=origin/nous-box >"$box" 2>/dev/null || exit 92
 b=missing h=missing
 grep -qx @BASE@ "$all" && b=found
 if grep -qx @HEAD@ "$all"; then h=unpushed; grep -qx @HEAD@ "$box" && h=found; fi
+if [ "$b$h" = foundfound ]; then
+  g merge-base --is-ancestor @BASE@ @HEAD@ >/dev/null 2>&1
+  case $? in 0) ;; 1) h=unrelated ;; *) exit 93 ;; esac
+fi
 echo "$b @BASE@"
 echo "$h @HEAD@"
 [ "$b$h" = foundfound ] || exit 0

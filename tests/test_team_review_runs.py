@@ -15,7 +15,9 @@ from test_goal_teams_assign import assign, tools, world
 from test_team_review_ready import SUMMARY, finish_runs, out_file, reviews
 
 from nous import team_task, worker_options
+from nous.api.goal_routes import review_field
 from nous.goals import review_judge, review_runs, team_log
+from nous.goals.review_service import GoalReviewService
 from nous.goals.team_work import register_goal_file_tool
 from nous.heart.result_inbox import record_subtask_result
 from nous.heart.result_reconciler import InboxSubtaskPass, repair_missing_results
@@ -408,7 +410,9 @@ async def test_an_omission_cites_intent_and_long_files_are_read_in_parts(runner_
     assert rest.splitlines()[0].startswith(f"{last + 1:>3}| row {last + 1} ")
 
 
-async def test_work_the_reviewer_cannot_read_is_held_not_passed(runner_env, tmp_path):  # noqa: F811
+async def test_a_binary_file_is_shown_by_what_it_is_and_never_holds_the_review(runner_env, tmp_path):  # noqa: F811
+    from nous.goals.team_work import task_loader
+
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
     await w.env.heart.store_procedure(
@@ -416,17 +420,29 @@ async def test_work_the_reviewer_cannot_read_is_held_not_passed(runner_env, tmp_
     )
     said, error = await assign(w)
     assert not error, said
-    rel = out_file(w, 1, "chart.png", "x")
-    path = w.env.settings.workspace_dir + "/" + rel
-    with open(path, "wb") as f:
+    csv = out_file(w, 1, "prices.csv", TEXT)
+    png = out_file(w, 1, "chart.png", "x")
+    with open(w.env.settings.workspace_dir + "/" + png, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n\xff\xfe")
     await finish_runs(w)
-    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
-    assert not error and "cannot run" in said, said
-    cycle = await cycle_now(w)
-    assert (cycle.state, cycle.hold_reason) == ("held", "reviewer_unavailable")
-    [row] = await reviews(w)
-    assert "not text" in row.verdict["why"]
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[csv, png])
+    assert not error and "cannot run" not in said, said
+    [r1] = await turns(w)
+    async with w.db.session() as s:
+        task = await s.get(TeamTask, r1.task_id)
+    shown = "chart.png: a binary file, image/png, 10 bytes, sha256 "
+    assert shown in task.brief and "\x89PNG" not in task.brief
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        name = next(line[2:] for line in task.brief.splitlines() if line.startswith("- ") and "chart.png" in line)
+        role = await _context(w, r1.run_id)
+        text, error = await _dispatcher(w).dispatch("read_goal_file", {"path": name}, context=role)
+    finally:
+        team_task.set_task_loader(None)
+    assert not error and shown in text and "1|" not in text, text
+    await answer(w, {"verdict": "approve"})
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+    assert (await cycle_now(w)).hold_reason is None
 
 
 async def test_a_review_whose_step_keeps_failing_is_held_and_the_lead_told(runner_env, tmp_path):  # noqa: F811
@@ -437,6 +453,11 @@ async def test_a_review_whose_step_keeps_failing_is_held_and_the_lead_told(runne
     assert await review_runs.give_up(*give_up, review_id=row.id, run_id=None) is None  # another state: not this one
     assert await review_runs.give_up(*give_up, review_id=row.id, run_id=r1.run_id) == "held: reviewer_unavailable"
     assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+    async with w.db.session() as s:  # the lead and the owner are told why
+        [told] = (await s.scalars(select(ResultInbox).where(ResultInbox.correlation_id == str(row.id)))).all()
+    assert told.body.endswith("\nWhy: it broke"), told.body
+    view = await GoalReviewService(w.db, w.env.settings, w.store).view(w.agent, str(w.goal.id))
+    assert review_field(view)["cycle"]["held_why"] == "it broke"
     assert (await intention_of(w, r1.run_id)).state == "result_ready"
     async with w.db.session() as s:
         assert (await s.get(Subtask, r1.run_id)).status == "cancelled"

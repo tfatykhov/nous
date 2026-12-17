@@ -1082,8 +1082,9 @@ def set_box_start(fn: BoxStart | None, *, finish: BoxFinish | None = None) -> No
 @dataclass(frozen=True)
 class CommitCheck:
     """The harness's check of one commit range: ``text``, frozen for the roles to read, and ``shas``, what it found of
-    each SHA (``found``; ``missing``: on no branch of the code host; ``unpushed``: a head on no nous-box/ branch), kept
-    apart from that text, so nothing git printed can say a commit was found."""
+    each SHA (``found``; ``missing``: on no branch of the code host; ``unpushed``: a head on no nous-box/ branch;
+    ``unrelated``: a head the base is no ancestor of), kept apart from that text, so nothing git printed can say a
+    commit was found."""
 
     text: str
     shas: dict[str, str]

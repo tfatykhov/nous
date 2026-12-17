@@ -58,6 +58,9 @@ class CycleView(TypedDict):
     round: int  # failed quality reviews so far in this cycle: 0, 1 or 2
     sched_date: str | None  # ISO date (YYYY-MM-DD) of a daily goal's day; None for a one-off
     held_reason: HeldReason | None  # set exactly when phase == "held"
+    # The harness's words for a hold of the review's own means (why the reviewer could not run), from the held review;
+    # None otherwise. It can name a file of the work: render as text.
+    held_why: str | None
     findings: list[str]
     checks: list[Check]
     # A current, held cycle of a one-off goal (daily goals have no restart): always for a hold of the review's own

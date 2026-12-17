@@ -899,6 +899,7 @@ _CYCLE_FIELDS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "generation": (lambda v: _whole(v, 0), "a whole number of at least 0"),
     "round": (lambda v: _whole(v, 0, 2), "0, 1 or 2"),
     "sched_date": (lambda v: v is None or _iso_day(v), "an ISO date or null"),
+    "held_why": (lambda v: v is None or type(v) is str, "a text or null"),
     "findings": (_texts, "a list of texts"),
     "checks": (lambda v: type(v) is list and all(map(_check, v)), "a list of checks, each {id, result, refs}"),
     "can_restart": (lambda v: type(v) is bool, "true or false"),
@@ -961,6 +962,7 @@ def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
     keep = ("n", "version", "phase", "generation", "round", "sched_date", "held_reason", "can_restart")
     return {
         **{name: cycle[name] for name in keep},
+        "held_why": None if cycle["held_why"] is None else clip(cycle["held_why"], REVIEW_TEXT_CHARS),
         "findings": [clip(text, REVIEW_TEXT_CHARS) for text in cycle["findings"][:REVIEW_FINDINGS_SHOWN]],
         "findings_total": len(cycle["findings"]),
         "checks": [

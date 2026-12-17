@@ -109,6 +109,7 @@ class GoalReviewService:
         phase = phase_of(cycle, latest)
         held = cycle.hold_reason if phase == "held" else None
         shown = latest if phase in ("findings", "held") else None
+        why = shown.verdict.get("why") if held and shown is not None and isinstance(shown.verdict, dict) else None
         carried = [str(text) for text in cycle.carried or [] if isinstance(text, str)]
         return ReviewView(
             enabled=enabled,
@@ -121,6 +122,7 @@ class GoalReviewService:
                 round=int(failed),
                 sched_date=cycle.sched_date.isoformat() if cycle.sched_date is not None else None,
                 held_reason=held,  # type: ignore[typeddict-item]
+                held_why=why if isinstance(why, str) and why else None,
                 findings=[*carried, *_finding_texts(shown)],
                 checks=[],
                 can_restart=restart_refusal(goal, cycle, used) is None,

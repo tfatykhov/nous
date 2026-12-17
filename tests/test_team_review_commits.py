@@ -207,6 +207,18 @@ async def test_a_candidate_without_commits_never_asks_the_box(runner_env, tmp_pa
     assert [t.state for t in await turns(w)] == ["running"]
 
 
+def test_a_head_the_base_is_no_ancestor_of_is_the_harnesss_finding_and_a_cut_diff_is_told():
+    row = SimpleNamespace(request={"commits": COMMITS})
+    line = f"Commit {HEAD}: {box_tools.FOUND_WORDS['unrelated']}"
+    frozen = {NAME: ["The harness checked me/site.", f"Commit {BASE}: found.", line]}
+    [finding] = review_runs.harness_findings(row, {NAME: {BASE: "found", HEAD: "unrelated"}}, frozen)
+    assert (finding.file, finding.line, finding.quote) == (NAME, 3, line)
+    assert f"does not come after the base {BASE}" in finding.claim
+    said = "TRUNCATED: the first 300 bytes are shown, 5 more were left out."
+    notes = review_runs.cut_notes({NAME: ["diff", f"[{said}]"], "out/a.csv": [f"[{said}]"]})
+    assert notes == [f"the check in {NAME} was cut ({said}): your verdict covers only what you saw."]
+
+
 def test_only_a_repository_name_and_full_shas_go_into_the_command():
     for repo, base, head in [("me/site; rm -rf /", BASE, HEAD), ("me/site", "main", HEAD), ("me/site", BASE, "B" * 40)]:
         with pytest.raises(ValueError):
@@ -263,6 +275,9 @@ def test_the_check_says_found_missing_unpushed_and_truncated_and_fails_for_no_re
     git("-c", "user.email=a@b", "-c", "user.name=A", "commit", "-qam", "two")
     head = git("rev-parse", "HEAD")
     git("branch", "nous-box/g1/work", head)
+    tree = git("rev-parse", f"{head}^{{tree}}")
+    orphan = git("-c", "user.email=a@b", "-c", "user.name=A", "commit-tree", tree, "-m", "no parent")
+    git("branch", "nous-box/g1/other", orphan)  # pushed, but the base is not its ancestor
     git("-c", "user.email=a@b", "-c", "user.name=A", "commit", "-q", "--allow-empty", "-m", "three, on main only")
     main_only = git("rev-parse", "HEAD")
     git("config", "uploadpack.allowFilter", "true")  # what a code host allows; no fetch of any SHA by name
@@ -284,6 +299,8 @@ def test_the_check_says_found_missing_unpushed_and_truncated_and_fails_for_no_re
     assert found.text.count("$ git ") == 3  # each command once
     unpushed = checked(run(main_only), main_only)
     assert unpushed.shas[main_only] == "unpushed" and "$ git" not in unpushed.text
+    unrelated = checked(run(orphan), orphan)
+    assert unrelated.shas == {base: "found", orphan: "unrelated"} and "$ git" not in unrelated.text
     missing = checked(run("f" * 40), "f" * 40)
     assert missing.shas["f" * 40] == "missing" and "$ git" not in missing.text
     assert run(head, (tmp_path / "nothing").as_uri()).returncode == box_tools.NO_REPOSITORY
@@ -812,3 +829,23 @@ async def test_switched_off_during_the_last_root_read_commits_nothing(runner_env
     assert bool(kept) == (how != "collect")
     folder = Path(w.env.settings.workspace_dir, *review_flow.snapshot_dir(w.goal.id, row.id).split("/"))
     assert how != "collect" or not [p for p in folder.iterdir() if p.name.startswith("commits-")]
+
+
+async def test_a_review_chore_that_fails_never_skips_the_rest_of_the_tick(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await with_commits(runner_env, tmp_path, monkeypatch, found)
+    ran = []
+
+    async def broken(*args):
+        raise RuntimeError("retire broke")
+
+    def spy(name):
+        async def chore(*args):
+            ran.append(name)
+
+        return chore
+
+    monkeypatch.setattr(review_runs, "retire", broken)
+    for name in ("sweep_late", "settle", "send_notices", "close_past_days"):
+        monkeypatch.setattr(review_runs, name, spy(name))
+    await w.driver.advance_reviews()
+    assert ran == ["sweep_late", "settle", "send_notices", "close_past_days"]

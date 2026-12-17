@@ -1771,14 +1771,18 @@ class GoalDriver:
         transaction. Returns how many moved. Never raises."""
         if self._heart is None:
             return 0
-        try:
-            await review_runs.retire(self._db, self._settings)
-            await review_runs.sweep_late(self._db, self._settings, self._heart)
-            await review_runs.settle(self._db, self._settings, self._heart, self._store)
-            await review_runs.send_notices(self._db, self._settings)
-            await review_runs.close_past_days(self._db, self._settings, self._store)  # before the day's starts
-        except Exception:
-            logger.exception("The late review runs were not swept; they are tried again next tick")
+        db, settings, heart, store = self._db, self._settings, self._heart, self._store
+        for chore in (  # each on its own: one that fails never skips the rest; all are tried again next tick
+            lambda: review_runs.retire(db, settings),
+            lambda: review_runs.sweep_late(db, settings, heart),
+            lambda: review_runs.settle(db, settings, heart, store),
+            lambda: review_runs.send_notices(db, settings),
+            lambda: review_runs.close_past_days(db, settings, store),  # before the day's starts
+        ):
+            try:
+                await chore()
+            except Exception:
+                logger.exception("A review chore of this tick failed; it is tried again next tick")
         if not review_flow.enabled(self._settings):
             return 0
         running, session, root = aliased(GoalReviewTurn), aliased(GoalSession), aliased(Intention)

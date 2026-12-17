@@ -658,12 +658,14 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
             found = next((item for item in items if item[0] == name), None)
             if found is None:
                 return error(f"{name[:120]!r} is not one of the files of the work under review.")
+            binary: dict[str, str] = {}
             try:
-                lines = (await asyncio.to_thread(review_runs.read_frozen, settings.workspace_dir, [found])).get(name)
+                read = review_runs.read_frozen
+                lines = (await asyncio.to_thread(read, settings.workspace_dir, [found], binary)).get(name)
             except review_runs.Held as e:
                 return error(f"{name[:120]!r} is not read: {e}.")
-            if lines is None:
-                return error(f"{name[:120]!r} is a binary file; it cannot be read or cited.")
+            if lines is None:  # what it is, never its bytes: no line of it can be cited
+                return {"content": [{"type": "text", "text": as_tool_data(binary[name])}]}
         head, body, more = review_runs.page(name, lines, start, skip)
         return {"content": [{"type": "text", "text": f"{head}\n{as_tool_data(body)}" + (f"\n{more}" if more else "")}]}
 

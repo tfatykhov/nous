@@ -2038,8 +2038,10 @@ class TeamTools:
                     and latest.request.get("work") == now_work
                     and await review_flow.stale_reason(s, settings, latest, goal, cycle) is None
                 ):
-                    review_flow.drop_snapshot(settings.workspace_dir, goal_id, review_id)
-                    return f"Candidate {latest.generation} of this work {REVIEW_SAYS.get(latest.state, 'is held')}."
+                    said = f"Candidate {latest.generation} of this work {REVIEW_SAYS.get(latest.state, 'is held')}."
+                    await s.rollback()  # nothing written: the locks go before the copies are removed, off the loop
+                    await asyncio.to_thread(review_flow.drop_snapshot, settings.workspace_dir, goal_id, review_id)
+                    return said
                 if raced:
                     raise _Refused("the work changed while it was frozen: call ready_for_review again")
                 if now_work != work:
@@ -2097,7 +2099,7 @@ class TeamTools:
                 )
                 await s.commit()
         except BaseException:
-            review_flow.drop_snapshot(settings.workspace_dir, goal_id, review_id)
+            await asyncio.to_thread(review_flow.drop_snapshot, settings.workspace_dir, goal_id, review_id)
             raise
         try:  # the reviewer starts now; else the driver's next tick starts it
             said = await review_runs.advance(self._db, settings, self._heart, self._store, goal_id) or ""
