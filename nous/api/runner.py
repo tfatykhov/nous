@@ -5360,10 +5360,10 @@ class AgentRunner:
                 "tail_notes": [*sent_notes, (len(messages) - 1, CLOSING_REPORT_NOTE)],
             }
             response = await request(kwargs, loop_call_context, window)
-            await self._review_credit(ctx, messages)  # before its report is checked
             if response.usage:
                 total_usage["input_tokens"] += billed_input(response.usage)
                 total_usage["output_tokens"] += response.usage.get("output_tokens", 0)
+            await self._review_credit(ctx, messages)  # before its report is checked
             errors = response.input_errors or {}
             for block in response.content:
                 if not isinstance(block, dict) or block.get("type") != "tool_use":
@@ -5521,11 +5521,6 @@ class AgentRunner:
             if sent_notes:
                 _call_kwargs["tail_notes"] = list(sent_notes)
             api_response = await request(_call_kwargs, loop_call_context, window)
-            await self._review_credit(ctx, messages)  # before any call of this response runs
-            if review_full and not any(
-                isinstance(b, dict) and b.get("name") == worker_options.FINAL_REPORT for b in api_response.content
-            ):  # the results that fit were delivered; the rest are for a fresh run
-                raise team_task.ReviewRunEnded(f"the model's context is full: {review_full} results were not sent")
 
             # F035.4: Update context log with response metadata
             if self._context_logger and self._last_context_entry_id and api_response.usage:
@@ -5543,11 +5538,12 @@ class AgentRunner:
                 self._last_context_entry_id = None  # Consumed
 
             if ctx.review and api_response.usage:  # the whole prompt of this call, cached or not
-                review_seen = len(messages)
-                review_prompt = sum(
+                counted = sum(
                     api_response.usage.get(key) or 0
                     for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
                 )
+                if counted > 0:  # a count with no prompt in it (output only, zeros) keeps the estimate as it was
+                    review_seen, review_prompt = len(messages), counted
 
             # Accumulate usage + calibrate token estimator
             if api_response.usage:
@@ -5563,6 +5559,12 @@ class AgentRunner:
                 ):
                     input_chars = sum(len(str(m.get("content", ""))) for m in messages)
                     self._compactor.estimator.calibrate(input_chars, api_response.usage.get("input_tokens", 0))
+
+            await self._review_credit(ctx, messages)  # its usage counted, before any call of this response runs
+            if review_full and not any(
+                isinstance(b, dict) and b.get("name") == worker_options.FINAL_REPORT for b in api_response.content
+            ):  # the results that fit were delivered; the rest are for a fresh run
+                raise team_task.ReviewRunEnded(f"the model's context is full: {review_full} results were not sent")
 
             # Extract thinking blocks from this iteration
             for block in api_response.content:

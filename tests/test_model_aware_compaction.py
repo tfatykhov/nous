@@ -1,5 +1,7 @@
 """Tests for model-aware dynamic compaction thresholds (F016 Phase 2)."""
 
+import pytest
+
 from nous.cognitive.schemas import MODEL_CONTEXT_WINDOWS
 from nous.config import Settings
 
@@ -76,3 +78,27 @@ class TestShouldCompactUsesEffective:
         # With 1M model, threshold is 600K
         assert not c.should_compact(10_000, 100_000)  # 110K < 600K
         assert c.should_compact(10_000, 600_000)  # 610K > 600K
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5", "claude-sonnet-5", "claude-fable-5-1", "claude-opus-4-8"])
+@pytest.mark.parametrize(
+    ("window", "threshold", "keep", "scaled"),
+    [
+        (700_000, 420_000, 140_000, 1_500),  # NOUS_CONTEXT_WINDOW set (prod: 700000): as before the 1M entries
+        (0, 600_000, 200_000, 2_500),  # unset: the model's own 1M window, no longer the 200,000 an unlisted one gets
+    ],
+)
+def test_a_newly_listed_1m_models_defaults_with_and_without_the_window_setting(
+    monkeypatch, model, window, threshold, keep, scaled
+):
+    from unittest.mock import AsyncMock
+
+    from nous.cognitive.context import ContextEngine
+
+    s = _clean_settings(monkeypatch, model=model, NOUS_CONTEXT_WINDOW=window)  # its alias: a field name is ignored
+    engine = ContextEngine(brain=AsyncMock(), heart=AsyncMock(), settings=s)
+    assert (s.effective_compaction_threshold, s.effective_keep_recent, engine._scaled_budget(1000)) == (
+        threshold,
+        keep,
+        scaled,
+    )

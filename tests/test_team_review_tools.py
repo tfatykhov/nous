@@ -11,9 +11,10 @@ from unittest.mock import AsyncMock
 import pytest
 from f099_support import env_factory, runner_env, use  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
-from sqlalchemy import select, update
+from sqlalchemy import select
 from team_support import team_world
-from test_team_review_runs import SOURCE, TOOLS, _role_loop, answer, cycle_now, ready, received, step, turns
+from test_goal_teams_assign import set_goal, tools
+from test_team_review_runs import SOURCE, TOOLS, answer, cycle_now, ready, received, step, turns
 
 from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
@@ -22,9 +23,9 @@ from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.config import Settings
 from nous.goals import review_runs
 from nous.goals.team_tools import side_of
-from nous.goals.team_work import task_loader
+from nous.goals.team_work import register_goal_file_tool, task_loader, tasks_of
 from nous.handlers.subtask_executor import execute_hardened
-from nous.storage.models import GoalReviewTurn, Subtask, TeamTask
+from nous.storage.models import Goal, GoalReviewTurn, GoalSession, Subtask, TeamTask
 
 
 def test_the_roles_get_a_members_tools_that_read_nothing_private_and_send_nothing_out():
@@ -171,6 +172,22 @@ async def test_a_request_with_no_count_has_its_whole_prompt_weighed(runner_env, 
     assert (len(w.model.calls), str(ended)) == (2, "the model's context is full: 1 results were not sent")
     assert w.model.calls[1]["messages"][-1]["content"][0]["content"] == team_task.REVIEW_NOT_SENT
     assert all(prompt == 0 for prompt, _ in weighed)  # no count from the model at any request
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("blank", [{"output_tokens": 10}, dict.fromkeys(("input_tokens", "output_tokens"), 0)])
+async def test_a_count_with_no_prompt_in_it_keeps_the_last_one(runner_env, monkeypatch, blank):  # noqa: F811
+    """A response whose usage counts no prompt (its output only, or zeros) leaves the estimate where the last real
+    count put it: the next request weighs that count and all that was added since, not nothing."""
+    usage: dict = {}
+    steps = [
+        _plays(usage, {"input_tokens": 5_000, "output_tokens": 10}, [use("list_tasks")]),
+        _plays(usage, blank, [use("list_tasks")]),
+        _plays(usage, blank, [use("submit_final_report")]),
+    ]
+    _, _, weighed, _ = await _review_turn(runner_env, monkeypatch, steps, usage, full=False, token_cap=10**9)
+    [(a, _whole), (b, one), (c, two)] = weighed
+    assert (a, b, c) == (0, 5_000, 5_000) and two > one > 0  # the bytes since the counted request: two rounds' worth
 
 
 @pytest.mark.postgres_only
@@ -329,33 +346,105 @@ async def task_of(w, turn) -> TeamTask:
         return await s.get(TeamTask, turn.task_id)
 
 
+FIRST = {"input_tokens": 1_000, "output_tokens": 50}  # the request that brings the batch
+SECOND = {  # the request that carries what fit: cache reads are not billed as input
+    "input_tokens": 500,
+    "cache_creation_input_tokens": 10_000,
+    "cache_read_input_tokens": 20_000,
+    "output_tokens": 300,
+}
+BILLED = (1_000 + 500 + 10_000, 50 + 300)
+
+
+def _plays(usage: dict, now: dict, blocks: list):
+    """A scripted step that answers ``blocks``, its call reporting ``now``: ``usage`` is the model's, set in place."""
+
+    async def play(_kwargs):
+        usage.clear()
+        usage.update(now)
+        return blocks
+
+    return play
+
+
+async def _goal_left(w) -> int:
+    """What the goal has left as the review's next run is weighed (``_start_role``)."""
+    t = tools(w)
+    async with w.db.session() as s:
+        session, goal = await s.get(GoalSession, w.row.id), await s.get(Goal, w.goal.id)
+        return (await t._numbers(s, session, goal, await tasks_of(s, w.agent, session.id))).goal_left
+
+
+async def _too_big_a_batch(runner_env, tmp_path, spare: int | None = None):  # noqa: F811
+    """The reviewer's run through the executor: a response reading every page of SOURCE at once, in a window that holds
+    about two, then a response with one more read. With ``spare``, the goal's budget is set before the run to leave
+    the next run its token cap and ``spare`` tokens once both requests' billed tokens are counted. The world, the
+    run's turn, the pages' spans in the order read and the tool results the second request carried (index, block)."""
+    w = await ready(runner_env, tmp_path, text=SOURCE)
+    w.env.settings.context_window = 80_000
+    register_goal_file_tool(w.env.dispatcher, w.env.settings, w.db)
+    [r1] = await turns(w)
+    if spare is not None:
+        async with w.db.session() as s:
+            goal, task = await s.get(Goal, w.goal.id), await s.get(TeamTask, r1.task_id)
+        left_after = await _goal_left(w) + task.token_cap - sum(BILLED)  # the run's hold released, its tokens spent
+        total = goal.total_budget + goal.task_token_cap + spare - left_after
+        await set_goal(w, session_budget=5_000_000, total_budget=total, day_budget=total)
+    lines, pages, after, at = SOURCE.splitlines(), [], "", (0, 0)
+    while True:
+        _head, _body, more, span = review_runs.page_span(w.rel, lines, *at)
+        pages.append((after, span))
+        if not more:
+            break
+        after = more.rsplit('after "', 1)[1].split('"', 1)[0]
+        at = review_runs.place(lines, after)
+    reads = [use("read_goal_file", path=w.rel, after=a) for a, _span in pages]
+    w.model._steps += [
+        _plays(w.model.usage, FIRST, reads),
+        _plays(w.model.usage, SECOND, [use("read_goal_file", path=w.rel)]),
+    ]
+    async with w.db.session() as s:
+        run = await s.get(Subtask, r1.run_id)
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    team_task.set_review_hooks(review_runs.hooks(w.db, w.env.settings))
+    try:
+        await execute_hardened(run, "subtask-review", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings)
+    finally:
+        team_task.set_task_loader(None)
+        team_task.set_review_hooks(None)
+    assert len(w.model.calls) == 2  # the second response's read was not run: no third request
+    ids = {b["id"]: n for n, b in enumerate(reads)}
+    carried = [
+        b for b in w.model.calls[1]["messages"][-1]["content"] if isinstance(b, dict) and b.get("tool_use_id") in ids
+    ]
+    return w, r1, [span for _a, span in pages], [(ids[b["tool_use_id"]], b) for b in carried]
+
+
 @pytest.mark.postgres_only
 async def test_a_batch_of_reads_too_big_for_the_context_delivers_what_fits_and_goes_on(runner_env, tmp_path):  # noqa: F811
-    """25 page reads in one response, in a window that holds about two pages: the pages that fit are sent and count,
-    the rest come back as not sent, the run ends after the request that carried them, and the role goes on in a fresh
-    run, not held."""
-    w = await ready(runner_env, tmp_path, text=SOURCE)
-    [r1] = await turns(w)
-    lines, cursors, at = SOURCE.splitlines(), [""], (0, 0)
-    while (more := review_runs.page_span(w.rel, lines, *at)[2]) and len(cursors) < 4:
-        cursors.append(more.rsplit('after "', 1)[1].split('"', 1)[0])
-        at = review_runs.place(lines, cursors[-1])
-    reads = [(n, "read_goal_file", {"path": w.rel, "after": cursors[n % len(cursors)]}) for n in range(25)]
-    with pytest.raises(team_task.ReviewRunEnded, match="context is full") as ended:
-        await _role_loop(
-            w, r1, [reads, [(99, "read_goal_file", {"path": w.rel})]], {"context_window": 80_000}, max_tool_calls=80
-        )
+    """Every page read in one response, in a window that holds about two: the pages that fit are sent and count, the
+    rest come back as not sent and stay staged, the run ends after the request that carried them with both requests'
+    tokens on it, and the role goes on in a fresh run, not held."""
+    w, r1, spans, carried = await _too_big_a_batch(runner_env, tmp_path)
+    sent = [n for n, b in carried if b["content"] != team_task.REVIEW_NOT_SENT]
+    unsent = [n for n, b in carried if b["content"] == team_task.REVIEW_NOT_SENT]
+    assert sent and unsent and sorted(sent + unsent) == list(range(len(spans)))  # each page that fits, in order
     async with w.db.session() as s:
         coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
-    assert coverage["read"][w.rel]  # the pages that fit were delivered and count
-    assert coverage["read"][w.rel] != [[0, review_runs.ends_of(lines)[-1]]]  # not all of them
-    async with w.db.session() as s:
-        await s.execute(
-            update(Subtask)
-            .where(Subtask.id == r1.run_id)
-            .values(status="failed", final_outcome="errored", error=f"ReviewRunEnded: {ended.value}")
-        )
-        await s.commit()
+        run = await s.get(Subtask, r1.run_id)
+    assert coverage["read"][w.rel] == [list(p) for p in review_runs.merged([spans[n] for n in sent])]
+    assert [(e["file"], tuple(e["span"])) for e in coverage["staged"]] == [(w.rel, spans[n]) for n in unsent]
+    assert run.error == f"ReviewRunEnded: the model's context is full: {len(unsent)} results were not sent"
+    assert (run.tokens_in, run.tokens_out) == BILLED
     assert await step(w) == "started the reviewer, exchange 1"  # a continuation, not a hold
     [first, again] = await turns(w)
     assert first.block.startswith(review_runs.CONTINUED) and again.state == "running"
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("spare, then", [(0, "started the reviewer, exchange 1"), (-1, "held: no_capacity")])
+async def test_both_requests_tokens_weigh_on_the_next_runs_budget(runner_env, tmp_path, spare, then):  # noqa: F811
+    """The run that ends with its context full has spent both requests' tokens: a goal left with the next run's cap
+    after them goes on; one token less holds (counting only the first request's would leave 10,800 more)."""
+    w, *_ = await _too_big_a_batch(runner_env, tmp_path, spare)
+    assert await step(w) == then
