@@ -294,9 +294,11 @@ async def cut_notes(s: AsyncSession, row: GoalReview) -> list[str]:
         )
     )
     cuts = {name: (producer or {}).get("cut") for name, producer in rows}
+    caps = team_task.EVIDENCE_CAPS
     return [
-        f"the check in {name} was cut: {n:,} bytes of what git printed were left out, so your verdict covers only "
-        "what you saw."
+        f"the check in {name} was cut: {n:,} bytes of what git printed were left out (it keeps at most "
+        f"{caps['diff']:,} bytes of the diff and {caps['log']:,} each of the log and the stat), so your verdict covers "
+        "only what you saw."
         for name, n in sorted(cuts.items())
         if type(n) is int and n > 0
     ]

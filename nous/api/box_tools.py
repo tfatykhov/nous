@@ -257,8 +257,8 @@ def render(result: protocol.RunResult, seconds: int) -> str:
 # on a nous-box/ work branch. Both are read from the lists of the fetched commits, never by looking a SHA up, which in
 # a partial clone would ask the code host again. The first two lines the check prints are its own, one for each SHA;
 # each git command runs once and its exit status is kept: a failure is unavailable evidence, never a finding.
-# What git printed never goes to stdout, which the box cuts at protocol.STREAM_MAX: each command's output, up to its
-# EVIDENCE_CAPS bytes, goes into one file in a fresh folder of the goal's own (the only place box_keep reads), and
+# What git printed never goes to stdout, which the box cuts at protocol.STREAM_MAX: each command's output, up to
+# team_task.EVIDENCE_CAPS, goes into one file in a fresh folder of the goal's own (the only place box_keep reads), and
 # stdout says only how many bytes each printed and kept and the file's sha256. The harness fetches that file with
 # Held.keep, checks its bytes against those numbers before it reads them, and removes the folder.
 # The box takes a shell command, so this is a fixed text: the only values put in are a repository name, two SHAs and
@@ -270,11 +270,6 @@ EVIDENCE_SECONDS = 180
 EVIDENCE_TOTAL_SECONDS = 600  # of all ranges and tries: the driver waits for the check (review_runs.collect)
 EVIDENCE_TRIES = 2  # a file lost or changed on its way out: the whole check once more, in a new folder
 EVIDENCE_URL = "http://relay:8080/@REPO@.git"  # where the box's git config sends the code host's address
-# Bytes of git's output kept per command; the rest is cut (CommitCheck.cut). A bound of what is frozen, not of what one
-# role run can read: 1 MB is about 50 read_goal_file calls and 250k-330k tokens, at or past a run's token cap
-# (team_task_cap_default 300k) and context; whether a frozen diff is too long to review is a rule of its own. Well below
-# protocol.MAX_KEEP and the keep call's time.
-EVIDENCE_CAPS = {"log": 100_000, "stat": 100_000, "diff": 1_000_000}
 EVIDENCE_DIR = ".nous-evidence-"  # and an id of 32 hex digits: the folder of one check, in the goal's folder
 EVIDENCE_SWEEP_MINUTES = 30  # an older folder was left by a check that never ended (a timeout, a restart): removed
 NO_SETUP, NO_REPOSITORY, NO_FETCH, NO_OUTPUT = 90, 91, 92, 93  # exit codes of the check
@@ -307,7 +302,7 @@ _SECTIONS = {  # the git command of each part of the file, in its order
 _EVIDENCE = """set -u
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat
 g() { git --no-pager -c core.hooksPath=/dev/null "$@"; }
-find . -maxdepth 1 -name '@DIR@*' -mmin +@SWEEP@ -exec rm -rf {} + 2>/dev/null
+find . -maxdepth 1 -type d -name '@DIR@*' -mmin +@SWEEP@ -exec rm -rf {} + 2>/dev/null
 s="$PWD/@DIR@@ID@" ok=0 d=
 mkdir "$s" || exit 90
 trap 'rm -rf "$d"; [ "$ok" = 1 ] || rm -rf "$s"' EXIT
@@ -351,7 +346,7 @@ def evidence_command(repo: str, base: str, head: str, folder: str, url: str = EV
     name, a full SHA or such an id."""
     if not (_REPO.fullmatch(repo) and _SHA.fullmatch(base) and _SHA.fullmatch(head) and _ID.fullmatch(folder)):
         raise ValueError("not a repository name, two full SHAs and a folder id")
-    show = "".join(f"show {name} {EVIDENCE_CAPS[name]} {args}\n" for name, args in _SECTIONS.items())
+    show = "".join(f"show {name} {team_task.EVIDENCE_CAPS[name]} {args}\n" for name, args in _SECTIONS.items())
     command = _EVIDENCE.replace("@SHOW@", show).replace("@URL@", url.replace("@REPO@", repo))
     values = [("@DIR@", EVIDENCE_DIR), ("@ID@", folder), ("@SWEEP@", EVIDENCE_SWEEP_MINUTES)]
     for key, value in [*values, ("@BASE@", base), ("@HEAD@", head)]:
@@ -399,8 +394,8 @@ def evidence_manifest(commit: Mapping[str, str], result: protocol.RunResult) -> 
     if (
         file is None
         or [name for name, _, _ in sections] != list(_SECTIONS)
-        or any(not 0 <= kept <= min(full, EVIDENCE_CAPS[name]) for name, full, kept in sections)
-        or any(kept < full and kept != EVIDENCE_CAPS[name] for name, full, kept in sections)
+        or any(not 0 <= kept <= min(full, team_task.EVIDENCE_CAPS[name]) for name, full, kept in sections)
+        or any(kept < full and kept != team_task.EVIDENCE_CAPS[name] for name, full, kept in sections)
     ):
         raise said
     return Manifest(shas, sections, file[1])

@@ -234,7 +234,7 @@ def test_only_the_checks_own_numbers_count_as_a_cut():
     fake = b"+x\n[TRUNCATED: the first 5 bytes are shown, 99 more were left out.]\n"  # a diff line, never a cut
     found = box_tools.evidence_manifest(commit, result(manifest(fake)))
     assert box_tools.evidence_check(commit, found, fake).cut == 0
-    cap = box_tools.EVIDENCE_CAPS["diff"]
+    cap = team_task.EVIDENCE_CAPS["diff"]
     data = b"d" * cap
     cut = box_tools.evidence_manifest(
         commit, result(manifest(data, [("log", 0, 0), ("stat", 0, 0), ("diff", cap + 7, cap)]))
@@ -436,6 +436,21 @@ async def test_a_diff_over_100_kb_is_frozen_whole_and_the_brief_says_how_many_re
     assert calls == pages and [read[n] for n in range(1, len(lines) + 1)] == lines
 
 
+async def test_a_cut_check_tells_the_roles_how_much_the_check_keeps(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    async def check(goal, commits):
+        text = f"The harness checked me/site.\nCommit {BASE}: found on the code host.\nCommit {HEAD}: found.\n"
+        return [team_task.CommitCheck(text, {BASE: "found", HEAD: "found"}, 5)]
+
+    w = await with_commits(runner_env, tmp_path, monkeypatch, check)
+    assert await collect(w) == "checked the commits"
+    assert await step(w) == "started the reviewer, exchange 1"
+    [r1] = await turns(w)
+    async with w.db.session() as s:
+        brief = (await s.get(TeamTask, r1.task_id)).brief
+    assert f"Note: the check in {NAME} was cut: 5 bytes" in brief
+    assert "it keeps at most 1,000,000 bytes of the diff and 100,000 each of the log and the stat" in brief
+
+
 async def test_a_file_that_never_arrives_whole_holds_the_review_and_keeps_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
     diff = b"+one\n" * 30_000
     box = Box(out=[result(manifest(diff))] * 2, keeps=[diff[:-1], box_tools.BoxLost("IncompleteReadError")])
@@ -509,7 +524,7 @@ async def test_the_check_says_found_missing_unpushed_and_cut_and_fails_for_no_re
         "\n$ git diff --no-ext-diff --no-textconv " + f"{base} {head}\n" + diff
     )
     assert found.text.count("$ git ") == 3  # each command once
-    monkeypatch.setitem(box_tools.EVIDENCE_CAPS, "diff", 400)
+    monkeypatch.setitem(team_task.EVIDENCE_CAPS, "diff", 400)
     cut = await checked(head)
     assert cut.cut == len(diff.encode()) - 400 and cut.text.endswith(
         diff.encode()[:400].decode() + f"\n[TRUNCATED: the first 400 bytes are shown, {cut.cut} more were left out.]\n"

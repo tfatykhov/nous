@@ -1079,6 +1079,13 @@ def set_box_start(fn: BoxStart | None, *, finish: BoxFinish | None = None) -> No
     _box_start, _box_finish = fn, finish
 
 
+# Bytes of git's output the check of a commit range keeps of each command; the rest is cut (CommitCheck.cut). A bound
+# of what is frozen, not of what one role run can read: 1 MB is about 50 read_goal_file calls and 250k-330k tokens, at
+# or past a run's token cap (team_task_cap_default 300k) and context; whether a frozen diff is too long to review is a
+# rule of its own. Well below the box's keep limit (protocol.MAX_KEEP) and the keep call's time.
+EVIDENCE_CAPS = {"log": 100_000, "stat": 100_000, "diff": 1_000_000}
+
+
 @dataclass(frozen=True)
 class CommitCheck:
     """The harness's check of one commit range: ``text``, frozen for the roles to read, and ``shas``, what it found of
