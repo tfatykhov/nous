@@ -63,8 +63,9 @@ logger = logging.getLogger(__name__)
 SKILL = "adversarial-review"
 ROLES = ("reviewer", "critic")  # reserved: the lead may not name a member or a type so
 # A member's tools that neither read private things nor reach out (worker_options.TEAM_TOOLS), sorted as
-# resolve_tools sorts a list: no web, no sandbox (box_run can push and merge), no memory.
-TOOLS = ("cache_retrieve", READ_GOAL_FILE, READ_SKILL, "write_file")
+# resolve_tools sorts a list: no web, no sandbox (box_run can push and merge), no memory, and no write_file (a task of
+# neither side may write the shared private folder) or cache_retrieve (none of these tools caches an original).
+TOOLS = (READ_GOAL_FILE, READ_SKILL)
 assert TOOLS == tuple(sorted(TOOLS)) and worker_options.list_problem(TOOLS) is None
 assert not any(any(worker_options.reach(name)) for name in TOOLS)  # team_tools.side_of: "neither"
 SETTLE_PER_TICK = 50  # review intentions ``settle`` reads in one pass; the rest wait for the next tick
@@ -444,18 +445,23 @@ async def frozen_items(s: AsyncSession, row: GoalReview) -> list[tuple[str, str,
 
 # ---- what a role is told -----------------------------------------------------------------------------------------
 
+# Read in full: every page of every frozen file, credited only once the role received it, so a page read in the
+# response that approves does not count. Only an approval needs it: a finding needs the lines it cites.
+_FULL_READ = (
+    "An approval needs every frozen file read in full first, all the pages its list shows; the harness credits a page "
+    "only once you have received it, so a page read in the same response as the approval does not count: read the "
+    "last page, then approve in a later response."
+)
 _ROLE_WORDS = {
     ("reviewer", True): (
         "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
-        "under COMMITS/ too, are the work and the only text you may cite. Read every one of them in full with "
-        "read_goal_file, by the path listed, all the pages its list shows; you may approve only after that. Other "
-        "files of the team may be read by their path, never cited. List each defect as a finding citing file:line with "
-        "the exact quoted text; prefer one root-cause finding over several symptoms. A text file you cannot read, or "
-        "work INTENT asks "
-        "for that is missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file "
-        "under COMMITS/ is the harness's check of a commit range the lead names: "
-        "read the diff there as the work; a commit it did not find is already the harness's own finding. Approve only "
-        "when you find nothing."
+        "under COMMITS/ too, are the work and the only text you may cite; other files of the team may be read by "
+        "their path, never cited. Read them with read_goal_file, by the path listed. List each defect as a finding "
+        "citing file:line with the exact quoted text; prefer one root-cause finding over several symptoms. A finding "
+        f"needs only the lines it cites. {_FULL_READ} A text file you cannot read, or work INTENT asks for that is "
+        "missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file under COMMITS/ "
+        "is the harness's check of a commit range the lead names: read the diff there as the work; a commit it did "
+        "not find is already the harness's own finding. Approve only when you find nothing."
     ),
     ("reviewer", False): (
         f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
@@ -463,18 +469,19 @@ _ROLE_WORDS = {
         "add a finding, and you may not withdraw one only because the critic called it speculative: a withdrawal "
         "after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, approve again "
         "with a citation that grounds it, or withdraw it and raise, each cited, the findings you now see: only then "
-        "may you add findings."
+        "may you add findings. Approving again, or withdrawing your last finding, is an approval: "
+        f"{_FULL_READ[0].lower()}{_FULL_READ[1:]}"
     ),
     ("critic", True): (
         f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may be "
-        "cited; other files of the team may be read by their path, never cited. To AGREE with an approval, first read "
-        "every frozen file in full, all the pages its list shows. Audit R's claims, not the code in isolation: "
-        "for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the file:line and "
-        "quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no such text, or "
-        f"OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} or of a text "
-        f"file under {review_flow.ATTACHMENTS_DIR}/ that shows it. "
-        'When R approved, give one verdict with id "approval": AGREE, or a disagreement with your reason. Every '
-        "citation you give is checked against the files, whatever the verdict."
+        "cited; other files of the team may be read by their path, never cited. Audit R's claims, not the code in "
+        "isolation: for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the "
+        "file:line and quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no "
+        f"such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} "
+        f"or of a text file under {review_flow.ATTACHMENTS_DIR}/ that shows it. A verdict on a finding needs only the "
+        'lines it cites. When R approved, give one verdict with id "approval": AGREE, or a disagreement with your '
+        f"reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} Every citation you "
+        "give is checked against the files, whatever the verdict."
     ),
 }
 
@@ -688,6 +695,10 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
                 nxt = _cap(state)
             return replace(step, turn=("done", parsed.model_dump(), None), state=state, next=nxt)
+    if run is not None and (run.error or "").startswith(f"{team_task.ReviewContextFull.__name__}:"):
+        # The same run again would fill the same context: held at once, the reason the run's own.
+        why = f"the {running.role}'s run ran out of the model's context: {run.error.split(':', 1)[1].strip()}"
+        return replace(step, turn=("failed", None, why[:2000]), held=Held("reviewer_unavailable", why[:2000]))
     failed = sum(1 for t in turns if t.state == "failed") + 1
     if failed > RETRIES:
         held = Held("reviewer_unavailable", f"a second role run of this review failed, the {running.role}'s: {why}")

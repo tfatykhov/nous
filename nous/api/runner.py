@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 from uuid import UUID, uuid4
 
-from nous import worker_options
+from nous import team_task, worker_options
 from nous.api import attachment_store, tool_loading, tool_policy
 from nous.api.anthropic_client import (
     AnthropicClient,
@@ -5238,6 +5238,8 @@ class AgentRunner:
         # its place, on every later call of the run: the history the model saw is never edited. Never in messages.
         sent_notes: list[tuple[int, str]] = []
         box_warn_at = ctx.box_warn_at
+        # A review role's run: the prompt of its last call in tokens, and how many messages it held (review_room).
+        review_prompt, review_seen = 0, 0
 
         # F061: detect whether forced tool_choice is safe for this call. Forced
         # tool_choice is incompatible with extended thinking — Anthropic only
@@ -5350,6 +5352,13 @@ class AgentRunner:
             if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
                 logger.info("A team's run reached its token cap (session=%s)", session_id)
                 return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
+            if ctx.review and review_seen:  # nothing is pruned in it: stop before its history overflows the context
+                team_task.review_room(
+                    review_prompt,
+                    sum(len(str(m.get("content", ""))) for m in messages[review_seen:]),
+                    self._settings._get_context_window(model_override or self._settings.model),
+                    self._settings.max_tokens,
+                )
             # F064.1 ping site 1 — top of every iteration. Fires for both
             # tool-using and text-only turns. asyncio.shield prevents a
             # wait_for cancellation from killing an in-flight ping write.
@@ -5452,6 +5461,13 @@ class AgentRunner:
                 except Exception:
                     logger.warning("F035.4: context log response update failed", exc_info=True)
                 self._last_context_entry_id = None  # Consumed
+
+            if ctx.review and api_response.usage:  # the whole prompt of this call, cached or not
+                review_seen = len(messages)
+                review_prompt = sum(
+                    api_response.usage.get(key) or 0
+                    for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+                )
 
             # Accumulate usage + calibrate token estimator
             if api_response.usage:
@@ -5858,21 +5874,26 @@ class AgentRunner:
                     # After the in-memory ledger, which keeps the head of the tool's own output; before SmartCompress.
                     result_text = _with_alias_note(alias_note, result_text)
 
-                    # F020: SmartCompress — ingestion-time compression
-                    compress_result = await smart_compress(
-                        tool_name,
-                        tool_input,
-                        result_text,
-                        self._settings,
-                        is_error=is_error,
+                    # F020: SmartCompress — ingestion-time compression. Never in a review role's run: it judges the
+                    # lines it is served, and a page compressed loses some of them.
+                    compress_result = (
+                        None
+                        if ctx.review
+                        else await smart_compress(
+                            tool_name,
+                            tool_input,
+                            result_text,
+                            self._settings,
+                            is_error=is_error,
+                        )
                     )
 
                     # F020: Cache original if non-re-fetchable and compressed.
                     # The marker names the cache_retrieve key only once the
                     # write succeeded: a key that was never stored would send
                     # the model to a miss.
-                    tool_text = compress_result.text
-                    if compress_result.original_text and session_id:
+                    tool_text = result_text if compress_result is None else compress_result.text
+                    if compress_result is not None and compress_result.original_text and session_id:
                         try:
                             from nous.api.tool_cache import cache_compressed_result
 

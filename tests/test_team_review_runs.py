@@ -37,7 +37,7 @@ pytestmark = pytest.mark.postgres_only
 
 TEXT = "kettle,9.99\nteapot,19.50\n"
 BUG = {"file": "", "line": 2, "quote": "teapot,19.50"}
-TOOLS = ("cache_retrieve", "read_goal_file", "read_skill", "write_file")  # a member's tools with no reach
+TOOLS = ("read_goal_file", "read_skill")  # a member's tools that read nothing private, send nothing, write nothing
 SKILL_TEXT = "Review with a reviewer and a critic. Every finding cites file:line and quotes it."
 
 

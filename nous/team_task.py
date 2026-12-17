@@ -57,6 +57,27 @@ SHARED_OUT_KEY = "team_shared_out"
 # The metadata key of a review role's run (``nous.goals.review_runs``): its result is the harness's to read, never
 # routed to the lead, and the run is shown nothing but its two inputs. Its value is the review's id.
 REVIEW_KEY = "team_review"
+
+# What a review role's run keeps free of the model's context for its next call: the reply (``max_tokens``) and this
+# margin for what the character count of the new messages misses (a token is about 4 characters; 3 is counted).
+REVIEW_CONTEXT_MARGIN = 20_000
+
+
+class ReviewContextFull(Exception):
+    """A review role's run stopped before its next call would not fit the model's context (``review_room``)."""
+
+
+def review_room(prompt: int, new_chars: int, window: int, reply: int) -> None:
+    """Raise ReviewContextFull when the next call of a review role's run would not leave room for its reply: the last
+    call's whole prompt in tokens, the messages added since (``new_chars``, counted 3 characters a token), the reply
+    and REVIEW_CONTEXT_MARGIN must fit the model's ``window``."""
+    needed = prompt + new_chars // 3 + reply + REVIEW_CONTEXT_MARGIN
+    if needed > window:
+        raise ReviewContextFull(
+            f"the run's history needs about {needed:,} tokens with room for its reply, over the model's {window:,}"
+        )
+
+
 ROOTS_DIR = "intentions"
 TASKS_DIR = "tasks"
 SHARED_DIR = "shared"  # under TASKS_DIR, so a coordinator (its closed name) never writes there; no task's number

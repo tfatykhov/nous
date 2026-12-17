@@ -1,5 +1,6 @@
 """The review's roles work as members do (owner, 2026-12-17): a member's tools that neither read private things nor
-reach out, a sandbox member's rounds, calls and time, and their tool results never pruned."""
+reach out nor write, a sandbox member's rounds, calls and time, their tool results never pruned or compressed, and a
+stop with a hold before their history overflows the model's context."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import pytest
 from f099_support import env_factory, runner_env, use  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
 from team_support import team_world
-from test_team_review_runs import TOOLS, ready, turns
+from test_team_review_runs import TOOLS, cycle_now, ready, step, turns
 
 from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
@@ -28,6 +29,7 @@ def test_the_roles_get_a_members_tools_that_read_nothing_private_and_send_nothin
     assert review_runs.TOOLS == TOOLS == worker_options.resolve_tools(list(TOOLS), {}, box=True)
     assert set(TOOLS) <= worker_options.TEAM_TOOLS and side_of(TOOLS) == "neither"
     assert BOX_TOOLS.isdisjoint(TOOLS)  # box_run can push and merge
+    assert not {"write_file", "cache_retrieve"} & set(TOOLS)  # a shared private folder; no original is cached
 
 
 @pytest.mark.postgres_only
@@ -52,9 +54,18 @@ async def test_a_review_run_gets_a_sandbox_members_rounds_and_calls(runner_env, 
     assert seen[0] == (team_task.BOX_CALLS, team_task.BOX_ROUNDS, True) == (80, 60, True)
 
 
-@pytest.mark.postgres_only
-@pytest.mark.parametrize("review", [True, False])
-async def test_a_review_runs_tool_results_are_never_pruned(runner_env, review):  # noqa: F811
+def test_a_review_run_stops_before_its_next_call_would_not_leave_room_for_its_reply():
+    window, reply = 200_000, 4_096
+    room = window - reply - team_task.REVIEW_CONTEXT_MARGIN
+    team_task.review_room(room - 1_000, 3_000, window, reply)  # 1,000 new tokens fit exactly
+    with pytest.raises(team_task.ReviewContextFull, match="200,000"):
+        team_task.review_room(room - 1_000, 3_003, window, reply)
+
+
+async def _a_turn(runner_env, monkeypatch, review: bool, **settings):  # noqa: F811
+    """One run of two model calls (a list_tasks call, then the report) with ``review`` on its context: how often the
+    tool results were pruned and compressed."""
+    from nous.api import runner as runner_module
     from nous.api.compaction import ConversationCompactor
 
     report = {"type": "object", "properties": {}, "description": "d"}
@@ -63,10 +74,19 @@ async def test_a_review_runs_tool_results_are_never_pruned(runner_env, review): 
         return "ok", False
 
     w = await team_world(runner_env, [use("list_tasks")], [use("submit_final_report")])
+    for key, value in settings.items():
+        setattr(w.env.settings, key, value)
     runner = w.env.runner
     runner._compactor = ConversationCompactor(w.env.settings)
-    pruned = []
+    pruned, compressed = [], []
     runner._compactor.prune_tool_results = lambda messages: pruned.append(len(messages)) or []
+    real = runner_module.smart_compress
+
+    async def smart_compress(*args, **kwargs):
+        compressed.append(args[0])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "smart_compress", smart_compress)
     runner._heart = SimpleNamespace(
         learn=AsyncMock(), db=w.db, subtasks=SimpleNamespace(mark_team_private_read=AsyncMock())
     )
@@ -88,4 +108,43 @@ async def test_a_review_runs_tool_results_are_never_pruned(runner_env, review): 
         extra_tools={"submit_final_report": ({"name": "submit_final_report", "input_schema": report}, done)},
         context=context,
     )
-    assert (pruned == []) is review, pruned
+    return pruned, compressed
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("review", [True, False])
+async def test_a_review_runs_tool_results_are_never_pruned_or_compressed(runner_env, monkeypatch, review):  # noqa: F811
+    pruned, compressed = await _a_turn(runner_env, monkeypatch, review)
+    assert (pruned == [], compressed == []) == (review, review), (pruned, compressed)
+
+
+@pytest.mark.postgres_only
+async def test_a_review_run_with_no_room_left_stops_before_its_next_call(runner_env, monkeypatch):  # noqa: F811
+    with pytest.raises(team_task.ReviewContextFull):
+        await _a_turn(runner_env, monkeypatch, True, context_window=20_000)  # less than a reply and the margin
+    await _a_turn(runner_env, monkeypatch, False, context_window=20_000)  # any other run: as before
+
+
+@pytest.mark.postgres_only
+async def test_a_role_run_that_ran_out_of_context_holds_the_review_at_once(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [turn] = await turns(w)
+    async with w.db.session() as s:
+        run = await s.get(Subtask, turn.run_id)
+
+    async def run_turn(**_kwargs):
+        raise team_task.ReviewContextFull("the run's history needs about 990,000 tokens")
+
+    monkeypatch.setattr(w.env.runner, "run_turn", run_turn)
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        await execute_hardened(run, "subtask-review", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings)
+    finally:
+        team_task.set_task_loader(None)
+    assert await step(w) == "held: reviewer_unavailable"  # no second run: it would fill the same context
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+    [failed] = await turns(w)
+    assert (failed.state, failed.block) == (
+        "failed",
+        "the reviewer's run ran out of the model's context: the run's history needs about 990,000 tokens",
+    )
