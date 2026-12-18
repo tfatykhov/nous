@@ -945,6 +945,10 @@ class TeamTools:
         if later is not None:
             raise _Refused(f"{later} cannot be given to a member. {await self._instead()}")
         connected = sorted({name for name in named if isinstance(name, str) and name.startswith(MCP_TOOL_PREFIX)})
+        if "relay" in kwargs or any("-svc__" in name for name in connected):
+            async with self._db.session() as s:
+                if await s.scalar(select(Goal.sandbox_net).where(Goal.id == self._ref.goal_id)) == "off":
+                    raise _Refused(sandbox.OFFLINE)
         rest: Any = [name for name in named if name not in connected] if connected else asked_for
         tools: tuple[str, ...] = ()
         if rest or not connected:
@@ -1308,6 +1312,8 @@ class TeamTools:
             raise _Refused(f"the goal is {goal.state}")
         if goal.pending_request in ("stop", "cancel"):
             raise _Refused("the owner has asked for this goal to stop")
+        if goal.sandbox_net == "off" and (asked.relay or any("-svc__" in name for name in asked.tools)):
+            raise _Refused(sandbox.OFFLINE)
         if (why := self._box_refusal(goal, asked.tools)) is not None:
             raise _Refused(why)
         views = await tasks_of(s, self._agent_id, row.id)
@@ -2770,6 +2776,8 @@ class TeamTools:
         """What this goal's sandbox has, for a goal that may use it: its repositories, and how many more its team may
         make."""
         own = sandbox.effective(self._settings, goal)
+        if own.net == "off":
+            return [sandbox.OFFLINE]
         left = sandbox.MADE_MAX - len(own.made)
         # Only where this turn's goal_plan offers new_repository (the relay's account known, among others).
         making = left > 0 and self._ref.may_make_repository and sandbox.may_make(self._settings, goal)
@@ -2888,6 +2896,8 @@ class TeamTools:
                 *([f"...and {more} more; a member can list them all."] if more else []),
             ]
         _allowances, usable = await self._granted()
+        if goal.sandbox_net == "off":
+            usable = [name for name in usable if "-svc__" not in name]
         if usable:
             lines.append(f"{self._named(usable).removeprefix('. ')}.")
         if names and usable:
@@ -2897,7 +2907,8 @@ class TeamTools:
             )
         if self._box_refusal(goal, ("box_run",)) is None:
             lines += self._sandbox_lines(goal)
-        if self._box_refusal(goal, ("box_run",)) is None and (relays := await team_task.relay_credentials()):
+        if (goal.sandbox_net != "off" and self._box_refusal(goal, ("box_run",)) is None
+                and (relays := await team_task.relay_credentials())):
             lines.append("Service relay names for task_assign with box_run: " + ", ".join(sorted(relays)))
             if any(getattr(relay, "job", None) is not None for relay in relays.values()):
                 from nous.integrations.provider_jobs import list_jobs

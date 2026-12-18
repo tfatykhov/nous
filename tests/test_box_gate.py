@@ -996,6 +996,7 @@ async def test_hostile_names_and_labels_reach_the_log_as_one_bounded_line(tmp_pa
                 "goal",
                 "label",
                 "host",
+                "name",
                 "ip",
                 "port",
                 "out",
@@ -1260,3 +1261,42 @@ def test_the_gate_uses_the_standard_library_only_and_names_no_address_of_a_host(
     for found in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text):
         a = ipaddress.IPv4Address(found)
         assert found in ("0.0.0.0", "10.0.0.0", "169.254.0.0") or any(a in n for n in documentation), found
+
+
+@pytest.mark.parametrize("bad", [
+    {"net": "unknown"}, {"net": None}, {"allow": "pypi.org"}, {"allow": [1]}, {"extra": True},
+    {"allow": ["a.test"] * 201}, {"allow": ["a.*.test"]}, {"allow": ["127.0.0.1"]},
+    {"allow": ["-bad.test"]}, {"allow": ["a..test"]}, {"allow": ["a" * 64 + ".test"]},
+])
+def test_v3_rejects_invalid_policy(tmp_path, bad):
+    w = World(tmp_path)
+    w.settings(v=3, goals={"g12": {"home_open": False, "net": "allowlist", "allow": [], **bad}})
+    with pytest.raises(ValueError):
+        gate.Settings.parse(w.conf.read_bytes(), w.clock.wall)
+
+
+async def test_name_rules_before_dns_and_address_rules_afterwards(tmp_path):
+    async with world(tmp_path) as w:
+        policy = {"home_open": False, "net": "allowlist", "allow": ["pypi.org", "*.hf.co", "server.example"]}
+        w.settings(v=3, goals={"g12": policy})
+        for host in ("evilpypi.org", "pypi.org.evil.com", "hf.co", "evilhf.co", PUBLIC, "127.1"):
+            assert await w.code(host) == "not_allowed"
+        assert (await w.ask("GET http://other.org/ HTTP/1.1\r\nHost: pypi.org\r\n\r\n"))[1] == "not_allowed"
+        assert not w.looked_up
+        assert await w.code("server.example") == "server"
+        for host in ("PyPI.org.", "cdn.hf.co"):
+            w.names[host] = [PUBLIC]
+            assert await w.code(host) == "open"
+        w.settings(v=3, goals={"g12": {**policy, "net": "off"}})
+        assert await w.code("pypi.org") == "offline"
+        assert await w.code(SERVER) == "offline"
+        assert any(r["name"] == "pypi.org" and r["verdict"] == "offline" for r in await w.logged(12))
+
+
+async def test_policy_change_ends_established_tunnel(tmp_path):
+    async with world(tmp_path) as w:
+        status, _, r, _ = await w.connect("public.example")
+        assert status == 200
+        w.settings(v=3, goals={"g12": {"home_open": True, "net": "allowlist", "allow": ["public.example"]}})
+        w.gate.sweep()
+        assert await asyncio.wait_for(r.read(), WAIT_S) == b""

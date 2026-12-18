@@ -220,6 +220,7 @@ class Access(NamedTuple):
     repositories: bool = False
     merging: tuple[str, ...] = ()
     made: tuple[str, ...] = ()
+    offline: bool = False
 
 
 def _stream(stream: protocol.Stream) -> str:
@@ -615,6 +616,8 @@ class BoxTools:
         name = sandbox.folder_name(sandbox.goal_ref(goal.short_id))
         own = sandbox.effective(self._settings, goal)
         made = tuple(item for item in own.repositories if item.lower() in {mine.lower() for mine in own.made})
+        if own.net == "off":
+            return Access(name, str(goal.id), left, offline=True)
         return Access(name, str(goal.id), left, bool(own.repositories), own.merge, made)
 
     async def _ask(self, task: team_task.BoxTask) -> Access:
@@ -809,6 +812,8 @@ class BoxTools:
                 goal_id = UUID(access.goal_id)
                 binding = await assigned()
             if binding is not None:
+                if access.offline:
+                    raise _NotAllowed(sandbox.OFFLINE)
                 try:
                     descriptor = await store.get_relay_current(binding.name)
                 except Exception:
@@ -818,6 +823,8 @@ class BoxTools:
 
                 async def authorize() -> None:
                     live = await self._allowed(_box)
+                    if live.offline:
+                        raise _NotAllowed(sandbox.OFFLINE)
                     if live.goal_id != access.goal_id or live.left <= REPORT_SECONDS:
                         raise _NotAllowed("the sandbox run has ended")
                     await verify()
@@ -1180,7 +1187,7 @@ class BoxTools:
         # A worker's task runs one run after another: keep only its tries that still run, and this one.
         mine_now = {k: v for k, v in (_MINE.get() or {}).items() if self._tries.get(k) is v}
         _MINE.set({**mine_now, task.task_id: try_})
-        return block(
+        prompt = block(
             task,
             access.goal,
             try_.key,
@@ -1192,6 +1199,9 @@ class BoxTools:
             merging=access.merging,
             made=access.made,
         )
+        if access.offline:
+            return prompt + "\n" + sandbox.OFFLINE
+        return await team_task.solo_relays(prompt) if isinstance(task, team_task.SoloBox) else prompt
 
 
 def block(

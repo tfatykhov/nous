@@ -58,6 +58,9 @@ export interface SandboxWords {
 }
 /** What a goal with a team has of the sandbox. */
 export interface GoalSandbox extends SandboxWords {
+  net?: 'open' | 'allowlist' | 'off';
+  allow?: string[];
+  sites?: Record<'reached' | 'refused', Record<string, number>>;
   allowed: boolean;
   home_open: boolean;
   repositories: string[];

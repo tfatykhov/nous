@@ -5,7 +5,7 @@
   import { ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, REMOVE_LABEL, SWITCH_WORDS, confirmSentence } from '../../lib/autonomy_settings';
   import { refusalText, type GoalSandbox } from '../../lib/goals';
   import {
-    ADD_REPOSITORY_LABEL, GOAL_CONFIRM_LABEL, HOME_WORDS, MADE_TEXT, MAKE_DONE, MAKE_LABEL, MAKE_WORDS, MERGE_LABELS, MERGE_ON_TEXT, NO_REPOSITORY_TEXT, REPOSITORY_HINT,
+    NET_WORDS, SITE_PRESETS, ADD_REPOSITORY_LABEL, GOAL_CONFIRM_LABEL, HOME_WORDS, MADE_TEXT, MAKE_DONE, MAKE_LABEL, MAKE_WORDS, MERGE_LABELS, MERGE_ON_TEXT, NO_REPOSITORY_TEXT, REPOSITORY_HINT,
     SANDBOX_HOME_TEXT, SANDBOX_MERGE_TEXT, SANDBOX_OFF_DONE, SANDBOX_OFF_TEXT, SANDBOX_ON_DONE, SANDBOX_REPOSITORIES_TEXT, SANDBOX_TAB_LINK,
     homeText, makeText, sandboxFinishedText, saveGoalSandbox, typedRepository, type GoalSandboxBody,
   } from '../../lib/sandbox_settings';
@@ -20,7 +20,7 @@
     onChanged,
   }: { goal: { ref: string; sandbox: GoalSandbox }; publicOnly?: boolean; onChanged: () => Promise<void> } = $props();
 
-  type Row = 'allowed' | 'home' | 'repositories' | 'merge' | 'make';
+  type Row = 'net' | 'allowed' | 'home' | 'repositories' | 'merge' | 'make';
   type Note = { text: string; ok: boolean };
   type Asked = { row: Row; body: GoalSandboxBody; was: GoalSandboxBody; sentence: string; done: string };
 
@@ -31,8 +31,11 @@
 
   let own = $derived(goal.sandbox);
   let now = $derived<GoalSandboxBody>({
+    net: own.net, allow: own.allow,
     on: own.allowed, home_open: own.home_open, repositories: own.repositories, merge: own.merge, make_repositories: own.make_repositories,
   });
+  let sites = $state('');
+  let names = $derived([...new Set(sites.toLowerCase().split(/[\s,]+/).filter(Boolean))]);
   let makeWord = $derived(own.make_repositories === null ? 'default' : own.make_repositories ? 'yes' : 'no');
   const MAKE_VALUE: Record<string, boolean | null> = { default: null, yes: true, no: false };
   const id = (part: string) => `goal-x.${goal.ref}.${part}`;
@@ -42,6 +45,7 @@
   $effect(() => {
     if (goal.ref === shown) return;
     shown = goal.ref;
+    sites = (own.allow ?? []).join('\n');
     asked = null;
     notes = {};
     draft = '';
@@ -54,7 +58,7 @@
 
   /** What the owner clicked stays checked in the page even when the change was refused or only asked about. */
   function recheck() {
-    for (const part of [`allowed.${own.allowed ? 'on' : 'off'}`, `home.${own.home_open ? 'open' : 'closed'}`, `make.${makeWord}`]) {
+    for (const part of [`net.${own.net}`, `allowed.${own.allowed ? 'on' : 'off'}`, `home.${own.home_open ? 'open' : 'closed'}`, `make.${makeWord}`]) {
       const radio = document.getElementById(id(part)) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
@@ -72,6 +76,7 @@
       outcome = { text: JSON.stringify(body) === JSON.stringify(was) ? ALREADY_SETTING_TEXT : done, ok: true };
       asked = null;
       if (row === 'repositories') draft = '';
+      if (row === 'net') sites = (body.allow ?? []).join('\n');
     } catch (err) {
       const sentence = confirmSentence(err);
       if (sentence !== null) asked = { row, body, was, sentence, done };
@@ -140,7 +145,7 @@
   {/if}
 {/snippet}
 
-{#snippet choice(row: 'allowed' | 'home' | 'make', label: string, words: [string, string][], value: string, pick: (word: string) => void)}
+{#snippet choice(row: 'net' | 'allowed' | 'home' | 'make', label: string, words: [string, string][], value: string, pick: (word: string) => void)}
   <span class="label">{label}</span>
   <fieldset class="choice" disabled={busy !== null}>
     <legend class="sr-only">{label}</legend>
@@ -155,6 +160,17 @@
 {/snippet}
 
 <div data-section="goal-sandbox">
+  {#if own.sites && (own.allowed || Object.keys(own.sites.reached).length || Object.keys(own.sites.refused).length)}
+    <details>
+      <summary>Sites in the last seven days</summary>
+      {#each Object.entries(own.sites) as [kind, counts]}
+        <h4>{kind === 'reached' ? 'Reached' : 'Refused'}</h4>
+        {#each Object.entries(counts).sort((a, b) => b[1] - a[1]) as [site, count]}
+          <p class="line">{site} ({count})</p>
+        {:else}<p class="line">None recorded</p>{/each}
+      {/each}
+    </details>
+  {/if}
   {#if !own.can_edit}
     <p class="line">{sandboxFinishedText(own)}</p>
   {:else}
@@ -168,6 +184,30 @@
           {@render after('allowed')}
         </div>
       </li>
+      {#if own.allowed && own.net}
+        <li class="row">
+          {@render choice('net', 'Internet', Object.entries(NET_WORDS), own.net,
+            (word) => void send('net', { ...now, net: word }, 'Internet setting saved.'))}
+          <div class="more">
+            <p class="description" id={id('d.net')}>Off also blocks Git, service calls and command relays.</p>
+            {#if own.net === 'allowlist'}
+              <label for={id('sites')}>Allowed sites, one per line</label>
+              <textarea id={id('sites')} rows="5" bind:value={sites} disabled={busy !== null} placeholder="pypi.org"></textarea>
+              <p class="line">Use *.example.org for subdomains. Check the sites your task needs after adding a preset.</p>
+              <div class="actions">
+                {#each Object.entries(SITE_PRESETS) as [label, entries]}
+                  <Button size="sm" variant="outline" disabled={busy !== null}
+                    onclick={() => sites = [...new Set([...names, ...entries])].join('\n')}>{label}</Button>
+                {/each}
+              </div>
+              <Button size="sm" disabled={busy !== null || names.length > 200}
+                onclick={() => void send('net', { ...now, allow: names }, 'Sites saved.')}>Save sites</Button>
+              <span class="line">{names.length} of 200 sites</span>
+            {/if}
+            {@render after('net')}
+          </div>
+        </li>
+      {/if}
       {#if own.allowed && !publicOnly}
         <li class="row">
           {@render choice('home', 'Home network', [['open', HOME_WORDS.open], ['closed', HOME_WORDS.closed]], own.home_open ? 'open' : 'closed',
@@ -230,6 +270,8 @@
 </div>
 
 <style>
+  textarea { display: block; width: 100%; margin-block: .5rem; padding: .5rem; }
+  .actions { flex-wrap: wrap; }
   .reason { margin: 0.25rem 0 0; font-size: 0.8125rem; color: var(--warn-text); max-width: 72ch; }
   .reason a { color: var(--accent-text); }
   .rows { list-style: none; margin: 0.25rem 0 0; padding: 0; }

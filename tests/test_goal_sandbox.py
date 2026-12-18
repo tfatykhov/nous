@@ -152,6 +152,9 @@ async def test_a_goal_with_a_team_says_what_it_has_and_one_without_says_nothing(
         "label": sandbox.GOAL_LABEL,
         "says": sandbox.ON_SENTENCE,
         "allowed": False,
+        "net": "open",
+        "allow": [],
+        "sites": {"reached": {}, "refused": {}},
         "home_open": True,
         "repositories": [],
         "merge": [],
@@ -325,3 +328,17 @@ async def test_each_shape_has_exactly_the_fields_the_screen_reads(env):
     told = (await env.call("GET", "/goals/options")).json()["team"]["sandbox"]
     assert set(told) == fields("SandboxWords")
     assert set(made["sandbox"]) == fields("SandboxWords") | fields("GoalSandbox")
+
+
+async def test_goal_internet_default_validation_and_journal(env):
+    env.settings._box_net_default = "off"
+    made = await _made(env, sandbox=BODY)
+    assert made["sandbox"]["net"] == "off"
+    old = {**BODY, "net": "off"}
+    for bad in ({"net": "unknown"}, {"allow": ["*bad.org"]}, {"allow": ["x.test"] * 201}):
+        resp = await _change(env, made["ref"], was=old, **{**old, **bad})
+        assert resp.status_code in (400, 409)
+    done = await _change(env, made["ref"], was=old, **BODY, net="allowlist", allow=["pypi.org", "*.hf.co"])
+    assert done.status_code == 200, done.text
+    assert "internet: only these sites (2)" in done.json()["journal"][0]["text"]
+    assert done.json()["sandbox"]["allow"] == ["pypi.org", "*.hf.co"]

@@ -68,6 +68,19 @@ def home_problem(value: Any) -> str | None:
 # ---- a goal's own ------------------------------------------------------------------------------------------------
 
 
+NET_MODES = ("open", "allowlist", "off")
+OFFLINE = "This goal is offline: its tasks cannot use outside services."
+_DNS_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def valid_site(site: str) -> bool:
+    name = site.removeprefix("*.").removesuffix(".")
+    if len(name) > 253 or not all(_DNS_LABEL.fullmatch(label) for label in name.split(".")):
+        return False
+    # Reject numeric address forms, including shortened, octal and hexadecimal spellings.
+    return not all(re.fullmatch(r"(?:[0-9]+|0[xX][a-fA-F0-9]+)", label) for label in name.split("."))
+
+
 @dataclass(frozen=True)
 class GoalSandbox:
     """What a goal has of the sandbox."""
@@ -78,6 +91,8 @@ class GoalSandbox:
     merge: tuple[str, ...] = ()  # of ``repositories``: where its commands may open a pull request and merge it
     make: bool | None = None  # whether its team may make repositories; None: as the owner's Team tab says
     made: tuple[str, ...] = field(default=(), compare=False)  # those it made: only its team adds one
+    net: str = "open"
+    allow: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, goal: Any) -> GoalSandbox:
@@ -89,11 +104,15 @@ class GoalSandbox:
             tuple(goal.sandbox_merge or ()),
             goal.sandbox_make,
             tuple(goal.sandbox_made or ()),
+            getattr(goal, "sandbox_net", "open"),
+            tuple(getattr(goal, "sandbox_net_allow", ()) or ()),
         )
 
     def columns(self) -> dict[str, Any]:
         return {
             "sandbox": self.on,
+            "sandbox_net": self.net,
+            "sandbox_net_allow": list(self.allow),
             "sandbox_home": self.home_open,
             "sandbox_repositories": list(self.repositories),
             "sandbox_merge": list(self.merge),
@@ -103,8 +122,8 @@ class GoalSandbox:
 
 GOAL_LABEL = "Its team may use the sandbox"
 ON_SENTENCE = (
-    "The team may run any command in the sandbox without asking you. A command reaches the internet and, while the "
-    "home network is open, the devices in it."
+    "The team may run any command in the sandbox without asking you. Its internet and home network settings "
+    "control which sites and devices it can reach."
 )
 NO_TEAM = "Only a goal with a team can use the sandbox."
 MIXED = "The members of this goal may read private things and go online. Such a team cannot use the sandbox."
@@ -120,6 +139,8 @@ MAKE_SENTENCE = (
 
 def may_make(settings: Any, goal: Any) -> bool:
     """Whether ``goal``'s team may make repositories: its own word, else the owner's Team-tab setting."""
+    if getattr(goal, "sandbox_net", "open") == "off":
+        return False
     own = goal.sandbox_make
     return own if own is not None else getattr(settings, MAKE_KEY, "off") == "on"
 
@@ -154,6 +175,10 @@ def repositories_problem(value: Any) -> str | None:
 
 def goal_problem(new: GoalSandbox, *, team: bool, mixes: bool) -> str | None:
     """Why a goal cannot have ``new``, or None."""
+    if new.net not in NET_MODES:
+        return "Choose open, only these sites or off."
+    if len(new.allow) > 200 or any(not isinstance(n, str) or not valid_site(n) for n in new.allow):
+        return "Enter at most 200 host names or wildcard names such as *.example.org."
     if new.on and not team:
         return NO_TEAM
     if new.on and mixes:
@@ -205,6 +230,9 @@ def goal_words(old: GoalSandbox, new: GoalSandbox) -> str:
     said = []
     if old.on != new.on:
         said.append("its team may use it" if new.on else "its team may not use it any more")
+    if (old.net, old.allow) != (new.net, new.allow):
+        mode = f"only these sites ({len(new.allow)})" if new.net == "allowlist" else new.net
+        said.append(f"internet: {mode}")
     if old.home_open != new.home_open:
         said.append(f"home network {'open' if new.home_open else 'closed'}")
     added = [item for item in new.repositories if item not in old.repositories]
@@ -247,7 +275,8 @@ def effective(settings: Any, goal: Any) -> GoalSandbox:
         lower = {item.lower() for item in made}  # in any spelling, as the relay's made list is written
         repositories = tuple(item for item in goal.sandbox_repositories or () if item.lower() in lower)
         merge = tuple(item for item in goal.sandbox_merge or () if item.lower() in lower)
-        return GoalSandbox(True, False, repositories, merge, goal.sandbox_make, made)
+        return GoalSandbox(True, False, repositories, merge, goal.sandbox_make, made,
+                           getattr(goal, "sandbox_net", "open"), tuple(getattr(goal, "sandbox_net_allow", ()) or ()))
     return GoalSandbox.of(goal)
 
 

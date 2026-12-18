@@ -622,7 +622,8 @@ class GoalStore:
                 if team is None and commands is None and goal_team.formation_on(self._settings)
                 else None,
                 **({"team": True, **goal_team.starting(self._settings)} if team else {}),
-                **(sandbox.columns() if sandbox is not None else {}),
+                **{"sandbox_net": getattr(self._settings, "box_net_default", "open"),
+                   **(sandbox.columns() if sandbox is not None else {})},
             )
             s.add(goal)
             await s.flush()
@@ -1658,6 +1659,8 @@ class GoalStore:
                 raise GoalRefused("this session has ended")
             if (why := goal_sandbox.goal_refusal(self._settings, goal)) is not None:
                 raise GoalRefused(f"the team cannot use the sandbox: {why}")
+            if goal.sandbox_net == "off":
+                raise GoalRefused(goal_sandbox.OFFLINE)
             if not goal_sandbox.may_make(self._settings, goal):
                 raise GoalRefused("the owner does not let this goal's team make repositories")
             if len(made) >= goal_sandbox.MADE_MAX:
