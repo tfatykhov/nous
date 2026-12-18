@@ -15,6 +15,7 @@ from f099_support import (
     make_child,
     make_dag,
     make_root,
+    record,
     register_send_email,
     runner_env,  # noqa: F401
     set_intention,
@@ -27,6 +28,7 @@ from test_f099_phase2d_actions import STAGED_ARGS, _cont
 from nous.api.execution_context import ExecutionContext
 from nous.autonomy import tool_guard
 from nous.brain import continuation, permission_resume
+from nous.brain.intentions import IntentionLimitReached
 from nous.dag.orchestrator import DAGOrchestrator
 from nous.heart.result_inbox import record_subtask_result
 from nous.heart.subtask_report import SubtaskReport
@@ -357,6 +359,56 @@ async def test_ambiguous_blocker_needs_an_id(runner_env):  # noqa: F811
     got = await claim(env, root.id)
     with pytest.raises(continuation.ProposalRefused, match="blocked_subtask_id"):
         await _cont(env)._stager(got)("send_email", STAGED_ARGS, "Send")
+
+
+async def _resumed(env, pid):
+    async with env.db.session() as session:
+        return (
+            await session.scalars(
+                select(Subtask).where(
+                    Subtask.agent_id == env.agent, Subtask.metadata_["resume_proposal_id"].astext == str(pid)
+                )
+            )
+        ).all()
+
+
+@pytest.mark.parametrize("shape", ["root_is_the_worker", "child_after_continue"])
+async def test_resume_when_the_blocked_worker_was_the_last_open_work(runner_env, shape):  # noqa: F811
+    # Prod shape: nothing else is open on the root, so the receipt's continue must not end it before the resume.
+    env = await runner_env()
+    sent = register_send_email(env)
+    root = await make_root(env)
+    worker = root
+    if shape == "child_after_continue":
+        await record(env, root)
+        got = await claim(env, root.id)
+        worker = await make_child(env, root)
+        await _cont(env)._commit(
+            got, resolution=continuation.Resolution("continue", "spawned", True, 1.0),
+            outcome=continuation.OUTCOME_RESOLVED,
+        )
+    row = await _block(env, uuid.UUID(worker.source_id))
+    await record_subtask_result(env.heart.result_inbox, row, env.settings)
+    pid = await _ask(env, root, row.id)
+    assert (await _cont(env).decide_proposal(pid, approve=True, actor="telegram:42")).woke_arrival
+    assert await _cont(env).run_arrival(root.id)
+    assert len(await _resumed(env, pid)) == 1 and len(sent) == 1
+
+
+async def test_a_resume_that_cannot_start_falls_back_to_a_turn(runner_env, monkeypatch):  # noqa: F811
+    env = await runner_env()
+    register_send_email(env)
+    root = await make_root(env)
+    child = await make_child(env, root)
+    row = await _block(env, uuid.UUID(child.source_id))
+    await record_subtask_result(env.heart.result_inbox, row, env.settings)
+    pid = await _ask(env, root, row.id)
+    await _cont(env).decide_proposal(pid, approve=True, actor="telegram:42")
+    monkeypatch.setattr(permission_resume, "resume", AsyncMock(side_effect=IntentionLimitReached("too deep")))
+    cont = _cont(env)
+    cont._turn = AsyncMock(return_value="turned")
+    assert await cont.run_arrival(root.id) == "turned"
+    assert await _resumed(env, pid) == []
 
 
 async def test_no_resume_after_root_closes_between_wake_and_launch(runner_env):  # noqa: F811

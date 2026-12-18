@@ -32,7 +32,14 @@ from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, tool_class
 from nous.autonomy import tool_guard
 from nous.brain import continuation, intention_calibration, permission_resume
 from nous.brain.continuation import INTENT_SESSION_PREFIX, Resolution
-from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG, SOURCE_SUBTASK
+from nous.brain.intentions import (
+    AUTHORITY_INTERNAL,
+    ORIGIN_GOAL,
+    SOURCE_DAG,
+    SOURCE_SUBTASK,
+    IntentionLimitReached,
+    IntentionRootClosed,
+)
 from nous.cancellation import cancel_requested
 from nous.cognitive.claim_verifier import ClaimVerifier, ClaimViolation, Evidence, runner_path, unverified_note
 from nous.cognitive.execution_ledger import RUNNER_STATUSES, bash_exit_code, bash_masked_failure, is_shell_call
@@ -1518,17 +1525,22 @@ class ContinuationRunner:
                             session, agent_id, dataclasses.replace(claim, inbox_rows=tuple(shown)),
                             resolution=Resolution("continue", "Approved action completed. Resume remaining work.",
                                                   True, 1.0),
-                            outcome=continuation.OUTCOME_RESOLVED, settings=settings,
+                            outcome=continuation.OUTCOME_RESOLVED, settings=settings, end_hanging=False,
                         )
                         if done is not None:
                             for proposal in proposals:
                                 await permission_resume.resume(session, self._heart.subtasks, proposal, settings)
+                            # Only now: before the resume, a root whose last open work was the worker looks hanging.
+                            await continuation.end_hanging_root(session, agent_id, claim.root_id, settings=settings)
                             await session.commit()
                         return done
             except SubtaskQueueFull:
                 # Roll back both the wake and the enqueue before making the checkpoint claimable.
                 await self._release(claim)
                 return None
+            except (IntentionLimitReached, IntentionRootClosed) as exc:
+                # Rolled back; the turn sees the receipt and decides, instead of three failed attempts.
+                logger.warning("F099: the resume on root %s cannot start (%s); a turn decides", claim.root_id, exc)
         return await self._turn(claim, limits, state)
 
     async def _turn(

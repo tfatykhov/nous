@@ -1263,6 +1263,7 @@ async def commit_arrival(
     now: datetime | None = None,
     brain_tags: Sequence[str] = (),
     planning: bool = True,
+    end_hanging: bool = True,
 ) -> ArrivalCommit | None:
     """T9, T10, T11: the one fenced commit of an arrival (spec 4.5.6, contract 4.14), in the caller's
     transaction. None when the fence rejected it (the claim was released, or the root was cancelled
@@ -1278,6 +1279,7 @@ async def commit_arrival(
     an action no recorded call backs). ``arrival_id`` is the id the turn's context
     carried. Does not commit and emits nothing: the runner emits ``intention.arrival_decided`` after it
     commits.
+    ``end_hanging=False`` leaves ``end_hanging_root`` to a caller that spawns after the fence, in this transaction.
 
     Two clocks: ``now`` (Python's, unless given) stamps ``result_at``, ``closed_at``, ``delivered_at``,
     ``decided_at`` and ``push_after``; ``claimed_at`` and ``created_at`` are the database's ``now()``. One
@@ -1311,6 +1313,7 @@ async def commit_arrival(
                 now=now or datetime.now(UTC),
                 brain_tags=brain_tags,
                 planning=planning,
+                end_hanging=end_hanging,
             )
     except _FenceLost:
         logger.warning(
@@ -1339,6 +1342,7 @@ async def _commit_arrival(
     unverified_claims: bool = False,
     brain_tags: Sequence[str] = (),
     planning: bool = True,
+    end_hanging: bool = True,
 ) -> ArrivalCommit:
     ids = sorted(i.id for i in claim.intentions)
     root_id, deepest = claim.root_id, claim.deepest
@@ -1549,7 +1553,8 @@ async def _commit_arrival(
         )
     elif staged:
         await expire_staged(session, agent_id, claim_token=claim.claim_token)
-    if resolution.decision in ("continue", "revise") and outcome == OUTCOME_RESOLVED and gate_reason is None:
+    continuing = resolution.decision in ("continue", "revise") and outcome == OUTCOME_RESOLVED
+    if end_hanging and continuing and gate_reason is None:
         # 2e-2 review m4: the executor refuses a continue with nothing open, but at call time. The last open child
         # can close between that check and this commit (the model's own cancel_task, then the repair), and its
         # close saw this claim's root still open and ended nothing. Under the root lock, with the arrival row
