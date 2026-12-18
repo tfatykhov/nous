@@ -48,7 +48,7 @@ from nous.goals import owner_message, pacing, review, review_flow, review_judge
 from nous.goals.attachments import SECTION_NAME_CHARS
 from nous.goals.quote import quote_ref
 from nous.goals.review_service import lead_text
-from nous.goals.store import format_short_id
+from nous.goals.store import clip, format_short_id
 from nous.storage.models import (
     Goal,
     GoalJournal,
@@ -84,6 +84,8 @@ COMMITS_DIR = "COMMITS"  # the harness's check of each commit range, frozen besi
 NAMES_SHOWN = 50  # of the frozen files, in a role's task text; read_goal_file with no path lists them all
 FILES_CHARS = 6_000  # of a role's task text, for its list of the files
 FINDING_CHARS = 600  # of one finding, as the lead and the owner are shown it
+QUOTE_CHARS = 300  # of one finding's quote, in the lead's wake
+FINDINGS_CHARS = 6_000  # of all the findings in the lead's wake: what to do next, after them, is never cut
 BRIEF_CHARS = 19_000  # under team_tasks.brief's 20,000
 TERMINAL = ("completed", "failed", "cancelled")
 HOLD_WORDS = {
@@ -1816,7 +1818,11 @@ def _finding_lines(state: review_judge.State, ids: Sequence[str]) -> list[str]:
     for fid in ids:
         f = state.findings.get(fid)
         if f is not None:
-            out.append(lead_text(f"- {fid} ({f.severity}) {f.file}:{f.line}: {f.claim}", FINDING_CHARS))
+            # One line, whitespace collapsed after redaction: a quote cannot start a line of its own.
+            quote = " ".join(lead_text(f.quote, QUOTE_CHARS).split())
+            out.append(
+                lead_text(f"- {fid} ({f.severity}) {f.file}:{f.line}: {f.claim}", FINDING_CHARS) + f' Quote: "{quote}"'
+            )
     return out
 
 
@@ -1855,7 +1861,8 @@ async def _outcome(
     elif kind == "findings":
         failed = await review_flow.failures(s, cycle) + 1  # read before this review is one of them
         row.state = "findings"
-        lines = "\n".join(_finding_lines(state, upheld)) if state else ""
+        lines = clip("\n".join(_finding_lines(state, upheld)), FINDINGS_CHARS) if state else ""
+        commits = row.request.get("commits") or []  # as the lead named them, checked by review_flow.commits_of
         if failed >= 2:
             hold = "two_failed_reviews"
         body = (
@@ -1863,6 +1870,12 @@ async def _outcome(
             f"{lines}\n"
             + (
                 "Assign tasks that fix them, then call ready_for_review again."
+                + (
+                    f"\nThe commits of this review: {json.dumps(commits)}\nCall ready_for_review again with the same "
+                    "ranges, each head the fixed head."
+                    if commits
+                    else ""
+                )
                 if hold is None
                 else "That was the second failed review: the goal waits for the owner. Do not claim done."
             )
