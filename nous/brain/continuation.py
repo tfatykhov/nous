@@ -3166,6 +3166,17 @@ SCHEDULE_PROPOSAL_LINE = "Each scheduled run uses the tools and permissions allo
 TASK_START = "task_assign"
 
 
+def owner_held_tools() -> list[str] | None:
+    """The proposal tools automatic approval leaves to the owner: those the owner set to Not allowed and
+    ``TASK_START``. None while the owner's tool settings cannot be read: then every proposal is left."""
+    from nous.autonomy import tool_guard
+
+    guard = tool_guard.current()
+    if guard and guard.hold_all:
+        return None
+    return [*(guard.denied if guard else ()), TASK_START]
+
+
 @dataclass(frozen=True, slots=True)
 class AskWords:
     """The words of a request that is no call of a tool, on every surface that shows it."""

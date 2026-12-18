@@ -31,7 +31,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 
 from nous.a2ui.builders.intention_cards import CardNotBuilt, intention_proposal, intention_question
 from nous.a2ui.intention_keys import proposal_key, question_key
@@ -136,6 +136,19 @@ class OwnerPublisher:
         card leg is a no-op."""
         self._surface_service = service
 
+    def _due_kinds(self):
+        """The rows to push. With automatic approval on, a PROPOSAL only when the sweep leaves it to the owner."""
+        held = continuation.owner_held_tools() if auto_approval_on(self._settings) else None
+        if held is None:  # off, or nothing is approved while the owner's settings cannot be read
+            return ResultInbox.msg_type.in_(PUSHED_KINDS)
+        return or_(
+            ResultInbox.msg_type.in_((continuation.MSG_REPORT, continuation.MSG_QUESTION)),
+            and_(
+                ResultInbox.msg_type == continuation.MSG_PROPOSAL,
+                ResultInbox.proposal_id.in_(select(IntentionProposal.id).where(IntentionProposal.tool.in_(held))),
+            ),
+        )
+
     async def push_due(self, limit: int = PUSH_BATCH, *, now: datetime | None = None) -> int:
         """Send up to ``limit`` due rows; the number sent. Inert without the flag or a bot token."""
         settings = self._settings
@@ -153,10 +166,7 @@ class OwnerPublisher:
                             .where(
                                 ResultInbox.agent_id == settings.agent_id,
                                 ResultInbox.source_kind == continuation.SOURCE_INTENTION_REPORT,
-                                ResultInbox.msg_type.in_(
-                                    (continuation.MSG_REPORT, continuation.MSG_QUESTION)
-                                    if auto_approval_on(settings) else PUSHED_KINDS
-                                ),
+                                self._due_kinds(),
                                 ResultInbox.pushed_at.is_(None),
                                 ResultInbox.push_after.is_not(None),
                                 ResultInbox.push_after <= now,

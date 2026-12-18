@@ -1256,8 +1256,8 @@ class ContinuationRunner:
         if capacity <= 0:
             return
         p = IntentionProposal
-        guard = tool_guard.current()
-        if guard and guard.hold_all:
+        held = continuation.owner_held_tools()
+        if held is None:
             return  # the owner's tool settings cannot be read, so nothing is approved on their behalf
         async with self._db.session() as session:
             ids = await session.scalars(
@@ -1266,9 +1266,9 @@ class ContinuationRunner:
                     p.agent_id == self._agent_id,
                     p.state == continuation.PROPOSAL_PENDING,
                     p.arrival_id.is_not(None),
-                    # The owner's "Not allowed" and a brief the team check stopped stay the owner's call; a server
-                    # lock is still approved here and refused at dispatch.
-                    p.tool.not_in([*(guard.denied if guard else ()), continuation.TASK_START]),
+                    # The owner's "Not allowed" and a brief the team check stopped stay the owner's call (the
+                    # publisher still pushes them); a server lock is still approved here and refused at dispatch.
+                    p.tool.not_in(held),
                 )
                 .order_by(p.created_at, p.id)
                 .limit(capacity)

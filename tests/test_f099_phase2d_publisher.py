@@ -98,6 +98,20 @@ async def test_auto_approval_suppresses_only_actions_and_can_be_switched_off(env
     assert "inline_keyboard" in _payload(http)["reply_markup"]
 
 
+@pytest.mark.postgres_only
+async def test_auto_approval_still_pushes_what_it_leaves_to_the_owner(env_factory):  # noqa: F811
+    from nous.autonomy import tool_guard
+
+    env = await _env(env_factory)
+    await ask_with_proposals(env)
+    tool_guard.install(tool_guard.ToolGuard(denied={"send_email"}))
+    env.settings._auto_approval_mode = "on"
+    http = _http()
+    assert await _publisher(env, http).push_due(now=_later()) == 1
+    assert "inline_keyboard" in _payload(http)["reply_markup"]
+    assert (await _row(env, "PROPOSAL")).pushed_at is not None
+
+
 # ---- the codec -----------------------------------------------------------------------------------------------
 
 
