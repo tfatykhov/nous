@@ -215,6 +215,27 @@ def notes_folder(root_id: UUID, n: int) -> WriteFolder:
     return WriteFolder((*task_folder(root_id, n).parts, NOTES_DIR), INPUTS_DIR, NOTES_BYTES)
 
 
+FILES_SHOWN = 20
+_FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
+
+
+def task_files(workspace_dir: Any, root_id: UUID, n: int) -> list[str]:
+    """The files a task wrote, relative to its folder, with what a name may hold here only."""
+    folder = task_folder(root_id, n)
+    base = Path(workspace_dir).joinpath(*folder.parts)
+    shown: list[str] = []
+    for current, dirs, names in os.walk(base):
+        if Path(current) == base:
+            dirs[:] = [d for d in dirs if d.casefold() != folder.closed]
+        dirs.sort()
+        for name in sorted(names):
+            relative = Path(current, name).relative_to(base).as_posix()
+            shown.append(_FILE_UNSAFE.sub("", relative)[:80])
+            if len(shown) >= FILES_SHOWN:
+                return shown
+    return shown
+
+
 PROGRESS_WRITES = frozenset({"write_file", "box_keep"})
 PARTIAL_CAP = "stopped at its token cap, partial report"
 
@@ -1125,10 +1146,20 @@ TaskLoader = Callable[[UUID], Awaitable[CheckedTask | None]]
 _task_loader: TaskLoader | None = None
 
 
-def set_task_loader(fn: TaskLoader | None) -> None:
-    """Bind the lookup of a task's record, or clear it. While None, no team task runs."""
-    global _task_loader
-    _task_loader = fn
+TaskExtension = Callable[[TeamTask, UUID, int, CapEvidence], Awaitable[int | None]]
+_task_extension: TaskExtension | None = None
+
+
+def set_task_loader(fn: TaskLoader | None, *, extend: TaskExtension | None = None) -> None:
+    """Bind the lookup and optional budget check together. Clearing the loader clears both."""
+    global _task_loader, _task_extension
+    _task_loader, _task_extension = fn, extend
+
+
+async def extend_task(task: TeamTask, run_id: UUID, current: int, evidence: CapEvidence) -> int | None:
+    if _task_extension is None:
+        return None
+    return await _task_extension(task, run_id, current, evidence)
 
 
 # A review role's run (``review_runs.hooks``): the count of the pages read_goal_file staged for the run of a task id

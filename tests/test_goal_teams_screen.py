@@ -79,12 +79,23 @@ async def test_the_list_and_one_session_have_exactly_the_fields_the_screen_reads
     assert set(team["limits"]) == fields(goals, "TeamLimits")
     assert set(team["session"]) == fields(source, "TeamSession")
     assert set(team["coordinator"]) == fields(source, "Coordinator")
-    assert set(team["tasks"][0]) == fields(source, "TeamTask")
+    optional = {"extended_to", "extensions", "partial_report"}
+    assert set(team["tasks"][0]) == fields(source, "TeamTask") - optional
     assert set(team["messages"][0]) == fields(source, "TeamMessage")
     await first_result(w, w.root)
     await commit_ask(w.env, await claim(w.env, w.root.id))
     [decision] = (await get(w, f"/goals/{w.goal.id}/team"))["coordinator"]["decisions"]
     assert set(decision) == fields(source, "Decision") and decision["decision"] == "ask"
+
+
+async def test_an_extended_task_shows_the_partial_report_and_effective_cap(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    run, _ = await run_row(w, w.root, token_cap=100_000, extended_to=150_000, extensions=1)
+    await end_run(w, run, final_outcome="partial_cap", result="Check STATUS.md")
+    [task] = (await get(w, f"/goals/{w.goal.id}/team"))["tasks"]
+    assert set(task) == fields(teams_source(), "TeamTask")
+    assert (task["state"], task["partial_report"]) == ("partial_cap", "Check STATUS.md")
+    assert (task["token_cap"], task["extended_to"], task["extensions"]) == (100_000, 150_000, 1)
 
 
 async def test_a_goals_row_detail_and_options_have_the_fields_the_goals_screen_reads(runner_env):  # noqa: F811
@@ -119,7 +130,7 @@ def test_the_team_tab_shows_the_numbers_of_teams_and_no_other_limit():
     source = (ROOT / "dashboard-app/src/lib/autonomy_settings.ts").read_text(encoding="utf-8")
     listed = re.search(r"export const TEAM_LIMIT_KEYS[^=]*= \[(.*?)\];", source, re.S).group(1)
     teams = {limit.key for limit in LIMITS if limit.key.startswith("team_")} | {"brief_checks_per_day"}
-    assert set(re.findall(r"'(\w+)'", listed)) == teams and len(teams) == 6
+    assert set(re.findall(r"'(\w+)'", listed)) == teams and len(teams) == 8
 
 
 def test_the_screen_knows_every_state_phase_kind_and_check():
@@ -133,7 +144,7 @@ def test_the_screen_knows_every_state_phase_kind_and_check():
         return {quoted or bare for quoted, bare in re.findall(r"^  (?:'([^']+)'|(\w+)):", body, re.M)}
 
     states = {"NOT_STARTED", "QUEUED", "WORKING", "DONE", "COULD_NOT", "FAILED", "CANCELLED"}
-    assert keys("TASK_WORDS") == {getattr(team_work, name) for name in states}
+    assert keys("TASK_WORDS") == {getattr(team_work, name) for name in states} | {"partial_cap"}
     phases = {"PLANNING", "DECIDING", "OWNER", "RESULTS", "BETWEEN", "ENDED"}
     assert keys("PHASE_WORDS") == {getattr(team_view, name) for name in phases}
     check = next(str(c.sqltext) for c in TeamMessage.__table__.constraints if c.name == "team_messages_kind_check")

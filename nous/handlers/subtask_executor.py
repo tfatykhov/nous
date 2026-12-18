@@ -314,7 +314,7 @@ async def execute_hardened(
 
     # A team's run: its token cap, whether it was stopped, and what its calls cost as they return.
     context = ExecutionContext.for_subtask(subtask, session_id)
-    team_run = _team_run(subtask, heart, context.team_task, settings)
+    team_run = _team_run(subtask, heart, context.team_task)
     max_tool_calls = settings.subtask_tool_call_limit
     if context.box is not None:  # F125: work in the separate box takes more rounds and calls
         started = subtask.started_at or datetime.now(UTC)
@@ -522,13 +522,21 @@ async def execute_hardened(
             await team_task.finish_box(outputs, subtask.id)
         raise
     else:
-        if outputs is not None:
-            try:
+        try:
+            if outputs is not None:
                 await team_task.finish_box(outputs, subtask.id)
-            except asyncio.CancelledError:
-                # The worker's timeout can arrive while an otherwise finished run is collecting its files.
-                cancelled = True
-                raise
+            evidence = team_run.get("cap_evidence")
+            if (evidence and evidence.stopped_at is not None and not last_result.ok
+                    and last_result.outcome != "incomplete_blocked"):
+                task = context.team_task
+                files = await asyncio.to_thread(team_task.task_files, settings.workspace_dir, task.root_id, task.n)
+                last_payload = evidence.report(total_in + total_out, files)
+                last_result = ValidationResult.failed("partial_cap", team_task.PARTIAL_CAP)
+                state.last_payload = last_payload
+        except asyncio.CancelledError:
+            # The worker's timeout can arrive while an otherwise finished run is collecting its files.
+            cancelled = True
+            raise
     finally:
         # Skip persist+emit on CancelledError. The outer caller wraps us in
         # asyncio.wait_for and decides the correct final_outcome:
@@ -540,16 +548,6 @@ async def execute_hardened(
         # with the outer caller's overwrite (DB ends up correct but the
         # event is locked at the WRONG outcome — telemetry desyncs from DB).
         if not cancelled:
-            evidence = team_run.get("cap_evidence")
-            if (evidence and evidence.stopped_at is not None and not last_result.ok
-                    and last_result.outcome != "incomplete_blocked"):
-                from nous.goals.team_work import task_files
-
-                task = context.team_task
-                files = await asyncio.to_thread(task_files, settings.workspace_dir, task.root_id, task.n)
-                last_payload = evidence.report(total_in + total_out, files)
-                last_result = ValidationResult.failed("partial_cap", team_task.PARTIAL_CAP)
-                state.last_payload = last_payload
             # F113 fixed finish checks: computed synchronously (no await) and written with the outcome.
             finish_patch = None
             if (
@@ -667,7 +665,7 @@ def _report_check(context: ExecutionContext) -> Callable[[dict[str, Any]], Any] 
         return None
     return functools.partial(hooks[1], task.task_id)
 
-def _team_run(subtask, heart, task: team_task.TeamTask | None, settings) -> dict[str, Any]:
+def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]:
     """What ``run_turn`` is given for a run of the team task ``task``: its token cap, and whether its row says it was
     ended meanwhile. ``{}`` for any other task."""
     if task is None:
@@ -682,10 +680,8 @@ def _team_run(subtask, heart, task: team_task.TeamTask | None, settings) -> dict
         return row is not None and row.status not in ("pending", "running")
 
     async def extend(current: int, evidence: team_task.CapEvidence) -> int | None:
-        from nous.goals.team_tools import extend_task
-
         try:
-            return await extend_task(heart.db, settings, task, subtask.id, current, evidence)
+            return await team_task.extend_task(task, subtask.id, current, evidence)
         except Exception:
             logger.exception("Could not check the extension for task %s", task.task_id)
             return None

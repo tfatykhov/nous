@@ -42,7 +42,7 @@ from nous.box.protocol import RunResult, Stream
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.cognitive.execution_ledger import bash_exit_code, classify_ingress
 from nous.config import Settings
-from nous.goals.team_tools import BOX_HINT, BOX_HINT_REVIEW, TASK_ASSIGN_SCHEMA, make_team_tools
+from nous.goals.team_tools import BOX_HINT, BOX_HINT_REVIEW, TASK_ASSIGN_SCHEMA, extend_task, make_team_tools
 from nous.goals.team_work import task_loader
 from nous.handlers.subtask_executor import execute_hardened
 from nous.storage.models import Subtask, TeamTask, TeamTaskKeep
@@ -1199,8 +1199,10 @@ async def test_a_cancelled_task_keeps_no_open_command(runner_env, tmp_path, at_o
 
 
 async def _execute(w, run, session="subtask-1"):
+    from functools import partial
+
     await set_run(w, run.id)
-    team_task.set_task_loader(task_loader(w.db, w.agent))
+    team_task.set_task_loader(task_loader(w.db, w.agent), extend=partial(extend_task, w.db, w.env.settings))
     try:
         return await execute_hardened(run, session, runner=w.env.runner, heart=w.env.heart, settings=w.env.settings)
     finally:

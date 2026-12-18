@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import posixpath
 import re
 import time
@@ -42,6 +41,7 @@ from nous.storage.models import (
     TeamTask,
     TeamTaskKeep,
 )
+from nous.team_task import task_files as task_files
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +52,6 @@ RESTART_ERROR = "stopped by a restart"
 QUOTE_DAYS = 14
 QUOTES_CLEARED = f"Removed after {QUOTE_DAYS} days."
 CLEAR_SECONDS = 3600.0  # between two clearings of the quotes
-FILES_SHOWN = 20
-_FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
 # F126: the kept files of the session a run's prompt lists (it is in every member's first turn), and a page of
 # read_goal_file's list of them: each at most this many files and characters, all told.
 KEPT_SHOWN, KEPT_CHARS = 40, 8_000
@@ -176,23 +174,6 @@ async def tasks_of(s: AsyncSession, agent_id: str, session_id: UUID) -> list[Tas
         .execution_options(populate_existing=True)
     )
     return [TaskView(task, run) for task, run in rows]
-
-
-def task_files(workspace_dir: Any, root_id: UUID, n: int) -> list[str]:
-    """The files a task wrote, relative to its folder, with what a name may hold here only."""
-    folder = team_task.task_folder(root_id, n)
-    base = Path(workspace_dir).joinpath(*folder.parts)
-    shown: list[str] = []
-    for current, dirs, names in os.walk(base):
-        if Path(current) == base:
-            dirs[:] = [d for d in dirs if d.casefold() != folder.closed]
-        dirs.sort()
-        for name in sorted(names):
-            relative = Path(current, name).relative_to(base).as_posix()
-            shown.append(_FILE_UNSAFE.sub("", relative)[:80])
-            if len(shown) >= FILES_SHOWN:
-                return shown
-    return shown
 
 
 def _spelling(path: str, workspace_dir: str) -> str:

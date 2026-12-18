@@ -121,6 +121,7 @@ from nous.observability.tool_calls import (
 )
 from nous.runtime_config import RuntimeConfig
 from nous.tool_names import CHANGED_TOOLS, canonical_tool_names
+from nous.worker_options import FINAL_REPORT
 
 logger = logging.getLogger(__name__)
 
@@ -5374,8 +5375,8 @@ class AgentRunner:
         review_prompt, review_seen, review_full = 0, 0, 0
         # A team's run that ends its turn with words: told TEXT_END_NOTE the first time (1), asked for its report as
         # JSON the second (2), when its report's schema can be expressed (report_shape).
-        team_report = token_cap is not None and worker_options.FINAL_REPORT in (extra_tools or {})
-        report_tool = extra_tools[worker_options.FINAL_REPORT][0] if team_report and extra_tools else {}
+        team_report = token_cap is not None and FINAL_REPORT in (extra_tools or {})
+        report_tool = extra_tools[FINAL_REPORT][0] if team_report and extra_tools else {}
         report_shape = report_format(report_tool.get("input_schema")) if team_report else None
         text_ends, ended_with = 0, ""
 
@@ -5464,7 +5465,7 @@ class AgentRunner:
                 "model_override": model_override,
                 "is_background": is_background,
                 "tail_notes": [*sent_notes, (len(messages) - 1, CLOSING_REPORT_NOTE)],
-                "tool_choice": {"type": "tool", "name": worker_options.FINAL_REPORT},
+                "tool_choice": {"type": "tool", "name": FINAL_REPORT},
                 "skip_thinking": True,
             }
             if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
@@ -5489,7 +5490,7 @@ class AgentRunner:
                     )
                 received = self._receive(name, tool_input)
                 runs = (
-                    name == worker_options.FINAL_REPORT
+                    name == FINAL_REPORT
                     and bool(extra_tools)
                     and name in extra_tools
                     and block["id"] not in errors
@@ -5699,7 +5700,7 @@ class AgentRunner:
 
             await self._review_credit(ctx, messages)  # its usage counted, before any call of this response runs
             if review_full and not any(
-                isinstance(b, dict) and b.get("name") == worker_options.FINAL_REPORT for b in api_response.content
+                isinstance(b, dict) and b.get("name") == FINAL_REPORT for b in api_response.content
             ):  # the results that fit were delivered; the rest are for a fresh run
                 raise team_task.ReviewRunEnded(f"the model's context is full: {review_full} results were not sent")
 
@@ -5725,7 +5726,7 @@ class AgentRunner:
                     report = None
                 if not isinstance(report, dict) or api_response.stop_reason != "end_turn":  # a refusal is no report
                     return ended_with, all_tool_results, total_usage, all_thinking_blocks
-                call = {"type": "tool_use", "id": f"toolu_json_{uuid4().hex[:12]}", "name": worker_options.FINAL_REPORT}
+                call = {"type": "tool_use", "id": f"toolu_json_{uuid4().hex[:12]}", "name": FINAL_REPORT}
                 kept = [b for b in api_response.content if b.get("type") not in ("text", "tool_use")]
                 api_response = dataclasses.replace(api_response, content=[*kept, {**call, "input": report}])
             has_tool_use = any(b.get("type") == "tool_use" for b in api_response.content)
