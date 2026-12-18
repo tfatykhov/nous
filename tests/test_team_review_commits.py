@@ -134,11 +134,10 @@ async def test_a_missing_commit_is_a_finding_an_approving_reviewer_and_critic_ca
     [upheld] = row.verdict["upheld"]
     assert (upheld["id"], upheld["file"], upheld["line"], upheld["quote"]) == ("H1", NAME, 3, MISSING)
     assert row.state == "findings" and HEAD in upheld["claim"]
-    [woke] = await lead_results(w, row)  # the lead can fix and resubmit in one turn: the quote and the ranges
-    assert 'Quote: "Commit ' in woke.body and f'{box_tools.FOUND_WORDS["missing"]}"' in woke.body  # SHA masked there
+    [woke] = await lead_results(w, row)  # the lead can fix and resubmit in one turn: the ranges
     said = woke.body.split("\nThe commits of this review: ", 1)[1].split("\n", 1)[0]
     assert json.loads(said) == COMMITS  # whole SHAs, never masked
-    assert woke.body.endswith("Call ready_for_review again with the same ranges, each head the fixed head.")
+    assert woke.body.endswith("update the heads of changed work before you call ready_for_review again.")
 
 
 async def test_a_missing_commit_at_the_run_cap_is_findings_never_unresolved(runner_env, tmp_path, monkeypatch):  # noqa: F811
