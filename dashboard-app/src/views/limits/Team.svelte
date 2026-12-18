@@ -109,19 +109,19 @@
   // A type that was removed while it is in edit keeps its row, so its draft stays on the screen. A hidden built-in has
   // a row too, to show it again.
   let typeNames = $derived([...new Set([...Object.keys(builtin), ...Object.keys(saved), ...(typing?.name ? [typing.name] : [])])].sort());
+  let skills = $derived(rolesSorted(answer?.roles ?? []));
+  const newest = (row: TeamRow | undefined): At => row?.last_change?.id ?? null;
   let typesMoved = $derived(typing !== null && typing.at !== newest(typesRow));
   // A type names its role by name: one approved that can be used now. A saved one that cannot stays shown; the server says why on save.
   let roleChoices = $derived([...new Set(skills.filter((s) => roleState(s) !== 'none' && roleState(s) !== 'broken').map((s) => s.name))]);
   let typeModels = $derived(inUse.filter((id) => id.startsWith('claude-')));
   let skippedTypes = $derived(answer?.skipped_types ?? {});
-  let skills = $derived(rolesSorted(answer?.roles ?? []));
   let skipped = $derived(answer?.skipped_sets ?? {});
   let shown = $derived(skills.filter((s) => !search.trim() || `${s.name} ${s.description}`.toLowerCase().includes(search.trim().toLowerCase())));
   let changes = $derived($store.data?.log?.changes ?? []);
   let readLine = $derived(readStateText($store, 'settings'));
   let clash = $derived(editing ? clashText(editing.tools, tools) : null);
   let nameProblem = $derived(editing?.name === null && newName ? setNameProblem(newName, sets) : null);
-  const newest = (row: TeamRow | undefined): At => row?.last_change?.id ?? null;
   let setsMoved = $derived(editing !== null && editing.at !== newest(setsRow));
   let modelsMoved = $derived(picked.id !== '' && picked.at !== newest(modelsRow));
   let rolesMoved = $derived(open !== null && texts[open] !== undefined && openedAt !== newest(rolesRow));

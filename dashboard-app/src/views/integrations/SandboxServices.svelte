@@ -287,7 +287,7 @@
   .editor input:not([type="checkbox"]), .editor select, .editor textarea {
     width: 100%; min-width: 0; min-height: 2.75rem; padding: 0.5rem 0.625rem;
     color: var(--text); background-color: var(--surface);
-    border: 1px solid var(--field-border); border-radius: 0.5rem;
+    border: 1px solid var(--field-border); border-radius: var(--radius-sm);
     font-size: 1rem;
   }
   .editor select { padding-right: 2.5rem; }
