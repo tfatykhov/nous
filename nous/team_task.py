@@ -247,23 +247,31 @@ class CapEvidence:
     calls: list[tuple[str, str, bool, bool]] = field(default_factory=list)
     text: str = ""
     stopped_at: int | None = None
+    box_inputs: set[str] = field(default_factory=set)
 
     def collect(self, results: Sequence[Any]) -> None:
         for result in results[len(self.calls) :]:
             name = result.tool_name
             digest = hashlib.sha256(json.dumps(result.arguments, sort_keys=True, default=str).encode()).hexdigest()
             failed = result.error is not None
+            progress = not failed and name in PROGRESS_WRITES
             if name == "box_run":
                 failed = failed or (result.result or "").rstrip().split("\n")[-1] != "Exit code: 0"
-            progress = not failed and (name in PROGRESS_WRITES or name == "box_run")
+                progress = not failed and digest not in self.box_inputs
+                self.box_inputs.add(digest)
             self.calls.append((name, digest, failed, progress))
 
     def progressing(self) -> bool:
+        recent = self.calls[-15:]
+        box_counts = Counter(digest for name, digest, _, _ in recent if name == "box_run")
         counts = Counter((name, digest) for name, digest, _, _ in self.calls[-10:])
         return (
             max(counts.values(), default=0) < 3
             and not (len(self.calls) >= 5 and all(failed for _, _, failed, _ in self.calls[-5:]))
-            and any(progress for _, _, _, progress in self.calls[-15:])
+            and any(
+                progress and (name != "box_run" or box_counts[digest] == 1)
+                for name, digest, _, progress in recent
+            )
         )
 
     def report(self, spent: int, files: list[str]) -> dict[str, Any]:

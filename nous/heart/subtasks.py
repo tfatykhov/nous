@@ -36,6 +36,15 @@ _HEX_PREFIX_RE = re.compile(r"[0-9a-f]{1,32}")
 INLINE_WORKER_ID = "inline"
 
 
+def _merge_metadata(patch: dict):
+    # JSONB concatenation with an array or a JSON null would produce an array.
+    current = case(
+        (func.jsonb_typeof(Subtask.metadata_) == "object", Subtask.metadata_),
+        else_=func.jsonb_build_object(),
+    )
+    return current.op("||")(cast(patch, JSONB))
+
+
 class SubtaskQueueFull(ValueError):
     """Raised when the pending-subtask limit is reached.
 
@@ -246,14 +255,7 @@ class SubtaskManager:
         if delivered is not None:
             values["delivered"] = delivered
         if metadata_patch is not None:
-            # A Python dict cast to JSONB, so it is bound as one JSON object (as in heartbeat/dynamic.py).
-            # Metadata that is not a JSON object (an array, a JSON null) is replaced by {} first: `||` on it
-            # would build an array.
-            current = case(
-                (func.jsonb_typeof(Subtask.metadata_) == "object", Subtask.metadata_),
-                else_=func.jsonb_build_object(),
-            )
-            values["metadata_"] = current.op("||")(cast(metadata_patch, JSONB))
+            values["metadata_"] = _merge_metadata(metadata_patch)
 
         async with self._db.session() as session:
             # Audit DG-2/HT-4: do not resurrect an already-terminal row. A
@@ -306,13 +308,19 @@ class SubtaskManager:
         # F062 addition — same semantics as complete(). Set False when the
         # final attempt's schema validation failed; left untouched otherwise.
         payload_schema_valid: bool | None = None,
+        result: str | None = None,
+        metadata_patch: dict | None = None,
     ) -> None:
-        """Mark a subtask as failed with error message."""
+        """Fail the run, optionally retaining a partial result in the same guarded update."""
         values: dict = {
             "status": "failed",
             "error": error,
             "completed_at": datetime.now(UTC),
         }
+        if result is not None:
+            values["result"] = result
+        if metadata_patch is not None:
+            values["metadata_"] = _merge_metadata(metadata_patch)
         if final_outcome is not None:
             values["final_outcome"] = final_outcome
         if report_jsonb is not None:

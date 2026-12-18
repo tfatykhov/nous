@@ -31,6 +31,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -92,12 +93,18 @@ def read_object(path: Path, limit: int = SMALL_BYTES) -> dict[str, Any] | None:
 
 
 def sites_used(goal: str, now: float) -> dict[str, dict[str, int]]:
-    """Read this goal's last seven days from the two bounded gate logs, including pre-v3 host fields."""
+    """Share a goal's counts across dashboard refreshes within the same minute."""
+    return _site_counts(STATUS / "gate", goal, now - now % EVERY_S)
+
+
+@lru_cache(maxsize=16)
+def _site_counts(folder: Path, goal: str, now: float) -> dict[str, dict[str, int]]:
+    """Read this goal's last seven days from both bounded gate logs, including pre-v3 host fields."""
     counts = {"reached": {}, "refused": {}}
     for name in ("gate.log.1", "gate.log"):
         try:
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-            fd = os.open(STATUS / "gate" / name, flags)
+            fd = os.open(folder / name, flags)
             with os.fdopen(fd, "rb") as log:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     continue

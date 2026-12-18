@@ -51,7 +51,7 @@ def _tool_label(name: str) -> str:
 
 def _task(view: TaskView, files: list[str], gone: bool) -> dict[str, Any]:
     task, run = view.task, view.run
-    partial = run is not None and run.final_outcome == "partial_cap"
+    partial = view.partial_cap
     return {
         "n": task.n,
         "member": task.member,

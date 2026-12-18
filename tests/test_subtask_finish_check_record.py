@@ -7,7 +7,6 @@ that without a patch the statement is the one ``complete`` built before the patc
 
 from __future__ import annotations
 
-import inspect
 import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -205,5 +204,22 @@ async def test_with_a_patch_the_same_statement_also_sets_the_metadata():
     assert set(BASE_NAMES_ALL) < set(_bound_names(statement))
 
 
-def test_fail_takes_no_patch():
-    assert "metadata_patch" not in inspect.signature(SubtaskManager.fail).parameters
+async def test_ordinary_failure_leaves_result_and_metadata_alone():
+    keeper = _StatementKeeper()
+    await SubtaskManager(keeper, "agent-test").fail(uuid.uuid4(), "failed")
+    [statement] = keeper.statements
+    assert _sql(statement) == _reference(["status", "error", "completed_at"])
+
+
+@pytest.mark.postgres_only
+async def test_partial_report_cannot_overwrite_cancellation(db):
+    manager = _manager(db)
+    task = await manager.create("research X", metadata={"max_attempts": 1})
+    assert await manager.cancel(task.id)
+    await manager.fail(
+        task.id, "at cap", final_outcome="incomplete_no_terminal", result="partial",
+        metadata_patch={"partial_cap": True, "synthesized": True},
+    )
+    row = await manager.get(task.id)
+    assert row.status == "cancelled" and row.result is None
+    assert row.metadata_ == {"max_attempts": 1}

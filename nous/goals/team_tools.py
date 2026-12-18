@@ -787,7 +787,7 @@ async def extend_task(
             settings.team_task_extension_mode != "auto"
             or step <= 0
             or step > min(left, goal_left)
-            or new > min(2_000_000, stamp.cap * settings.team_task_cap_ceiling_x)
+            or new > min(2_000_000, goal.task_token_cap * settings.team_task_cap_ceiling_x)
         ):
             return None
         task.extended_to = new
@@ -2836,13 +2836,13 @@ class TeamTools:
             elif task.not_started == BLOCKED:
                 stopped = waits_on(views, task.after)[0] or "its start was refused when its tasks were done"
                 state = f"not started: {stopped}"
-            if view.run and view.run.final_outcome == "partial_cap":
+            if view.partial_cap:
                 state = team_task.PARTIAL_CAP
             cap = task.extended_to or task.token_cap
             line = f"{task.n}. {task.title} ({task.member}): {state}, tokens {spent} of {cap:,}"
             if task.extensions:
                 line += f" (extensions: {task.extensions})"
-            if view.run and view.run.final_outcome == "partial_cap":
+            if view.partial_cap and view.run:
                 line += f"\n{IS_DATA}\n{data_lines(redact_output(view.run.result or ''))}"
             if task.run_id is not None:
                 line += f", run {task.run_id}"

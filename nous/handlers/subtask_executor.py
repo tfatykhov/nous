@@ -327,6 +327,7 @@ async def execute_hardened(
 
     outputs = context.box if not_run is None and "box_keep" in (context.worker_tools or ()) else None
     cancelled = False
+    partial_cap = False
     try:
         for attempt in range(1, max_attempts + 1):
             # Mirror to state BEFORE the attempt runs so an outer wait_for
@@ -531,7 +532,8 @@ async def execute_hardened(
                 task = context.team_task
                 files = await asyncio.to_thread(team_task.task_files, settings.workspace_dir, task.root_id, task.n)
                 last_payload = evidence.report(total_in + total_out, files)
-                last_result = ValidationResult.failed("partial_cap", team_task.PARTIAL_CAP)
+                last_result = ValidationResult.failed("incomplete_no_terminal", team_task.PARTIAL_CAP)
+                partial_cap = True
                 state.last_payload = last_payload
         except asyncio.CancelledError:
             # The worker's timeout can arrive while an otherwise finished run is collecting its files.
@@ -570,6 +572,7 @@ async def execute_hardened(
                     payload_schema_valid=payload_schema_valid,
                     finish_patch=finish_patch,
                     synthetic=synthetic,
+                    partial_cap=partial_cap,
                 ))
             except asyncio.CancelledError:
                 # F061 PR-3 silent-failure review P1.1: CancelledError
@@ -908,6 +911,7 @@ async def _persist_outcome(
     payload_schema_valid: bool | None = None,
     finish_patch: dict | None = None,
     synthetic: bool = False,
+    partial_cap: bool = False,
 ) -> None:
     """Map ValidationResult onto a heart.subtasks row update.
 
@@ -940,12 +944,9 @@ async def _persist_outcome(
         )
         return
 
-    if last_result.outcome == "partial_cap":
-        await heart.subtasks.complete(
-            subtask.id, last_payload["summary"], final_outcome="partial_cap", **common,
-            **({"metadata_patch": patch} if patch else {}),
-        )
-        return
+    if partial_cap and last_payload is not None:
+        common["result"] = last_payload["summary"]
+        common["metadata_patch"] = {**patch, "partial_cap": True, "synthesized": True}
 
     if last_result.outcome == "incomplete_blocked":
         # status='completed' (per spec mechanism 6) but final_outcome surfaces

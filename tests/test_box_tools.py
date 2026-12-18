@@ -1554,21 +1554,23 @@ async def test_a_sandbox_member_needs_difficulty_too(runner_env, tmp_path):  # n
 
 @pg
 async def test_progress_extends_until_repeated_commands_force_a_partial_report(runner_env, tmp_path, at_once):  # noqa: F811
-    commands = [[use("box_run", command="make test")] for _ in range(4)]
+    commands = [[use("box_run", command=cmd)] for cmd in ("make build", "make test", "make test", "make test")]
     w = await boxed(runner_env, tmp_path, *commands)
     w.model.usage = {"input_tokens": 9900, "output_tokens": 100}
     text, error = await assign(w, BOX, token_cap=20_000)
     assert not error, text
     [run] = await runs(w)
-    w.box.answers = [ran()] * 6 + [b"STATUS.md\n", b"work in progress"]
+    # Three setup calls, a failed build, a successful test, then the same test again.
+    w.box.answers = [ran()] * 3 + [ran(1), ran(), ran(), b"STATUS.md\n", b"work in progress"]
     _, result = await _execute(w, run)
     [task] = await rows(w)
     assert (task.token_cap, task.extended_to, task.extensions) == (20_000, 30_000, 1)
-    assert result.outcome == "partial_cap"
-    assert [call[0] for call in w.box.calls].count("make test") == 3
-    assert w.model.calls[-1]["skip_thinking"] and "tool_choice" not in w.model.calls[-2]
-    assert str(w.model.calls[-1]["system_prompt"]).count("80% of this task") == 1
+    assert result.outcome == "incomplete_no_terminal"
+    assert [call[0] for call in w.box.calls].count("make test") == 2
+    assert {"skip_thinking", "tool_choice"}.isdisjoint(w.model.calls[-1])
+    assert str(w.model.calls[-1]["tail_notes"]).count("80% of this task") == 1
     row = await w.env.heart.subtasks.get(run.id)
+    assert row.status == "failed" and row.metadata_["partial_cap"]
     assert row.report_jsonb["cap"] == 30_000 and row.report_jsonb["tokens"] == 40_000
     assert "STATUS.md" in str(row.report_jsonb["files"])
     status, failed = await tools(w).team_status()

@@ -747,4 +747,10 @@ def test_site_counts_filter_by_goal_and_date(folders):  # noqa: F811
     (gate / "gate.log").write_text("\n".join(json.dumps({**row, **extra}) for extra in (
         {}, {"goal": "g2"}, {"t": "2020-01-01T00:00:00Z"}, {"verdict": "not_allowed"},
     )))
-    assert sandbox_files.sites_used("g1", now) == {"reached": {"site.example": 2}, "refused": {"site.example": 1}}
+    counts = {"reached": {"site.example": 2}, "refused": {"site.example": 1}}
+    minute = now - now % 60
+    assert sandbox_files.sites_used("g1", minute) == counts
+    assert sandbox_files.sites_used("g2", minute)["reached"] == {"site.example": 1}
+    (gate / "gate.log").unlink()
+    assert sandbox_files.sites_used("g1", minute + 59) == counts
+    assert sandbox_files.sites_used("g1", minute + 60) == {"reached": {"site.example": 1}, "refused": {}}

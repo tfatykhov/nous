@@ -280,7 +280,7 @@ LIMITS: tuple[Limit, ...] = (
         _NEW_TEAMS,
     ),
     Limit(
-        "team_task_cap_ceiling_x", "Maximum task size", "times the starting cap", 1, 5,
+        "team_task_cap_ceiling_x", "Maximum task size", "times the goal's task cap", 1, 5,
         "How large a task can be at assignment or after extensions, up to two million tokens.",
         "At the next assignment or extension.",
     ),

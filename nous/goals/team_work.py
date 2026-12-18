@@ -93,9 +93,13 @@ class TaskView:
             return QUEUED if self.run.status == "pending" else WORKING
         if self.run.status == "cancelled":
             return CANCELLED
-        if self.run.final_outcome in ("incomplete_blocked", "partial_cap"):
+        if self.run.final_outcome == "incomplete_blocked":
             return COULD_NOT
         return DONE if (self.run.status, self.run.final_outcome) == ("completed", "completed") else FAILED
+
+    @property
+    def partial_cap(self) -> bool:
+        return self.run is not None and (self.run.metadata_ or {}).get("partial_cap") is True
 
     @property
     def open(self) -> bool:

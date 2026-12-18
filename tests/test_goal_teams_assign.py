@@ -2468,8 +2468,9 @@ async def test_task_cap_assignment_extension_and_owner_edits(runner_env, tmp_pat
     settings._team_task_extension_mode = "auto"
     assert await extend(200_000) == 300_000
     assert await extend(200_000) is None
+    assert await extend(300_000) is None  # 3 times the goal cap, even with a larger initial assignment
+    settings.team_task_cap_ceiling_x = 4
     assert await extend(300_000) == 400_000
-    settings.team_task_cap_ceiling_x = 2
     assert await extend(400_000) is None
     async with w.db.session() as s:
         [view] = await tasks_of(s, w.agent, w.row.id)

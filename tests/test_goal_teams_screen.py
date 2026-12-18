@@ -91,7 +91,10 @@ async def test_the_list_and_one_session_have_exactly_the_fields_the_screen_reads
 async def test_an_extended_task_shows_the_partial_report_and_effective_cap(runner_env):  # noqa: F811
     w = await world(runner_env)
     run, _ = await run_row(w, w.root, token_cap=100_000, extended_to=150_000, extensions=1)
-    await end_run(w, run, final_outcome="partial_cap", result="Check STATUS.md")
+    await end_run(
+        w, run, status="failed", final_outcome="incomplete_no_terminal", result="Check STATUS.md",
+        metadata_={"partial_cap": True, "synthesized": True},
+    )
     [task] = (await get(w, f"/goals/{w.goal.id}/team"))["tasks"]
     assert set(task) == fields(teams_source(), "TeamTask")
     assert (task["state"], task["partial_report"]) == ("partial_cap", "Check STATUS.md")

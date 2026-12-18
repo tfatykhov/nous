@@ -96,6 +96,7 @@ from nous.cognitive.promise_gate import PromiseGate
 from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
 from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.config import Settings, owner_sends_on
+from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -208,6 +209,10 @@ TERMINAL_EXTRA_TOOLS: frozenset[str] = frozenset({"submit_final_report", "resolv
 CLOSING_REPORT_NOTE = (
     "This is the last call of this task. Send your final report now with submit_final_report: what you found, each "
     "claim with its source, and what is left. Any other call does not run."
+)
+CAP_WARNING_NOTE = (
+    "80% of this task's tokens are used. Write your state to a file (STATUS.md) and keep it "
+    "with box_keep if you work in the sandbox, then finish, or say in your report what is left."
 )
 # What a team's run is told, once, when it ends its turn with words and no report (_tool_loop): only the tool delivers.
 TEXT_END_NOTE = (
@@ -3130,7 +3135,7 @@ class AgentRunner:
 
         Status line (``nous.api.status_line``): ``tail_notes`` is (index in ``messages``, text) of every line this run
         has sent, each added after the content of its user message in this payload only, with no ``cache_control``.
-        The newest is on the last user message, after its marked block. None when the payload asks for thinking.
+        The newest follows the last marked block. With thinking, only team cap and closing instructions are sent.
         ``messages`` itself is never changed.
 
         F120 On: a tool result that loaded a tool this request does not send (a request with no tools) carries words
@@ -3283,8 +3288,10 @@ class AgentRunner:
 
         # Status line: each line at its own user message, after the cache breakpoint of the newest. payload["messages"]
         # is cached_messages, a copy: a replaced entry is a new dict, so the caller's messages stay as they were.
-        if tail_notes and "thinking" not in payload:
+        if tail_notes:
             for index, note in tail_notes:
+                if "thinking" in payload and note not in (CAP_WARNING_NOTE, CLOSING_REPORT_NOTE):
+                    continue
                 if 0 <= index < len(cached_messages) and cached_messages[index].get("role") == "user":
                     if cached_messages[index].get("content"):  # an empty content was not marked: nothing to follow
                         cached_messages[index] = with_tail_note(cached_messages[index], note)
@@ -5388,7 +5395,11 @@ class AgentRunner:
         # under adaptive/manual thinking gets thinking, so it is not forced.
         effective_model_for_force = (model_override or self._settings.model).lower()
         thinking_off = self._settings.thinking_mode == "off" or is_legacy_haiku(effective_model_for_force)
-        force_enabled = bool(force_tool_on_penultimate) and thinking_off
+        force_enabled = (
+            bool(force_tool_on_penultimate)
+            and thinking_off
+            and effective_model_for_force not in KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
+        )
         terminate_after_tool_results = False  # set when a terminal extra tool fires
         # F061 round 4 P2-I: cap the number of force_tool_on_penultimate
         # fires within a single run_turn. Without this cap, the >= math
@@ -5465,8 +5476,6 @@ class AgentRunner:
                 "model_override": model_override,
                 "is_background": is_background,
                 "tail_notes": [*sent_notes, (len(messages) - 1, CLOSING_REPORT_NOTE)],
-                "tool_choice": {"type": "tool", "name": FINAL_REPORT},
-                "skip_thinking": True,
             }
             if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
                 evidence.stopped_at = token_cap
@@ -5549,12 +5558,7 @@ class AgentRunner:
                 return "Stopped.", all_tool_results, total_usage, all_thinking_blocks
             spent = total_usage["input_tokens"] + total_usage["output_tokens"]
             if token_cap is not None and not ctx.review and not cap_warned and spent * 5 >= token_cap * 4:
-                warning = ("80% of this task's tokens are used. Write your state to a file (STATUS.md) and keep it "
-                           "with box_keep if you work in the sandbox, then finish, or say in your report what is left.")
-                if isinstance(system_prompt, dict):
-                    system_prompt = {**system_prompt, "dynamic": system_prompt.get("dynamic", "") + "\n\n" + warning}
-                else:
-                    system_prompt += "\n\n" + warning
+                sent_notes.append((len(messages) - 1, CAP_WARNING_NOTE))
                 cap_warned = True
             if token_cap is not None and spent >= token_cap:
                 logger.info("A team's run reached its token cap (session=%s)", session_id)

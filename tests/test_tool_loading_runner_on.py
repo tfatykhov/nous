@@ -938,9 +938,11 @@ async def test_the_estimators_calibration_skips_a_request_that_holds_a_load():
     assert len(calibrated) == 2  # the two requests before the load; not the two that carry its reference
 
 
-async def test_the_free_loads_do_not_move_the_forced_reports_threshold():
+async def test_the_free_loads_do_not_move_the_forced_reports_threshold(monkeypatch):
     """With thinking off a subtask forces its report once it has made max_tool_calls - 2 tool calls: 8 loads first move
     nothing, so the 3rd tool call after them is the one that brings the forced choice."""
+    # Simulate deferred tools on a model that permits forcing the final report.
+    monkeypatch.setattr(tool_loading, "DEFERRING_MODELS", {"claude-haiku-5-5"})
     _on()
 
     async def report(**_kwargs: Any) -> tuple[str, bool]:
@@ -955,7 +957,7 @@ async def test_the_free_loads_do_not_move_the_forced_reports_threshold():
     turn = await _turn(
         "subtask",
         steps,
-        _settings(thinking_mode="off", max_turns=50),
+        _settings(model="claude-haiku-5-5", thinking_mode="off", max_turns=50),
         max_tool_calls=5,
         extra_tools={"submit_final_report": (schema, report)},
         force_tool_on_penultimate="submit_final_report",

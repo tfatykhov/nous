@@ -171,6 +171,7 @@ async def test_its_rounds_and_its_tool_calls_end_the_same_way(runner_env, limit)
     w, root = await world(runner_env, [LOOK], [LOOK], [REPORT], **over)
     _text, result = await go(w, await run_of(w, root, cap=1_000_000))
     assert result.ok and [note_in(c) for c in w.model.calls] == [False, False, True]
+    assert {"tool_choice", "skip_thinking"}.isdisjoint(w.model.calls[-1])
 
 
 @pytest.mark.parametrize("limit", ["tool_calls", "rounds"])
@@ -207,12 +208,13 @@ async def test_a_closing_call_with_no_report_keeps_partial_work_once(runner_env)
     run = await run_of(w, root, cap=COST)
     _text, result = await go(w, run)
     row = await w.env.heart.subtasks.get(run.id)
-    assert result.outcome == row.final_outcome == "partial_cap"
-    assert row.status == "completed" and row.attempts == 1
+    assert result.outcome == row.final_outcome == "incomplete_no_terminal"
+    assert row.status == "failed" and row.attempts == 1
+    assert row.metadata_["partial_cap"] is row.metadata_["synthesized"] is True
+    assert row.metadata_["team"] == run.metadata_["team"]
     assert row.report_jsonb["synthesized"] and "Here is what I found." in row.result
     assert row.report_jsonb["tokens"] == 2 * COST and row.report_jsonb["cap"] == COST
-    assert w.model.calls[-1]["tool_choice"] == {"type": "tool", "name": "submit_final_report"}
-    assert w.model.calls[-1]["skip_thinking"] is True
+    assert {"tool_choice", "skip_thinking"}.isdisjoint(w.model.calls[-1])
     assert len(w.model.calls) == 2
 
 
@@ -275,7 +277,7 @@ async def test_a_report_as_json_that_cannot_be_taken_fails_as_before(runner_env,
     [({"max_turns": 3}, 3), ({"cap": 3 * COST}, 3), ({"max_turns": 2}, 2), ({"cap": 2 * COST}, 2)],
 )
 async def test_words_at_the_token_cap_get_a_closing_call_but_not_at_the_round_limit(runner_env, limit, calls):  # noqa: F811
-    """The cap still gets a forced closing report when the worker ends its turn in words."""
+    """The cap still gets a closing call when the worker ends its turn in words."""
     w, root = await world(runner_env, *WORDS[:calls], [REPORT], **{k: v for k, v in limit.items() if k != "cap"})
     _text, result = await go(w, await run_of(w, root, cap=limit.get("cap", 1_000_000)))
     if "cap" in limit:
@@ -479,15 +481,18 @@ async def test_a_run_that_raises_says_what_its_calls_cost(runner_env):  # noqa: 
     assert row.status == "failed" and (row.tokens_in, row.tokens_out, row.tool_calls_made) == (100, 10, 1)
 
 
-async def test_the_worker_returns_the_partial_report_without_a_failure_notice(runner_env):  # noqa: F811
+async def test_the_worker_keeps_the_partial_report_and_emits_failure(runner_env):  # noqa: F811
     w, root = await world(runner_env, [LOOK], [say("Ready to resume.")])
     run = await run_of(w, root, cap=COST)
     pool = SubtaskWorkerPool(runner=w.env.runner, heart=w.env.heart, settings=w.env.settings)
     pool._notify_telegram = AsyncMock()
+    pool._emit_event = AsyncMock()
     await pool._process_subtask(run)
     row = await w.env.heart.subtasks.get(run.id)
-    assert row.final_outcome == "partial_cap" and "Ready to resume." in row.result
-    pool._notify_telegram.assert_awaited_once_with(run, result=row.result)
+    assert row.final_outcome == "incomplete_no_terminal" and "Ready to resume." in row.result
+    error = f"incomplete_no_terminal: {team_task.PARTIAL_CAP}"
+    pool._emit_event.assert_awaited_once_with("subtask_failed", run, error=error)
+    pool._notify_telegram.assert_awaited_once_with(run, error=error)
 
 
 async def test_a_run_that_runs_out_of_time_says_what_its_calls_cost(runner_env):  # noqa: F811
@@ -529,7 +534,9 @@ def test_progress_requires_a_recent_success_and_no_repetition_or_error_streak():
     assert not guard(command(1), *(command(i, "refused") for i in range(5)))
     reads = [ToolResult(tool_name="read_file", arguments={"path": str(i)}) for i in range(15)]
     assert not guard(command(1), *reads)
-    assert guard(command(1), *reads, command(1))
+    assert not guard(command(1), *reads[:13], command(1))
+    assert not guard(command(1), *reads, command(1))
+    assert guard(command(1), *reads, command(2))
     failures = [ToolResult(tool_name="box_run", arguments={"command": str(i)}, result="Exit code: 1") for i in range(5)]
     assert not guard(command(9), *failures)
     assert guard(*reads, ToolResult(tool_name="box_keep"))
@@ -542,6 +549,7 @@ async def test_closing_command_is_recorded_and_never_executed(runner_env):  # no
     run = await run_of(w, root, cap=COST)
     _, result = await go(w, run)
     row = await w.env.heart.subtasks.get(run.id)
-    assert result.outcome == "partial_cap" and "build needs tests" in row.result
+    assert result.outcome == "incomplete_no_terminal" and "build needs tests" in row.result
     assert row.report_jsonb["calls"][-1] == {"tool": "box_run", "outcome": "error"}
-    assert "80% of this task" in str(w.model.calls[-1]["system_prompt"])
+    assert w.model.calls[-1]["system_prompt"] == w.model.calls[0]["system_prompt"]
+    assert "80% of this task" in str(w.model.calls[-1]["tail_notes"])
