@@ -33,9 +33,12 @@ REPORT = use("submit_final_report", summary="The team plan costs 12 units per se
 # ---- states and numbers --------------------------------------------------------------------------------------------
 
 
-def view(status=None, outcome=None, *, lost=0, attempts=0, age=0, run=True, waits=False, **over) -> TaskView:
+def view(
+    status=None, outcome=None, *, lost=0, attempts=0, age=0, run=True, waits=False, extended_to=None, **over
+) -> TaskView:
     task = SimpleNamespace(
-        run_id=uuid.uuid4() if run else None, token_cap=1000, lost_runs=lost, not_started="waiting" if waits else None
+        run_id=uuid.uuid4() if run else None, token_cap=1000, extended_to=extended_to,
+        lost_runs=lost, not_started="waiting" if waits else None,
     )
     if status is None:
         return TaskView(task, None)
@@ -83,10 +86,14 @@ def test_the_state_of_a_task_is_its_runs(shown, state, is_open):
         (view("failed", "errored", attempts=1), 0),
         (view("cancelled", attempts=0, age=600), 1000),  # it may still report
         (view("cancelled", attempts=0, age=899), 1000),
+        (view("cancelled", age=899, extended_to=1500), 1500),
+        (view("cancelled", age=901, extended_to=1500), 0),
         (view("cancelled", attempts=0, age=901), 0),
         (view("cancelled", attempts=1, age=10), 0),  # it has reported
         (view("cancelled", attempts=0, started_at=None), 0),  # it never ran
         (view("running", lost=1), 2000),
+        (view("running", lost=1, extended_to=1500), 3000),
+        (view("failed", "errored", lost=2, extended_to=1500), 3000),
         (view("failed", "errored", attempts=1, lost=2), 2000),
     ],
 )

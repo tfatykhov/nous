@@ -726,8 +726,6 @@ async def _budgets(s: AsyncSession, row: GoalSession, goal: Goal, views: list[Ta
     now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
     spent = (await spend.session_spent(s, goal.agent_id, [row.root_id])).get(row.root_id, 0)
     reserved = sum(v.reserved(now) for v in views)
-    # Already granted tokens are committed until spend is reported. Future grants reserve nothing.
-    granted = sum((v.task.extended_to or v.task.token_cap) - v.task.token_cap for v in views if v.open)
     checks = await s.scalar(
         select(
             func.coalesce(
@@ -738,8 +736,8 @@ async def _budgets(s: AsyncSession, row: GoalSession, goal: Goal, views: list[Ta
     share = max(int(goal.session_budget * COORDINATOR_SHARE), COORDINATOR_MIN)
     total, _today = await spend.goal_spent(s, goal.agent_id, goal.id)
     return (
-        int(goal.session_budget) - spent - reserved - granted - int(checks or 0) - share,
-        int(goal.total_budget) - (total - int(row.spent or 0) + spent) - reserved - granted,
+        int(goal.session_budget) - spent - reserved - int(checks or 0) - share,
+        int(goal.total_budget) - (total - int(row.spent or 0) + spent) - reserved,
     )
 
 

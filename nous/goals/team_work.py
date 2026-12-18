@@ -118,12 +118,11 @@ class TaskView:
         return (self.run.tokens_in or 0) + (self.run.tokens_out or 0)
 
     def reserved(self, now: datetime) -> int:
-        """The tokens held back for it: its cap while it waits or its run can still report, and for each run a restart
-        cut off."""
+        """Hold the effective cap for every interrupted run and while the current run waits or can still report."""
         held = self.task.lost_runs
         if self.open or self._unreported(now) or self.task.not_started == WAITING:
             held += 1
-        return held * self.task.token_cap
+        return held * (self.task.extended_to or self.task.token_cap)
 
     def _unreported(self, now: datetime) -> bool:
         """A cancelled run that started and may still report what it spent."""

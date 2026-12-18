@@ -2474,7 +2474,9 @@ async def test_task_cap_assignment_extension_and_owner_edits(runner_env, tmp_pat
     assert await extend(400_000) is None
     async with w.db.session() as s:
         [view] = await tasks_of(s, w.agent, w.row.id)
-        assert view.reserved(datetime.now(UTC)) == 200_000
+        assert view.reserved(datetime.now(UTC)) == 400_000
+        session, total = await team_tools._budgets(s, w.row, goal, [])
+        assert await team_tools._budgets(s, w.row, goal, [view]) == (session - 400_000, total - 400_000)
         assert (view.task.extended_to, view.task.extensions) == (400_000, 2)
         journal = list(await s.scalars(select(GoalJournal).where(GoalJournal.goal_id == goal.id)))
         assert sum(j.kind == "extension" for j in journal) == 2
