@@ -372,6 +372,7 @@ def _auto_approval_loosens(old: Any, new: Any) -> str | None:
         return (
             "Nous will approve pending and new actions and workflow approvals on your behalf. "
             "It can send mail to others, change files and run commands without asking again. "
+            "Tools you set to Not allowed and team tasks the brief check stopped still wait for you. "
             "Turning this off cannot undo actions already approved."
         )
     return None

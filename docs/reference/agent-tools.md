@@ -122,5 +122,6 @@ With `NOUS_AUTONOMY_SETTINGS_ENABLED` enabled and migration 156 applied, the own
 **Enabling this can send mail, change files and run commands without another prompt.** It covers requests already waiting and new requests for this agent.
 
 - Each continuation check processes pending action requests in batches, oldest first. Each approval covers one stored call. The usual execution checks, server locks and duplicate protection still apply. A chat channel is optional.
+- Requests for a tool the owner set to **Not allowed**, and team tasks whose brief the brief check stopped, stay pending for the owner. While the owner's tool settings cannot be read, nothing is approved automatically.
 - Workflows take the single option marked `proceed` on an approval step. A choice between several ways forward, an ordinary question or starting a draft goal still needs the owner. Existing deadlines and cancellation rules apply.
 - The recorded actor is `system:auto-approval`. Workflows record `automatic` as the answer source. Turning the mode off stops further approvals. Already approved actions can still run.

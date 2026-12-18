@@ -151,6 +151,24 @@ async def test_auto_approval_cannot_override_a_server_lock_or_cancellation(runne
     assert (await proposal_row(env, stopped.ids[0])).state == "cancelled"
 
 
+async def test_auto_approval_leaves_owner_holds_and_stopped_briefs_to_the_owner(runner_env):  # noqa: F811
+    from nous.autonomy import tool_guard
+
+    env = await runner_env()
+    sent = register_send_email(env)
+    root, got = await claimed(env)
+    held = await stage(env, got)
+    brief = await stage(env, got, tool=continuation.TASK_START, arguments={"task": "write the report"})
+    await commit_ask(env, got)
+    tool_guard.install(tool_guard.ToolGuard(denied={"send_email"}))
+    env.settings._auto_approval_mode = "on"
+    runner = _cont(env)
+    await runner._auto_approve()
+    await runner.stop()
+    assert not sent
+    assert [(await proposal_row(env, pid)).state for pid in (held, brief)] == ["pending", "pending"]
+
+
 async def test_auto_approval_checks_the_root_deadline_before_the_expiry_sweep(runner_env):  # noqa: F811
     env = await runner_env()
     sent = register_send_email(env)
