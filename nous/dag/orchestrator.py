@@ -64,7 +64,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from nous import cancel_provenance, worker_options
 from nous.brain.intentions import stamp_is_internal
-from nous.config import Settings
+from nous.config import AUTO_APPROVAL_ACTOR, Settings, auto_approval_on
 from nous.dag._workspace import assert_inside_root, compute_workspace_path
 from nous.dag.approval import (
     BLOCKED_BY_APPROVAL,
@@ -3520,6 +3520,28 @@ class DAGOrchestrator:
             setattr(node, field, getattr(row, field))
         return dag_status
 
+    async def _auto_approve_node(self, node: DAGNode) -> bool:
+        """Only a single proceed choice is an approval. Never select between alternatives."""
+        if not auto_approval_on(self._settings) or node.node_type != "approval":
+            return False
+        spec = node.approval_spec or {}
+        choices = [o["id"] for o in spec.get("options", ()) if o["outcome"] == "proceed"]
+        now = datetime.now(UTC)
+        if len(choices) != 1 or node.answer_deadline is None or as_utc(node.answer_deadline) <= now:
+            return False
+        option = choices[0]
+        won = await self._store.transition_node(
+            node.id, from_statuses={"awaiting_input"}, dag_statuses=LIVE_DAG_STATUSES,
+            expected_deadline=node.answer_deadline, answer=option, answer_source="automatic",
+            answered_by=AUTO_APPROVAL_ACTOR, answered_at=now, completed_at=now,
+            **answer_values(spec, option, source="automatic", actor=AUTO_APPROVAL_ACTOR, at=now,
+                            deadline=node.answer_deadline),
+        )
+        if won and node.surface_id:
+            await self._close_card(node.surface_id)
+        await self._refresh_node(node)
+        return won or node.status != "awaiting_input"
+
     async def _poll_awaiting_input(self, dag: ExecutionDAG) -> None:
         """Harness Phase 3 §3.6: apply due deadlines; re-push a lost card."""
         waiting = []
@@ -3527,7 +3549,8 @@ class DAGOrchestrator:
             if node.status != "awaiting_input":
                 continue
             if node.node_type == "approval":
-                waiting.append(node)
+                if not await self._auto_approve_node(node):
+                    waiting.append(node)
             elif node.node_type == DAGNodeType.subtask and await self._store.worker_wait_ended(node.subtask_id):
                 if await self._store.transition_node(
                     node.id, from_statuses={"awaiting_input"}, dag_statuses=LIVE_DAG_STATUSES,
@@ -3693,7 +3716,8 @@ class DAGOrchestrator:
         # Telegram ping for a question nobody may answer; re-read first.
         if await self._refresh_node(node) is None or node.status != "awaiting_input":
             return
-        await self._push_and_link(node, dag)
+        if not await self._auto_approve_node(node):
+            await self._push_and_link(node, dag)
 
     async def _push_and_link(self, node: DAGNode, dag: ExecutionDAG) -> None:
         """Steps 2-3 (§3.4). Also the same-attempt re-push (§3.6)."""
@@ -4210,6 +4234,8 @@ class DAGOrchestrator:
                         # An earlier approval's answer, walked through a chain:
                         # an answer, not something this approval approved.
                         label = f"[Earlier answer at '{inner_name}']"
+                    elif pred.answer_source == "automatic":
+                        label = f"[Input from '{inner_name}' automatically approved at '{pred.name}']"
                     elif n < len(inner_result):
                         label = (
                             f"[Input from '{inner_name}' — the card at '{pred.name}' "

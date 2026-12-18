@@ -159,6 +159,11 @@ def answer_values(
     """Status and text columns the conditional answer write sets (§3.5)."""
     option = option_by_id(spec, option_id) or {}
     label, outcome = option.get("label", option_id), option.get("outcome")
+    if source == "automatic":
+        return {
+            "status": "completed", "error": None,
+            "result": f"Approved automatically at {fmt_time(at)} — '{label}' ({option_id})",
+        }
     if source == "deadline":
         text = f"no answer by {fmt_time(deadline)}; default '{label}' ({option_id}) applied"
         if outcome == "proceed":  # the flag is on and a card is linked: the orchestrator stops any other
@@ -238,6 +243,8 @@ def stopped_summary(nodes: list[Any]) -> str:
 def approval_line(node: Any) -> str:
     spec = node.approval_spec or {}
     label = label_of(spec, node.answer)
+    if node.answer_source == "automatic":
+        return f"{node.name}: approved automatically — '{label}' at {fmt_time(node.answered_at)}"
     if node.answer_source == "companion":
         outcome = (option_by_id(spec, node.answer) or {}).get("outcome")
         verdict = "approved" if outcome == "proceed" else "declined"

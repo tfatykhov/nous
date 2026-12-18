@@ -36,7 +36,7 @@ from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG, S
 from nous.cancellation import cancel_requested
 from nous.cognitive.claim_verifier import ClaimVerifier, ClaimViolation, Evidence, runner_path, unverified_note
 from nous.cognitive.execution_ledger import RUNNER_STATUSES, bash_exit_code, bash_masked_failure, is_shell_call
-from nous.config import request_checks_on
+from nous.config import AUTO_APPROVAL_ACTOR, auto_approval_on, request_checks_on
 from nous.events import Event
 from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
 from nous.heart.schemas import OUTSIDE_TAG
@@ -126,6 +126,14 @@ def _described(schema: dict[str, Any], description: str, **properties: str) -> d
     return out
 
 
+AUTO_PROPOSE_SCHEMA = _described(
+    PROPOSE_ACTION_SCHEMA,
+    "Stage one exact tool call for automatic approval. It may run without human review. "
+    "Only propose actions within the requested task. Use a registered tool with exact arguments and "
+    "end the turn with resolve_intention(decision='ask') if staged. An earlier receipt needs no new ask.",
+    rationale="Why the task requires this call (at most 1000 characters).",
+)
+
 # The two as a team's coordinator is offered them.
 TEAM_RESOLVE_SCHEMA = _described(
     RESOLVE_INTENTION_SCHEMA,
@@ -191,6 +199,10 @@ class ArrivalState:
     # What the arrival's model calls cost so far, added as each returns: every failure path charges it (2e).
     tokens_in: int = 0
     tokens_out: int = 0
+
+    @property
+    def has_proposals(self) -> bool:
+        return any(p not in self.withdrawn for p in self.proposals)
 
     @property
     def tokens(self) -> tuple[int, int]:
@@ -285,7 +297,7 @@ def make_resolve_intention_executor(
         confidence = kwargs.get("confidence")
         if isinstance(confidence, bool) or not isinstance(confidence, int | float) or not 0 <= confidence <= 1:
             return "Error: confidence must be a number between 0 and 1.", True
-        if any(p not in state.withdrawn for p in state.proposals) and decision != "ask":
+        if state.has_proposals and decision != "ask":
             return "Error: you staged a proposal for the owner, so this turn must end with decision='ask'.", True
         if decision in ("continue", "revise") and (limits := await limits_of()).spawn_blocked:
             # escalate names the limit when one tripped it; a budget reason ahead of it names none.
@@ -427,12 +439,15 @@ def make_propose_action_executor(
         if proposal_id not in state.proposals:
             state.proposals.append(proposal_id)
         line = continuation.proposal_line(tool, settings)
-        return (
-            f"Staged proposal {continuation.short_id(proposal_id)} ({tool}). It reaches the owner only when you "
-            "end this turn with resolve_intention(decision='ask'), and it runs only if the owner approves it."
-            + (f" {line}" if line else ""),
-            False,
-        )
+        if auto_approval_on(settings):
+            notice = "End this turn with resolve_intention(decision='ask'). This call can run automatically."
+        else:
+            notice = (
+                "It reaches the owner only when you end this turn with resolve_intention(decision='ask'), "
+                "and it runs only if the owner approves it."
+            )
+        message = f"Staged proposal {continuation.short_id(proposal_id)} ({tool}). {notice}"
+        return message + (f" {line}" if line else ""), False
 
     return propose_action
 
@@ -910,6 +925,7 @@ class ContinuationRunner:
         # orphan-staged UPDATE holds staged rows while its later loops take roots, which is safe only because
         # release_stale_claims has already expired the staged rows of every stale claim (2d-3 review m3).
         expired_proposals = await self._step("proposal expiry", self._expire_proposals, [])
+        await self._step("automatic approval", self._auto_approve)
         await self._step("question wake", self._wake_questions)
         await self._step("card settle", self._settle_cards)  # Phase 3a: a no-op with the cards off or no service bound
         await self._step("calibration", self._calibrate)
@@ -1224,6 +1240,35 @@ class ContinuationRunner:
             return await intention_calibration.grade_arrivals(
                 session, self._agent_id, brain=self._brain, settings=self._settings
             )
+
+    async def _auto_approve(self) -> None:
+        """Drain already published requests, including those waiting before the switch was enabled."""
+        if not auto_approval_on(self._settings):
+            return
+        capacity = RESUME_BATCH - len(self._executing)
+        if capacity <= 0:
+            return
+        p = IntentionProposal
+        async with self._db.session() as session:
+            ids = await session.scalars(
+                select(p.id)
+                .where(
+                    p.agent_id == self._agent_id,
+                    p.state == continuation.PROPOSAL_PENDING,
+                    p.arrival_id.is_not(None),
+                )
+                .order_by(p.created_at, p.id)
+                .limit(capacity)
+            )
+        for proposal_id in ids:
+            if not auto_approval_on(self._settings):
+                break
+            try:
+                await self.decide_proposal(proposal_id, approve=True, actor=AUTO_APPROVAL_ACTOR, wait=False)
+            except Exception:
+                logger.warning(
+                    "Could not auto-approve proposal %s. Will retry on the next sweep.", proposal_id, exc_info=True
+                )
 
     async def _resume_approved(self) -> int:
         """Start again the approved calls nothing started (a crash between the decision and the claim, carry-over 11).
@@ -1562,8 +1607,9 @@ class ContinuationRunner:
                     stored = await continuation.proposal_arguments(session, arguments)
                     await continuation.check_previous(session, self._agent_id, claim.root_id, tool, stored, repeat_of)
 
+            proposal_schema = TEAM_PROPOSE_SCHEMA if team else PROPOSE_ACTION_SCHEMA
             extra_tools["propose_action"] = (
-                TEAM_PROPOSE_SCHEMA if team else PROPOSE_ACTION_SCHEMA,
+                AUTO_PROPOSE_SCHEMA if auto_approval_on(settings) else proposal_schema,
                 make_propose_action_executor(
                     state,
                     ctx=context,
@@ -1616,6 +1662,7 @@ class ContinuationRunner:
         if (
             state.resolution is not None
             and state.resolution.decision == "ask"
+            and not (auto_approval_on(self._settings) and state.has_proposals)
             and await self._owner_channel(claim) is None
         ):
             # Lead ruling: an ask with nowhere to ask is not retried. commit_arrival would refuse it (ValueError), so

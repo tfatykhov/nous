@@ -36,6 +36,7 @@ from sqlalchemy import select, update
 from nous.a2ui.builders.intention_cards import CardNotBuilt, intention_proposal, intention_question
 from nous.a2ui.intention_keys import proposal_key, question_key
 from nous.brain import continuation
+from nous.config import auto_approval_on
 from nous.owner_actions import ACTION_APPROVE, ACTION_REJECT, callback_data
 from nous.storage.models import Intention, IntentionArrival, IntentionProposal, ResultInbox
 
@@ -152,7 +153,10 @@ class OwnerPublisher:
                             .where(
                                 ResultInbox.agent_id == settings.agent_id,
                                 ResultInbox.source_kind == continuation.SOURCE_INTENTION_REPORT,
-                                ResultInbox.msg_type.in_(PUSHED_KINDS),
+                                ResultInbox.msg_type.in_(
+                                    (continuation.MSG_REPORT, continuation.MSG_QUESTION)
+                                    if auto_approval_on(settings) else PUSHED_KINDS
+                                ),
                                 ResultInbox.pushed_at.is_(None),
                                 ResultInbox.push_after.is_not(None),
                                 ResultInbox.push_after <= now,

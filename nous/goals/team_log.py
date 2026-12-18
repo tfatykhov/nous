@@ -32,6 +32,7 @@ from sqlalchemy.orm import aliased
 from nous.autonomy.tool_labels import TOOL_LABELS, tool_label
 from nous.brain import continuation
 from nous.cognitive.ledger_store import redact_output, redact_structure
+from nous.config import AUTO_APPROVAL_ACTOR
 from nous.goals.team_work import RESTART_ERROR, TaskView, task_files, tasks_of
 from nous.heart.result_inbox import subtask_envelope
 from nous.resource_link_privacy import diagnostic_copy, remember_resource_links, resource_link_scope
@@ -164,7 +165,10 @@ def _proposal_lines(p: IntentionProposal) -> list[Line]:
     asked = f"{words.yes if words else tool_label(p.tool)}: "
     allowed = p.state in ("cancelled", "expired") and p.decided_by not in (None, "system")  # allowed, then not run
     if allowed or p.state in ("approved", "executing", "executed", "failed"):
-        answer("approved", p.decided_at, YOU, f"{asked}Yes, once.")
+        if p.decided_by == AUTO_APPROVAL_ACTOR:
+            answer("approved", p.decided_at, NOUS, f"{asked}Approved automatically.")
+        else:
+            answer("approved", p.decided_at, YOU, f"{asked}Yes, once.")
     if p.state == "rejected":
         answer("rejected", p.decided_at, YOU, f"{asked}No.")
     if p.state == "expired":

@@ -85,6 +85,13 @@ describe('Intentions view', () => {
     expect(container.querySelector('strong, b')).toBeNull();
   });
 
+  it('shows when the automatic setting approved an action', async () => {
+    const root = DATA.roots[0];
+    body = { ...DATA, roots: [{ ...root, proposals: [{ ...root.proposals[0], decided_by: 'system:auto-approval' }] }] };
+    render(Intentions);
+    expect(await screen.findByText('executed (approved automatically)')).toBeTruthy();
+  });
+
   it('says so when continuation is off', async () => {
     body = { continuation: false, roots: [], metrics: null };
     render(Intentions);

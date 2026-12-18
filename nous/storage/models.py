@@ -2266,7 +2266,7 @@ class DAGNode(Base):
         ),
         # Harness Phase 3 (migration 076): where an answer came from, not who.
         CheckConstraint(
-            "answer_source IN ('companion', 'deadline')",
+            "answer_source IN ('companion', 'deadline', 'automatic')",
             name="chk_dag_node_answer_source",
         ),
         UniqueConstraint("dag_id", "name", name="uq_dag_node_name"),

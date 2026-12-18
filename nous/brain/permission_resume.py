@@ -75,6 +75,10 @@ def goal_stopped(agent, root, now):
     )
 
 
+def work_live(agent, root, intention_id, now):
+    return and_(~deadline_passed(agent, root, intention_id, now), ~goal_stopped(agent, root, now))
+
+
 def live_attempt(agent, root, task_id, intention_id, now):
     """Also used inside the approved -> executing UPDATE, so a committed stop wins."""
     parked = exists(
@@ -91,8 +95,7 @@ def live_attempt(agent, root, task_id, intention_id, now):
         .correlate(Subtask)
     )
     return and_(
-        ~deadline_passed(agent, root, intention_id, now),
-        ~goal_stopped(agent, root, now),
+        work_live(agent, root, intention_id, now),
         exists(
             select(Subtask.id)
             .where(

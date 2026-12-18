@@ -114,3 +114,13 @@ Renamed and retired tool names are declared once, in `nous/tool_names.py` (`CHAN
 - For eligible queued workers, the continuation can replan or pass the full `blocked_subtask_id` from its blocked result to `propose_action` with the exact arguments. If the ID is omitted, the server links the only matching blocked worker in this arrival. Multiple matches require the ID. The owner approves that one call. Only confirmed success can resume the remaining work. The worker receives a receipt without the private tool output. An internal workflow step waits without a worker and resumes through normal dispatch. A workflow card cannot approve this call.
 - Repeating an identical request on the same root returns its earlier status. For a deliberate new occurrence after success, use the full previous proposal UUID as `repeat_of`. The owner sees a repeat and must decide again.
 - An internal workflow check without a separate completion condition can include `"complete_check": true` alongside `has_findings` and `findings` in its JSON response. It can end only its own active check.
+
+## Autonomous auto approval mode
+
+With `NOUS_AUTONOMY_SETTINGS_ENABLED` enabled and migration 156 applied, the owner can turn on **Autonomous auto approval mode** under **Limits → Tools → Asking me**. It defaults to off. The equivalent request is `PUT /autonomy/entries/auto_approval_mode` with `{"value":"on","confirm":true}`.
+
+**Enabling this can send mail, change files and run commands without another prompt.** It covers requests already waiting and new requests for this agent.
+
+- Each continuation check processes pending action requests in batches, oldest first. Each approval covers one stored call. The usual execution checks, server locks and duplicate protection still apply. A chat channel is optional.
+- Workflows take the single option marked `proceed` on an approval step. A choice between several ways forward, an ordinary question or starting a draft goal still needs the owner. Existing deadlines and cancellation rules apply.
+- The recorded actor is `system:auto-approval`. Workflows record `automatic` as the answer source. Turning the mode off stops further approvals. Already approved actions can still run.

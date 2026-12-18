@@ -85,6 +85,106 @@ async def _informs(env, arrival_id):
 # ---- approve -------------------------------------------------------------------------------------------------
 
 
+async def test_auto_approval_sweeps_pending_and_new_without_fake_owner_input(runner_env, monkeypatch):  # noqa: F811
+    env = await runner_env()
+    sent = register_send_email(env)
+    pending = await ask_with_proposals(env, count=2)
+    runner = _cont(env)
+
+    async def no_model():
+        return [], None
+
+    monkeypatch.setattr(runner, "_launch", no_model)
+    await runner.run_once()
+    assert not sent
+    env.settings._auto_approval_mode = "on"
+    new = await ask_with_proposals(env)
+    await asyncio.gather(runner.run_once(), runner.run_once())
+    await runner.stop()
+    assert len(sent) == 3
+    for ask in (pending, new):
+        for pid in ask.ids:
+            row = await proposal_row(env, pid)
+            assert row.state == "executed" and row.decided_by == "system:auto-approval"
+        informs = await _informs(env, ask.done.arrival_id)
+        assert len(informs) == len(ask.ids)
+        assert all(not row.correlation_id and "automatically" in row.body for row in informs)
+    assert not env.model.calls
+    requests = [row for row in await inbox_rows(env) if row.msg_type == "PROPOSAL"]
+    assert len(requests) == 3 and all(row.delivered_at and row.pushed_at for row in requests)
+
+
+async def test_auto_approval_works_without_a_chat_channel(runner_env):  # noqa: F811
+    env = await runner_env(
+        [use("propose_action", tool="send_email", arguments=SEND_EMAIL_ARGS, rationale="Send")],
+        [_resolve("ask", "Send the report?")],
+    )
+    env.settings._auto_approval_mode = "on"
+    sent = register_send_email(env)
+    root = await make_root(env, routed=False)
+    await record(env, root)
+    runner = _cont(env)
+    done = await runner.run_arrival(root.id)
+    assert done and len(done.proposals) == 1
+    schema = next(t for t in env.model.calls[0]["tools"] if t["name"] == "propose_action")
+    assert "without human review" in schema["description"]
+    await runner._auto_approve()
+    await runner.stop()
+    assert sent == [SEND_EMAIL_ARGS]
+
+
+async def test_auto_approval_cannot_override_a_server_lock_or_cancellation(runner_env):  # noqa: F811
+    from nous.autonomy import tool_guard
+
+    env = await runner_env()
+    sent = register_send_email(env)
+    blocked = await ask_with_proposals(env)
+    stopped = await ask_with_proposals(env)
+    await set_intention(env, stopped.root.id, root_cancelled_at=datetime.now(UTC))
+    tool_guard.install(tool_guard.ToolGuard(locked={"send_email"}))
+    env.settings._auto_approval_mode = "on"
+    runner = _cont(env)
+    await runner._auto_approve()
+    await runner.stop()
+    assert not sent
+    assert (await proposal_row(env, blocked.ids[0])).state == "failed"
+    assert (await proposal_row(env, stopped.ids[0])).state == "cancelled"
+
+
+async def test_auto_approval_checks_the_root_deadline_before_the_expiry_sweep(runner_env):  # noqa: F811
+    env = await runner_env()
+    sent = register_send_email(env)
+    asked = await ask_with_proposals(env)
+    await set_intention(env, asked.root.id, deadline=datetime.now(UTC) - timedelta(seconds=1))
+    env.settings._auto_approval_mode = "on"
+    runner = _cont(env)
+    await runner._auto_approve()
+    await runner.stop()
+    assert not sent
+    assert (await proposal_row(env, asked.ids[0])).state == "expired"
+
+
+async def test_auto_approval_respects_expiry_rejection_and_switch_off(runner_env):  # noqa: F811
+    env = await runner_env()
+    sent = register_send_email(env)
+    runner = _cont(env)
+    expired, rejected, waiting = (await ask_with_proposals(env, count=3)).ids
+    await _set_proposal(env, expired, deadline=datetime.now(UTC) - timedelta(seconds=1))
+    await runner.decide_proposal(rejected, approve=False, actor="rest")
+    env.settings._auto_approval_mode = "on"
+    await runner._expire_proposals()
+    env.settings._auto_approval_mode = "off"
+    await runner._auto_approve()
+    assert not sent
+    assert (await proposal_row(env, waiting)).state == "pending"
+    env.settings._auto_approval_mode = "on"
+    await runner._auto_approve()
+    await runner.stop()
+    assert [call["subject"] for call in sent] == ["Snow 2"]
+    assert (await proposal_row(env, expired)).state == "expired"
+    assert (await proposal_row(env, rejected)).state == "rejected"
+
+
 async def test_the_approved_call_runs_with_exactly_the_staged_arguments(runner_env):  # noqa: F811
     env = await runner_env()  # no scripted model call: none may happen
     sent = register_send_email(env, text="Message sent.")

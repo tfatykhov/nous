@@ -193,7 +193,7 @@
                 <thead><tr><th>Id</th><th>Tool</th><th>State</th><th>Why</th><th>Arguments</th><th>Result</th></tr></thead>
                 <tbody>
                   {#each root.proposals as p (p.id)}
-                    <tr><td>{p.short_id}</td><td>{p.tool}</td><td>{p.state}</td><td>{p.rationale}</td><td>{pretty(p.arguments)}</td><td>{p.result ?? ''}</td></tr>
+                    <tr><td>{p.short_id}</td><td>{p.tool}</td><td>{p.state}{p.decided_by === 'system:auto-approval' ? ' (approved automatically)' : ''}</td><td>{p.rationale}</td><td>{pretty(p.arguments)}</td><td>{p.result ?? ''}</td></tr>
                   {/each}
                 </tbody>
               </table>

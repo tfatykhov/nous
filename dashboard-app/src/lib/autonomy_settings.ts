@@ -229,6 +229,10 @@ const SWITCH_TEXTS: Record<string, Record<string, string>> = {
     on: 'On. Background work sends to you without asking.',
     off: 'Off. Sending to you asks first.',
   },
+  auto_approval_mode: {
+    on: 'On. Nous will approve pending and new requests automatically.',
+    off: 'Off. Requests already approved can still run.',
+  },
   request_checks_mode: {
     on: 'On. A request that cannot run goes back to Nous.',
     off: 'Off. A request that cannot run may reach you.',
@@ -250,7 +254,7 @@ const SWITCH_TEXTS: Record<string, Record<string, string>> = {
 export const SWITCH_WORDS: Record<string, string> = { off: 'Off', on: 'On' };
 /** What an entry's default is, in the list of changes. */
 export const ENTRY_DEFAULTS: Record<string, string> = {
-  owner_sends_mode: 'Off', owner_addresses: 'none', request_checks_mode: 'Off', promise_wake_mode: 'Off',
+  owner_sends_mode: 'Off', owner_addresses: 'none', request_checks_mode: 'Off', auto_approval_mode: 'Off', promise_wake_mode: 'Off',
   outside_judge_reports_mode: 'Off', outside_judge_decisions_mode: 'Off',
 };
 export const switchText = (key: string, word: string) =>

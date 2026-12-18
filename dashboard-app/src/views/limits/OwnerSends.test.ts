@@ -17,6 +17,8 @@ let rows: EntryRow[] = [];
 
 const SWITCH = 'Send files and mail to me without asking';
 const CHECKS = 'Check that a request can run before asking me';
+const AUTO = 'auto_approval_mode';
+const AUTO_WARNING = 'Allow pending and new requests to run automatically?';
 const DANA = 'dana@example.com';
 
 function put(key: string) {
@@ -26,10 +28,11 @@ function put(key: string) {
     const before = row.value;
     const loosens = Array.isArray(value)
       ? value.some((item) => !before.includes(item))
-      : key === 'owner_sends_mode' && value === 'on' && before !== 'on';
+      : (key === 'owner_sends_mode' || key === AUTO) && value === 'on' && before !== 'on';
     if (Array.isArray(value) && value.some((item) => !item.includes('@'))) {
       return [400, { error: 'Each entry of My addresses must be one email address, such as name@example.com.' }];
     }
+    if (loosens && !confirm && key === AUTO) return [409, { error: AUTO_WARNING, needs_confirm: true }];
     if (loosens && !confirm) {
       return [409, { error: Array.isArray(value) ? `Mail to ${value.at(-1)} without asking.` : SWITCH_SENTENCE, needs_confirm: true }];
     }
@@ -51,6 +54,7 @@ beforeEach(() => {
     'GET /autonomy/entries': () => [200, entriesAnswer(rows)],
     'PUT /autonomy/entries/owner_sends_mode': put('owner_sends_mode'),
     'PUT /autonomy/entries/owner_addresses': put('owner_addresses'),
+    'PUT /autonomy/entries/auto_approval_mode': put(AUTO),
     'PUT /autonomy/entries/request_checks_mode': put('request_checks_mode'),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -80,9 +84,9 @@ describe('Asking me: what the card shows', () => {
     expect(within(section).getAllByText(SWITCH).length).toBeGreaterThan(0);
     expect(off().checked).toBe(true);
     expect(on().checked).toBe(false);
-    expect(within(section).getByText(/Anything to anyone else still asks\./)).toBeTruthy();
+    expect(within(section).getByText(/Other recipients still need approval, which can be automatic\./)).toBeTruthy();
     expect(within(section).getByText('My addresses')).toBeTruthy();
-    expect(within(section).getByText(/With none, mail still asks\./)).toBeTruthy();
+    expect(within(section).getByText(/Other mail follows your approval settings\./)).toBeTruthy();
     expect(within(section).getByText("No address yet. An address must also be on the server's mail allowlist.")).toBeTruthy();
     expect(within(section).getAllByText('Not changed yet.').length).toBe(2);
     // The addresses stay under the switch they belong to, and the second switch is last.
@@ -149,6 +153,20 @@ describe('Asking me: what the card shows', () => {
 });
 
 describe('Asking me: the switch', () => {
+  it('confirms automatic approval once and allows switching it off immediately', async () => {
+    rows.push(switchRow({ key: AUTO, label: 'Autonomous auto approval mode', description: 'Approve pending requests.' }));
+    const section = await card();
+    const choice = within(within(section).getByRole('group', { name: 'Autonomous auto approval mode' }));
+    await fireEvent.click(choice.getByRole('radio', { name: 'On' }));
+    await screen.findByText(AUTO_WARNING);
+    expect(puts()).toEqual([{ value: 'on', confirm: false }]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await screen.findByText('On. Nous will approve pending and new requests automatically.');
+    await fireEvent.click(choice.getByRole('radio', { name: 'Off' }));
+    await screen.findByText('Off. Requests already approved can still run.');
+    expect(puts().slice(1)).toEqual([{ value: 'on', confirm: true }, { value: 'off', confirm: false }]);
+  });
+
   it('asks the sentence first, and Cancel leaves it off', async () => {
     await card();
     await fireEvent.click(on());

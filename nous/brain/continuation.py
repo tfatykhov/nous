@@ -31,7 +31,7 @@ from sqlalchemy.orm import aliased
 
 from nous.brain import intentions, permission_resume
 from nous.brain.schemas import ReasonInput, RecordInput
-from nous.config import request_checks_on
+from nous.config import AUTO_APPROVAL_ACTOR, auto_approval_on, request_checks_on
 from nous.storage.models import (
     ChannelSession,
     Decision,
@@ -1380,7 +1380,7 @@ async def _commit_arrival(
     channel: str | None = None
     if kind is not None or publishing:
         channel = await claim_owner_channel(session, agent_id, claim, settings=settings)
-    if (kind == MSG_QUESTION or publishing) and channel is None:
+    if channel is None and (kind == MSG_QUESTION or (publishing and not auto_approval_on(settings))):
         raise ValueError(
             f"root {root_id} has no owner channel (no origin channel, no default chat): an ask has nowhere to ask"
         )
@@ -1532,7 +1532,10 @@ async def _commit_arrival(
     if publishing:
         # The approval window starts when the owner can see the proposal: a push deferred to the end of the quiet
         # hours moves the deadline with it, and the push's "Expires" line shows this same deadline.
-        push_after = await ask_push_after(session, agent_id, settings, channel=channel, root_id=root_id, now=now)
+        push_after = (
+            await ask_push_after(session, agent_id, settings, channel=channel, root_id=root_id, now=now)
+            if channel else now
+        )
         published = await publish_staged(
             session,
             agent_id,
@@ -3234,12 +3237,12 @@ async def publish_staged(
     arrival_id: UUID,
     claim_token: UUID,
     deadline: datetime,
-    channel: str,
+    channel: str | None,
     push_after: datetime,
     note: str | None,
     settings: Any = None,
 ) -> list[tuple[UUID, str]]:
-    """``staged`` to ``pending`` for the proposals of ``claim_token``, and one PROPOSAL row each, in the caller's
+    """Publish staged proposals and, when there is an owner channel, one PROPOSAL row each in the caller's
     transaction. Called only by ``_commit_arrival`` and only after the arrival row exists (``arrival_id`` is a
     foreign key), inside the commit's SAVEPOINT: the claim token fences it (rows of another claim are not
     touched) and a lost fence rolls it back. The PROPOSAL row's ``source_id`` is the proposal's id, so the
@@ -3283,6 +3286,9 @@ async def publish_staged(
     )
     published: list[tuple[UUID, str]] = []
     for proposal in rows:
+        published.append((proposal.id, proposal.tool))
+        if channel is None:
+            continue  # Automatic approval needs no chat. The proposal remains visible via the API.
         await insert_report(
             session,
             agent_id,
@@ -3297,7 +3303,6 @@ async def publish_staged(
             push_after=push_after,
             report_id=proposal.id,
         )
-        published.append((proposal.id, proposal.tool))
     return published
 
 
@@ -3439,13 +3444,15 @@ async def _set_proposal_state(
 def _proposal_outcome(proposal: IntentionProposal, state: str, settings: Any) -> tuple[str, str]:
     """The title and body of the result a proposal's end becomes for the intention that asked (the model reads it)."""
     sid, tool = short_id(proposal.id), proposal.tool
+    automatic = getattr(proposal, "decided_by", None) == AUTO_APPROVAL_ACTOR
+    approval = "Nous automatically approved" if automatic else "The owner approved"
     if state == PROPOSAL_EXECUTED and tool == "bash" and _EXIT_ZERO_ONLY.fullmatch((proposal.result or "").strip()):
-        body = f"The owner approved your proposal {sid} ({tool}). {SILENT_EXIT_ZERO_TEXT}"
+        body = f"{approval} your proposal {sid} ({tool}). {SILENT_EXIT_ZERO_TEXT}"
     elif state == PROPOSAL_EXECUTED:
         shown = proposal.result or "(no output)"
-        body = f"The owner approved your proposal {sid} ({tool}) and it ran. Its result:\n{shown}"
+        body = f"{approval} your proposal {sid} ({tool}) and it ran. Its result:\n{shown}"
     elif state == PROPOSAL_FAILED:
-        body = f"The owner approved your proposal {sid} ({tool}), but it failed: {proposal.error or 'no detail'}"
+        body = f"{approval} your proposal {sid} ({tool}), but it failed: {proposal.error or 'no detail'}"
     elif state == PROPOSAL_REJECTED:
         body = f"The owner rejected your proposal {sid} ({tool}). It did not run: do not propose it again unchanged."
     elif state == PROPOSAL_CANCELLED:
@@ -3496,7 +3503,7 @@ async def _settle_proposal(
     through ``record_result``, so the rows are held (the intention is ``awaiting_owner``) and join the batch that
     wakes. Nothing is written for an ended root (R8): ``record_result`` would turn the row into a raw REPORT.
 
-    A row whose outcome the owner decided (executed, failed or rejected, ``decided_by`` not the system) carries
+    A row the owner personally decided (executed, failed or rejected, ``decided_by`` not the system) carries
     ``OWNER_DECISION_CORRELATION_PREFIX`` plus the actor as its correlation id. ``decided_by`` is read from the row:
     the caller's object can predate the decision's write."""
     arrival_id = proposal.arrival_id
@@ -3512,6 +3519,7 @@ async def _settle_proposal(
     owner_decided = state in (PROPOSAL_EXECUTED, PROPOSAL_FAILED, PROPOSAL_REJECTED) and decided_by not in (
         None,
         "system",
+        AUTO_APPROVAL_ACTOR,
     )
     correlation_id = f"{OWNER_DECISION_CORRELATION_PREFIX}{decided_by[:100]}" if owner_decided else None
     arrival = (
@@ -3601,7 +3609,6 @@ async def decide_proposal(
     reject) and the decision is refused. The same decision again is not an error (``changed=False``, no
     refusal); a contradictory one is a refusal. Raises only ``ProposalNotFound`` (and ``RuntimeError`` when its
     held ``pending`` row updates nothing, a broken invariant)."""
-    now = now or datetime.now(UTC)
     root_id = (
         await session.execute(
             select(IntentionProposal.root_id).where(
@@ -3618,6 +3625,10 @@ async def decide_proposal(
     state = proposal.state
     if state == PROPOSAL_PENDING:
         ended = await _root_end_state(session, agent_id, root_id)
+        now = now or datetime.now(UTC)
+        # The owner may have switched the mode off while this sweep waited for the locks.
+        if actor == AUTO_APPROVAL_ACTOR and (not approve or not auto_approval_on(settings)):
+            return ProposalExecution(proposal_id, state, None, None, False, False, REFUSE_STATE)
         if ended is not None:
             final = PROPOSAL_CANCELLED if ended == STATE_CANCELLED else PROPOSAL_EXPIRED
             return await _end_pending(session, agent_id, proposal, final, REFUSE_ENDED, settings=settings, now=now)
@@ -3640,6 +3651,23 @@ async def decide_proposal(
             # Held and read pending under the lock, so this cannot miss. Judged by its row count like every other
             # transition, so a broken invariant is loud.
             raise RuntimeError(f"proposal {proposal_id}: the pending -> {target} transition updated no row")
+        if actor == AUTO_APPROVAL_ACTOR:
+            # Keep the audit row but never inject an obsolete approval prompt into a later chat.
+            await session.execute(
+                update(ResultInbox)
+                .where(
+                    ResultInbox.agent_id == agent_id,
+                    ResultInbox.proposal_id == proposal_id,
+                    ResultInbox.msg_type == MSG_PROPOSAL,
+                    ResultInbox.delivered_at.is_(None),
+                )
+                .values(
+                    delivered_at=now,
+                    delivered_session_id=SILENT_SESSION_ID,
+                    pushed_at=func.coalesce(ResultInbox.pushed_at, now),
+                )
+                .execution_options(synchronize_session=False)
+            )
         woke = (
             False
             if approve
@@ -3662,6 +3690,7 @@ async def claim_execution(
     requires the root to have neither marker (spec 4.4 item 5), so a cancel (2e) or an expiry that committed
     first wins. Takes no lock of its own beyond the proposal row, so it cannot join a lock cycle. The row, or
     None when it is not claimable (not approved, already claimed, or the work ended)."""
+    now = now or datetime.now(UTC)
     ended = (
         exists()
         .where(
@@ -3680,14 +3709,22 @@ async def claim_execution(
                 IntentionProposal.state == PROPOSAL_APPROVED,
                 ~ended,
                 or_(
-                    IntentionProposal.blocked_subtask_id.is_(None),
+                    and_(
+                        IntentionProposal.blocked_subtask_id.is_(None),
+                        or_(
+                            IntentionProposal.decided_by.is_distinct_from(AUTO_APPROVAL_ACTOR),
+                            permission_resume.work_live(
+                                agent_id, IntentionProposal.root_id, IntentionProposal.intention_id, now
+                            ),
+                        ),
+                    ),
                     permission_resume.live_attempt(
                         agent_id, IntentionProposal.root_id, IntentionProposal.blocked_subtask_id,
-                        IntentionProposal.intention_id, now or datetime.now(UTC),
+                        IntentionProposal.intention_id, now,
                     ),
                 ),
             )
-            .values(state=PROPOSAL_EXECUTING, updated_at=now or datetime.now(UTC))
+            .values(state=PROPOSAL_EXECUTING, updated_at=now)
             .returning(IntentionProposal.id)
             .execution_options(synchronize_session=False)
         )
@@ -3797,10 +3834,12 @@ async def end_unrunnable(
     ended = await _root_end_state(session, agent_id, root_id)
     if proposal is None:
         raise ProposalNotFound(str(proposal_id))
-    if ended is None and proposal.blocked_subtask_id:
+    if ended is None and (proposal.blocked_subtask_id or proposal.decided_by == AUTO_APPROVAL_ACTOR):
         if await session.scalar(select(permission_resume.deadline_passed(agent_id, root_id, proposal.intention_id, now))):
             ended = STATE_EXPIRED
-        elif not await session.scalar(select(permission_resume.live_attempt(
+        elif await session.scalar(select(permission_resume.goal_stopped(agent_id, root_id, now))):
+            ended = STATE_CANCELLED
+        elif proposal.blocked_subtask_id and not await session.scalar(select(permission_resume.live_attempt(
             agent_id, root_id, proposal.blocked_subtask_id, proposal.intention_id, now,
         ))):
             ended = STATE_CANCELLED

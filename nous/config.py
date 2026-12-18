@@ -102,6 +102,14 @@ def lineage_write_dir_resolved(workspace_dir: str, entry: object) -> tuple[Path 
     return d, None
 
 
+AUTO_APPROVAL_ACTOR = "system:auto-approval"
+
+
+def auto_approval_on(settings: object) -> bool:
+    """Read the live owner setting. Missing or unreadable entries default to off."""
+    return getattr(settings, "auto_approval_mode", "off") == "on"
+
+
 def owner_sends_on(settings: object) -> bool:
     """Whether the owner's switch lets background work send to the owner without asking, as it is now. Anything but
     the word ``on`` is off."""
@@ -2039,6 +2047,7 @@ class Settings(BaseSettings):
     _owner_sends_mode: str = PrivateAttr(default="off")
     _owner_addresses: tuple[str, ...] = PrivateAttr(default=())
     _request_checks_mode: str = PrivateAttr(default="off")
+    _auto_approval_mode: str = PrivateAttr(default="off")
     _promise_wake_mode: str = PrivateAttr(default="off")  # F111: act on overdue promises
     _worker_options_mode: str = PrivateAttr(default="off")
     _worker_models: tuple[str, ...] = PrivateAttr(default=())
@@ -5735,6 +5744,10 @@ class Settings(BaseSettings):
     def owner_addresses(self) -> tuple[str, ...]:
         """The owner's own addresses, lowercase, as the owner saved them."""
         return self._owner_addresses
+
+    @property
+    def auto_approval_mode(self) -> str:
+        return self._auto_approval_mode
 
     @property
     def request_checks_mode(self) -> str:

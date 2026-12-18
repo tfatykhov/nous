@@ -8,6 +8,7 @@ DAGStore and DAGOrchestrator. CI runs these (NOUS_TEST_DB=postgres).
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -104,6 +105,46 @@ async def _started(world):
     node = await _node(world, dag.id, "approve")
     assert node.status == "awaiting_input" and node.surface_id
     return dag, node
+
+
+@pytest.mark.parametrize("pending", [True, False])
+async def test_auto_approval_resumes_workflow_once(world, pending):
+    if pending:
+        dag, parked = await _started(world)
+    world.orch._settings._auto_approval_mode = "on"
+    if not pending:
+        dag = await world.store.create(_request())
+        await world.orch.start_dag(dag.id)
+        assert (await _node(world, dag.id, "approve")).surface_id is None
+    await world.orch.tick()
+    await world.orch.tick()
+    node = await _node(world, dag.id, "approve")
+    assert (node.status, node.answer, node.answer_source) == ("completed", "send", "automatic")
+    assert node.answered_by == "system:auto-approval"
+    assert "automatically" in node.result
+    assert (await world.store.get_dag(dag.id)).status == "completed"
+    if pending:
+        assert (await _card(world, parked.surface_id)).status != "live"
+
+
+async def test_expired_workflow_uses_its_deadline_default(world):
+    dag, node = await _started(world)
+    await world.store.update_node(node.id, answer_deadline=datetime.now(UTC) - timedelta(seconds=1))
+    world.orch._settings._auto_approval_mode = "on"
+    assert not await world.orch._auto_approve_node(node)  # stale copy still has the future deadline
+    await world.orch.tick()
+    node = await _node(world, dag.id, "approve")
+    assert (node.answer, node.answer_source, node.status) == ("hold", "deadline", "failed")
+
+
+async def test_multiple_proceed_choices_stay_manual(world):
+    world.orch._settings._auto_approval_mode = "on"
+    request = _request().model_dump()
+    request["nodes"][0]["options"].append({"id": "alt", "label": "Send later", "outcome": "proceed"})
+    dag = await world.store.create(DAGCreateRequest.model_validate(request))
+    await world.orch.start_dag(dag.id)
+    await world.orch.tick()
+    assert (await _node(world, dag.id, "approve")).status == "awaiting_input"
 
 
 async def test_a_tap_resumes_the_dag(world):

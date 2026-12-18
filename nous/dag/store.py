@@ -823,6 +823,7 @@ class DAGStore:
         card: str | None = None,
         due_by: datetime | None = None,
         linked: bool | None = None,
+        expected_deadline: datetime | None = None,
         expected_subtask_id: UUID | None = None,
         **values: object,
     ) -> bool:
@@ -857,6 +858,9 @@ class DAGStore:
         )
         if expected_subtask_id is not None:
             stmt = stmt.where(DAGNode.subtask_id == expected_subtask_id)
+        if expected_deadline is not None:
+            # A stale tick cannot approve a later attempt or override the deadline default.
+            stmt = stmt.where(DAGNode.answer_deadline == expected_deadline, DAGNode.answer_deadline > func.now())
         if card is not None:
             stmt = stmt.where(or_(DAGNode.surface_id.is_(None), DAGNode.surface_id == card))
         if due_by is not None:

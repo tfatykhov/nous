@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from nous.brain import continuation
+from nous.config import AUTO_APPROVAL_ACTOR
 from nous.storage.models import Decision, Intention, IntentionArrival, IntentionProposal
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,9 @@ def grade_for(arrival_id: UUID, ev: RootEvidence) -> Grade | None:
     """The grade for one candidate arrival, or None when the rows hold no signal yet. THE signal table
     (3d plan): the first row that matches wins."""
     owned = ev.proposals.get(arrival_id, ())
-    for proposal_id, state, _by in owned:  # row 1
+    for proposal_id, state, by in owned:  # row 1
+        if by == AUTO_APPROVAL_ACTOR:
+            continue  # Automatic approval carries no owner feedback.
         if state in (continuation.PROPOSAL_EXECUTED, continuation.PROPOSAL_FAILED):
             return Grade("success", f"owner approved proposal {continuation.short_id(proposal_id)} ({state})")
     for proposal_id, state, by in owned:  # row 2

@@ -159,6 +159,14 @@ async def test_what_the_owner_was_asked_to_allow(runner_env):  # noqa: F811
     assert request.body.startswith("Asks to use: Send mail\n") and "Snow" in request.body
 
 
+async def test_auto_approval_is_not_attributed_to_the_owner(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    await asked(w, answer={"state": "approved", "decided_by": "system:auto-approval", "decided_at": AT})
+    await copy(w)
+    [answer] = await lines(w, "answer")
+    assert (answer.sender, answer.body) == ("Nous", "Send mail: Approved automatically.")
+
+
 async def test_a_question_and_the_owners_answer(runner_env):  # noqa: F811
     w = await world(runner_env)
     await first_result(w, w.root)
