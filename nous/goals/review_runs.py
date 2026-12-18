@@ -1818,7 +1818,9 @@ def _finding_lines(state: review_judge.State, ids: Sequence[str]) -> list[str]:
     for fid in ids:
         f = state.findings.get(fid)
         if f is not None:
-            out.append(lead_text(f"- {fid} ({f.severity}) {f.file}:{f.line}: {f.claim}", FINDING_CHARS))
+            # One line, collapsed after redaction: a claim cannot start a line of its own.
+            line = lead_text(f"- {fid} ({f.severity}) {f.file}:{f.line}: {f.claim}", FINDING_CHARS)
+            out.append(" ".join(line.split()))
     return out
 
 
@@ -1858,6 +1860,7 @@ async def _outcome(
         failed = await review_flow.failures(s, cycle) + 1  # read before this review is one of them
         row.state = "findings"
         lines = "\n".join(_finding_lines(state, upheld)) if state else ""
+        commits = row.request.get("commits") or []  # as the lead named them, checked by review_flow.commits_of
         if failed >= 2:
             hold = "two_failed_reviews"
         body = (
@@ -1865,6 +1868,12 @@ async def _outcome(
             f"{lines}\n"
             + (
                 "Assign tasks that fix them, then call ready_for_review again."
+                + (
+                    f"\nThe commits of this review: {json.dumps(commits)}\nCorrect any invalid range and "
+                    "update the heads of changed work before you call ready_for_review again."
+                    if commits
+                    else ""
+                )
                 if hold is None
                 else "That was the second failed review: the goal waits for the owner. Do not claim done."
             )
