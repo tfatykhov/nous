@@ -19,6 +19,7 @@ from nous.config import Settings
 from nous.dag.schemas import (
     PR_WAIT_POLL_FLOOR_SECONDS,
     PREDECESSOR_EDGE_TYPES,
+    SELF_COMPLETION_REFUSED,
     DAGCreateRequest,
     DAGNodeSpec,
     DAGNodeType,
@@ -26,9 +27,10 @@ from nous.dag.schemas import (
     effective_poll_interval,
     lineage_refuses_check,
     lineage_shell_check_message,
+    self_completion_blocked,
 )
 from nous.storage.database import Database
-from nous.storage.models import DAGEdge, DAGNode, DynamicCheckModel, ExecutionDAG, Subtask
+from nous.storage.models import DAGEdge, DAGNode, DynamicCheckModel, ExecutionDAG, Intention, IntentionProposal, Subtask
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +137,7 @@ def open_approval_clause():
         exists()
         .where(
             node.dag_id == ExecutionDAG.id,
-            node.node_type == "approval",
+            or_(node.node_type == "approval", node.status == "awaiting_input"),
             node.status.not_in(sorted(TERMINAL_NODE_STATUSES)),
         )
         .correlate(ExecutionDAG)
@@ -321,6 +323,11 @@ class DAGStore:
             )
             # Typed waits for lineage DAGs: refused before any row is added.
             if prepared is not None and intentions.stamp_is_internal(prepared.stamp):
+                if self_completion_blocked() and any(
+                    spec.type == DAGNodeType.check and not (spec.completion_check or "").strip()
+                    for spec in request.nodes
+                ):
+                    raise LineageShellCheckRefused(SELF_COMPLETION_REFUSED)
                 refused = [spec.name for spec in request.nodes if lineage_refuses_check(spec.completion_check)]
                 if refused:
                     raise LineageShellCheckRefused(lineage_shell_check_message(refused))
@@ -689,6 +696,105 @@ class DAGStore:
             ).first()
             return (row[0], row[1]) if row is not None else None
 
+    async def park_worker(self, task: Subtask, tool: str) -> bool:
+        """Publish the permission blocker and park the exact attempt together."""
+        from nous.brain import continuation, permission_resume
+        from nous.heart.result_inbox import permission_envelope, subtask_envelope
+
+        settings, agent = self._settings, self._agent_id
+        if not continuation.enabled(settings) or not settings.result_inbox_enabled:
+            return False
+        async with self._db.session() as session:
+            parent = await session.scalar(select(Intention).where(
+                Intention.agent_id == agent, Intention.source_kind == intentions.SOURCE_DAG,
+                Intention.source_id == task.metadata_["dag_id"], Intention.state == "pending",
+                Intention.wake_policy == intentions.WAKE_CONTINUE, Intention.authority == intentions.AUTHORITY_INTERNAL,
+            ))
+            if parent is None:
+                return False
+            prepared = await intentions.prepare_intention(
+                session, agent, permission_resume.follow_up(parent.id, task.task, settings)
+            )
+            node = await session.scalar(select(DAGNode).join(ExecutionDAG).where(
+                ExecutionDAG.agent_id == agent, ExecutionDAG.id == UUID(parent.source_id),
+                ExecutionDAG.status.in_(LIVE_DAG_STATUSES), DAGNode.id == task.dag_node_id,
+                DAGNode.subtask_id == task.id, DAGNode.node_type == "subtask", DAGNode.undoable.is_(False),
+            ).with_for_update())
+            if not node or node.status != "running":
+                return True  # Another tick or cancellation won. Never overwrite it.
+            if not node.tokens_counted:
+                return True  # Retry accounting on the next tick.
+            waiting = await session.scalar(select(func.count()).select_from(ExecutionDAG).where(
+                ExecutionDAG.agent_id == agent, ExecutionDAG.status.in_(LIVE_DAG_STATUSES),
+                ExecutionDAG.id != node.dag_id, open_approval_clause(),
+            ))
+            if waiting >= settings.dag_max_parked_dags:
+                return False
+            await intentions.insert_prepared(session, agent, prepared,
+                                             source_kind=intentions.SOURCE_SUBTASK, source_id=task.id)
+            limit = settings.result_inbox_body_max_chars
+            env = permission_envelope(subtask_envelope(task, limit), task.id, tool, limit)
+            result = await continuation.record_result(
+                session, agent, intention_id=prepared.id, source_kind=intentions.SOURCE_SUBTASK, source_id=task.id,
+                msg_type=env.msg_type, title=env.title, body=env.body, settings=settings,
+            )
+            if not result.inserted or result.reported:
+                return False
+            node.status = "awaiting_input"
+            await session.commit()
+            return True
+
+    async def worker_wait_ended(self, task_id: UUID) -> bool:
+        """A terminal child without a release means no usable approval came back."""
+        async with self._db.session() as session:
+            state = await session.scalar(select(Intention.state).where(
+                Intention.agent_id == self._agent_id, Intention.source_kind == intentions.SOURCE_SUBTASK,
+                Intention.source_id == str(task_id),
+            ))
+            return state in (None, "cancelled", "expired", "closed")
+
+    async def launch_resume(self, node: DAGNode, subtasks, timeout, metadata, now) -> bool:
+        """Keep the old attempt until the new queue entry and node transition can commit together."""
+        from nous.brain.permission_resume import checkpoint, deadline_passed, goal_stopped
+
+        async with self._db.session() as session:
+            # Take the root first, in the same order as an ordinary subtask creation.
+            proposal = await session.get(IntentionProposal, node.resume_proposal_id)
+            if not proposal or proposal.agent_id != self._agent_id or proposal.state != "executed":
+                raise ValueError("Missing confirmed permission receipt")
+            await intentions._hold_open_root(session, self._agent_id, proposal.root_id)
+            current = await session.scalar(select(DAGNode).join(ExecutionDAG).where(
+                ExecutionDAG.agent_id == self._agent_id, ExecutionDAG.status.in_(LIVE_DAG_STATUSES),
+                DAGNode.id == node.id, DAGNode.status.in_(("pending", "ready")),
+                DAGNode.subtask_id == node.subtask_id, DAGNode.resume_proposal_id == node.resume_proposal_id,
+            ).with_for_update())
+            if current is None:
+                return False
+            old = await session.get(Subtask, current.subtask_id)
+            stamp = metadata.get("intention") or {}
+            if (not old or proposal.blocked_subtask_id != old.id or old.agent_id != self._agent_id
+                    or stamp != (old.metadata_ or {}).get("intention")
+                    or stamp.get("authority") != intentions.AUTHORITY_INTERNAL
+                    or stamp.get("root_id") != str(proposal.root_id)):
+                raise ValueError("Permission checkpoint no longer matches this step")
+            if await session.scalar(select(or_(
+                goal_stopped(self._agent_id, proposal.root_id, now),
+                deadline_passed(self._agent_id, proposal.root_id, proposal.intention_id, now),
+            ))):
+                raise ValueError("The goal stopped or the deadline passed before this step could resume")
+            brief, links = checkpoint(old, proposal)
+            task = await subtasks.create(
+                task=brief, frame_type=current.frame_type, model=current.model, timeout=timeout,
+                metadata={"dag_id": str(current.dag_id), **metadata, **links}, dag_node_id=current.id, session=session,
+            )
+            current.status, current.subtask_id = "running", task.id
+            current.started_at = current.last_activity_at = now
+            current.resume_proposal_id = None
+            current.tokens_counted = False
+            await session.commit()
+            node.subtask_id = task.id
+            return True
+
     async def awaiting_input_nodes_in_terminal_dags(self, limit: int) -> list[DAGNode]:
         """Harness Phase 3 §3.7: awaiting_input nodes whose DAG has ended.
 
@@ -717,6 +823,7 @@ class DAGStore:
         card: str | None = None,
         due_by: datetime | None = None,
         linked: bool | None = None,
+        expected_subtask_id: UUID | None = None,
         **values: object,
     ) -> bool:
         """Harness Phase 3 §3.3: one conditional node write.
@@ -748,6 +855,8 @@ class DAGStore:
             .where(DAGNode.dag_id.in_(dag_scope))
             .values(**values)
         )
+        if expected_subtask_id is not None:
+            stmt = stmt.where(DAGNode.subtask_id == expected_subtask_id)
         if card is not None:
             stmt = stmt.where(or_(DAGNode.surface_id.is_(None), DAGNode.surface_id == card))
         if due_by is not None:

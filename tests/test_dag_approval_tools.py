@@ -148,4 +148,4 @@ def test_main_builds_the_surface_service_before_the_orchestrator():
     assert source.index("surface_service = None") < orchestrator_at
     assert "surface_service = " not in source[orchestrator_at:]
     assert "surface_service=surface_service" in source
-    assert "register_dag_tools(dispatcher, dag_store, dag_orchestrator, settings=settings)" in source
+    assert "register_dag_tools(dispatcher, dag_store, dag_orchestrator, settings=settings, runner=runner)" in source

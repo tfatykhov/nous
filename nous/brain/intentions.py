@@ -261,7 +261,7 @@ def resolve_wake_policy(spec: IntentionSpec, parent: ParentView | None) -> str:
         # (D3). schedule_task is denylisted inside an internal-only lineage,
         # so that case is unreachable, but it still resolves to container.
         return WAKE_CONTAINER
-    if (parent is not None and parent.authority == AUTHORITY_INTERNAL) or spec.origin_authority == AUTHORITY_INTERNAL:
+    if child_authority(spec, parent) == AUTHORITY_INTERNAL:
         # Inside an internal-only lineage, or from an internal-only turn, the argument is
         # ignored: every result goes back to the continuation (an inline one returns in-turn).
         return WAKE_NONE if spec.inline else WAKE_CONTINUE
@@ -474,6 +474,12 @@ def _deadline(spec: IntentionSpec, parent: ParentView | None) -> datetime | None
     return own
 
 
+def child_authority(spec: IntentionSpec, parent: ParentView | Intention | None) -> str:
+    if spec.origin_authority == AUTHORITY_INTERNAL or (parent and parent.authority == AUTHORITY_INTERNAL):
+        return AUTHORITY_INTERNAL
+    return AUTHORITY_OWNER
+
+
 async def prepare_intention(session: AsyncSession, agent_id: str, spec: IntentionSpec) -> PreparedIntention:
     """Resolve ``spec`` inside the caller's transaction (I1).
 
@@ -513,15 +519,12 @@ async def prepare_intention(session: AsyncSession, agent_id: str, spec: Intentio
         # A schedule from before the flag has no container: no parent, no check.
         lineage_parent = _view(row) if row is not None else None
     new_id = uuid.uuid4()
-    narrowed = (
-        lineage_parent is not None and lineage_parent.authority == AUTHORITY_INTERNAL
-    ) or spec.origin_authority == AUTHORITY_INTERNAL
     return PreparedIntention(
         id=new_id,
         root_id=parent.root_id if parent is not None else new_id,
         parent_id=lineage_parent.id if lineage_parent is not None else None,
         depth=parent.depth + 1 if parent is not None else 0,
-        authority=AUTHORITY_INTERNAL if narrowed else AUTHORITY_OWNER,
+        authority=child_authority(spec, lineage_parent),
         wake_policy=resolve_wake_policy(spec, parent),
         spec=spec,
         deadline=_deadline(spec, parent),

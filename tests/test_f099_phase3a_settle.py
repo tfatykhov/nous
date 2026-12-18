@@ -375,9 +375,12 @@ async def _route(env, method, path, **kwargs) -> httpx.Response:
 
 
 async def _informs(env, arrival_id, proposal_id=None):
-    """The INFORM rows of an arrival as (title, body); a proposal's short id is masked: it differs per row."""
+    """The INFORM rows of an arrival as (title, body); a proposal's full and short IDs differ per row."""
     rows = [r for r in await inbox_rows(env) if r.msg_type == "INFORM" and r.arrival_id == arrival_id]
-    mask = (lambda text: text.replace(proposal_id.hex[:8], "<id>")) if proposal_id is not None else (lambda text: text)
+    def mask(text):
+        if proposal_id is None:
+            return text
+        return text.replace(str(proposal_id), "<uuid>").replace(proposal_id.hex[:8], "<id>")
     return sorted((mask(r.title), mask(r.body)) for r in rows)
 
 

@@ -30,7 +30,7 @@ from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext
 from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, tool_class
 from nous.autonomy import tool_guard
-from nous.brain import continuation, intention_calibration
+from nous.brain import continuation, intention_calibration, permission_resume
 from nous.brain.continuation import INTENT_SESSION_PREFIX, Resolution
 from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG, SOURCE_SUBTASK
 from nous.cancellation import cancel_requested
@@ -90,14 +90,22 @@ PROPOSE_ACTION_SCHEMA: dict[str, Any] = {
     "description": (
         "Stage an action you may not take yourself (an outward send, a schedule, a shell command) for the owner "
         "to approve. Nothing runs now: the owner sees this exact call, and it runs only if they approve it. Then "
-        "end the turn with resolve_intention(decision='ask'). The tool must be a registered tool you are not "
-        "already offered. The whole call must be short enough to read in one message."
+        "end the turn with resolve_intention(decision='ask') if staged. An earlier receipt needs no new ask. "
+        "Use a registered tool and exact arguments you cannot run directly. Keep the call short enough for one message."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
             "tool": {"type": "string"},
             "arguments": {"type": "object"},
+            "blocked_subtask_id": {
+                "type": "string",
+                "description": "Full worker UUID from a BLOCKED result. Resume only after confirmed execution.",
+            },
+            "repeat_of": {
+                "type": "string",
+                "description": "Full proposal UUID for a deliberate new occurrence requiring fresh approval.",
+            },
             "rationale": {
                 "type": "string",
                 "description": "Why the owner should approve this call (at most 1000 characters).",
@@ -313,13 +321,15 @@ def make_propose_action_executor(
     *,
     ctx: ExecutionContext,
     dispatcher: Any,
-    stage: Callable[[str, dict, str], Awaitable[UUID]],
+    stage: Callable[..., Awaitable[UUID]],
     lineage_shell: bool = False,
     build_commands: bool = False,
     workspace_dir: str = "",
     extra_write_dirs: Sequence[str] = (),
     on_alias: Callable[[str, str | None], None] | None = None,
     sends_to_owner: Callable[[str, dict], bool] | None = None,
+    preview: Callable[[ExecutionContext, str, dict], str | None] | None = None,
+    previous: Callable[[str, dict, UUID | None], Awaitable[None]] | None = None,
     settings: Any = None,
 ) -> Callable[..., Awaitable[tuple[str, bool]]]:
     """The executor of ``propose_action`` for one turn (the ``extra_tools`` shape: ``(text, is_error)``).
@@ -363,6 +373,10 @@ def make_propose_action_executor(
             tool, arguments = alias.target, alias.translate(arguments)
         if not dispatcher.is_registered(tool):
             return f"Error: {tool} is not a registered tool, so there is nothing to propose.", True
+        proven = {"proven": True} if request_checks_on(settings) else {}
+        problems = dispatcher.validate_call(tool, arguments, **proven)
+        if problems:
+            return "Error: this call is not well-formed: " + "; ".join(problems) + ".", True
         cls = tool_class(tool)
         if ctx.coordinator and (why := tool_policy.team_proposal_refusal(tool)) is not None:
             if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
@@ -378,7 +392,7 @@ def make_propose_action_executor(
                 "while the work is below its depth and spawn limits, and otherwise end with report, drop or ask.",
                 True,
             )
-        if tool_policy.internal_only_allowed(tool, ctx=probe, lineage_shell=lineage_shell) and not (
+        if preview is None and tool_policy.internal_only_allowed(tool, ctx=probe, lineage_shell=lineage_shell) and not (
             tool == "bash"
             and not tool_policy.lineage_bash_allowed(
                 probe,
@@ -389,18 +403,25 @@ def make_propose_action_executor(
             )
         ):
             return f"Error: {tool} is a tool you may call yourself, so call it yourself; it is not a proposal.", True
+        problem = preview(ctx, tool, arguments) if preview else None
         if tool in tool_policy.OWNER_SEND_TOOLS and sends_to_owner is not None and sends_to_owner(tool, arguments):
-            return (
-                f"Error: this {tool} call goes only to the owner, so you may make it yourself: call it yourself; it is "
-                "not a proposal.",
-                True,
-            )
-        proven = {"proven": True} if request_checks_on(settings) else {}
-        problems = dispatcher.validate_call(tool, arguments, **proven)
-        if problems:
-            return "Error: this call is not well-formed: " + "; ".join(problems) + ".", True
+            problem = f"this {tool} call goes only to the owner, so call it yourself; it is not a proposal."
         try:
-            proposal_id = await stage(tool, arguments, rationale)
+            links = {}
+            for key in ("repeat_of", "blocked_subtask_id"):
+                if key in kwargs:
+                    try:
+                        links[key] = UUID(str(kwargs[key]))
+                    except ValueError:
+                        return f"Error: {key} requires a full UUID.", True
+            # A grant can change between turns. Check for a prior receipt before advising a direct call.
+            if problem:
+                if previous is not None:
+                    await previous(tool, arguments, links.get("repeat_of"))
+                return f"Error: {problem}", True
+            proposal_id = await stage(tool, arguments, rationale, **links)
+        except continuation.PriorReceipt as receipt:
+            return str(receipt), False
         except continuation.ProposalRefused as refused:
             return f"Error: {refused}", True
         if proposal_id not in state.proposals:
@@ -1440,6 +1461,29 @@ class ContinuationRunner:
                 resolution=Resolution("drop", NO_ROWS_NOTE, False, 1.0),
                 outcome=continuation.OUTCOME_RESOLVED,
             )
+        if any(r.arrival_id and r.msg_type == "INFORM" for r in claim.inbox_rows):
+            from nous.heart.subtasks import SubtaskQueueFull
+
+            try:
+                async with self._db.session() as session:
+                    proposals, shown = await continuation.resume_receipts(session, agent_id, claim)
+                    if shown:
+                        # Unrelated results remain undelivered and return through the late-result path.
+                        done = await continuation.commit_arrival(
+                            session, agent_id, dataclasses.replace(claim, inbox_rows=tuple(shown)),
+                            resolution=Resolution("continue", "Approved action completed. Resume remaining work.",
+                                                  True, 1.0),
+                            outcome=continuation.OUTCOME_RESOLVED, settings=settings,
+                        )
+                        if done is not None:
+                            for proposal in proposals:
+                                await permission_resume.resume(session, self._heart.subtasks, proposal, settings)
+                            await session.commit()
+                        return done
+            except SubtaskQueueFull:
+                # Roll back both the wake and the enqueue before making the checkpoint claimable.
+                await self._release(claim)
+                return None
         return await self._turn(claim, limits, state)
 
     async def _turn(
@@ -1513,6 +1557,11 @@ class ContinuationRunner:
             )
         }
         if self._dispatcher is not None:  # a proposal is validated against the dispatcher's tools and schemas
+            async def previous(tool: str, arguments: dict, repeat_of: UUID | None) -> None:
+                async with self._db.session() as session:
+                    stored = await continuation.proposal_arguments(session, arguments)
+                    await continuation.check_previous(session, self._agent_id, claim.root_id, tool, stored, repeat_of)
+
             extra_tools["propose_action"] = (
                 TEAM_PROPOSE_SCHEMA if team else PROPOSE_ACTION_SCHEMA,
                 make_propose_action_executor(
@@ -1520,6 +1569,8 @@ class ContinuationRunner:
                     ctx=context,
                     dispatcher=self._dispatcher,
                     stage=self._stager(claim),
+                    previous=previous,
+                    preview=self._runner.proposal_problem if hasattr(type(self._runner), "proposal_problem") else None,
                     lineage_shell=settings.f099_lineage_shell,
                     build_commands=settings.f099_lineage_build_commands,
                     workspace_dir=settings.workspace_dir,
@@ -1802,10 +1853,10 @@ class ContinuationRunner:
         tools = tool_guard.owner_send_tools(self._settings, "continuation", session_id)
         return [tool for tool in tools if self._dispatcher is not None and self._dispatcher.is_registered(tool)]
 
-    def _stager(self, claim: continuation.Claim) -> Callable[[str, dict, str], Awaitable[UUID]]:
+    def _stager(self, claim: continuation.Claim) -> Callable[..., Awaitable[UUID]]:
         """``stage`` for ``propose_action``: one proposal under this claim, in a session of its own."""
 
-        async def stage(tool: str, arguments: dict, rationale: str) -> UUID:
+        async def stage(tool: str, arguments: dict, rationale: str, **links: UUID) -> UUID:
             async with self._db.session() as session:
                 proposal_id = await continuation.stage_proposal(
                     session,
@@ -1816,6 +1867,8 @@ class ContinuationRunner:
                     tool=tool,
                     arguments=arguments,
                     rationale=rationale,
+                    claim=claim,
+                    **links,
                 )
                 await session.commit()
             return proposal_id

@@ -36,6 +36,8 @@ CREATORS = {
     "nous/goals/team_tools.py": None,  # the run of a team's task
     "nous/goals/review_runs.py": None,  # the run of a review's reviewer or critic, a team task's run like the one above
     "nous/handlers/task_scheduler.py": '"schedule_id"',
+    "nous/brain/permission_resume.py": None,  # resumed ordinary worker
+    "nous/dag/store.py": '"dag_id"',  # resumed workflow step
     "nous/dag/orchestrator.py": '"dag_id"',
     "nous/a2ui/actions.py": '"a2ui_action_id"',
 }
@@ -70,6 +72,7 @@ def test_every_creator_of_a_subtask_writes_the_marker_the_worker_reads():
             assert "dag_node_id" not in calls[0], rel
         else:
             assert marker in calls[0], rel
+    assert "dag_node_id=current.id" in found["nous/dag/store.py"][0]
     assert "dag_node_id=node.id" in found["nous/dag/orchestrator.py"][0]
 
 

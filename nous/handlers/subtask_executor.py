@@ -246,6 +246,10 @@ async def execute_hardened(
         options_block = await worker_options.worker_block(heart, settings, subtask)
         # A team task's run: unless what it was given is what was checked, it runs no attempt either.
         stamp = ExecutionContext.for_subtask(subtask, session_id)
+        if stamp.worker_tools and hasattr(type(runner), "missing_worker_tools"):
+            missing = runner.missing_worker_tools(stamp, subtask.frame_type or "task")
+            if missing:
+                options_block += "\nUnavailable on this run: " + ", ".join(sorted(missing))
         if stamp.solo_box is not None:
             team_block = await team_task.start_solo_box(stamp.solo_box)
         else:
@@ -924,8 +928,7 @@ async def _persist_outcome(
     if last_result.outcome == "incomplete_blocked":
         # status='completed' (per spec mechanism 6) but final_outcome surfaces
         # the block. _format_subtask_results renders this as a separate
-        # "Blocked Subtask" section; DAG _sync_subtask_node treats it as a
-        # node failure (see PR-2 task #24).
+        # "Blocked Subtask" section. A DAG can park a permission blocker here.
         summary = (
             last_result.report.summary if last_result.report else last_result.reason
         )

@@ -21,6 +21,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from nous import undo_journal
 from nous.api.execution_context import ExecutionContext, lineage_from_stamp
+from nous.autonomy import tool_guard
+from nous.brain.intentions import AUTHORITY_INTERNAL
+from nous.dag.schemas import self_completion_blocked
 from nous.handlers import schedule_guard
 from nous.heartbeat import check_guard
 from nous.heartbeat.registry import BaseCheck
@@ -167,6 +170,8 @@ class DynamicCheck(BaseCheck):
         on_complete_tools: list[str] | None = None,
         active_runs: dict[str, set[DynamicCheck]] | None = None,
         intention: dict | None = None,
+        loader: DynamicCheckLoader | None = None,
+        completion_node: str | None = None,
         guard: Any = check_guard.NO_GUARD,
         guards: check_guard.CheckGuardContext | None = None,
     ) -> None:
@@ -187,6 +192,8 @@ class DynamicCheck(BaseCheck):
         # F099 I3: the lineage of the DAG this check runs for (its row's
         # metadata.intention); read into the heartbeat_check context.
         self._intention = intention
+        self._loader = loader
+        self._completion_node = completion_node
         # F107 phase 3: the row's metadata.guard as written, or NO_GUARD with no such key (anything not an object,
         # null included, is refused as invalid, never ignored), and the loader's guard context.
         self._guard = guard
@@ -282,17 +289,24 @@ class DynamicCheck(BaseCheck):
         receipt, shadow = guarded
         if receipt is None:
             return CheckResult()  # the guard certified a no-op: no model call
-        has_pipeline_tools = bool({"heartbeat_check_create", "heartbeat_check_manage"} & set(self._tools))
+        _, _, authority = lineage_from_stamp(self._intention)
+        guard = tool_guard.current()
         pipeline_section = ""
-        if has_pipeline_tools:
+        if self._completion_node and authority == AUTHORITY_INTERNAL and not self_completion_blocked():
             pipeline_section = (
-                "\n\nYou can create follow-up checks with heartbeat_check_create "
-                "and manage existing checks (enable/disable/delete/update) with "
-                "heartbeat_check_manage. This lets you build sequential pipelines: "
-                "spawn the next step as a new check, then disable yourself with "
-                "heartbeat_check_manage(action='disable', name='" + self.name + "') "
-                "when your task is complete."
+                '\nWhen this step is finished, include "complete_check": true in the JSON response. '
+                'Otherwise omit it. This ends only this check.'
             )
+        elif authority != AUTHORITY_INTERNAL:
+            available = {name for name in self._tools
+                         if not guard or not guard.denies("heartbeat_check", session_id, name)}
+            if "heartbeat_check_create" in available:
+                pipeline_section += "\nYou can create follow-up checks with heartbeat_check_create."
+            if "heartbeat_check_manage" in available:
+                pipeline_section += (
+                    "\nYou can manage checks with heartbeat_check_manage and disable yourself with "
+                    f"heartbeat_check_manage(action='disable', name='{self.name}') when finished."
+                )
         instruction = (
             f"[Dynamic Heartbeat Check: {self.name}]\n"
             f"You are running a heartbeat check. Your job is to evaluate "
@@ -496,7 +510,7 @@ class DynamicCheck(BaseCheck):
         assert self._runner is not None
         _CURRENT_CHECK_RUN.set(asyncio.current_task())
         intention_id, root_intention_id, authority = lineage_from_stamp(self._intention)
-        return await self._runner.run_turn(
+        result = await self._runner.run_turn(
             session_id,
             instruction,
             platform="heartbeat",
@@ -515,6 +529,30 @@ class DynamicCheck(BaseCheck):
                 authority=authority,
             ),
         )
+
+        if (
+            self._completion_node and authority == AUTHORITY_INTERNAL and self._loader is not None
+            and not getattr(result[1], "refuse_active", False)
+        ):
+            try:
+                data = json.loads(result[0])
+            except (TypeError, ValueError):
+                data = None
+            if (
+                isinstance(data, dict) and data.get("complete_check") is True
+                and data.keys() <= {"complete_check", "has_findings", "findings"}
+                and type(data.get("has_findings")) is bool
+                and isinstance(data.get("findings"), list)
+                and data["has_findings"] == bool(data["findings"])
+                and all(isinstance(item, dict) and isinstance(item.get("summary"), str)
+                        and item["summary"].strip() and item.keys() <= {"summary", "urgency", "needs_action"}
+                        and item.get("urgency", "normal") in _URGENCIES
+                        and type(item.get("needs_action", False)) is bool for item in data["findings"])
+            ):
+                self._parse_findings(result[0])  # validate before committing the disable
+                async with self._loader._mutation_lock:
+                    await self._loader._manage_check_locked("disable", self.name, None, completing=self)
+        return result
 
     def _parse_findings(self, response: str) -> list[Finding]:
         """Extract findings from LLM JSON response."""
@@ -553,7 +591,8 @@ class DynamicCheck(BaseCheck):
     def signature(self) -> str:
         """Return a signature string for change detection."""
         return (
-            f"{self.name}|{self._prompt}|{self._tools}|{self.interval}|{self.timeout}|"
+            f"{self.check_id}|{self._completion_node}|{self._intention}|{self.name}|"
+            f"{self._prompt}|{self._tools}|{self.interval}|{self.timeout}|"
             f"{self.urgent_override}|{self._cron_expr}|{self.on_complete_prompt}|{self.on_complete_tools}|"
             f"{json.dumps(self._guard, sort_keys=True, default=str)}"
         )
@@ -674,6 +713,8 @@ class DynamicCheckLoader:
                 on_complete_tools=row.on_complete_tools or [],
                 active_runs=self._active_runs,
                 intention=_meta(row).get("intention"),
+                loader=self,
+                completion_node=_meta(row).get("dag_node_id") if _meta(row).get("self_complete") is True else None,
                 guard=_meta(row).get("guard", check_guard.NO_GUARD),
                 guards=self._guards,
             )
@@ -993,6 +1034,8 @@ class DynamicCheckLoader:
             on_complete_tools=validated_on_complete_tools,
             active_runs=self._active_runs,
             intention=(metadata or {}).get("intention"),
+            loader=self,
+            completion_node=metadata.get("dag_node_id") if metadata and metadata.get("self_complete") is True else None,
             guard=(metadata or {}).get("guard", check_guard.NO_GUARD),
             guards=self._guards,
         )
@@ -1046,6 +1089,7 @@ class DynamicCheckLoader:
         updates: dict | None,
         *,
         capture: dict | None = None,
+        completing: DynamicCheck | None = None,
     ) -> dict[str, Any]:
         """manage_check() body; the caller holds ``_mutation_lock``."""
         from nous.storage.models import DynamicCheckModel
@@ -1074,6 +1118,30 @@ class DynamicCheckLoader:
             model = result.scalar_one_or_none()
             if model is None:
                 raise ValueError(f"Dynamic check '{name}' not found")
+
+            if completing is not None:
+                from nous.storage.models import DAGNode, ExecutionDAG
+
+                live = await session.scalar(
+                    select(DAGNode.id).join(ExecutionDAG).where(
+                        ExecutionDAG.agent_id == self._agent_id, ExecutionDAG.status.in_(("pending", "running")),
+                        DAGNode.id == UUID(completing._completion_node), DAGNode.node_type == "check",
+                        DAGNode.check_name == name, DAGNode.status == "running",
+                        func.trim(func.coalesce(DAGNode.completion_check, "")) == "",
+                    )
+                )
+                task = asyncio.current_task()
+                if (
+                    live is None or self_completion_blocked()
+                    or task not in completing._run_tasks or task is not _CURRENT_CHECK_RUN.get()
+                    or task.cancelling() or task in completing._disable_cancelled
+                    or not model.enabled or completing._self_disabled or not completing.active
+                    or self._registry.is_fenced(name) or self._registry.get_check(name) is not completing
+                    or str(model.id) != completing.check_id or _meta(model).get("self_complete") is not True
+                    or _meta(model).get("dag_node_id") != completing._completion_node
+                    or _meta(model).get("intention") != completing.intention_stamp
+                ):
+                    raise DynamicCheckCancelled("Check is no longer the active workflow step")
 
             # Undo journal: each action records the row before it (never
             # blocks), inside a block that discards the snapshot when the

@@ -733,9 +733,10 @@ def render_block(persona: Persona | None, tools: Iterable[str] | None) -> str:
         lines.append("This procedure is loaded in full above; do not call `get_procedure` for it.")
     if tools is not None:
         lines.append(
-            f"Tools available in this task: {', '.join(sorted(tools))}. Instructions elsewhere in this prompt that "
+            f"Upper limit on task tools: {', '.join(sorted(tools))}. Use only tools actually offered. "
+            "Instructions elsewhere in this prompt that "
             "name other tools do not apply. If you cannot finish without another tool, call "
-            f"{FINAL_REPORT} with incomplete=true and a specific blocked_reason."
+            f"{FINAL_REPORT} with incomplete=true, blocked_tool and a specific blocked_reason."
         )
         if not {"write_file", "box_keep"}.intersection(tools):
             lines.append(

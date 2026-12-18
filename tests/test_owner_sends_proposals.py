@@ -46,7 +46,7 @@ from nous.handlers.continuation_runner import ArrivalState, make_propose_action_
 from nous.storage.models import IntentionProposal
 
 OWN = "dana@example.com"
-LINE = "Its runs get the same limits and tools as this background work."
+LINE = "Each scheduled run uses the tools and permissions allowed when it starts."
 EMAIL = {"to": OWN, "subject": "Snow", "body": "40 cm overnight."}
 OTHER = {**EMAIL, "to": "kim@example.com"}
 SCHEDULE = {"task": "Look at the snow report.", "every": "daily at 8am"}
