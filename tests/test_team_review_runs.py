@@ -446,6 +446,19 @@ async def test_a_retry_is_told_why_its_last_try_was_rejected(runner_env, tmp_pat
     assert "Your last try at this turn was rejected" in task.brief and review_judge.MARKER in task.brief
 
 
+async def test_a_retry_of_a_run_that_sent_no_report_is_told_to_send_it_with_the_tool(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    said = await answer(w, None, status="failed", outcome="incomplete_no_terminal")
+    assert said == "started the reviewer, exchange 1"
+    again = (await turns(w))[-1]
+    async with w.db.session() as s:
+        task = await s.get(TeamTask, again.task_id)
+    assert (
+        "Your last try at this turn was rejected: the run ended without calling submit_final_report: send your report "
+        "with that tool. Correct that" in task.brief
+    )
+
+
 async def test_an_omission_cites_intent_and_long_files_are_read_in_parts(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     lines = review_runs.texts((await reviews(w))[0])[review_runs.INTENT_FILE]
@@ -1068,10 +1081,12 @@ def _envelope(row, role: str, exchange: int, **body) -> str:
     )
 
 
-async def _role_loop(w, turn, responses, settings_over: dict | None = None, **loop) -> tuple[str, Any, Any]:
-    """``turn``'s run through the real tool loop, the model answering ``responses`` (each a list of (id, tool, input))
-    in turn, with read_goal_file and the report's check as a review run has them: what the loop said, the report
-    collector, and the API mock."""
+async def _role_loop(
+    w, turn, responses, settings_over: dict | None = None, collector: Any = None, **loop
+) -> tuple[str, Any, Any]:
+    """``turn``'s run through the real tool loop, the model answering ``responses`` (each a list of (id, tool, input),
+    words, or an ApiResponse as it is) in turn, with read_goal_file and the report's check as a review run has them:
+    what the loop said, the report collector, and the API mock."""
     import functools
     from unittest.mock import AsyncMock, MagicMock
 
@@ -1111,14 +1126,17 @@ async def _role_loop(w, turn, responses, settings_over: dict | None = None, **lo
     runner._dispatcher.dispatch = dispatch
 
     def response(calls) -> ApiResponse:
+        if isinstance(calls, str):  # a response of words only
+            usage = {"input_tokens": 10, "output_tokens": 5}
+            return ApiResponse(content=[{"type": "text", "text": calls}], stop_reason="end_turn", usage=usage)
         blocks = [{"type": "tool_use", "id": f"t{n}", "name": name, "input": args} for n, name, args in calls]
         return ApiResponse(content=blocks, stop_reason="tool_use", usage={"input_tokens": 10, "output_tokens": 5})
 
     runner._api = AsyncMock()
     runner._api.call = AsyncMock(  # an exception in ``responses``: that request fails
-        side_effect=[calls if isinstance(calls, Exception) else response(calls) for calls in responses]
+        side_effect=[calls if isinstance(calls, Exception | ApiResponse) else response(calls) for calls in responses]
     )
-    collector = SubtaskReportCollector()
+    collector = SubtaskReportCollector() if collector is None else collector
     check = functools.partial(review_runs.report_problem, w.db, w.env.settings, turn.task_id)
     conversation = Conversation(session_id="s")
     conversation.messages.append(Message(role="user", content="review"))
@@ -1163,6 +1181,180 @@ async def test_a_last_page_read_and_an_approval_in_one_response_do_not_count(run
     async with w.db.session() as s:
         coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
     assert coverage[review_runs.REFUSED] is True and coverage["staged"] == [] and coverage["read"][w.rel]
+
+
+async def test_a_review_run_that_ends_with_words_is_told_once_and_still_cannot_approve_unread_work(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    """A role's run that ends its turn with words (G-26) is told once to send its report with the tool; its approval of
+    work it has not read is still refused, it reads, and its next approval is taken. Every request's usage counts."""
+    from nous.api.runner import TEXT_END_NOTE
+
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    usage = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
+    responses = [
+        "I approve the work.",
+        [(1, "submit_final_report", approve)],
+        [(2, "read_goal_file", {"path": w.rel})],
+        [(3, "submit_final_report", approve)],
+    ]
+    said, collector, call = await _role_loop(w, r1, responses, token_cap=10**9, usage_out=usage)
+    assert said == "Report submitted." and call.await_count == 4 and collector.get() == approve
+    sent = [c.args[0]["messages"] for c in call.await_args_list]
+    said_then, told = sent[1][-2:]  # the API's form: the last user message carries a cache mark
+    assert said_then["role"] == "assistant" and "I approve the work." in str(said_then["content"])
+    assert told["role"] == "user" and TEXT_END_NOTE in str(told["content"])
+    assert sum(TEXT_END_NOTE in str(m["content"]) for m in sent[3]) == 1  # told once
+    refused = next(b for b in sent[2][-1]["content"] if isinstance(b, dict) and b.get("tool_use_id") == "t1")
+    assert refused["is_error"] and "Not yet seen" in str(refused["content"]), refused  # the reading gate holds
+    assert (usage["input_tokens"], usage["output_tokens"]) == (4 * 10, 4 * 5)
+
+
+async def test_a_review_runs_report_as_json_still_cannot_approve_unread_work(runner_env, tmp_path):  # noqa: F811
+    """A role's run that ends with words twice is asked for its report as JSON (no tool can run, the effort kept beside
+    the format); that report goes through the report's own check, so an approval of work not read is refused, and the
+    run ends without a report as before. Every request's usage counts."""
+    from nous.api.runner import REPORT_AS_JSON_NOTE
+
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    usage = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
+    sonnet = {"model": "claude-sonnet-5-5", "background_model": "claude-sonnet-5-5", "effort": "medium"}
+    said, collector, call = await _role_loop(
+        w,
+        r1,
+        ["The work is fine.", "I approve it.", json.dumps(approve)],
+        settings_over=sonnet,
+        token_cap=10**9,
+        usage_out=usage,
+    )
+    assert said == json.dumps(approve) and call.await_count == 3 and collector.get() is None
+    payloads = [c.args[0] for c in call.await_args_list]
+    assert [p.get("tool_choice") for p in payloads] == [None, None, {"type": "none"}]
+    assert [p["output_config"].get("format") is not None for p in payloads] == [False, False, True]
+    assert {p["output_config"]["effort"] for p in payloads} == {"medium"}  # the format is added, the effort kept
+    assert [t["name"] for t in payloads[2]["tools"]] == [t["name"] for t in payloads[0]["tools"]]
+    assert REPORT_AS_JSON_NOTE in str(payloads[2]["messages"][-1]["content"])
+    async with w.db.session() as s:
+        coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
+    assert coverage[review_runs.REFUSED] is True  # the reading gate refused it
+    assert (usage["input_tokens"], usage["output_tokens"]) == (3 * 10, 3 * 5)
+    await answer(w, None, status="failed", outcome="incomplete_no_terminal", read=False)
+    async with w.db.session() as s:
+        brief = (await s.get(TeamTask, (await turns(w))[-1].task_id)).brief
+    assert review_runs.UNREAD in brief and "without calling submit_final_report" not in brief  # it did send one
+
+
+def _reply(blocks: list[dict], stop: str = "end_turn") -> Any:
+    from nous.api.anthropic_client import ApiResponse
+
+    return ApiResponse(content=blocks, stop_reason=stop, usage={"input_tokens": 10, "output_tokens": 5})
+
+
+def _fresh_usage() -> dict[str, int]:
+    return {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
+
+
+@pytest.mark.parametrize("stop", ["refusal", "max_tokens"])
+async def test_a_reply_that_did_not_end_of_itself_is_neither_nudged_nor_made_a_report(runner_env, tmp_path, stop):  # noqa: F811
+    """A refusal (billed, HTTP 200) or a reply cut off at max_tokens leaves the recovery: at the first text end no
+    nudge, at the JSON round no report from its words, even when they parse. No further request; usage once each."""
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    report = json.dumps({"summary": _envelope(row, "reviewer", 1, verdict="findings", findings=[])})
+    for responses, requests in (
+        ([_reply([{"type": "text", "text": "I will not review this."}], stop)], 1),
+        (["The work is fine.", "I approve it.", _reply([{"type": "text", "text": report}], stop)], 3),
+    ):
+        usage = _fresh_usage()
+        said, collector, call = await _role_loop(w, r1, responses, token_cap=10**9, usage_out=usage)
+        assert call.await_count == requests and collector.get() is None and said != "Report submitted."
+        assert usage == {"input_tokens": 10 * requests, "output_tokens": 5 * requests, "tool_calls": 0}
+
+
+async def test_a_rejected_report_as_json_at_the_call_limit_ends_the_review_run_as_a_refused_call_would(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    """With its one tool call taken by an approval as JSON refused unread, the run ends with ReviewRunEnded, as a real
+    refused report at the limit does: no closing request, nothing sent after it."""
+    from nous.api.subtask_tools import SubtaskReportCollector
+
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    usage, collector = _fresh_usage(), SubtaskReportCollector()
+    with pytest.raises(team_task.ReviewRunEnded, match="the run reached its 1 tool calls"):
+        await _role_loop(
+            w,
+            r1,
+            ["The work is fine.", "I approve it.", json.dumps(approve)],
+            collector=collector,
+            max_tool_calls=1,
+            token_cap=10**9,
+            usage_out=usage,
+        )
+    assert usage == {"input_tokens": 3 * 10, "output_tokens": 3 * 5, "tool_calls": 1} and collector.get() is None
+
+
+async def test_a_nudged_review_run_reads_the_last_page_and_its_approval_as_json_is_taken(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """The nudge leads it to read; the page counts once a request carried it, so its approval as JSON after more words
+    is taken. The thinking of each reply (signed, redacted) goes back unchanged and in order, beside its words."""
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    first = [
+        {"type": "thinking", "thinking": "", "signature": "sig-1"},
+        {"type": "redacted_thinking", "data": "opaque-1"},
+        {"type": "text", "text": "I approve the work."},
+    ]
+    second = [
+        {"type": "thinking", "thinking": "", "signature": "sig-2"},
+        {"type": "redacted_thinking", "data": "opaque-2"},
+        {"type": "text", "text": "Read it all; I approve."},
+    ]
+    sonnet = {"model": "claude-sonnet-5-5", "thinking_mode": "adaptive", "effort": "medium"}
+    seen: list[dict] = []  # what the coverage counted as read, after each response's credit
+    from nous.api.runner import AgentRunner
+
+    real = AgentRunner._review_credit
+
+    async def credit(self, ctx, messages):
+        await real(self, ctx, messages)
+        async with w.db.session() as s:
+            cover = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
+        seen.append(dict(cover.get("read", {})))
+
+    monkeypatch.setattr(AgentRunner, "_review_credit", credit)
+    last = [{"type": "thinking", "thinking": "", "signature": "sig-3"}, {"type": "text", "text": json.dumps(approve)}]
+    said, collector, call = await _role_loop(
+        w,
+        r1,
+        [_reply(first), [(1, "read_goal_file", {"path": w.rel})], _reply(second), _reply(last)],
+        settings_over=sonnet,
+        token_cap=10**9,
+    )
+    assert said == "Report submitted." and collector.get() == approve and call.await_count == 4
+    payloads = [c.args[0] for c in call.await_args_list]
+    assert all(p["thinking"] == {"type": "adaptive"} for p in payloads)
+    assert [m["content"] for m in payloads[1]["messages"] if m["role"] == "assistant"][-1] == first
+    assert [m["content"] for m in payloads[3]["messages"] if m["role"] == "assistant"][-1] == second
+    assert payloads[3]["tool_choice"] == {"type": "none"} and payloads[3]["output_config"]["effort"] == "medium"
+    assert payloads[3]["output_config"]["format"]["type"] == "json_schema"
+    assert w.rel not in seen[1] and w.rel in seen[2]  # the page counts once the next request carried it
 
 
 # Real source, about four pages: SmartCompress cuts a page of it to about a quarter (pruning and compaction would cut

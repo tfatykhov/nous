@@ -5,6 +5,7 @@ run that dies still says what it spent. Any other task's requests and ends are a
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from dataclasses import replace
 from unittest.mock import AsyncMock
@@ -16,7 +17,8 @@ from sqlalchemy import update
 from team_support import team_session, team_world
 
 from nous import team_task, worker_options
-from nous.api.runner import CLOSING_REPORT_NOTE
+from nous.api.runner import CLOSING_REPORT_NOTE, REPORT_AS_JSON_NOTE, TEXT_END_NOTE
+from nous.api.subtask_tools import build_submit_final_report_schema
 from nous.handlers.subtask_executor import HardenedRunState, execute_hardened
 from nous.handlers.subtask_worker import SubtaskWorkerPool
 from nous.storage.models import Subtask
@@ -207,6 +209,146 @@ async def test_a_closing_call_with_no_report_fails_once_and_is_not_tried_again(r
     row = await w.env.heart.subtasks.get(run.id)
     assert result.outcome == "incomplete_no_terminal" and (row.status, row.attempts) == ("failed", 1)
     assert len(w.model.calls) == 2
+
+
+def nudges(call: dict) -> int:
+    return sum(m["role"] == "user" and m["content"] == TEXT_END_NOTE for m in call["messages"])
+
+
+async def test_a_run_that_ends_with_words_is_told_once_to_send_its_report_and_sends_it(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [say("Here is what I found.")], [REPORT])
+    run = await run_of(w, root, cap=1_000_000)
+    text, result = await go(w, run)
+    assert result.ok and text == SUMMARY
+    calls = w.model.calls
+    assert [nudges(c) for c in calls] == [0, 0, 1] and calls[2]["messages"][-1]["content"] == TEXT_END_NOTE
+    assert calls[2]["messages"][-2] == {"role": "assistant", "content": [say("Here is what I found.")]}
+    assert names(calls[2]) == names(calls[0])  # the same tools: it may read on
+    row = await w.env.heart.subtasks.get(run.id)
+    assert (row.status, row.attempts, row.tokens_in + row.tokens_out) == ("completed", 1, 3 * COST)
+
+
+WORDS = [LOOK], [say("Here is what I found.")], [say("As I said.")]
+
+
+async def test_a_run_that_ends_with_words_again_is_asked_for_its_report_as_json_and_it_runs(runner_env):  # noqa: F811
+    w, root = await world(runner_env, *WORDS, [say(json.dumps({"summary": SUMMARY, "confidence": 0.8}))])
+    run = await run_of(w, root, cap=1_000_000)
+    text, result = await go(w, run)
+    assert result.ok and text == SUMMARY
+    calls = w.model.calls
+    assert [c.get("tool_choice") for c in calls] == [None, None, None, {"type": "none"}]
+    assert [c.get("output_format") for c in calls[:3]] == [None] * 3
+    schema = calls[3]["output_format"]["schema"]
+    assert calls[3]["output_format"]["type"] == "json_schema" and schema["additionalProperties"] is False
+    assert "minLength" not in schema["properties"]["summary"] and "minimum" not in schema["properties"]["confidence"]
+    assert "default" not in schema["properties"]["findings"] and schema["required"] == ["summary"]
+    assert names(calls[3]) == names(calls[0])  # the same tools: the cached prefix holds
+    assert [nudges(c) for c in calls] == [0, 0, 1, 1] and calls[3]["messages"][-1]["content"] == REPORT_AS_JSON_NOTE
+    row = await w.env.heart.subtasks.get(run.id)
+    assert (row.status, row.attempts, row.tokens_in + row.tokens_out) == ("completed", 1, 4 * COST)
+
+
+@pytest.mark.parametrize(
+    ("words", "outcome"),
+    [
+        ("As I said, all is done.", "incomplete_no_terminal"),  # no JSON: as before
+        (json.dumps({"summary": "Done."}), "validation_failed"),  # a report the run's checks refuse
+        (json.dumps([{"summary": SUMMARY}]), "incomplete_no_terminal"),  # JSON, but not an object
+    ],
+)
+async def test_a_report_as_json_that_cannot_be_taken_fails_as_before(runner_env, words, outcome):  # noqa: F811
+    w, root = await world(runner_env, *WORDS, [say(words)])
+    run = await run_of(w, root, cap=1_000_000)
+    _text, result = await go(w, run)
+    row = await w.env.heart.subtasks.get(run.id)
+    assert result.outcome == outcome and (row.status, row.attempts) == ("failed", 1) and len(w.model.calls) == 4
+
+
+@pytest.mark.parametrize(
+    ("limit", "calls"),
+    [({"max_turns": 3}, 3), ({"cap": 3 * COST}, 3), ({"max_turns": 2}, 2), ({"cap": 2 * COST}, 2)],
+)
+async def test_words_where_no_request_can_follow_end_the_run_as_before(runner_env, limit, calls):  # noqa: F811
+    """At its last round or its token cap a run that ends with words is asked for nothing (no nudge at the first end,
+    no JSON at the second) and gets no closing call: it ends as before."""
+    w, root = await world(runner_env, *WORDS, **{k: v for k, v in limit.items() if k != "cap"})
+    _text, result = await go(w, await run_of(w, root, cap=limit.get("cap", 1_000_000)))
+    assert result.outcome == "incomplete_no_terminal" and len(w.model.calls) == calls
+    assert not any("output_format" in c for c in w.model.calls)
+
+
+class Refused(Exception):
+    status_code = 400  # as the SDK's error says it, under the client's own RuntimeError
+
+
+def refused() -> RuntimeError:
+    error = RuntimeError("Anthropic SDK error: output_config.format")
+    error.__cause__ = Refused()
+    return error
+
+
+async def test_a_report_as_json_the_api_refuses_ends_the_run_as_before(runner_env):  # noqa: F811
+    w, root = await world(runner_env, *WORDS, refused())
+    run = await run_of(w, root, cap=1_000_000)
+    _text, result = await go(w, run)
+    assert result.outcome == "incomplete_no_terminal" and len(w.model.calls) == 4
+
+
+async def test_any_other_failure_of_the_json_request_is_a_failure_as_before(runner_env):  # noqa: F811
+    w, root = await world(runner_env, *WORDS, RuntimeError("API request timed out: read"))
+    run = await run_of(w, root, cap=1_000_000)
+    _text, result = await go(w, run)
+    assert result.outcome == "errored" and "timed out" in result.reason and len(w.model.calls) == 4
+
+
+THINKING = {"type": "thinking", "thinking": "", "signature": "sig-1"}
+
+
+@pytest.mark.parametrize("reply", [[THINKING], [THINKING, say("  ")], []])
+async def test_a_reply_with_no_words_is_not_nudged(runner_env, reply):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], reply)
+    _text, result = await go(w, await run_of(w, root, cap=1_000_000))
+    assert result.outcome == "incomplete_no_terminal" and len(w.model.calls) == 2
+
+
+async def test_the_nudge_carries_the_replys_thinking_unchanged(runner_env):  # noqa: F811
+    first = [THINKING, say("Here is what I found.")]
+    w, root = await world(runner_env, [LOOK], first, [REPORT])
+    text, result = await go(w, await run_of(w, root, cap=1_000_000))
+    assert result.ok and text == SUMMARY
+    assert w.model.calls[2]["messages"][-2:] == [
+        {"role": "assistant", "content": first},
+        {"role": "user", "content": TEXT_END_NOTE},
+    ]
+
+
+async def test_a_run_whose_report_carries_a_payload_is_nudged_but_not_asked_for_json(runner_env):  # noqa: F811
+    """The F062 payload property (any type) cannot be put as a format: one nudge, then the run ends as before. (A team
+    task refuses a payload schema at its run check, so the runner is driven directly.)"""
+    w, _root = await world(runner_env, [say("Here is what I found.")], [say("As I said.")])
+
+    async def done(**_kw):
+        return "ok", False
+
+    report = build_submit_final_report_schema(True)
+    said, *_ = await w.env.runner.run_turn(
+        "s-payload",
+        "go",
+        is_background=True,
+        skip_episode=True,
+        token_cap=10**9,
+        extra_tools={"submit_final_report": (report, done)},
+    )
+    assert said == "As I said." and len(w.model.calls) == 2 and [nudges(c) for c in w.model.calls] == [0, 1]
+    assert not any("output_format" in c or "tool_choice" in c for c in w.model.calls)
+
+
+async def test_another_task_that_ends_with_words_is_told_nothing(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [say("Here is what I found.")], subtask_max_attempts=1)
+    _text, result = await go(w, await run_of(w, root, cap=None))
+    assert result.outcome == "incomplete_no_terminal" and len(w.model.calls) == 2
+    assert not any(nudges(c) or "tool_choice" in c or "output_format" in c for c in w.model.calls)
 
 
 @pytest.mark.parametrize("stamp", [5, {}, {"cap": "a lot"}, {"cap": True}, {"cap": -1}])

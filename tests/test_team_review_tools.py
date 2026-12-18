@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from f099_support import env_factory, runner_env, use  # noqa: F401
+from f099_support import env_factory, runner_env, say, use  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import select
 from team_support import team_world
@@ -151,6 +151,70 @@ async def test_a_review_run_at_a_limit_ends_for_a_fresh_run_with_no_closing_requ
     w, credited, _, ended = await _review_turn(runner_env, monkeypatch, [[use("list_tasks")]], USED, **limits)
     assert str(ended) == why and len(w.model.calls) == 1  # no closing request: a role not done reading is not forced
     assert credited == [len(w.model.calls[0]["messages"])]  # only what was sent counts; the last results never were
+
+
+@pytest.mark.postgres_only
+async def test_a_review_runs_request_after_words_is_weighed_and_counted_as_a_round(runner_env, monkeypatch):  # noqa: F811
+    """The request that tells a role's run its words were not delivered is a request like any other: weighed before it
+    goes, its usage and reading counted after, and a round of the run."""
+    steps = [[say("The work is fine.")], [use("list_tasks")]]
+    limits = {"token_cap": 10**9, "max_rounds": 2}
+    w, credited, weighed, ended = await _review_turn(runner_env, monkeypatch, steps, USED, **limits)
+    assert str(ended) == "the run reached its 2 rounds" and len(w.model.calls) == 2
+    assert len(weighed) == 2 and credited == [len(c["messages"]) for c in w.model.calls]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("limits", [{"token_cap": 10**9, "max_rounds": 1}, {"token_cap": 50}])  # 110 used by one
+async def test_a_review_runs_words_where_no_request_can_follow_end_it_as_before(runner_env, monkeypatch, limits):  # noqa: F811
+    """At its last round or its token cap a role's run that ends with words is not nudged (no ReviewRunEnded for a
+    request that could not go): it ends as before, without a report."""
+    steps = [[say("The work is fine.")]]
+    w, credited, _, _ = await _review_turn(runner_env, monkeypatch, steps, USED, full=False, **limits)
+    assert len(w.model.calls) == 1 and len(credited) == 1
+
+
+async def test_a_400_on_a_json_request_is_not_the_tool_windows():
+    """Under the tool window a 400 is the window's and the request is sent again in full, except a team run's report
+    as JSON: there the 400 is the format's, and it surfaces."""
+    from nous.api.runner import AgentRunner
+
+    class Status(Exception):
+        status_code = 400
+
+    class Window:
+        def __init__(self):
+            self.asked = []
+
+        def request_tools(self):
+            return []
+
+        def request_messages(self, messages):
+            return messages
+
+        def refused(self, status):
+            self.asked.append(status)
+            return True
+
+    calls = []
+
+    async def call_api(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            error = RuntimeError("Anthropic SDK error: 400")
+            error.__cause__ = Status()
+            raise error
+        return "sent again"
+
+    runner = SimpleNamespace(_call_api=call_api, _tool_window_fallback=lambda *_a: None)
+    window = Window()
+    with pytest.raises(RuntimeError):
+        asked = {"messages": [], "output_format": {"type": "json_schema"}}
+        await AgentRunner._call_tool_api(runner, window, asked, None)
+    assert window.asked == [] and len(calls) == 1
+    calls.clear()
+    assert await AgentRunner._call_tool_api(runner, window, {"messages": []}, None) == "sent again"
+    assert window.asked == [400] and len(calls) == 2
 
 
 @pytest.mark.postgres_only
