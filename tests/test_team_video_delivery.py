@@ -94,6 +94,7 @@ async def test_team_keeps_verifies_sends_and_finishes_video(binding, runner_env,
     movie = make_video(binding, tmp_path, audio=True)
     w = await world(runner_env, tmp_path, telegram_chat_id="-123", telegram_bot_token="fixture")
     w.env.settings._owner_sends_mode = "on"
+    w.env.settings._goal_review_enabled = False  # The receipt can finish this goal without a review pass.
     assert not (await assign(w, OUT))[1]
     run = (await runs(w))[0]
     await finish(w, run)
