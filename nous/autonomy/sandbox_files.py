@@ -91,6 +91,40 @@ def read_object(path: Path, limit: int = SMALL_BYTES) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+def sites_used(goal: str, now: float) -> dict[str, dict[str, int]]:
+    """Read this goal's last seven days from the two bounded gate logs, including pre-v3 host fields."""
+    counts = {"reached": {}, "refused": {}}
+    for name in ("gate.log.1", "gate.log"):
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(STATUS / "gate" / name, flags)
+            with os.fdopen(fd, "rb") as log:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    continue
+                for line in log.read(8 * 1024 * 1024).splitlines():
+                    try:
+                        row = json.loads(line)
+                        if not isinstance(row, dict) or row.get("goal") != goal:
+                            continue
+                        when = datetime.fromisoformat(row["t"])
+                        if when.tzinfo is None or not now - 7 * 86400 <= when.timestamp() <= now + 60:
+                            continue
+                        host = row.get("name", row.get("host"))
+                        if not isinstance(host, str) or not re.fullmatch(r"[a-zA-Z0-9.:_-]{1,253}", host):
+                            continue
+                        host = host.lower().removesuffix(".")
+                        verdict = row["verdict"]
+                        if not isinstance(verdict, str) or not host:
+                            continue
+                        key = "reached" if verdict == "ok" or verdict.startswith("ended:") else "refused"
+                        counts[key][host] = counts[key].get(host, 0) + 1
+                    except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
+                        continue
+        except OSError:
+            continue
+    return counts
+
+
 def _whole(value: Any) -> int | None:
     """``value`` when it is a whole number a clock or a count can have."""
     return value if type(value) is int and 0 <= value < 1 << 40 else None
@@ -265,18 +299,26 @@ class SandboxFiles:
 
     def _sync(self, parts: Parts, on: bool, home: bool, goals: Mapping[str, GoalSandbox], now: float) -> None:
         written = datetime.fromtimestamp(now, UTC).isoformat(timespec="seconds")
+        restricted = any(goal.net != "open" for goal in goals.values())
         _write(
             CONF / "gate.json",
             {
-                "v": 2,
+                "v": 3 if restricted else 2,
                 "on": on,
                 "home_open": home,
-                "goals": {name: {"home_open": goal.home_open} for name, goal in goals.items()},
+                "goals": {
+                    name: {
+                        "home_open": goal.home_open,
+                        **({"net": goal.net, "allow": list(goal.allow)} if restricted else {}),
+                    }
+                    for name, goal in goals.items()
+                },
                 "blocked": [],
                 "out_mb_hour": OUT_MB_HOUR,
                 "written": written,
             },
         )
+        goals = {name: goal for name, goal in goals.items() if goal.net != "off"}
         listed = {name: list(goal.repositories) for name, goal in goals.items()}
         merge = {name: list(goal.merge) for name, goal in goals.items() if goal.merge}
         # Those its team made that are still listed, in any spelling, whatever the switch says now: the relay makes one

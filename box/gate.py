@@ -20,6 +20,8 @@ and one that may be empty:
 Settings file (GATE_CONF, read again for every connection and every second):
   {"v": 2, "on": true, "home_open": true, "goals": {"g12": {"home_open": true}},
    "blocked": ["192.0.2.9", "192.0.2.10:8080"], "out_mb_hour": 2000, "written": "2026-01-01T00:00:00+00:00"}
+  Version 3 includes "net" ("open", "allowlist" or "off") and "allow" (DNS names, optionally starting with "*.")
+  on each goal. Version 2 is open. The client host must pass the name check before lookup.
   "goals": those whose commands have a network; the home subnet is open to one while both "home_open" say so.
   Missing, broken or older than ten minutes: the home subnet is closed, and "on", "goals", "blocked" and "out_mb_hour"
   keep their last good values. Never read since the start: everything is refused. "on": false: everything is refused.
@@ -35,14 +37,14 @@ Status file (GATE_STATUS, replaced whole, at the start and at least once a minut
   so. "never" is the number of addresses in GATE_NEVER.
 
 Log (GATE_LOG, one JSON line per connection, two files of at most 8 MB):
-  {"t", "box", "goal", "label", "host", "ip", "port", "out", "in", "s", "verdict"}
+  {"t", "box", "goal", "label", "host", "name", "ip", "port", "out", "in", "s", "verdict"}
   "box" and "goal" are those of the connection's place, 0 and "" when it had none. "label" is the proxy user name the
   client sent.
 
 Every refusal carries its code in the ``X-Gate`` header: not_configured, starting, settings, off, out_limit, busy,
 bad_request, no_place, no_goal, no_name, special, server, never, never_list, blocked, home_edge,
-home_closed, checks, private, connect. ``no_goal`` comes after ``server``: a box that holds nothing can still ask
-whether the server is refused.
+home_closed, checks, private, connect, not_allowed, offline. ``no_goal`` comes after ``server``: an empty box
+can still ask whether the server is refused.
 """
 
 import asyncio
@@ -70,7 +72,7 @@ CLOCK_SKEW_S = 60
 # Longer than the kernel needs to report that nobody on the link has the address (about 3 s), so that only a dropped
 # packet ends in a timeout.
 CHECK_TIMEOUT_S = 5
-SETTINGS_MAX_BYTES = 256 * 1024
+SETTINGS_MAX_BYTES = 54 * 1024 * 1024  # up to 1000 goals with 200 DNS names each
 BLOCKED_MAX = 1000
 LOG_FILE_BYTES = 8 * 1024 * 1024
 PLACE_MAX_BYTES = 4096
@@ -171,6 +173,16 @@ def parse_port(text: str) -> int:
     return int(text)
 
 
+_DNS_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def dns_name(name: str) -> bool:
+    if len(name) > 253 or not all(_DNS_LABEL.fullmatch(label) for label in name.split(".")):
+        return False
+    # Reject numeric address forms, including shortened, octal and hexadecimal spellings.
+    return not all(re.fullmatch(r"(?:[0-9]+|0[xX][a-fA-F0-9]+)", label) for label in name.split("."))
+
+
 @dataclass(frozen=True)
 class Settings:
     on: bool
@@ -179,12 +191,13 @@ class Settings:
     blocked: frozenset[tuple[ipaddress.IPv4Address, int | None]]
     out_bytes_hour: int
     written: float
+    policies: dict[str, tuple[str, tuple[str, ...]]]
 
     @classmethod
     def parse(cls, raw: bytes, now: float) -> "Settings":
         """Raises ValueError for anything but the exact format."""
-        data = json.loads(raw)
-        if type(data) is not dict or data.get("v") != 2 or type(data["v"]) is not int:
+        data = json.loads(raw, object_pairs_hook=unique_keys)
+        if type(data) is not dict or data.get("v") not in (2, 3) or type(data["v"]) is not int:
             raise ValueError("version")
         on, home_open, rows, out_mb = (data.get(k) for k in ("on", "home_open", "blocked", "out_mb_hour"))
         if type(on) is not bool or type(home_open) is not bool:
@@ -192,9 +205,19 @@ class Settings:
         goals = data.get("goals")
         if type(goals) is not dict or len(goals) > GOALS_MAX or not all(_GOAL.fullmatch(g) for g in goals):
             raise ValueError("goals")
-        for row in goals.values():
-            if type(row) is not dict or set(row) != {"home_open"} or type(row["home_open"]) is not bool:
+        if set(data) != {"v", "on", "home_open", "goals", "blocked", "out_mb_hour", "written"}:
+            raise ValueError("settings")
+        keys = {"home_open"} if data["v"] == 2 else {"home_open", "net", "allow"}
+        policies = {}
+        for goal, row in goals.items():
+            if type(row) is not dict or set(row) != keys or type(row["home_open"]) is not bool:
                 raise ValueError("goals")
+            mode, names = row.get("net", "open"), row.get("allow", [])
+            if mode not in ("open", "allowlist", "off") or type(names) is not list or len(names) > 200:
+                raise ValueError("policy")
+            if any(type(n) is not str or not dns_name(n.removeprefix("*.").removesuffix(".")) for n in names):
+                raise ValueError("allow")
+            policies[goal] = (mode, tuple(n.lower().removesuffix(".") for n in names))
         home = {goal: row["home_open"] for goal, row in goals.items()}
         if type(out_mb) is not int or not 0 <= out_mb <= 10_000_000:
             raise ValueError("out_mb_hour")
@@ -207,7 +230,7 @@ class Settings:
         written = datetime.fromisoformat(data["written"])
         if written.tzinfo is None or written.timestamp() > now + CLOCK_SKEW_S:
             raise ValueError("written")
-        return cls(on, home_open, home, frozenset(blocked), out_mb * 1_000_000, written.timestamp())
+        return cls(on, home_open, home, frozenset(blocked), out_mb * 1_000_000, written.timestamp(), policies)
 
 
 def unique_keys(pairs: list) -> dict:
@@ -317,6 +340,7 @@ class ConnectionLog:
             "s": round(s, 1),
             "verdict": verdict,
         }
+        row["name"] = row["host"]
         line = json.dumps(row).encode("ascii") + b"\n"
         try:
             if self.path.exists() and self.path.stat().st_size + len(line) > self.max_bytes:
@@ -343,6 +367,7 @@ class Connection:
     port: int = 0
     out: int = 0
     in_: int = 0
+    mode: str | None = None
     verdict: str = ""  # set by whoever ends the connection first
     writers: list[asyncio.StreamWriter] = field(default_factory=list)
 
@@ -422,7 +447,9 @@ class Gate:
         now = self.wall()
         try:
             with open(self.conf, "rb") as f:
-                raw = f.read(SETTINGS_MAX_BYTES)  # a longer file is cut and therefore broken
+                raw = f.read(SETTINGS_MAX_BYTES + 1)
+                if len(raw) > SETTINGS_MAX_BYTES:
+                    raise ValueError("settings size")
             self.settings = Settings.parse(raw, now)
             self.settings_state = "old" if now - self.settings.written > STALE_S else "ok"
         except OSError:
@@ -466,8 +493,27 @@ class Gate:
         """Whether the connection's box holds a goal that has a network."""
         return c.place is not None and c.place.goal in self.settings.goals
 
+    def name_refusal(self, c: Connection) -> str | None:
+        if not self.has_goal(c):
+            return None  # preserve the existing no_goal and server checks
+        mode, names = self.settings.policies[c.place.goal]
+        if mode == "off":
+            return "offline"
+        if mode == "allowlist":
+            host = c.host.lower().removesuffix(".")
+            if not dns_name(host) or not any(
+                host.endswith(n[1:]) if n.startswith("*.") else host == n for n in names
+            ):
+                return "not_allowed"
+        if c.mode is not None and c.mode != mode:
+            return "not_allowed"
+        c.mode = mode
+        return None
+
     def verdict(self, c: Connection, ip: str, port: int) -> str | None:
         """None when the gate may connect there now, else the code of the refusal. Call after ``closed``."""
+        if why := self.name_refusal(c):
+            return why
         a = ipaddress.IPv4Address(ip)
         if a.is_link_local or a.is_loopback or a.is_multicast or a.is_unspecified or a.is_reserved:
             return "special"
@@ -591,6 +637,8 @@ class Gate:
         except (OSError, TimeoutError) as e:
             raise Refused("connect", 502) from e
         c.writers.append(uw)
+        if why := self.closed() or self.verdict(c, c.ip, c.port):
+            raise Refused(why)
         c.last = self.clock()
         if method == "CONNECT":
             w.write(b"HTTP/1.1 200 ok\r\n\r\n")
@@ -604,6 +652,8 @@ class Gate:
             tg.create_task(self.pump(c, ur, w, out=False))
 
     async def connect(self, c: Connection) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        if why := self.name_refusal(c):
+            raise Refused(why)
         if not self.has_goal(c) and not is_address(c.host):  # for such a box no name server is asked
             raise Refused("no_goal")
         try:

@@ -1044,6 +1044,12 @@ ENTRIES: tuple[Entry, ...] = (
         card=SANDBOX,
     ),
     Entry(
+        "box_net_default", "Internet for new goals", "Choose which sites a new goal may reach from the sandbox.",
+        "switch", "open", "For goals created after this change.",
+        lambda value: None if value in sandbox.NET_MODES else "Choose open, only these sites or off.",
+        _loosens_nothing, values=sandbox.NET_MODES, card=SANDBOX, salvage=lambda value: ("off", {}),
+    ),
+    Entry(
         "box_home_mode",
         sandbox.HOME_LABEL,
         "Open: a command reaches the devices of your home network, unless it is closed for its goal. Closed: for every "

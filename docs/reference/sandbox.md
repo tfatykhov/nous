@@ -1,5 +1,17 @@
 # The separate boxes (F125)
 
+## Internet for each goal
+
+In **Limits > Sandbox**, choose the default for new goals. Existing goals start open. A goal's **Sandbox** section lets the owner change it and see reached and refused sites from the last seven days of available gate logs. Check each preset against real traffic before relying on it. Saving a preset saves the names themselves.
+
+- **Open** keeps the usual address and home network checks.
+- **Only these sites** checks the requested CONNECT or HTTP host before DNS lookup. A list may contain 200 names. Case and a final dot are ignored. `*.example.org` matches subdomains only. Other names and IP literals receive `X-Gate: not_allowed`. All address checks still apply after lookup.
+- **Off** returns `X-Gate: offline` and disables repository access, command relays and sandbox service calls for that goal. Nous's own web tools are separate.
+
+The gate logs the goal, requested `name` and `verdict` for each connection. A refusal does not request approval. The gate checks active connections again when settings change. While all goals are open, the writer keeps `gate.json` at version 2. Version 3 adds `net` and `allow` to every goal next to `home_open`. The gate reads both versions.
+
+Rebuild the box images with `docker compose --profile box build` and run the updated gate before using the new modes.
+
 ## Standing access for new goals
 
 In **Limits > Team**, turn on **Let goals use configured resources** and confirm once.

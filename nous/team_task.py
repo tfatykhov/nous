@@ -1209,7 +1209,10 @@ def box_ready() -> bool:
 async def start_solo_box(task: SoloBox) -> str:
     if _box_start is None:
         raise TeamTaskError("not run: this server has no sandbox")
-    block = await _box_start(task, ())
+    return await _box_start(task, ())
+
+
+async def solo_relays(block: str) -> str:
     relays = await relay_credentials()
     if relays:
         block += "\nFor one box_run command, choose its relay by name: " + ", ".join(sorted(relays)) + "."

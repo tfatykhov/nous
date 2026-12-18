@@ -48,7 +48,23 @@ export const readSandbox = (signal?: AbortSignal) =>
 export const READ_EVERY_MS = 30_000;
 
 /** What a goal has of the sandbox, as it is sent: all of it, so that nothing is half saved. */
+export const NET_WORDS = { open: 'Open', allowlist: 'Only these sites', off: 'Off' };
+
+// Check each preset against real gate traffic before relying on it. Package hosts and CDNs change.
+export const SITE_PRESETS: Record<string, string[]> = {
+  Python: ['pypi.org', 'files.pythonhosted.org'],
+  Rust: ['crates.io', 'index.crates.io', 'static.crates.io'],
+  Node: ['registry.npmjs.org'],
+  Go: ['proxy.golang.org', 'sum.golang.org'],
+  'Debian and Ubuntu': ['deb.debian.org', 'security.debian.org', 'archive.ubuntu.com', 'security.ubuntu.com'],
+  'Docker Hub': ['registry-1.docker.io', 'auth.docker.io', 'production.cloudflare.docker.com'],
+  'Hugging Face': ['huggingface.co', '*.huggingface.co', '*.hf.co'],
+  'GitHub reads': ['github.com', 'codeload.github.com', 'objects.githubusercontent.com', 'raw.githubusercontent.com'],
+};
+
 export interface GoalSandboxBody {
+  net?: string;
+  allow?: string[];
   on: boolean;
   home_open: boolean;
   repositories: string[];

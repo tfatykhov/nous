@@ -2086,6 +2086,7 @@ class Settings(BaseSettings):
     _outside_judge_decisions_mode: str = PrivateAttr(default="off")
     # F125 the separate box (nous/autonomy/sandbox.py).
     _box_mode: str = PrivateAttr(default="off")
+    _box_net_default: str = PrivateAttr(default="open")
     _box_home_mode: str = PrivateAttr(default="open")
     brief_checks_per_day: int = Field(default=200, ge=1)
     # What a new goal with a team starts with (migration 127 holds the same ranges).
@@ -5879,6 +5880,10 @@ class Settings(BaseSettings):
     def box_mode(self) -> str:
         """``on``: the teams of the goals the owner allowed may run commands in the sandbox; else ``off``."""
         return self._box_mode
+
+    @property
+    def box_net_default(self) -> str:
+        return self._box_net_default
 
     @property
     def box_home_mode(self) -> str:

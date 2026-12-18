@@ -934,7 +934,10 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
         async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
             found = (
                 await s.execute(
-                    select(TeamTask, Goal.title, Goal.done_when, Goal.state, Goal.attachments, Subtask.status)
+                    select(
+                        TeamTask, Goal.title, Goal.done_when, Goal.state, Goal.attachments,
+                        Subtask.status, Goal.sandbox_net,
+                    )
                     .join(Goal, Goal.id == TeamTask.goal_id)
                     .join(Subtask, Subtask.id == TeamTask.run_id)
                     .where(TeamTask.agent_id == agent_id, TeamTask.id == task_id, Subtask.agent_id == agent_id)
@@ -942,7 +945,9 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             ).first()
             if found is None:
                 return None
-            task, goal_title, goal_done_when, goal_state, attached, run_status = found
+            task, goal_title, goal_done_when, goal_state, attached, run_status, net = found
+            if net == "off" and (task.relay or any("-svc__" in name for name in task.tools)):
+                raise team_task.TeamTaskError(sandbox.OFFLINE)
             tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools, settings)
             artifacts = tuple(
                 team_task.Artifact(item["path"], item["digest"], item["size"])
