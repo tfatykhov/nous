@@ -8,6 +8,7 @@ env vars (DB_PASSWORD, DB_PORT, etc.) that docker-compose uses, so a single
 import json
 import logging
 import re
+import stat
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -89,7 +90,12 @@ def lineage_write_dir_resolved(workspace_dir: str, entry: object) -> tuple[Path 
             for r in ((workspace / n).resolve() for n in LINEAGE_WRITE_DIR_RESERVED)
         ):
             return None, "it resolves into or around claude-jobs, intentions or plugins"
-        if d.exists() and not d.is_dir():
+        # Non-strict resolve and exists both hide symlink loops on Python 3.13.
+        try:
+            mode = d.stat().st_mode
+        except FileNotFoundError:
+            return d, None
+        if not stat.S_ISDIR(mode):
             return None, "it is a file"
     except (OSError, ValueError, RuntimeError):  # an unresolvable name, a symlink loop
         return None, "it cannot be resolved"
