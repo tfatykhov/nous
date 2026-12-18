@@ -551,6 +551,7 @@ async def test_recall_with_cross_encoder_mocked(heart, session, monkeypatch, cap
             return [5.0 if "rocket" in d.lower() else -5.0 for (_, d) in pairs]
 
     fake = FakeModel()
+    monkeypatch.setattr("nous.heart.heart.CROSS_ENCODER_AVAILABLE", True)
     monkeypatch.setattr(reranker_mod, "CROSS_ENCODER_AVAILABLE", True)
     monkeypatch.setattr(reranker_mod, "_load_cross_encoder", lambda model_name: fake)
 

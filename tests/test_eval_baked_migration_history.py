@@ -12,6 +12,7 @@ the history lets run_migrations apply 073 alone.
 from __future__ import annotations
 
 import os
+import shutil
 import uuid
 from pathlib import Path
 
@@ -49,8 +50,14 @@ def _url(dbname: str) -> str:
 
 
 @pytest.fixture
-async def baked_pre_073_engine():
+async def baked_pre_073_engine(tmp_path, monkeypatch):
     """A scratch DB shaped like nous-eval-db built before migration 073."""
+    # Both preflight and the migrator must see the historical release. A later
+    # migration in the baked schema would put its detected boundary past 073.
+    for path in _MIGRATIONS_DIR.glob("*.sql"):
+        if path.stem <= _M073:
+            shutil.copyfile(path, tmp_path / path.name)
+    monkeypatch.setattr("nous.storage.migrator._MIGRATIONS_DIR", tmp_path)
     name = f"nous_bake_test_{uuid.uuid4().hex[:10]}"
     admin = create_async_engine(_url(os.environ.get("DB_NAME", "nous")), isolation_level="AUTOCOMMIT")
     async with admin.connect() as conn:
@@ -62,7 +69,7 @@ async def baked_pre_073_engine():
         # record nothing.
         async with engine.begin() as conn:
             raw = (await conn.get_raw_connection()).driver_connection
-            for path in [_INIT_SQL, *sorted(_MIGRATIONS_DIR.glob("*.sql"))]:
+            for path in [_INIT_SQL, *sorted(tmp_path.glob("*.sql"))]:
                 await raw.execute(path.read_text(encoding="utf-8"))
             await conn.execute(text("DROP INDEX brain.idx_decisions_calibration_applied_at"))
             await conn.execute(

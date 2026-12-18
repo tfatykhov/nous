@@ -57,9 +57,9 @@ export const SITE_PRESETS: Record<string, string[]> = {
   Node: ['registry.npmjs.org'],
   Go: ['proxy.golang.org', 'sum.golang.org'],
   'Debian and Ubuntu': ['deb.debian.org', 'security.debian.org', 'archive.ubuntu.com', 'security.ubuntu.com'],
-  'Docker Hub': ['registry-1.docker.io', 'auth.docker.io', 'production.cloudflare.docker.com'],
+  'Docker Hub': ['registry-1.docker.io', 'auth.docker.io', 'production.cloudflare.docker.com', 'production.cloudfront.docker.com'],
   'Hugging Face': ['huggingface.co', '*.huggingface.co', '*.hf.co'],
-  'GitHub reads': ['github.com', 'codeload.github.com', 'objects.githubusercontent.com', 'raw.githubusercontent.com'],
+  'GitHub reads': ['github.com', 'codeload.github.com', 'objects.githubusercontent.com', 'raw.githubusercontent.com', 'release-assets.githubusercontent.com'],
 };
 
 export interface GoalSandboxBody {

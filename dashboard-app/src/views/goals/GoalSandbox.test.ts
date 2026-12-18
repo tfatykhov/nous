@@ -67,6 +67,17 @@ describe("a goal's part of the sandbox", () => {
     }));
   });
 
+  it('saves the redirect hosts used for Docker layers and GitHub releases', async () => {
+    show({ allowed: true, net: 'allowlist', allow: [] });
+    for (const name of ['Docker Hub', 'GitHub reads']) {
+      await fireEvent.click(screen.getByRole('button', { name }));
+    }
+    await fireEvent.click(screen.getByRole('button', { name: 'Save sites' }));
+    await waitFor(() => expect(calls[0].body).toMatchObject({
+      allow: expect.arrayContaining(['production.cloudfront.docker.com', 'release-assets.githubusercontent.com']),
+    }));
+  });
+
   it('says what allowing it means, and shows the rest only once it is allowed', async () => {
     const where = show();
     expect(within(where).getByText(SANDBOX_WORDS.says)).toBeTruthy();

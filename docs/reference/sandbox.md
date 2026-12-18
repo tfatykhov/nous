@@ -10,6 +10,12 @@ In **Limits > Sandbox**, choose the default for new goals. Existing goals start 
 
 The gate logs the goal, requested `name` and `verdict` for each connection. A refusal does not request approval. The gate checks active connections again when settings change. While all goals are open, the writer keeps `gate.json` at version 2. Version 3 adds `net` and `allow` to every goal next to `home_open`. The gate reads both versions.
 
+### Preset checks
+
+On 2026-12-18 an isolated gate allowed all 29 connections in a live download check across the eight presets. The checks covered a Python wheel, a Rust crate, an npm tarball, Go module archives and checksums, signed Debian and Ubuntu repository metadata, a Docker Hub image layer, Hugging Face model data, and GitHub source and release files. The first run also showed why Docker Hub needs `production.cloudfront.docker.com` and GitHub releases need `release-assets.githubusercontent.com`. Both are redirect destinations. Existing saved lists need these names added manually if those downloads fail.
+
+CDNs can vary by region and artifact. To check a preset again, use a test goal with only that preset, fetch the artifact, and review the goal's reached and refused sites. Confirm the download succeeded as well as checking the gate verdict.
+
 Rebuild the box images with `docker compose --profile box build` and run the updated gate before using the new modes.
 
 ## Standing access for new goals
