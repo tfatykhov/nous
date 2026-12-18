@@ -29,9 +29,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from nous.brain import intentions
+from nous.brain import intentions, permission_resume
 from nous.brain.schemas import ReasonInput, RecordInput
-from nous.config import request_checks_on
+from nous.config import AUTO_APPROVAL_ACTOR, auto_approval_on, request_checks_on
 from nous.storage.models import (
     ChannelSession,
     Decision,
@@ -1263,6 +1263,7 @@ async def commit_arrival(
     now: datetime | None = None,
     brain_tags: Sequence[str] = (),
     planning: bool = True,
+    end_hanging: bool = True,
 ) -> ArrivalCommit | None:
     """T9, T10, T11: the one fenced commit of an arrival (spec 4.5.6, contract 4.14), in the caller's
     transaction. None when the fence rejected it (the claim was released, or the root was cancelled
@@ -1278,6 +1279,7 @@ async def commit_arrival(
     an action no recorded call backs). ``arrival_id`` is the id the turn's context
     carried. Does not commit and emits nothing: the runner emits ``intention.arrival_decided`` after it
     commits.
+    ``end_hanging=False`` leaves ``end_hanging_root`` to a caller that spawns after the fence, in this transaction.
 
     Two clocks: ``now`` (Python's, unless given) stamps ``result_at``, ``closed_at``, ``delivered_at``,
     ``decided_at`` and ``push_after``; ``claimed_at`` and ``created_at`` are the database's ``now()``. One
@@ -1311,6 +1313,7 @@ async def commit_arrival(
                 now=now or datetime.now(UTC),
                 brain_tags=brain_tags,
                 planning=planning,
+                end_hanging=end_hanging,
             )
     except _FenceLost:
         logger.warning(
@@ -1339,6 +1342,7 @@ async def _commit_arrival(
     unverified_claims: bool = False,
     brain_tags: Sequence[str] = (),
     planning: bool = True,
+    end_hanging: bool = True,
 ) -> ArrivalCommit:
     ids = sorted(i.id for i in claim.intentions)
     root_id, deepest = claim.root_id, claim.deepest
@@ -1366,6 +1370,9 @@ async def _commit_arrival(
         .all()
     )
     publishing = bool(staged) and resolution.decision == "ask" and outcome == OUTCOME_RESOLVED
+    if publishing:
+        for row in staged:
+            await check_previous(session, agent_id, root_id, row.tool, row.arguments, row.repeat_of)
     if staged and not publishing and outcome == OUTCOME_RESOLVED and gate_reason is None:
         raise ValueError("a turn that staged a proposal must end with ask: nothing was written")
     if outcome in (OUTCOME_FALLBACK, OUTCOME_FAILED):
@@ -1377,7 +1384,7 @@ async def _commit_arrival(
     channel: str | None = None
     if kind is not None or publishing:
         channel = await claim_owner_channel(session, agent_id, claim, settings=settings)
-    if (kind == MSG_QUESTION or publishing) and channel is None:
+    if channel is None and (kind == MSG_QUESTION or (publishing and not auto_approval_on(settings))):
         raise ValueError(
             f"root {root_id} has no owner channel (no origin channel, no default chat): an ask has nowhere to ask"
         )
@@ -1529,7 +1536,10 @@ async def _commit_arrival(
     if publishing:
         # The approval window starts when the owner can see the proposal: a push deferred to the end of the quiet
         # hours moves the deadline with it, and the push's "Expires" line shows this same deadline.
-        push_after = await ask_push_after(session, agent_id, settings, channel=channel, root_id=root_id, now=now)
+        push_after = (
+            await ask_push_after(session, agent_id, settings, channel=channel, root_id=root_id, now=now)
+            if channel else now
+        )
         published = await publish_staged(
             session,
             agent_id,
@@ -1543,7 +1553,8 @@ async def _commit_arrival(
         )
     elif staged:
         await expire_staged(session, agent_id, claim_token=claim.claim_token)
-    if resolution.decision in ("continue", "revise") and outcome == OUTCOME_RESOLVED and gate_reason is None:
+    continuing = resolution.decision in ("continue", "revise") and outcome == OUTCOME_RESOLVED
+    if end_hanging and continuing and gate_reason is None:
         # 2e-2 review m4: the executor refuses a continue with nothing open, but at call time. The last open child
         # can close between that check and this commit (the model's own cancel_task, then the repair), and its
         # close saw this claim's root still open and ended nothing. Under the root lock, with the arrival row
@@ -2977,6 +2988,57 @@ def _contains(value: Any, test: Callable[[str], bool]) -> bool:
     return False
 
 
+class PriorReceipt(ProposalRefused):
+    """An earlier confirmed result, never a new request."""
+
+
+async def proposal_arguments(session, arguments):
+    """Validate and normalize the exact call for staging or a read-only receipt lookup."""
+    if _contains(arguments, _has_nul):
+        raise ProposalRefused("arguments may not contain a NUL character.")
+    if _contains(arguments, _has_surrogate):
+        raise ProposalRefused("arguments may not contain a lone surrogate (half of a UTF-16 pair).")
+    try:
+        payload = json.dumps(arguments, allow_nan=False)
+    except (TypeError, ValueError):
+        raise ProposalRefused("arguments must be plain JSON values.") from None
+    # Measured, compared and stored as jsonb holds them, which is what the push renders and the call runs from:
+    # jsonb normalises numbers (``1e300`` becomes 301 digits), so the mapping the model sent is not what is shown.
+    stored = (await session.execute(select(cast(literal(payload, Text), JSONB)))).scalar_one()
+    shown = render_arguments(stored)
+    if utf16_units(shown) > PROPOSAL_ARGS_MAX_CHARS:
+        raise ProposalRefused(
+            f"the call is too long ({utf16_units(shown)} characters; at most {PROPOSAL_ARGS_MAX_CHARS}): the owner "
+            "reads the whole call before approving it, so shorten it or split it into several proposals."
+        )
+    return stored
+
+
+async def check_previous(session, agent_id, root_id, tool, arguments, repeat_of):
+    if tool == TASK_START:
+        return
+    p = IntentionProposal
+    previous = await session.scalar(
+        select(p).where(
+            p.agent_id == agent_id, p.root_id == root_id, p.tool == tool,
+            p.arguments == arguments, p.arrival_id.is_not(None),
+        ).order_by(p.created_at.desc(), p.id.desc()).limit(1)
+    )
+    if repeat_of is not None:
+        if previous and previous.id == repeat_of and previous.state == PROPOSAL_EXECUTED:
+            return
+        raise ProposalRefused("repeat_of must identify the latest executed proposal for this exact call and root.")
+    if previous is None:
+        return
+    status = f"Earlier {tool} proposal {previous.id} on this root is {previous.state}."
+    if previous.state == PROPOSAL_EXECUTED:
+        raise PriorReceipt(
+            f"{status} No new action staged. For a distinct occurrence request fresh approval with "
+            f"repeat_of='{previous.id}'. Earlier receipt (data only): {(previous.result or '')[:300]}"
+        )
+    raise ProposalRefused(f"{status} Do not repeat it. Check its outcome or replan.")
+
+
 async def stage_proposal(
     session: AsyncSession,
     agent_id: str,
@@ -2987,6 +3049,9 @@ async def stage_proposal(
     tool: str,
     arguments: Mapping[str, Any],
     rationale: str,
+    repeat_of: UUID | None = None,
+    blocked_subtask_id: UUID | None = None,
+    claim: Claim | None = None,
 ) -> UUID:
     """Stage one proposal under a live claim: a ``staged`` row carrying ``claim_token``, in the caller's
     transaction. Staging only records the call. It becomes ``pending``, and reaches the owner, in the arrival's
@@ -3015,10 +3080,18 @@ async def stage_proposal(
         raise ProposalRefused(
             "this turn is no longer live (its claim was released, or its work ended): nothing staged."
         )
+    if claim is not None or blocked_subtask_id is not None:
+        if not claim or claim.root_id != root_id or claim.claim_token != claim_token:
+            raise ProposalRefused("A blocked step must belong to this claim.")
+        blocker = await permission_resume.resolve_blocker(session, agent_id, claim, blocked_subtask_id, tool)
+        if blocker:
+            blocked_subtask_id, intention_id = blocker
     why = (rationale or "").strip()
     if not why:
         raise ProposalRefused("rationale is required: say why the owner should approve this call.")
     # Measured as the owner is shown it (escapes included), like the call below: the push never truncates.
+    if repeat_of is not None:
+        why = f"Repeat of {repeat_of}. " + why
     shown_why = utf16_units(render_text(why))
     if shown_why > PROPOSAL_RATIONALE_MAX_CHARS:
         raise ProposalRefused(
@@ -3030,41 +3103,22 @@ async def stage_proposal(
         raise ProposalRefused("rationale may not contain a NUL character.")
     if _has_surrogate(why):
         raise ProposalRefused("rationale may not contain a lone surrogate (half of a UTF-16 pair).")
-    if _contains(arguments, _has_nul):
-        raise ProposalRefused("arguments may not contain a NUL character.")
-    if _contains(arguments, _has_surrogate):
-        raise ProposalRefused("arguments may not contain a lone surrogate (half of a UTF-16 pair).")
-    try:
-        payload = json.dumps(arguments, allow_nan=False)
-    except (TypeError, ValueError):
-        raise ProposalRefused("arguments must be plain JSON values.") from None
-    # Measured, compared and stored as jsonb holds them, which is what the push renders and the call runs from:
-    # jsonb normalises numbers (``1e300`` becomes 301 digits), so the mapping the model sent is not what is shown.
-    stored = (await session.execute(select(cast(literal(payload, Text), JSONB)))).scalar_one()
-    shown = render_arguments(stored)
-    if utf16_units(shown) > PROPOSAL_ARGS_MAX_CHARS:
-        raise ProposalRefused(
-            f"the call is too long ({utf16_units(shown)} characters; at most {PROPOSAL_ARGS_MAX_CHARS}): the owner "
-            "reads the whole call before approving it, so shorten it or split it into several proposals."
-        )
-    staged = list(
-        (
-            await session.execute(
-                select(IntentionProposal)
-                .where(
-                    IntentionProposal.agent_id == agent_id,
-                    IntentionProposal.claim_token == claim_token,
-                    IntentionProposal.state == PROPOSAL_STAGED,
-                )
-                .order_by(IntentionProposal.created_at, IntentionProposal.id)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for row in staged:
-        if row.tool == tool and row.arguments == stored:
+    stored = await proposal_arguments(session, arguments)
+    await check_previous(session, agent_id, root_id, tool, stored, repeat_of)
+    # Use the same JSONB equality as the published lookup. Python equates True and 1.
+    p = IntentionProposal
+    staged = (await session.execute(
+        select(p, p.arguments == stored).where(
+            p.agent_id == agent_id, p.claim_token == claim_token, p.state == PROPOSAL_STAGED,
+        ).order_by(p.created_at, p.id)
+    )).all()
+    for row, same_arguments in staged:
+        if row.tool == tool and same_arguments:
+            if (row.repeat_of, row.blocked_subtask_id) != (repeat_of, blocked_subtask_id):
+                raise ProposalRefused("This call is already staged for another operation.")
             return row.id
+        if blocked_subtask_id and row.blocked_subtask_id == blocked_subtask_id:
+            raise ProposalRefused("This blocked step already has a request.")
     if len(staged) >= MAX_PROPOSALS_PER_ARRIVAL:
         raise ProposalRefused(
             f"at most {MAX_PROPOSALS_PER_ARRIVAL} proposals per turn: ask the owner about these first."
@@ -3076,6 +3130,8 @@ async def stage_proposal(
         tool=tool,
         arguments=stored,
         rationale=why,
+        repeat_of=repeat_of,
+        blocked_subtask_id=blocked_subtask_id,
         state=PROPOSAL_STAGED,
         claim_token=claim_token,
     )
@@ -3102,12 +3158,23 @@ async def expire_staged(session: AsyncSession, agent_id: str, *, claim_token: UU
 
 
 # The line code adds to a proposal of a schedule (``proposal_line``), on the owner's card and in the reply to the model.
-SCHEDULE_PROPOSAL_LINE = "Its runs get the same limits and tools as this background work."
+SCHEDULE_PROPOSAL_LINE = "Each scheduled run uses the tools and permissions allowed when it starts."
 
 
 # The tool name of a proposal the harness stages itself (F124): a team's task that the check of its brief stopped
 # twice, started as it is when the owner says so. No turn can propose it: it is never registered.
 TASK_START = "task_assign"
+
+
+def owner_held_tools() -> list[str] | None:
+    """The proposal tools automatic approval leaves to the owner: those the owner set to Not allowed and
+    ``TASK_START``. None while the owner's tool settings cannot be read: then every proposal is left."""
+    from nous.autonomy import tool_guard
+
+    guard = tool_guard.current()
+    if guard and guard.hold_all:
+        return None
+    return [*(guard.denied if guard else ()), TASK_START]
 
 
 @dataclass(frozen=True, slots=True)
@@ -3186,12 +3253,12 @@ async def publish_staged(
     arrival_id: UUID,
     claim_token: UUID,
     deadline: datetime,
-    channel: str,
+    channel: str | None,
     push_after: datetime,
     note: str | None,
     settings: Any = None,
 ) -> list[tuple[UUID, str]]:
-    """``staged`` to ``pending`` for the proposals of ``claim_token``, and one PROPOSAL row each, in the caller's
+    """Publish staged proposals and, when there is an owner channel, one PROPOSAL row each in the caller's
     transaction. Called only by ``_commit_arrival`` and only after the arrival row exists (``arrival_id`` is a
     foreign key), inside the commit's SAVEPOINT: the claim token fences it (rows of another claim are not
     touched) and a lost fence rolls it back. The PROPOSAL row's ``source_id`` is the proposal's id, so the
@@ -3235,6 +3302,9 @@ async def publish_staged(
     )
     published: list[tuple[UUID, str]] = []
     for proposal in rows:
+        published.append((proposal.id, proposal.tool))
+        if channel is None:
+            continue  # Automatic approval needs no chat. The proposal remains visible via the API.
         await insert_report(
             session,
             agent_id,
@@ -3249,7 +3319,6 @@ async def publish_staged(
             push_after=push_after,
             report_id=proposal.id,
         )
-        published.append((proposal.id, proposal.tool))
     return published
 
 
@@ -3391,20 +3460,52 @@ async def _set_proposal_state(
 def _proposal_outcome(proposal: IntentionProposal, state: str, settings: Any) -> tuple[str, str]:
     """The title and body of the result a proposal's end becomes for the intention that asked (the model reads it)."""
     sid, tool = short_id(proposal.id), proposal.tool
+    automatic = getattr(proposal, "decided_by", None) == AUTO_APPROVAL_ACTOR
+    approval = "Nous automatically approved" if automatic else "The owner approved"
     if state == PROPOSAL_EXECUTED and tool == "bash" and _EXIT_ZERO_ONLY.fullmatch((proposal.result or "").strip()):
-        body = f"The owner approved your proposal {sid} ({tool}). {SILENT_EXIT_ZERO_TEXT}"
+        body = f"{approval} your proposal {sid} ({tool}). {SILENT_EXIT_ZERO_TEXT}"
     elif state == PROPOSAL_EXECUTED:
         shown = proposal.result or "(no output)"
-        body = f"The owner approved your proposal {sid} ({tool}) and it ran. Its result:\n{shown}"
+        body = f"{approval} your proposal {sid} ({tool}) and it ran. Its result:\n{shown}"
     elif state == PROPOSAL_FAILED:
-        body = f"The owner approved your proposal {sid} ({tool}), but it failed: {proposal.error or 'no detail'}"
+        body = f"{approval} your proposal {sid} ({tool}), but it failed: {proposal.error or 'no detail'}"
     elif state == PROPOSAL_REJECTED:
         body = f"The owner rejected your proposal {sid} ({tool}). It did not run: do not propose it again unchanged."
     elif state == PROPOSAL_CANCELLED:
         body = f"Your proposal {sid} ({tool}) was cancelled together with the work it belonged to. It did not run."
     else:
         body = f"Your proposal {sid} ({tool}) was not decided in time, so it expired as a rejection. It did not run."
-    return f"Proposal {sid}: {state}", clip_body(body, settings)
+    # Only a confirmed call can be referenced as a deliberate new occurrence.
+    receipt = f" ({proposal.id})" if state == PROPOSAL_EXECUTED else ""
+    return f"Proposal {sid}: {state}{receipt}", clip_body(body, settings)
+
+
+def _receipt_id(proposal_id: UUID, intention_id: UUID) -> UUID:
+    return uuid.uuid5(_PROPOSAL_NAMESPACE, f"{proposal_id}:{intention_id}")
+
+
+async def resume_receipts(session: AsyncSession, agent_id: str, claim: Claim):
+    """Match real settlement rows only. The model cannot assert that an action succeeded."""
+    arrivals = {r.arrival_id for r in claim.inbox_rows if r.arrival_id and r.msg_type == "INFORM"}
+    p = IntentionProposal
+    linked = await session.execute(
+        select(p, Subtask).join(Subtask, Subtask.id == p.blocked_subtask_id).where(
+            p.agent_id == agent_id, p.root_id == claim.root_id, p.arrival_id.in_(arrivals),
+            p.state == PROPOSAL_EXECUTED, p.intention_id.in_([i.id for i in claim.intentions]),
+            Subtask.agent_id == agent_id,
+        )
+    )
+    proposals, shown = [], []
+    for proposal, original in linked:
+        if not original.dag_node_id and not original.report_jsonb.get("next_actions"):
+            continue  # The normal turn can finish from the receipt alone.
+        rows = [r for r in claim.inbox_rows if r.arrival_id == proposal.arrival_id
+                and r.source_kind == SOURCE_INTENTION_REPORT and r.msg_type == "INFORM"
+                and r.source_id == _receipt_id(proposal.id, r.intention_id)]
+        if rows:
+            proposals.append(proposal)
+            shown.extend(rows)
+    return proposals, shown
 
 
 async def _settle_proposal(
@@ -3418,7 +3519,7 @@ async def _settle_proposal(
     through ``record_result``, so the rows are held (the intention is ``awaiting_owner``) and join the batch that
     wakes. Nothing is written for an ended root (R8): ``record_result`` would turn the row into a raw REPORT.
 
-    A row whose outcome the owner decided (executed, failed or rejected, ``decided_by`` not the system) carries
+    A row the owner personally decided (executed, failed or rejected, ``decided_by`` not the system) carries
     ``OWNER_DECISION_CORRELATION_PREFIX`` plus the actor as its correlation id. ``decided_by`` is read from the row:
     the caller's object can predate the decision's write."""
     arrival_id = proposal.arrival_id
@@ -3434,6 +3535,7 @@ async def _settle_proposal(
     owner_decided = state in (PROPOSAL_EXECUTED, PROPOSAL_FAILED, PROPOSAL_REJECTED) and decided_by not in (
         None,
         "system",
+        AUTO_APPROVAL_ACTOR,
     )
     correlation_id = f"{OWNER_DECISION_CORRELATION_PREFIX}{decided_by[:100]}" if owner_decided else None
     arrival = (
@@ -3467,7 +3569,7 @@ async def _settle_proposal(
             agent_id,
             intention_id=intention_id,
             source_kind=SOURCE_INTENTION_REPORT,
-            source_id=uuid.uuid5(_PROPOSAL_NAMESPACE, f"{proposal.id}:{intention_id}"),
+            source_id=_receipt_id(proposal.id, intention_id),
             msg_type="INFORM",
             title=title,
             body=body,
@@ -3523,7 +3625,6 @@ async def decide_proposal(
     reject) and the decision is refused. The same decision again is not an error (``changed=False``, no
     refusal); a contradictory one is a refusal. Raises only ``ProposalNotFound`` (and ``RuntimeError`` when its
     held ``pending`` row updates nothing, a broken invariant)."""
-    now = now or datetime.now(UTC)
     root_id = (
         await session.execute(
             select(IntentionProposal.root_id).where(
@@ -3540,6 +3641,10 @@ async def decide_proposal(
     state = proposal.state
     if state == PROPOSAL_PENDING:
         ended = await _root_end_state(session, agent_id, root_id)
+        now = now or datetime.now(UTC)
+        # The owner may have switched the mode off while this sweep waited for the locks.
+        if actor == AUTO_APPROVAL_ACTOR and (not approve or not auto_approval_on(settings)):
+            return ProposalExecution(proposal_id, state, None, None, False, False, REFUSE_STATE)
         if ended is not None:
             final = PROPOSAL_CANCELLED if ended == STATE_CANCELLED else PROPOSAL_EXPIRED
             return await _end_pending(session, agent_id, proposal, final, REFUSE_ENDED, settings=settings, now=now)
@@ -3562,6 +3667,23 @@ async def decide_proposal(
             # Held and read pending under the lock, so this cannot miss. Judged by its row count like every other
             # transition, so a broken invariant is loud.
             raise RuntimeError(f"proposal {proposal_id}: the pending -> {target} transition updated no row")
+        if actor == AUTO_APPROVAL_ACTOR:
+            # Keep the audit row but never inject an obsolete approval prompt into a later chat.
+            await session.execute(
+                update(ResultInbox)
+                .where(
+                    ResultInbox.agent_id == agent_id,
+                    ResultInbox.proposal_id == proposal_id,
+                    ResultInbox.msg_type == MSG_PROPOSAL,
+                    ResultInbox.delivered_at.is_(None),
+                )
+                .values(
+                    delivered_at=now,
+                    delivered_session_id=SILENT_SESSION_ID,
+                    pushed_at=func.coalesce(ResultInbox.pushed_at, now),
+                )
+                .execution_options(synchronize_session=False)
+            )
         woke = (
             False
             if approve
@@ -3584,6 +3706,7 @@ async def claim_execution(
     requires the root to have neither marker (spec 4.4 item 5), so a cancel (2e) or an expiry that committed
     first wins. Takes no lock of its own beyond the proposal row, so it cannot join a lock cycle. The row, or
     None when it is not claimable (not approved, already claimed, or the work ended)."""
+    now = now or datetime.now(UTC)
     ended = (
         exists()
         .where(
@@ -3601,8 +3724,23 @@ async def claim_execution(
                 IntentionProposal.id == proposal_id,
                 IntentionProposal.state == PROPOSAL_APPROVED,
                 ~ended,
+                or_(
+                    and_(
+                        IntentionProposal.blocked_subtask_id.is_(None),
+                        or_(
+                            IntentionProposal.decided_by.is_distinct_from(AUTO_APPROVAL_ACTOR),
+                            permission_resume.work_live(
+                                agent_id, IntentionProposal.root_id, IntentionProposal.intention_id, now
+                            ),
+                        ),
+                    ),
+                    permission_resume.live_attempt(
+                        agent_id, IntentionProposal.root_id, IntentionProposal.blocked_subtask_id,
+                        IntentionProposal.intention_id, now,
+                    ),
+                ),
             )
-            .values(state=PROPOSAL_EXECUTING, updated_at=now or datetime.now(UTC))
+            .values(state=PROPOSAL_EXECUTING, updated_at=now)
             .returning(IntentionProposal.id)
             .execution_options(synchronize_session=False)
         )
@@ -3712,6 +3850,15 @@ async def end_unrunnable(
     ended = await _root_end_state(session, agent_id, root_id)
     if proposal is None:
         raise ProposalNotFound(str(proposal_id))
+    if ended is None and (proposal.blocked_subtask_id or proposal.decided_by == AUTO_APPROVAL_ACTOR):
+        if await session.scalar(select(permission_resume.deadline_passed(agent_id, root_id, proposal.intention_id, now))):
+            ended = STATE_EXPIRED
+        elif await session.scalar(select(permission_resume.goal_stopped(agent_id, root_id, now))):
+            ended = STATE_CANCELLED
+        elif proposal.blocked_subtask_id and not await session.scalar(select(permission_resume.live_attempt(
+            agent_id, root_id, proposal.blocked_subtask_id, proposal.intention_id, now,
+        ))):
+            ended = STATE_CANCELLED
     if proposal.state != PROPOSAL_APPROVED or ended is None:
         # decide_proposal's state-to-refusal map, with no default: a row another caller is running or ran is a
         # repeat (no refusal), and a row the sweep ended in the meantime is refused the way a decision would be.

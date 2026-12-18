@@ -1034,7 +1034,8 @@ class AgentRunner:
                 for t in tools
             ]
         if extra_tools:
-            tools = [*tools, *(schema for schema, _executor in extra_tools.values())]
+            tools = [*tools, *(schema for schema, _executor in extra_tools.values()
+                               if not (refuse_active and schema["name"] == "propose_action"))]
         if self._settings.tool_reason_enabled:
             # F108: the model says why it calls each tool. Added to these offered copies only, after the extra
             # tools so they get it too; the dispatcher's schemas and its per-frame cache never see it.
@@ -1103,6 +1104,50 @@ class AgentRunner:
         """Whether a goal's grant lifts this tool for the turn (the per-goal tool grant hook); for a coordinator's the
         two sends only."""
         return (not ctx.coordinator or tool_name in tool_policy.OWNER_SEND_TOOLS) and self._goal_lift(ctx, tool_name)
+
+    def missing_worker_tools(self, ctx: ExecutionContext, frame: str) -> set[str]:
+        offered = self._offered_tools(ctx, frame, is_subtask=True, tool_filter=None, refuse_active=False)
+        return set(ctx.worker_tools or ()) - {tool["name"] for tool in offered}
+
+    def proposal_problem(self, ctx: ExecutionContext, name: str, args: dict) -> str | None:
+        """Preview an already validated proposal. Only dispatch may authorize or record a call."""
+        if ctx.root_intention_id is None or self._root_cancelled(ctx.root_intention_id):
+            return "This work is no longer active."
+        guard = tool_guard.current()
+        held = guard.reason(ctx.kind, ctx.session_id, name) if guard else None
+        if held and held != tool_guard.OWNER:
+            return guard.refusal(name, held)
+        if tool_policy.mcp_client_violation("approved_action", name, frozenset({name})):
+            return "This connected tool is unavailable."
+        if name.startswith(SANDBOX_SERVICE_PREFIX):
+            return "Sandbox services require an assigned worker."
+        if name == "cancel_task":
+            return "Cancel only your own work directly using the full task ID."
+        if name == "write_file":
+            from nous import undo_journal
+            from nous.api.builtin_tools import _validate_path
+
+            try:
+                path = _validate_path(args["path"], self._settings.workspace_dir)
+                journal = undo_journal.get_journal()
+                if path.is_dir() or (journal and journal.contains(path)):
+                    return "This destination cannot be written. Choose a workspace file."
+            except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+                return "Choose a valid file inside the workspace."
+        if held or (ctx.coordinator and not tool_policy.coordinator_allows(name)):
+            return None
+        lifted = self._lifted(ctx, name)
+        commands = self._commands_lift(ctx, name)
+        if tool_policy.internal_only_allowed(
+            name, ctx=ctx, lineage_shell=self._settings.f099_lineage_shell,
+            lifted=lifted, commands=commands, owner_sends=owner_sends_on(self._settings),
+        ) and not tool_policy.mcp_client_violation(ctx.kind, name):
+            violation = self._internal_call_violation(ctx, name, args, lifted=lifted, commands=commands)
+            if violation is None:
+                return f"You may call {name} yourself. Use the tool directly."
+            if violation.startswith("grant_"):
+                return tool_policy.granted_call_hint(ctx, name, self._settings.workspace_dir, violation)
+        return None
 
     def _internal_call_violation(
         self, ctx: ExecutionContext, tool_name: str, tool_input: dict, *, lifted: bool, commands: bool

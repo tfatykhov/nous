@@ -3976,6 +3976,43 @@ def _is_task_id_prefix(task_id: object) -> bool:
     return False
 
 
+async def _worker_preview(runner, db, settings, spec, tools, frame, *, dag=False, box=False):
+    """Model the proposed child without creating a row, reserving budget or using a grant."""
+    if not tools or not hasattr(type(runner), "missing_worker_tools"):
+        return worker_options.frame_note(tools, frame, settings)
+    from nous import team_task
+    from nous.storage.models import Intention, Subtask
+
+    meta = worker_options.build_stamp(None, tools)
+    child_id = uuid4()
+    if spec:
+        parent = None
+        if spec.parent_id:
+            if db is None:
+                return "worker permissions unknown until the parent is available"
+            async with db.session() as session:
+                parent = await session.get(Intention, spec.parent_id)
+                if parent is None or parent.agent_id != settings.agent_id:
+                    return "worker permissions unknown until the parent is available"
+        meta["intention"] = intentions.lineage_stamp(
+            child_id, parent.root_id if parent else child_id, intentions.child_authority(spec, parent)
+        )
+    if dag:
+        meta["dag_id"] = str(uuid4())
+    if box:
+        meta[team_task.SOLO_BOX_KEY] = True
+    ctx = ExecutionContext.for_subtask(Subtask(id=child_id, metadata_=meta), "subtask-preview")
+    missing = runner.missing_worker_tools(ctx, frame or "task")
+    if missing:
+        note = f"worker cannot currently use {', '.join(sorted(missing))}. Check registration, frame and grants"
+        if box:
+            raise worker_options.WorkerOptionsError(note)
+        return note
+    if not frame and not settings.stable_tool_set_enabled:
+        return "final tool availability depends on the worker frame"
+    return None
+
+
 def create_subtask_tools(
     heart: Heart,
     settings: Settings,
@@ -4174,7 +4211,9 @@ def create_subtask_tools(
                 _metadata[team_task.SOLO_BOX_KEY] = True
             notes = [
                 worker_options.persona_note(worker_persona, worker_tools),
-                worker_options.frame_note(worker_tools, frame_type, settings),
+                await _worker_preview(
+                    runner, getattr(heart, "db", None), settings, spec, worker_tools, frame_type, box=solo_box
+                ),
             ]
             option_notes = "".join(f"\nNote: {said}." for said in notes if said)
             subtask = await heart.subtasks.create(
@@ -6638,6 +6677,7 @@ def register_dag_tools(
     store: Any,
     orchestrator: Any,
     settings: Any = None,
+    runner: Any = None,
 ) -> None:
     """F038: Register DAG orchestration tools."""
     from typing import get_args
@@ -6867,7 +6907,10 @@ def register_dag_tools(
                 # F123: each persona must resolve now; the node's launch resolves it again.
                 resolve_persona = getattr(orchestrator, "persona_resolver", None)
                 for node_spec, options in zip(node_specs, node_options, strict=True):
-                    frame_note = worker_options.frame_note(options.only_tools, node_spec.frame_type, cfg)
+                    frame_note = await _worker_preview(
+                        runner, getattr(store, "_db", None), cfg, spec, options.only_tools, node_spec.frame_type,
+                        dag=True,
+                    )
                     if frame_note is not None:
                         option_notes.append(f"node '{node_spec.name}': {frame_note}")
                     if node_spec.persona is None:

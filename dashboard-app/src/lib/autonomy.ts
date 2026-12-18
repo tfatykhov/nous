@@ -162,7 +162,7 @@ export const ROLLUP_LABEL: Record<string, string> = { dag: 'DAG runs', intention
 /** autonomy_inventory.context_bucket: who was in the loop when a tool ran. */
 export const CONTEXT_LABEL: Record<string, string> = {
   owner_present: 'You were there',
-  approved: 'You approved',
+  approved: 'Approved actions',
   autonomous: 'On its own',
 };
 

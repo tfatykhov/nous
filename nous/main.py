@@ -2289,7 +2289,7 @@ async def create_components(settings: Settings) -> dict:
 
             from nous.api.tools import register_dag_tools
 
-            register_dag_tools(dispatcher, dag_store, dag_orchestrator, settings=settings)
+            register_dag_tools(dispatcher, dag_store, dag_orchestrator, settings=settings, runner=runner)
 
             # F064.1: late-bind DAGStore so runner._tool_loop can fire
             # activity pings to dag_nodes.last_activity_at for subtasks

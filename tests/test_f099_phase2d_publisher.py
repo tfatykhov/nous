@@ -81,6 +81,37 @@ def _plain_length(text: str) -> int:
     return len(html.unescape(re.sub(r"<[^>]+>", "", text)))
 
 
+@pytest.mark.postgres_only
+async def test_auto_approval_suppresses_only_actions_and_can_be_switched_off(env_factory):  # noqa: F811
+    env = await _env(env_factory)
+    await ask_with_proposals(env)
+    _, got = await claimed(env)
+    await commit_ask(env, got, note="Which file?")
+    http = _http()
+    publisher = _publisher(env, http)
+    env.settings._auto_approval_mode = "on"
+    assert await publisher.push_due(now=_later()) == 1
+    assert "Which file?" in _payload(http)["text"]
+    assert (await _row(env, "PROPOSAL")).pushed_at is None
+    env.settings._auto_approval_mode = "off"
+    assert await publisher.push_due(now=_later()) == 1
+    assert "inline_keyboard" in _payload(http)["reply_markup"]
+
+
+@pytest.mark.postgres_only
+async def test_auto_approval_still_pushes_what_it_leaves_to_the_owner(env_factory):  # noqa: F811
+    from nous.autonomy import tool_guard
+
+    env = await _env(env_factory)
+    await ask_with_proposals(env)
+    tool_guard.install(tool_guard.ToolGuard(denied={"send_email"}))
+    env.settings._auto_approval_mode = "on"
+    http = _http()
+    assert await _publisher(env, http).push_due(now=_later()) == 1
+    assert "inline_keyboard" in _payload(http)["reply_markup"]
+    assert (await _row(env, "PROPOSAL")).pushed_at is not None
+
+
 # ---- the codec -----------------------------------------------------------------------------------------------
 
 

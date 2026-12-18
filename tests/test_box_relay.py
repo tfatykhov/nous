@@ -1573,7 +1573,8 @@ class StandIn:
         )
         out = subprocess.run(["git", "http-backend"], input=body, env=env, capture_output=True).stdout
         head, _, data = out.partition(b"\r\n\r\n")
-        status, headers = 200, {}
+        # H.go closes every response. Tell Git before it tries to reuse the tunnel.
+        status, headers = 200, {"Connection": "close"}
         for line in head.decode().split("\r\n"):
             k, _, v = line.partition(": ")
             if k == "Status":

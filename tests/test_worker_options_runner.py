@@ -279,3 +279,13 @@ async def test_a_row_without_options_runs_the_same_call(env_factory):  # noqa: F
     assert written == [{"query": "snow"}]
     runner._api_shared = True
     await runner.close()
+
+
+def test_preview_filters_by_child_grant_and_guard(monkeypatch):
+    runner = _runner()
+    ctx = _ctx(authority="internal_only", worker_tools=frozenset({"browser_task", "read_file"}))
+    assert runner.missing_worker_tools(ctx, "task") == {"browser_task"}
+    runner.set_goal_lift(lambda c, name: c.root_intention_id == ROOT and name == "browser_task")
+    assert not runner.missing_worker_tools(ctx, "task")
+    monkeypatch.setattr(tool_guard, "current", lambda: ToolGuard(locked={"browser_task"}))
+    assert runner.missing_worker_tools(ctx, "task") == {"browser_task"}

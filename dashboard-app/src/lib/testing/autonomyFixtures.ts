@@ -63,7 +63,7 @@ export function switchRow(over: Partial<EntryRow> = {}): EntryRow {
     key: 'owner_sends_mode',
     label: 'Send files and mail to me without asking',
     description:
-      'Background work sends a file from its workspace to your chat, or mail to your own addresses, without a proposal to approve. Anything to anyone else still asks.',
+      'Background work sends a file from its workspace to your chat, or mail to your own addresses, without a proposal to approve. Other recipients still need approval, which can be automatic.',
     kind: 'switch',
     values: ['off', 'on'],
     value: 'off',
@@ -80,7 +80,7 @@ export function addressesRow(over: Partial<EntryRow> = {}): EntryRow {
   return {
     key: 'owner_addresses',
     label: 'My addresses',
-    description: 'The only addresses background work may mail without asking. With none, mail still asks.',
+    description: 'Addresses that can receive mail without a proposal. Other mail follows your approval settings.',
     kind: 'list',
     values: [],
     value: [],

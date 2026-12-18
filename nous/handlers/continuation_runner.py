@@ -30,13 +30,20 @@ from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext
 from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, tool_class
 from nous.autonomy import tool_guard
-from nous.brain import continuation, intention_calibration
+from nous.brain import continuation, intention_calibration, permission_resume
 from nous.brain.continuation import INTENT_SESSION_PREFIX, Resolution
-from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG, SOURCE_SUBTASK
+from nous.brain.intentions import (
+    AUTHORITY_INTERNAL,
+    ORIGIN_GOAL,
+    SOURCE_DAG,
+    SOURCE_SUBTASK,
+    IntentionLimitReached,
+    IntentionRootClosed,
+)
 from nous.cancellation import cancel_requested
 from nous.cognitive.claim_verifier import ClaimVerifier, ClaimViolation, Evidence, runner_path, unverified_note
 from nous.cognitive.execution_ledger import RUNNER_STATUSES, bash_exit_code, bash_masked_failure, is_shell_call
-from nous.config import request_checks_on
+from nous.config import AUTO_APPROVAL_ACTOR, auto_approval_on, request_checks_on
 from nous.events import Event
 from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
 from nous.heart.schemas import OUTSIDE_TAG
@@ -90,14 +97,22 @@ PROPOSE_ACTION_SCHEMA: dict[str, Any] = {
     "description": (
         "Stage an action you may not take yourself (an outward send, a schedule, a shell command) for the owner "
         "to approve. Nothing runs now: the owner sees this exact call, and it runs only if they approve it. Then "
-        "end the turn with resolve_intention(decision='ask'). The tool must be a registered tool you are not "
-        "already offered. The whole call must be short enough to read in one message."
+        "end the turn with resolve_intention(decision='ask') if staged. An earlier receipt needs no new ask. "
+        "Use a registered tool and exact arguments you cannot run directly. Keep the call short enough for one message."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
             "tool": {"type": "string"},
             "arguments": {"type": "object"},
+            "blocked_subtask_id": {
+                "type": "string",
+                "description": "Full worker UUID from a BLOCKED result. Resume only after confirmed execution.",
+            },
+            "repeat_of": {
+                "type": "string",
+                "description": "Full proposal UUID for a deliberate new occurrence requiring fresh approval.",
+            },
             "rationale": {
                 "type": "string",
                 "description": "Why the owner should approve this call (at most 1000 characters).",
@@ -117,6 +132,14 @@ def _described(schema: dict[str, Any], description: str, **properties: str) -> d
         out["input_schema"]["properties"][name]["description"] = words
     return out
 
+
+AUTO_PROPOSE_SCHEMA = _described(
+    PROPOSE_ACTION_SCHEMA,
+    "Stage one exact tool call for automatic approval. It may run without human review. "
+    "Only propose actions within the requested task. Use a registered tool with exact arguments and "
+    "end the turn with resolve_intention(decision='ask') if staged. An earlier receipt needs no new ask.",
+    rationale="Why the task requires this call (at most 1000 characters).",
+)
 
 # The two as a team's coordinator is offered them.
 TEAM_RESOLVE_SCHEMA = _described(
@@ -183,6 +206,10 @@ class ArrivalState:
     # What the arrival's model calls cost so far, added as each returns: every failure path charges it (2e).
     tokens_in: int = 0
     tokens_out: int = 0
+
+    @property
+    def has_proposals(self) -> bool:
+        return any(p not in self.withdrawn for p in self.proposals)
 
     @property
     def tokens(self) -> tuple[int, int]:
@@ -277,7 +304,7 @@ def make_resolve_intention_executor(
         confidence = kwargs.get("confidence")
         if isinstance(confidence, bool) or not isinstance(confidence, int | float) or not 0 <= confidence <= 1:
             return "Error: confidence must be a number between 0 and 1.", True
-        if any(p not in state.withdrawn for p in state.proposals) and decision != "ask":
+        if state.has_proposals and decision != "ask":
             return "Error: you staged a proposal for the owner, so this turn must end with decision='ask'.", True
         if decision in ("continue", "revise") and (limits := await limits_of()).spawn_blocked:
             # escalate names the limit when one tripped it; a budget reason ahead of it names none.
@@ -313,13 +340,15 @@ def make_propose_action_executor(
     *,
     ctx: ExecutionContext,
     dispatcher: Any,
-    stage: Callable[[str, dict, str], Awaitable[UUID]],
+    stage: Callable[..., Awaitable[UUID]],
     lineage_shell: bool = False,
     build_commands: bool = False,
     workspace_dir: str = "",
     extra_write_dirs: Sequence[str] = (),
     on_alias: Callable[[str, str | None], None] | None = None,
     sends_to_owner: Callable[[str, dict], bool] | None = None,
+    preview: Callable[[ExecutionContext, str, dict], str | None] | None = None,
+    previous: Callable[[str, dict, UUID | None], Awaitable[None]] | None = None,
     settings: Any = None,
 ) -> Callable[..., Awaitable[tuple[str, bool]]]:
     """The executor of ``propose_action`` for one turn (the ``extra_tools`` shape: ``(text, is_error)``).
@@ -363,6 +392,10 @@ def make_propose_action_executor(
             tool, arguments = alias.target, alias.translate(arguments)
         if not dispatcher.is_registered(tool):
             return f"Error: {tool} is not a registered tool, so there is nothing to propose.", True
+        proven = {"proven": True} if request_checks_on(settings) else {}
+        problems = dispatcher.validate_call(tool, arguments, **proven)
+        if problems:
+            return "Error: this call is not well-formed: " + "; ".join(problems) + ".", True
         cls = tool_class(tool)
         if ctx.coordinator and (why := tool_policy.team_proposal_refusal(tool)) is not None:
             if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
@@ -378,7 +411,7 @@ def make_propose_action_executor(
                 "while the work is below its depth and spawn limits, and otherwise end with report, drop or ask.",
                 True,
             )
-        if tool_policy.internal_only_allowed(tool, ctx=probe, lineage_shell=lineage_shell) and not (
+        if preview is None and tool_policy.internal_only_allowed(tool, ctx=probe, lineage_shell=lineage_shell) and not (
             tool == "bash"
             and not tool_policy.lineage_bash_allowed(
                 probe,
@@ -389,29 +422,39 @@ def make_propose_action_executor(
             )
         ):
             return f"Error: {tool} is a tool you may call yourself, so call it yourself; it is not a proposal.", True
+        problem = preview(ctx, tool, arguments) if preview else None
         if tool in tool_policy.OWNER_SEND_TOOLS and sends_to_owner is not None and sends_to_owner(tool, arguments):
-            return (
-                f"Error: this {tool} call goes only to the owner, so you may make it yourself: call it yourself; it is "
-                "not a proposal.",
-                True,
-            )
-        proven = {"proven": True} if request_checks_on(settings) else {}
-        problems = dispatcher.validate_call(tool, arguments, **proven)
-        if problems:
-            return "Error: this call is not well-formed: " + "; ".join(problems) + ".", True
+            problem = f"this {tool} call goes only to the owner, so call it yourself; it is not a proposal."
         try:
-            proposal_id = await stage(tool, arguments, rationale)
+            links = {}
+            for key in ("repeat_of", "blocked_subtask_id"):
+                if key in kwargs:
+                    try:
+                        links[key] = UUID(str(kwargs[key]))
+                    except ValueError:
+                        return f"Error: {key} requires a full UUID.", True
+            # A grant can change between turns. Check for a prior receipt before advising a direct call.
+            if problem:
+                if previous is not None:
+                    await previous(tool, arguments, links.get("repeat_of"))
+                return f"Error: {problem}", True
+            proposal_id = await stage(tool, arguments, rationale, **links)
+        except continuation.PriorReceipt as receipt:
+            return str(receipt), False
         except continuation.ProposalRefused as refused:
             return f"Error: {refused}", True
         if proposal_id not in state.proposals:
             state.proposals.append(proposal_id)
         line = continuation.proposal_line(tool, settings)
-        return (
-            f"Staged proposal {continuation.short_id(proposal_id)} ({tool}). It reaches the owner only when you "
-            "end this turn with resolve_intention(decision='ask'), and it runs only if the owner approves it."
-            + (f" {line}" if line else ""),
-            False,
-        )
+        if auto_approval_on(settings):
+            notice = "End this turn with resolve_intention(decision='ask'). This call can run automatically."
+        else:
+            notice = (
+                "It reaches the owner only when you end this turn with resolve_intention(decision='ask'), "
+                "and it runs only if the owner approves it."
+            )
+        message = f"Staged proposal {continuation.short_id(proposal_id)} ({tool}). {notice}"
+        return message + (f" {line}" if line else ""), False
 
     return propose_action
 
@@ -889,6 +932,7 @@ class ContinuationRunner:
         # orphan-staged UPDATE holds staged rows while its later loops take roots, which is safe only because
         # release_stale_claims has already expired the staged rows of every stale claim (2d-3 review m3).
         expired_proposals = await self._step("proposal expiry", self._expire_proposals, [])
+        await self._step("automatic approval", self._auto_approve)
         await self._step("question wake", self._wake_questions)
         await self._step("card settle", self._settle_cards)  # Phase 3a: a no-op with the cards off or no service bound
         await self._step("calibration", self._calibrate)
@@ -1204,6 +1248,41 @@ class ContinuationRunner:
                 session, self._agent_id, brain=self._brain, settings=self._settings
             )
 
+    async def _auto_approve(self) -> None:
+        """Drain already published requests, including those waiting before the switch was enabled."""
+        if not auto_approval_on(self._settings):
+            return
+        capacity = RESUME_BATCH - len(self._executing)
+        if capacity <= 0:
+            return
+        p = IntentionProposal
+        held = continuation.owner_held_tools()
+        if held is None:
+            return  # the owner's tool settings cannot be read, so nothing is approved on their behalf
+        async with self._db.session() as session:
+            ids = await session.scalars(
+                select(p.id)
+                .where(
+                    p.agent_id == self._agent_id,
+                    p.state == continuation.PROPOSAL_PENDING,
+                    p.arrival_id.is_not(None),
+                    # The owner's "Not allowed" and a brief the team check stopped stay the owner's call (the
+                    # publisher still pushes them); a server lock is still approved here and refused at dispatch.
+                    p.tool.not_in(held),
+                )
+                .order_by(p.created_at, p.id)
+                .limit(capacity)
+            )
+        for proposal_id in ids:
+            if not auto_approval_on(self._settings):
+                break
+            try:
+                await self.decide_proposal(proposal_id, approve=True, actor=AUTO_APPROVAL_ACTOR, wait=False)
+            except Exception:
+                logger.warning(
+                    "Could not auto-approve proposal %s. Will retry on the next sweep.", proposal_id, exc_info=True
+                )
+
     async def _resume_approved(self) -> int:
         """Start again the approved calls nothing started (a crash between the decision and the claim, carry-over 11).
         Each runs in its own tracked task, like the one a decision starts, so the sweep is not held for a call;
@@ -1440,6 +1519,34 @@ class ContinuationRunner:
                 resolution=Resolution("drop", NO_ROWS_NOTE, False, 1.0),
                 outcome=continuation.OUTCOME_RESOLVED,
             )
+        if any(r.arrival_id and r.msg_type == "INFORM" for r in claim.inbox_rows):
+            from nous.heart.subtasks import SubtaskQueueFull
+
+            try:
+                async with self._db.session() as session:
+                    proposals, shown = await continuation.resume_receipts(session, agent_id, claim)
+                    if shown:
+                        # Unrelated results remain undelivered and return through the late-result path.
+                        done = await continuation.commit_arrival(
+                            session, agent_id, dataclasses.replace(claim, inbox_rows=tuple(shown)),
+                            resolution=Resolution("continue", "Approved action completed. Resume remaining work.",
+                                                  True, 1.0),
+                            outcome=continuation.OUTCOME_RESOLVED, settings=settings, end_hanging=False,
+                        )
+                        if done is not None:
+                            for proposal in proposals:
+                                await permission_resume.resume(session, self._heart.subtasks, proposal, settings)
+                            # Only now: before the resume, a root whose last open work was the worker looks hanging.
+                            await continuation.end_hanging_root(session, agent_id, claim.root_id, settings=settings)
+                            await session.commit()
+                        return done
+            except SubtaskQueueFull:
+                # Roll back both the wake and the enqueue before making the checkpoint claimable.
+                await self._release(claim)
+                return None
+            except (IntentionLimitReached, IntentionRootClosed) as exc:
+                # Rolled back; the turn sees the receipt and decides, instead of three failed attempts.
+                logger.warning("F099: the resume on root %s cannot start (%s); a turn decides", claim.root_id, exc)
         return await self._turn(claim, limits, state)
 
     async def _turn(
@@ -1513,13 +1620,21 @@ class ContinuationRunner:
             )
         }
         if self._dispatcher is not None:  # a proposal is validated against the dispatcher's tools and schemas
+            async def previous(tool: str, arguments: dict, repeat_of: UUID | None) -> None:
+                async with self._db.session() as session:
+                    stored = await continuation.proposal_arguments(session, arguments)
+                    await continuation.check_previous(session, self._agent_id, claim.root_id, tool, stored, repeat_of)
+
+            proposal_schema = TEAM_PROPOSE_SCHEMA if team else PROPOSE_ACTION_SCHEMA
             extra_tools["propose_action"] = (
-                TEAM_PROPOSE_SCHEMA if team else PROPOSE_ACTION_SCHEMA,
+                AUTO_PROPOSE_SCHEMA if auto_approval_on(settings) else proposal_schema,
                 make_propose_action_executor(
                     state,
                     ctx=context,
                     dispatcher=self._dispatcher,
                     stage=self._stager(claim),
+                    previous=previous,
+                    preview=self._runner.proposal_problem if hasattr(type(self._runner), "proposal_problem") else None,
                     lineage_shell=settings.f099_lineage_shell,
                     build_commands=settings.f099_lineage_build_commands,
                     workspace_dir=settings.workspace_dir,
@@ -1565,6 +1680,7 @@ class ContinuationRunner:
         if (
             state.resolution is not None
             and state.resolution.decision == "ask"
+            and not (auto_approval_on(self._settings) and state.has_proposals)
             and await self._owner_channel(claim) is None
         ):
             # Lead ruling: an ask with nowhere to ask is not retried. commit_arrival would refuse it (ValueError), so
@@ -1802,10 +1918,10 @@ class ContinuationRunner:
         tools = tool_guard.owner_send_tools(self._settings, "continuation", session_id)
         return [tool for tool in tools if self._dispatcher is not None and self._dispatcher.is_registered(tool)]
 
-    def _stager(self, claim: continuation.Claim) -> Callable[[str, dict, str], Awaitable[UUID]]:
+    def _stager(self, claim: continuation.Claim) -> Callable[..., Awaitable[UUID]]:
         """``stage`` for ``propose_action``: one proposal under this claim, in a session of its own."""
 
-        async def stage(tool: str, arguments: dict, rationale: str) -> UUID:
+        async def stage(tool: str, arguments: dict, rationale: str, **links: UUID) -> UUID:
             async with self._db.session() as session:
                 proposal_id = await continuation.stage_proposal(
                     session,
@@ -1816,6 +1932,8 @@ class ContinuationRunner:
                     tool=tool,
                     arguments=arguments,
                     rationale=rationale,
+                    claim=claim,
+                    **links,
                 )
                 await session.commit()
             return proposal_id

@@ -433,7 +433,7 @@ def test_the_prompt_block_of_a_persona_with_a_tool_list():
     text = worker_options.render_block(PERSONA, TOOLS)
     assert text.startswith("## Persona: Snow reader (version 3)\nRead two reports.\n\n### This task\n")
     assert "do not call `get_procedure` for it" in text
-    assert "Tools available in this task: read_file, web_search." in text and "you cannot save files" in text
+    assert "Upper limit on task tools: read_file, web_search." in text and "you cannot save files" in text
     assert "Put each source (URL or id) next to the claim it supports, inside `summary`" in text
 
 

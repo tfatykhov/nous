@@ -249,6 +249,18 @@ class LineageShellCheckRefused(ValueError):
     """A lineage DAG carries a completion_check other than the built-in PR check."""
 
 
+def self_completion_blocked() -> bool:
+    from nous.autonomy import tool_guard
+
+    guard = tool_guard.current()
+    return guard is not None and guard.denies("heartbeat_check", None, "heartbeat_check_manage")
+
+
+SELF_COMPLETION_REFUSED = (
+    "Check management is disabled. Use a typed wait or an explicit built-in PR completion check."
+)
+
+
 def lineage_refuses_check(completion_check: str | None) -> bool:
     """Whether a lineage DAG may not run this completion_check: any non-blank
     command except exactly the built-in PR check."""

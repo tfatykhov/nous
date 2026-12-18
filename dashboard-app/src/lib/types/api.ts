@@ -516,8 +516,8 @@ export interface DagApprovalAttempt {
   answer: string;
   label: string;
   outcome: string;
-  answer_source: 'companion' | 'deadline';
-  /** A person's identity, or null (never the 'unattributed' placeholder). */
+  answer_source: 'companion' | 'deadline' | 'automatic';
+  /** The recorded actor, or null when unattributed. */
   answered_by: string | null;
   answered_at: string | null;
 }
@@ -532,7 +532,7 @@ export interface DagApproval {
   deadline: string | null;
   answer: string | null;
   answer_label: string | null;
-  answer_source: 'companion' | 'deadline' | null;
+  answer_source: 'companion' | 'deadline' | 'automatic' | null;
   answered_by: string | null;
   answered_at: string | null;
   card_url: string | null;

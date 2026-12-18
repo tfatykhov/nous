@@ -355,12 +355,27 @@ def _wake_loosens(old: Any, new: Any) -> str | None:
         return None
     return (
         "When a promise Nous made is overdue, Nous may then start background work on it by itself, up to the "
-        "wake-ups a day you set. Anything that would send or change something outside still asks you."
+        "wake-ups a day you set. The usual approval settings still apply."
     )
 
 
 def _sends_problem(value: Any) -> str | None:
     return None if value in _SWITCH else f"{_OWNER_SENDS_LABEL} must be on or off."
+
+
+def _auto_approval_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else "Autonomous auto approval mode must be on or off."
+
+
+def _auto_approval_loosens(old: Any, new: Any) -> str | None:
+    if old != new and new == "on":
+        return (
+            "Nous will approve pending and new actions and workflow approvals on your behalf. "
+            "It can send mail to others, change files and run commands without asking again. "
+            "Tools you set to Not allowed and team tasks the brief check stopped still wait for you. "
+            "Turning this off cannot undo actions already approved."
+        )
+    return None
 
 
 def _checks_problem(value: Any) -> str | None:
@@ -645,7 +660,7 @@ ENTRIES: tuple[Entry, ...] = (
         "owner_sends_mode",
         _OWNER_SENDS_LABEL,
         "Background work sends a file from its workspace to your chat, or mail to your own addresses, without a "
-        "proposal to approve. Anything to anyone else still asks.",
+        "proposal to approve. Other recipients still need approval, which can be automatic.",
         "switch",
         "off",
         "At once, for the next call.",
@@ -656,7 +671,7 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         "owner_addresses",
         "My addresses",
-        "The only addresses background work may mail without asking. With none, mail still asks.",
+        "Addresses that can receive mail without a proposal. Other mail follows your approval settings.",
         "list",
         (),
         "At once, for the next call.",
@@ -673,6 +688,18 @@ ENTRIES: tuple[Entry, ...] = (
         "At once, for the next proposal.",
         _checks_problem,
         _checks_loosens,
+        values=_SWITCH,
+    ),
+    Entry(
+        "auto_approval_mode",
+        "Autonomous auto approval mode",
+        "Approve pending and new action requests and workflow steps with one way to proceed. "
+        "Questions, choices between multiple ways forward and starting draft goals still need you.",
+        "switch",
+        "off",
+        "On the next check, including requests already waiting.",
+        _auto_approval_problem,
+        _auto_approval_loosens,
         values=_SWITCH,
     ),
     Entry(

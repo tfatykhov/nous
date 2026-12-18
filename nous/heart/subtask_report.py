@@ -67,6 +67,14 @@ class SubtaskReport(BaseModel):
     evidence_refs: list[str] = Field(default_factory=list)
     incomplete: bool = False
     blocked_reason: str = ""
+    blocked_tool: str = Field(default="", max_length=100, pattern=r"^[A-Za-z0-9_-]*$")
+
+    @model_validator(mode="after")
+    def _blocked_only(self):
+        if self.blocked_tool and not self.incomplete:
+            raise ValueError("blocked_tool requires an incomplete report")
+        return self
+
     # F062: optional schema-typed payload. Validation of `payload` against
     # the caller-supplied JSON Schema is done post-structural in
     # execute_hardened — this field is just the transport. Default None
@@ -145,6 +153,8 @@ class SubtaskReport(BaseModel):
         default is restored on reload by the field default.
         """
         data = handler(self)
+        if isinstance(data, dict) and not self.blocked_tool:
+            data.pop("blocked_tool", None)
         if isinstance(data, dict) and not self.confidence_reported:
             data.pop("confidence", None)
         return data

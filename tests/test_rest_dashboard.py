@@ -57,7 +57,7 @@ async def test_facts_browse_no_query(client, heart, db):
     """GET /facts without q param returns paginated list."""
     async with db.session() as session:
         await heart.learn(
-            FactInput(content="Dashboard browse fact", category="technical", confidence=0.9),
+            FactInput(content="The dashboard lists facts without a query.", category="technical", confidence=0.9),
             session=session,
         )
         await session.commit()

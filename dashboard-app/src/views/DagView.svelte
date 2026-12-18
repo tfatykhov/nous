@@ -125,6 +125,7 @@
   }
 
   function answerLine(a: NonNullable<DagActiveNode['approval']>, status: string): string {
+    if (a.answer_source === 'automatic') return 'Approved automatically — ' + a.answer_label + ' at ' + fmtUtc(a.answered_at);
     if (a.answer_source === 'companion') {
       const opt = a.options.find((o) => o.id === a.answer);
       const verdict = opt?.outcome === 'proceed' ? 'approved' : 'declined';
@@ -140,6 +141,7 @@
   }
 
   function attemptLine(t: NonNullable<DagActiveNode['approval']>['attempts'][number]): string {
+    if (t.answer_source === 'automatic') return 'Approved automatically — ' + t.label + ' at ' + fmtUtc(t.answered_at);
     if (t.answer_source === 'deadline') return `no answer — default '${t.label}' applied at ${fmtUtc(t.answered_at)}`;
     const verdict = t.outcome === 'proceed' ? 'approved' : 'declined';
     return `${verdict} — '${t.label}' in the companion${t.answered_by ? ` by ${t.answered_by}` : ''} at ${fmtUtc(t.answered_at)}`;

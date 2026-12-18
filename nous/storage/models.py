@@ -597,6 +597,8 @@ class IntentionProposal(Base):
     tool: Mapped[str] = mapped_column(String(100), nullable=False)
     arguments: Mapped[dict] = mapped_column(JSONB, nullable=False)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
+    repeat_of: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    blocked_subtask_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     state: Mapped[str] = mapped_column(String(20), nullable=False, default="staged", server_default="staged")
     claim_token: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -2264,7 +2266,7 @@ class DAGNode(Base):
         ),
         # Harness Phase 3 (migration 076): where an answer came from, not who.
         CheckConstraint(
-            "answer_source IN ('companion', 'deadline')",
+            "answer_source IN ('companion', 'deadline', 'automatic')",
             name="chk_dag_node_answer_source",
         ),
         UniqueConstraint("dag_id", "name", name="uq_dag_node_name"),
@@ -2365,6 +2367,7 @@ class DAGNode(Base):
     # deadline and answer. approval_spec is authored and immutable; the rest
     # is written by the conditional transitions in nous/dag (spec §3.2).
     approval_spec: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    resume_proposal_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     answer_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     surface_id: Mapped[str | None] = mapped_column(Text)
     answer: Mapped[str | None] = mapped_column(Text)

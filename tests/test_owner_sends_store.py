@@ -54,6 +54,7 @@ def test_the_entries_of_the_card_and_their_safe_defaults():
         (MODE, "switch", "off"),
         (ADDRESSES, "list", ()),
         (CHECKS, "switch", "off"),
+        ("auto_approval_mode", "switch", "off"),
         ("promise_wake_mode", "switch", "off"),
         ("outside_judge_reports_mode", "switch", "off"),
         ("outside_judge_decisions_mode", "switch", "off"),
@@ -85,7 +86,9 @@ def test_the_entries_of_the_card_and_their_safe_defaults():
 
 @pytest.mark.parametrize("value", ["ON", "true", True, 1, None, [], {}, ""])
 @pytest.mark.parametrize(
-    "key", ["owner_sends_mode", "request_checks_mode", "outside_judge_reports_mode", "outside_judge_decisions_mode"]
+    "key",
+    ["auto_approval_mode", "owner_sends_mode", "request_checks_mode",
+     "outside_judge_reports_mode", "outside_judge_decisions_mode"],
 )
 def test_a_switch_takes_two_words_only(key, value):
     assert entry_by_key(key).check(value) == f"{entry_by_key(key).label} must be on or off."
@@ -181,6 +184,20 @@ async def _store(db, agent_id, **over):  # noqa: F811
     store = AutonomyStore(db, settings)
     await store.load()
     return store, settings
+
+
+@pg
+async def test_auto_approval_requires_confirmation_and_survives_restart(db, agent_id, cleanup):  # noqa: F811
+    store, settings = await _store(db, agent_id)
+    assert settings.auto_approval_mode == "off"
+    with pytest.raises(NeedsConfirm, match="pending"):
+        await store.set_entry("auto_approval_mode", "on", "owner")
+    assert settings.auto_approval_mode == "off"
+    await store.set_entry("auto_approval_mode", "on", "owner", confirm=True)
+    store, settings = await _store(db, agent_id)
+    assert settings.auto_approval_mode == "on"
+    await store.set_entry("auto_approval_mode", "off", "owner")
+    assert settings.auto_approval_mode == "off"
 
 
 @pg
@@ -331,10 +348,12 @@ async def test_while_the_saved_settings_cannot_be_read_the_entries_are_their_def
     settings = _settings("entries-down")
     settings._owner_sends_mode, settings._owner_addresses = "on", (DANA,)
     settings._request_checks_mode = "on"
+    settings._auto_approval_mode = "on"
     store = AutonomyStore(Down(), settings)
     await store.load()
     try:
         assert store.loaded is False
+        assert settings.auto_approval_mode == "off"
         assert not owner_sends_on(settings) and settings.owner_addresses == () and not request_checks_on(settings)
         for call in (store.set_entry(MODE, "on", "owner", confirm=True), store.clear_entry(MODE, "owner")):
             with pytest.raises(AutonomyRefused, match=NOT_LOADED_WRITE) as refused:
@@ -436,6 +455,7 @@ async def test_the_routes_ask_for_the_confirmation_and_then_change(rig, db, agen
         (MODE, "on"),
         (ADDRESSES, [DANA]),
         (CHECKS, "off"),
+        ("auto_approval_mode", "off"),
         ("promise_wake_mode", "off"),
         ("outside_judge_reports_mode", "off"),
         ("outside_judge_decisions_mode", "off"),

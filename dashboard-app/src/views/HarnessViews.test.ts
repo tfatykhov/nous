@@ -371,6 +371,17 @@ describe('harness dashboard views', () => {
     }
   });
 
+  it('distinguishes an automatic workflow approval from a companion tap', async () => {
+    const answered = approval({ answer: 'send', answer_label: 'Send it', answer_source: 'automatic',
+      answered_at: '2026-09-25T11:00:00+00:00' });
+    dag = { ...DAG_APPROVALS, waiting_on_you: [], active_dags: [{ ...DAG_APPROVALS.active_dags[0],
+      nodes: [node('n1', 'approve-send', 'completed', { approval: answered })] }] };
+    render(DagView);
+    await fireEvent.click(await screen.findByRole('button', { name: 'View Graph' }));
+    await fireEvent.click(await screen.findByRole('button', { name: /approve-send/ }));
+    expect(await screen.findByText(/Approved automatically — Send it/)).toBeTruthy();
+  });
+
   it('DAG node sheet says a card is on its way only for a question actually waiting', async () => {
     dag = DAG_APPROVALS;
     const { container } = render(DagView);

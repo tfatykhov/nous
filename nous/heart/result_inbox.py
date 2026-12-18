@@ -543,6 +543,12 @@ def _no_output_envelope(title: str) -> Envelope:
     return Envelope("INFORM", (title or "result").strip().replace("\n", " ")[:_TITLE_MAX], _NO_OUTPUT)
 
 
+def permission_envelope(env: Envelope, task_id: UUID, tool: str, limit: int) -> Envelope:
+    prompt = (f"Needs {tool}. Replan or propose the exact call with blocked_subtask_id='{task_id}' "
+              "to resume this worker after success.\n")
+    return Envelope(env.msg_type, env.title, (prompt + env.body)[:limit])
+
+
 async def route_result(
     store: ResultInboxStore,
     settings: Settings,
@@ -557,6 +563,7 @@ async def route_result(
     correlation_id: str | None = None,
     created_at: datetime | None = None,
     empty_title: str = "result",
+    blocked_tool: str | None = None,
 ) -> bool:
     """F099 Phase 2 (``continuation.enabled(settings)``): where one finished result goes.
 
@@ -577,6 +584,8 @@ async def route_result(
     intention = await store.intention_of(source_kind, source_id)
     policy = intention.wake_policy if intention is not None else None
     if intention is not None and policy == intentions.WAKE_CONTINUE:
+        if blocked_tool and env and env.msg_type == "BLOCKED":
+            env = permission_envelope(env, source_id, blocked_tool, settings.result_inbox_body_max_chars)
         recorded = await store.record_continue_result(
             intention_id=intention.id,
             source_kind=source_kind,
@@ -658,6 +667,7 @@ async def record_subtask_result(store: ResultInboxStore, subtask: Any, settings:
             await close_intention_quietly(store, settings, SOURCE_SUBTASK, subtask.id)
             return False
         if continuation.enabled(settings):
+            from nous.brain.permission_resume import blocked_tool
             return await route_result(
                 store,
                 settings,
@@ -669,6 +679,7 @@ async def record_subtask_result(store: ResultInboxStore, subtask: Any, settings:
                 session_id=subtask.parent_session_id,
                 correlation_id=str(subtask.id),
                 empty_title=subtask.task or "subtask",
+                blocked_tool=blocked_tool(subtask),
             )
         intention_id = await close_intention_quietly(store, settings, SOURCE_SUBTASK, subtask.id)
         channel = getattr(subtask, "parent_channel", None)

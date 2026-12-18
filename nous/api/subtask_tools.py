@@ -86,6 +86,11 @@ SUBMIT_FINAL_REPORT_SCHEMA: dict[str, Any] = {
                 ),
                 "default": False,
             },
+            "blocked_tool": {
+                "type": "string",
+                "description": "Only for incomplete work needing permission. Name the unavailable tool. "
+                "Describe remaining work in next_actions. This does not grant permission.",
+            },
             "blocked_reason": {
                 "type": "string",
                 "description": (

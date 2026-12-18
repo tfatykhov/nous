@@ -52,9 +52,9 @@ import os
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
@@ -64,7 +64,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from nous import cancel_provenance, worker_options
 from nous.brain.intentions import stamp_is_internal
-from nous.config import Settings
+from nous.config import AUTO_APPROVAL_ACTOR, Settings, auto_approval_on
 from nous.dag._workspace import assert_inside_root, compute_workspace_path
 from nous.dag.approval import (
     BLOCKED_BY_APPROVAL,
@@ -92,12 +92,15 @@ from nous.dag.approval import (
 from nous.dag.attempts import archived_attempts
 from nous.dag.schemas import (
     PREDECESSOR_EDGE_TYPES,
+    SELF_COMPLETION_REFUSED,
     WAIT_EDGE_TYPES,
     DAGNodeStatus,
+    DAGNodeType,
     LineageShellCheckRefused,
     effective_poll_interval,
     lineage_refuses_check,
     lineage_shell_check_message,
+    self_completion_blocked,
 )
 from nous.dag.store import (
     _TERMINAL_DAG_STATUSES,
@@ -163,9 +166,9 @@ def _is_working(dag: ExecutionDAG) -> bool:
 
 
 def _has_approval(dag: ExecutionDAG) -> bool:
-    """Only a DAG with an approval node can resume from parking — the only
-    DAGs the gate ever holds (§3.11)."""
-    return any(n.node_type == "approval" for n in dag.nodes)
+    """A DAG which can be returning from an owner wait must re-enter admission."""
+    return any(n.node_type == "approval" or n.status == "awaiting_input" or
+               getattr(n, "resume_proposal_id", None) for n in dag.nodes)
 
 # Budget warning threshold (80%)
 _BUDGET_WARNING_RATIO = 0.80
@@ -675,7 +678,8 @@ class DAGOrchestrator:
                     error="DAG ended while waiting",
                     completed_at=now,
                 ):
-                    await self._close_card(None, node_id=node.id)
+                    if node.node_type == "approval":
+                        await self._close_card(None, node_id=node.id)
             except Exception:
                 logger.exception("Error retiring stranded approval node %s", node.id)
         if self._surface_service is None:
@@ -1086,12 +1090,15 @@ class DAGOrchestrator:
         # Harness Phase 3 §3.3: every write is conditional on the status read
         # here — the retried node from {'failed'}, each unblock from
         # {'blocked','cancelled'} — and a lost primary rolls the retry back.
+        # A failed resume still references the already counted worker until launch_resume commits.
+        resuming = bool(getattr(node, "resume_proposal_id", None))
         reset: dict = {
             # was "ready" — _find_ready_nodes only checks "pending"
             "status": "pending",
             "error": None,
             "result": None,
-            "subtask_id": None,
+            # A failed launch still has the confirmed checkpoint. Retry its remainder.
+            "subtask_id": node.subtask_id if resuming else None,
             "check_name": None,
             "started_at": None,
             "completed_at": None,
@@ -1104,7 +1111,7 @@ class DAGOrchestrator:
             # silently adds none of the retry's usage — permanently
             # under-reporting tokens_consumed and letting later waves
             # run past an enforced budget.
-            "tokens_counted": False,
+            "tokens_counted": resuming,
             # Migration 089: the columns above are the only record of how
             # the discarded attempt ended, so it is archived in this write.
             "attempt_history": archived_attempts(node, "retry", datetime.now(UTC)),
@@ -1192,7 +1199,7 @@ class DAGOrchestrator:
                     # A cancelled node may have run a subtask (cancel_cascade):
                     # archive that attempt before its error is cleared.
                     (n.id, {"status": "pending", "error": None,
-                            "tokens_counted": False,
+                            "tokens_counted": bool(getattr(n, "resume_proposal_id", None)),
                             "started_at": None, "completed_at": None,
                             "attempt_history": archived_attempts(n, "unblock", datetime.now(UTC))},
                      frozenset({"blocked", "cancelled"}))
@@ -1500,6 +1507,19 @@ class DAGOrchestrator:
         # ``final is None`` means a pre-flag row → falls through to legacy
         # status-based branching below.
         final = getattr(subtask, "final_outcome", None)
+        if final == "incomplete_blocked" and dag is not None and node.node_type == DAGNodeType.subtask:
+            from nous.brain.permission_resume import blocked_tool
+
+            tool = blocked_tool(subtask)
+            if tool and not node.undoable:
+                if not await self._account_before_retry(node, dag):
+                    return
+                try:
+                    if await self._store.park_worker(subtask, tool):
+                        await self._refresh_node(node)
+                        return
+                except ValueError as exc:
+                    logger.info("Cannot park %s: %s", node.id, exc)
         if final is not None and final != "completed":
             report = getattr(subtask, "report_jsonb", None) or {}
             blocked_reason = (
@@ -3179,7 +3199,7 @@ class DAGOrchestrator:
                 # Re-enqueue parent for dispatch on next tick.
                 # (The previous attempt was already banked above, before the
                 # fix attempt was consumed.)
-                # tokens_counted=False for the same per-attempt reason as
+                # Reset token counting for new attempts, as in
                 # retry_node (@codex P2 on b3c78c3) — the fix-stage retry is
                 # the automatic sibling of that manual path and was losing the
                 # retry's token usage identically.
@@ -3189,7 +3209,7 @@ class DAGOrchestrator:
                 update_kwargs: dict[str, object] = {
                     "status": "pending",
                     "error": None,
-                    "tokens_counted": False,
+                    "tokens_counted": bool(getattr(parent, "resume_proposal_id", None)),
                     "attempt_history": history,
                 }
                 # F066.1 Phase 1.5: when LLM dispatch returns an amended
@@ -3500,9 +3520,45 @@ class DAGOrchestrator:
             setattr(node, field, getattr(row, field))
         return dag_status
 
+    async def _auto_approve_node(self, node: DAGNode) -> bool:
+        """Only a single proceed choice is an approval. Never select between alternatives."""
+        if not auto_approval_on(self._settings) or node.node_type != "approval":
+            return False
+        spec = node.approval_spec or {}
+        choices = [o["id"] for o in spec.get("options", ()) if o["outcome"] == "proceed"]
+        now = datetime.now(UTC)
+        if len(choices) != 1 or node.answer_deadline is None or as_utc(node.answer_deadline) <= now:
+            return False
+        option = choices[0]
+        won = await self._store.transition_node(
+            node.id, from_statuses={"awaiting_input"}, dag_statuses=LIVE_DAG_STATUSES,
+            expected_deadline=node.answer_deadline, answer=option, answer_source="automatic",
+            answered_by=AUTO_APPROVAL_ACTOR, answered_at=now, completed_at=now,
+            **answer_values(spec, option, source="automatic", actor=AUTO_APPROVAL_ACTOR, at=now,
+                            deadline=node.answer_deadline),
+        )
+        if won and node.surface_id:
+            await self._close_card(node.surface_id)
+        await self._refresh_node(node)
+        return won or node.status != "awaiting_input"
+
     async def _poll_awaiting_input(self, dag: ExecutionDAG) -> None:
         """Harness Phase 3 §3.6: apply due deadlines; re-push a lost card."""
-        waiting = [n for n in dag.nodes if n.status == "awaiting_input"]
+        waiting = []
+        for node in dag.nodes:
+            if node.status != "awaiting_input":
+                continue
+            if node.node_type == "approval":
+                if not await self._auto_approve_node(node):
+                    waiting.append(node)
+            elif node.node_type == DAGNodeType.subtask and await self._store.worker_wait_ended(node.subtask_id):
+                if await self._store.transition_node(
+                    node.id, from_statuses={"awaiting_input"}, dag_statuses=LIVE_DAG_STATUSES,
+                    expected_subtask_id=node.subtask_id,
+                    status="failed", error="Permission request ended without a confirmed result",
+                    completed_at=datetime.now(UTC),
+                ):
+                    await self._refresh_node(node)
         if not waiting:
             return
         now = datetime.now(UTC)
@@ -3660,7 +3716,8 @@ class DAGOrchestrator:
         # Telegram ping for a question nobody may answer; re-read first.
         if await self._refresh_node(node) is None or node.status != "awaiting_input":
             return
-        await self._push_and_link(node, dag)
+        if not await self._auto_approve_node(node):
+            await self._push_and_link(node, dag)
 
     async def _push_and_link(self, node: DAGNode, dag: ExecutionDAG) -> None:
         """Steps 2-3 (§3.4). Also the same-attempt re-push (§3.6)."""
@@ -3854,11 +3911,23 @@ class DAGOrchestrator:
             )
             return
 
-        # Build augmented instructions with predecessor context
-        augmented = await self._build_predecessor_context(node, dag)
-
+        # A checkpoint already contains the original predecessor context.
+        resume = getattr(node, "resume_proposal_id", None)
+        augmented = None if resume else await self._build_predecessor_context(node, dag)
+        metadata = {"node_name": node.name,
+                    **({"undoable": True} if getattr(node, "undoable", False) else {}),
+                    **({"intention": lineage} if lineage is not None else {}),
+                    **worker_stamp}
         subtask = None
         try:
+            if resume:
+                if await self._store.launch_resume(node, self._subtask_mgr, self._effective_timeout(node),
+                                                   metadata, datetime.now(UTC)):
+                    await self._refresh_node(node)
+                    node.tokens_counted = False
+                    node.resume_proposal_id = None
+                    self._defer_counts.pop(node.id, None)
+                return
             # F061 PR-3 Codex round 5: pass dag_node_id so the dashboard's
             # dag_correlation card (which filters WHERE dag_node_id IS NOT NULL)
             # actually shows DAG-created subtasks. Without this, the card
@@ -3868,10 +3937,7 @@ class DAGOrchestrator:
                 frame_type=node.frame_type,
                 model=node.model,
                 timeout=self._effective_timeout(node),
-                metadata={"dag_id": str(dag.id), "node_name": node.name,
-                          **({"undoable": True} if getattr(node, "undoable", False) else {}),
-                          **({"intention": lineage} if lineage is not None else {}),
-                          **worker_stamp},
+                metadata={"dag_id": str(dag.id), **metadata},
                 dag_node_id=node.id,
             )
             now = datetime.now(UTC)
@@ -3994,6 +4060,9 @@ class DAGOrchestrator:
             await self._finish_launch(node, status="failed", error=lineage_shell_check_message([node.name]))
             return
 
+        if stamp_is_internal(lineage) and not (node.completion_check or "").strip() and self_completion_blocked():
+            await self._finish_launch(node, status="failed", error=SELF_COMPLETION_REFUSED)
+            return
         augmented = await self._build_predecessor_context(node, dag)
         check_name = f"{DAG_CHECK_NAME_PREFIX}{dag.id.hex[:8]}-{node.name}"
 
@@ -4011,6 +4080,8 @@ class DAGOrchestrator:
                 urgent=True,
                 metadata={
                     _CHECK_OWNER_KEY: str(node.id),
+                    **({"self_complete": True} if stamp_is_internal(lineage)
+                       and not (node.completion_check or "").strip() else {}),
                     **({"intention": lineage} if lineage is not None else {}),
                 },
             )
@@ -4163,6 +4234,8 @@ class DAGOrchestrator:
                         # An earlier approval's answer, walked through a chain:
                         # an answer, not something this approval approved.
                         label = f"[Earlier answer at '{inner_name}']"
+                    elif pred.answer_source == "automatic":
+                        label = f"[Input from '{inner_name}' automatically approved at '{pred.name}']"
                     elif n < len(inner_result):
                         label = (
                             f"[Input from '{inner_name}' — the card at '{pred.name}' "

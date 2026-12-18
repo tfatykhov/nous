@@ -34,6 +34,11 @@ def last(decision="report", outcome="resolved", gate=None, n=2) -> LastArrival:
     return LastArrival(n=n, decision=decision, outcome=outcome, gate_reason=gate)
 
 
+@pytest.mark.parametrize("state", ["executed", "failed"])
+def test_an_automatic_approval_is_no_owner_signal(state):
+    assert grade_for(X, ev(closed=False, proposals={X: [(PID, state, "system:auto-approval")]})) is None
+
+
 def test_the_reviewer_tag():
     assert INTENTION_REVIEWER == "f099"
 

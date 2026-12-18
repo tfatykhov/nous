@@ -8,6 +8,7 @@ env vars (DB_PASSWORD, DB_PORT, etc.) that docker-compose uses, so a single
 import json
 import logging
 import re
+import stat
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -89,11 +90,24 @@ def lineage_write_dir_resolved(workspace_dir: str, entry: object) -> tuple[Path 
             for r in ((workspace / n).resolve() for n in LINEAGE_WRITE_DIR_RESERVED)
         ):
             return None, "it resolves into or around claude-jobs, intentions or plugins"
-        if d.exists() and not d.is_dir():
+        # Non-strict resolve and exists both hide symlink loops on Python 3.13.
+        try:
+            mode = d.stat().st_mode
+        except FileNotFoundError:
+            return d, None
+        if not stat.S_ISDIR(mode):
             return None, "it is a file"
     except (OSError, ValueError, RuntimeError):  # an unresolvable name, a symlink loop
         return None, "it cannot be resolved"
     return d, None
+
+
+AUTO_APPROVAL_ACTOR = "system:auto-approval"
+
+
+def auto_approval_on(settings: object) -> bool:
+    """Read the live owner setting. Missing or unreadable entries default to off."""
+    return getattr(settings, "auto_approval_mode", "off") == "on"
 
 
 def owner_sends_on(settings: object) -> bool:
@@ -2033,6 +2047,7 @@ class Settings(BaseSettings):
     _owner_sends_mode: str = PrivateAttr(default="off")
     _owner_addresses: tuple[str, ...] = PrivateAttr(default=())
     _request_checks_mode: str = PrivateAttr(default="off")
+    _auto_approval_mode: str = PrivateAttr(default="off")
     _promise_wake_mode: str = PrivateAttr(default="off")  # F111: act on overdue promises
     _worker_options_mode: str = PrivateAttr(default="off")
     _worker_models: tuple[str, ...] = PrivateAttr(default=())
@@ -5729,6 +5744,10 @@ class Settings(BaseSettings):
     def owner_addresses(self) -> tuple[str, ...]:
         """The owner's own addresses, lowercase, as the owner saved them."""
         return self._owner_addresses
+
+    @property
+    def auto_approval_mode(self) -> str:
+        return self._auto_approval_mode
 
     @property
     def request_checks_mode(self) -> str:
