@@ -51,6 +51,7 @@ def _tool_label(name: str) -> str:
 
 def _task(view: TaskView, files: list[str], gone: bool) -> dict[str, Any]:
     task, run = view.task, view.run
+    partial = run is not None and run.final_outcome == "partial_cap"
     return {
         "n": task.n,
         "member": task.member,
@@ -64,12 +65,14 @@ def _task(view: TaskView, files: list[str], gone: bool) -> dict[str, Any]:
         "tool_labels": [_tool_label(name) for name in task.tools],
         "inputs": [item["path"] for item in task.inputs],
         "continues": task.continues_n,
-        "state": view.state,
+        "state": "partial_cap" if partial else view.state,
         "not_started": task.not_started,
         "after": list(task.after),
         "check_rounds": task.check_rounds,
         "tokens": view.spent,
         "token_cap": task.token_cap,
+        **({"extended_to": task.extended_to, "extensions": task.extensions} if task.extensions else {}),
+        **({"partial_report": run.result} if partial and task.brief != team_log.CLEARED else {}),
         "lost_runs": task.lost_runs,
         "run_id": None if task.run_id is None else str(task.run_id),
         "started_at": None if run is None or run.started_at is None else run.started_at.isoformat(),

@@ -593,6 +593,7 @@
         {:else if action === 'sessions'}
           <!-- Fixed-width columns, inputs in line; sessions per day last, so hiding it for once a day moves no other field. -->
           <div class="numbers">
+            {#if options.pacing}
             <div class="field">
               <label for="goal-g.{goal.ref}">Shortest gap (minutes)</label>
               <input id="goal-g.{goal.ref}" inputmode="numeric" autocomplete="off" bind:value={sessions.gap_minutes} disabled={busy !== null} />
@@ -606,13 +607,25 @@
               <input id="goal-k.{goal.ref}" inputmode="numeric" autocomplete="off" bind:value={sessions.stall_limit} disabled={busy !== null}
                 aria-describedby="goal-y.{goal.ref}" />
             </div>
-            {#if !sessions.daily}
+            {/if}
+            {#if goal.team_limits}
+              <div class="field">
+                <label for="goal-tasks-{goal.ref}">Tasks per session</label>
+                <input id="goal-tasks-{goal.ref}" inputmode="numeric" bind:value={sessions.tasks_per_session} disabled={busy !== null} />
+              </div>
+              <div class="field">
+                <label for="goal-cap-{goal.ref}">Tokens per task</label>
+                <input id="goal-cap-{goal.ref}" inputmode="numeric" bind:value={sessions.task_token_cap} disabled={busy !== null} />
+              </div>
+            {/if}
+            {#if options.pacing && !sessions.daily}
               <div class="field">
                 <label for="goal-p.{goal.ref}">Sessions per day</label>
                 <input id="goal-p.{goal.ref}" inputmode="numeric" autocomplete="off" bind:value={sessions.sessions_per_day} disabled={busy !== null} />
               </div>
             {/if}
           </div>
+          {#if options.pacing}
           <p class="hint" id="goal-y.{goal.ref}">{STALL_HINT}</p>
           <label class="check">
             <input id="goal-q.{goal.ref}" type="checkbox" bind:checked={sessions.quiet_hours_ok} disabled={busy !== null} />
@@ -641,6 +654,7 @@
               <p class="hint">{ONCE_A_DAY_SESSIONS_NOTE}</p>
             {/if}
           </fieldset>
+          {/if}
           <p id={sentenceId()} tabindex="-1" class:wrong={!sessionsReady && sessionsWrong !== SESSIONS_UNCHANGED_TEXT}>
             {sessionsReady ? sessionsNote(sessions, sessionsStart, goal.actions.includes('run-now')) : sessionsWrong}</p>
         {:else}

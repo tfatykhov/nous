@@ -50,7 +50,7 @@ from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output, secret_matches
 from nous.goals import review, review_flow, review_runs, spend
-from nous.goals.store import FinishMoved, format_short_id, grant_identity
+from nous.goals.store import FinishMoved, GoalStore, format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
     DONE,
@@ -232,6 +232,10 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "persona": {
                 "type": "string",
                 "description": "Optional. One of the roles team_status lists; give one when a role fits its work.",
+            },
+            "token_cap": {
+                "type": "integer", "minimum": 20000, "maximum": 2000000,
+                "description": "Defaults to the goal's task cap. Hard tasks may get more, within the owner's ceiling.",
             },
             "difficulty": {
                 "type": "string",
@@ -448,6 +452,7 @@ class Asked:
     waited: bool = False  # the waiting task ``retry`` as it stands, started now that its tasks are done
     note: str = ""  # said after the answer: the tools the brief names that the member was not given
     purpose: str = "build"  # or delivery: a task that hands on work whose review passed
+    token_cap: int | None = None
     difficulty: str | None = None  # as the lead rated it; None only for a task of before migration 151 (``_stood``)
     model_source: str | None = None  # explicit, type or difficulty: where ``model`` came from
     selection: dict[str, Any] | None = None  # the call's type, model and difficulty (None for each left out)
@@ -693,7 +698,8 @@ def _own_chars(asked: Asked, files: Sequence[team_task.InputFile]) -> int:
 def _handed_budget(goal: Goal, asked: Asked, files: Sequence[team_task.InputFile]) -> int:
     """The characters the tasks in ``after`` may hand on together: what is left of half the cap (at about 4 characters
     a token) after the task's own text and files, never more than ``INPUTS_CHARS_MAX``."""
-    return min(team_task.INPUTS_CHARS_MAX, max(HANDED_FLOOR, 2 * int(goal.task_token_cap) - _own_chars(asked, files)))
+    cap = int(asked.token_cap or goal.task_token_cap)
+    return min(team_task.INPUTS_CHARS_MAX, max(HANDED_FLOOR, 2 * cap - _own_chars(asked, files)))
 
 
 def _fits_cap(goal: Goal, asked: Asked, files: Sequence[team_task.InputFile]) -> None:
@@ -701,7 +707,7 @@ def _fits_cap(goal: Goal, asked: Asked, files: Sequence[team_task.InputFile]) ->
     they are sent with every call of its member. What the tasks in ``after`` hand on is not known yet and not counted.
     shortcut: an image counts as its placeholder text only, count its tokens if images grow common."""
     chars = _own_chars(asked, files)
-    cap = int(goal.task_token_cap)
+    cap = int(asked.token_cap or goal.task_token_cap)
     if chars // 4 > cap // 2:
         raise _Refused(
             f"its title, brief, done_when and input files come to about {chars // 4:,} tokens, more than half of its "
@@ -714,6 +720,88 @@ def _artifact_items(asked: Asked) -> list[dict[str, Any]]:
     if asked.artifacts:
         return [{"kind": "artifact", "path": a.path, "digest": a.digest, "size": a.size} for a in asked.artifacts]
     return [{"kind": "artifact", "path": path} for path in asked.artifact_paths]
+
+
+async def _budgets(s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView]) -> tuple[int, int]:
+    now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+    spent = (await spend.session_spent(s, goal.agent_id, [row.root_id])).get(row.root_id, 0)
+    reserved = sum(v.reserved(now) for v in views)
+    # Already granted tokens are committed until spend is reported. Future grants reserve nothing.
+    granted = sum((v.task.extended_to or v.task.token_cap) - v.task.token_cap for v in views if v.open)
+    checks = await s.scalar(
+        select(
+            func.coalesce(
+                func.sum(func.coalesce(TeamCheck.tokens_in, 0) + func.coalesce(TeamCheck.tokens_out, 0)), 0
+            )
+        ).where(TeamCheck.agent_id == goal.agent_id, TeamCheck.session_id == row.id)
+    )
+    share = max(int(goal.session_budget * COORDINATOR_SHARE), COORDINATOR_MIN)
+    total, _today = await spend.goal_spent(s, goal.agent_id, goal.id)
+    return (
+        int(goal.session_budget) - spent - reserved - granted - int(checks or 0) - share,
+        int(goal.total_budget) - (total - int(row.spent or 0) + spent) - reserved - granted,
+    )
+
+
+async def extend_task(
+    db: Database,
+    settings: Any,
+    stamp: team_task.TeamTask,
+    run_id: uuid.UUID,
+    current: int,
+    evidence: team_task.CapEvidence,
+) -> int | None:
+    """Use the assignment lock order and budgets. Only the running member may extend its own cap."""
+    if not evidence.progressing() or settings.team_task_extension_mode != "auto":
+        return None
+    async with db.session() as s:
+        row = await s.scalar(
+            select(GoalSession)
+            .where(
+                GoalSession.root_id == stamp.root_id,
+                GoalSession.agent_id == settings.agent_id,
+                GoalSession.ended_at.is_(None),
+            )
+            .with_for_update()
+        )
+        if row is None:
+            return None
+        goal = await s.get(Goal, row.goal_id, with_for_update=True)
+        if goal is None or goal.state != "active" or goal.pending_request:
+            return None
+        views = await tasks_of(s, settings.agent_id, row.id)
+        task = next(
+            (
+                v.task
+                for v in views
+                if v.task.id == stamp.task_id and v.task.run_id == run_id and v.run and v.run.status == "running"
+            ),
+            None,
+        )
+        if task is None or task.token_cap != stamp.cap or (task.extended_to or task.token_cap) != current:
+            return None
+        left, goal_left = await _budgets(s, row, goal, views)
+        step = round(stamp.cap * settings.team_task_extension_pct / 100)
+        new = current + step
+        if (
+            settings.team_task_extension_mode != "auto"
+            or step <= 0
+            or step > min(left, goal_left)
+            or new > min(2_000_000, stamp.cap * settings.team_task_cap_ceiling_x)
+        ):
+            return None
+        task.extended_to = new
+        task.extensions += 1
+        GoalStore(db, settings.agent_id, settings).add_journal_row(
+            s,
+            goal.id,
+            "extension",
+            f"Task {task.n} ({task.member}) got {step:,} more tokens, now {new:,} because it is making progress.",
+            actor="harness",
+            session_n=row.n,
+        )
+        await s.commit()
+        return new
 
 
 class TeamTools:
@@ -958,6 +1046,7 @@ class TeamTools:
             tools=tools,
             side=side,
             model=model,
+            token_cap=kwargs.get("token_cap"),
             difficulty=difficulty,
             model_source=source,
             selection=selection,
@@ -1264,6 +1353,12 @@ class TeamTools:
         # A waiting task's own cap is held back already: it is not asked for twice when it starts.
         own = [v for v in views if not (asked.waited and v.task.n == asked.retry)]
         n = await self._numbers(s, row, goal, own)
+        if asked.token_cap is not None:
+            ceiling = min(2_000_000, goal.task_token_cap * self._settings.team_task_cap_ceiling_x)
+            if type(asked.token_cap) is not int or not 20_000 <= asked.token_cap <= ceiling:
+                if not (asked.waited or asked.approved):
+                    raise _Refused(f"token_cap must be a whole number between 20,000 and {ceiling:,}")
+            n = replace(n, needed=asked.token_cap)
         # This turn is not counted yet. A waiting task (rounds 0) is refused only before a session's close: no turn runs
         # once the turns are used up (``continuation.gate``, budget_turns), so none would read its result.
         if n.turns + asked.rounds >= goal.planning_rounds:
@@ -1286,26 +1381,15 @@ class TeamTools:
         return views
 
     async def _numbers(self, s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView]) -> Numbers:
-        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
-        spent = (await spend.session_spent(s, self._agent_id, [row.root_id])).get(row.root_id, 0)
-        reserved = sum(v.reserved(now) for v in views)
-        checks = await s.scalar(
-            select(
-                func.coalesce(
-                    func.sum(func.coalesce(TeamCheck.tokens_in, 0) + func.coalesce(TeamCheck.tokens_out, 0)), 0
-                )
-            ).where(TeamCheck.agent_id == self._agent_id, TeamCheck.session_id == row.id)
-        )
-        share = max(int(goal.session_budget * COORDINATOR_SHARE), COORDINATOR_MIN)
-        total, _today = await spend.goal_spent(s, self._agent_id, goal.id)
+        left, goal_left = await _budgets(s, row, goal, views)
         pending = await s.scalar(
             select(func.count()).where(Subtask.agent_id == self._agent_id, Subtask.status == "pending")
         )
         limits = await continuation.root_limits(s, self._agent_id, row.root_id, settings=self._settings)
         return Numbers(
-            left=int(goal.session_budget) - spent - reserved - int(checks or 0) - share,
+            left=left,
             needed=int(goal.task_token_cap),
-            goal_left=int(goal.total_budget) - (total - int(row.spent or 0) + spent) - reserved,
+            goal_left=goal_left,
             open_members=tuple(v.task.member for v in views if v.open and v.task.purpose != "review"),
             tasks=sum(1 for v in views if v.task.purpose != "review"),  # the review's turns take no task of the lead's
             pending=int(pending or 0),
@@ -1678,7 +1762,7 @@ class TeamTools:
                 *_artifact_items(asked),
             ],
             "continues_n": asked.continues,
-            "token_cap": int(goal.task_token_cap),
+            "token_cap": int(asked.token_cap or goal.task_token_cap),
             "text_hash": digest,
         }
         if asked.retry is None:
@@ -1740,6 +1824,7 @@ class TeamTools:
                 if self._digest(goal, asked, digests) != digest:
                     raise _Refused("the goal's texts changed meanwhile")
                 views = await self._limits(s, row, goal, asked)
+                _fits_cap(goal, asked, files)
                 round_n = self._round(views, asked)
                 task = self._task_row(views, asked, digest, digests, goal)
                 if checked:
@@ -2541,6 +2626,7 @@ class TeamTools:
             tools=tuple(task.tools),
             side=task.side,
             model=task.model,
+            token_cap=task.token_cap,
             difficulty=task.difficulty,
             model_source=task.model_source,
             selection=task.selection,
@@ -2742,7 +2828,14 @@ class TeamTools:
             elif task.not_started == BLOCKED:
                 stopped = waits_on(views, task.after)[0] or "its start was refused when its tasks were done"
                 state = f"not started: {stopped}"
-            line = f"{task.n}. {task.title} ({task.member}): {state}, tokens {spent} of {task.token_cap:,}"
+            if view.run and view.run.final_outcome == "partial_cap":
+                state = team_task.PARTIAL_CAP
+            cap = task.extended_to or task.token_cap
+            line = f"{task.n}. {task.title} ({task.member}): {state}, tokens {spent} of {cap:,}"
+            if task.extensions:
+                line += f" (extensions: {task.extensions})"
+            if view.run and view.run.final_outcome == "partial_cap":
+                line += f"\n{IS_DATA}\n{data_lines(redact_output(view.run.result or ''))}"
             if task.run_id is not None:
                 line += f", run {task.run_id}"
             if task.continues_n is not None:

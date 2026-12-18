@@ -77,6 +77,9 @@ export interface TeamTask {
   /** null until its run reported. */
   tokens: number | null;
   token_cap: number;
+  extended_to?: number;
+  extensions?: number;
+  partial_report?: string;
   lost_runs: number;
   run_id: string | null;
   started_at: string | null;
@@ -233,6 +236,7 @@ export const TASK_WORDS: Record<string, { text: string; tone: TeamTone }> = {
   working: { text: 'Working', tone: 'info' },
   done: { text: 'Done', tone: 'ok' },
   'could not finish': { text: 'Could not finish', tone: 'warn' },
+  partial_cap: { text: 'Stopped at its token cap, partial report', tone: 'warn' },
   failed: { text: 'Failed', tone: 'bad' },
   cancelled: { text: 'Cancelled', tone: 'neutral' },
 };
@@ -317,9 +321,11 @@ export function statusSentence(answer: TeamAnswer, goal: GoalDetail): { lead: st
 
 /** "96,000 of 150,000"; a run that has not reported, or was cut off, says so. */
 export function tokensText(task: TeamTask): string {
-  const cap = formatNumber(task.token_cap);
+  const times = task.extensions === 1 ? 'once' : task.extensions === 2 ? 'twice' : `${task.extensions} times`;
+  const cap = formatNumber(task.extended_to ?? task.token_cap) + (task.extensions ? ` (extended ${times})` : '');
   const began = task.started_at !== null || task.lost_runs > 0;
   if (task.tokens === null && !began && ['not started', 'queued', 'cancelled'].includes(task.state)) return `0 of ${cap}`;
+  if (task.tokens === null && task.extensions) return `not known yet of ${cap}`;
   if (task.tokens === null) return task.state === 'working' ? 'not known yet' : 'not known';
   return `${formatNumber(task.tokens)} of ${cap}`;
 }

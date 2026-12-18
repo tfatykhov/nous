@@ -39,6 +39,7 @@
         <tr class="more" id="team-task-{task.n}">
           <td colspan="6">
             <dl>
+              {#if task.partial_report}<div><dt>Partial report</dt><dd class="text">{task.partial_report}</dd></div>{/if}
               <div><dt>What it was asked</dt><dd class="text">{task.brief}</dd></div>
               {#if !task.cleared}<div><dt>It is done when</dt><dd class="text">{task.done_when}</dd></div>{/if}
               <div><dt>May use</dt><dd>{task.tool_labels.join(', ') || 'nothing'}{task.role ? `, as ${task.role}` : ''}</dd></div>

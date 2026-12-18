@@ -549,7 +549,7 @@ class SubtaskWorkerPool:
                     executed = True
                     # Telemetry parity with the legacy path. Persistence is
                     # already done inside execute_hardened.
-                    if _result.ok:
+                    if _result.ok or _result.outcome == "partial_cap":
                         await self._emit_event(
                             "subtask_completed", subtask, result=final_text,
                         )

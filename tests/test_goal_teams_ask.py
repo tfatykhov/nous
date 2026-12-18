@@ -320,7 +320,7 @@ async def _rounds(w, tmp_path):
 
 
 async def _budget(w, tmp_path):
-    await set_goal(w, task_token_cap=500_000, session_budget=510_000)
+    await set_goal(w, session_budget=310_000)  # the task retains its assigned 300,000 cap
 
 
 async def _roles_off(w, tmp_path):

@@ -384,6 +384,8 @@ class SessionsChange(_Body):
     jobs_per_day: StrictInt | None = None
     quiet_hours_ok: StrictBool | None = None
     stall_limit: StrictInt | None = None
+    tasks_per_session: StrictInt | None = None
+    task_token_cap: StrictInt | None = None
     daily: StrictBool | None = None
     daily_at: Annotated[Text | None, AfterValidator(_time_of_day)] = Field(
         default=None, max_length=5, validate_default=True
@@ -564,7 +566,7 @@ def available_actions(goal: Goal, *, tally: Tally, now: datetime, settings: Any)
         return []
     session_open = tally.open_session is not None
     offered = {"cancel", "budget", "note"}
-    if pacing.zone(settings) is not None:
+    if goal.team or pacing.zone(settings) is not None:
         offered.add("sessions")
     if goal.state == "draft" and owner_channel(settings, goal.origin_channel) is not None:
         offered.add("approve")

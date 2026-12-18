@@ -933,7 +933,7 @@ export const sessionOutcomeWord = (outcome: string | null) => (outcome === null 
 
 const KINDS: Record<string, string> = {
   plan: 'Plan', progress: 'Progress', report: 'Report', question: 'Question', answer: 'Your answer', owner_note: 'Your note',
-  state: 'State', done_claim: 'Says it is done',
+  state: 'State', done_claim: 'Says it is done', extension: 'Task extension',
 };
 export const journalKindWord = (kind: string) => KINDS[kind] ?? kind;
 /** The owner's own rows are shown first-class. */
@@ -1167,6 +1167,8 @@ function sessionsHeld(asked: SessionsBody | undefined, goal: GoalDetail): boolea
   for (const field of ['sessions_per_day', 'min_interval_seconds', 'jobs_per_day', 'quiet_hours_ok', 'stall_limit'] as const) {
     if (asked[field] !== undefined) held.push(goal[field] === asked[field]);
   }
+  if (asked.task_token_cap !== undefined) held.push(goal.team_limits?.task_tokens === asked.task_token_cap);
+  if (asked.tasks_per_session !== undefined) held.push(goal.team_limits?.tasks === asked.tasks_per_session);
   if (asked.daily !== undefined) held.push(asked.daily ? goal.daily_at === asked.daily_at : !goal.daily_at);
   return held.length > 0 && held.every(Boolean);
 }
@@ -1200,6 +1202,8 @@ export function howOftenText(goal: Pick<GoalDetail, 'daily_at'>, options: GoalOp
 
 /** The session settings form, as typed. The gap is in minutes. */
 export interface SessionsForm {
+  tasks_per_session?: string;
+  task_token_cap?: string;
   sessions_per_day: string;
   gap_minutes: string;
   jobs_per_day: string;
@@ -1211,6 +1215,8 @@ export interface SessionsForm {
 
 /** The body of POST /goals/{ref}/sessions. */
 export interface SessionsBody {
+  tasks_per_session?: number;
+  task_token_cap?: number;
   sessions_per_day?: number;
   min_interval_seconds?: number;
   jobs_per_day?: number;
@@ -1222,10 +1228,13 @@ export interface SessionsBody {
 
 /** The form as it starts: the goal's own settings, and the server's default time for a goal that is not once a day. */
 export function sessionsForm(
-  goal: Pick<GoalDetail, 'sessions_per_day' | 'min_interval_seconds' | 'jobs_per_day' | 'quiet_hours_ok' | 'stall_limit' | 'daily_at'>,
+  goal: Pick<GoalDetail, 'sessions_per_day' | 'min_interval_seconds' | 'jobs_per_day' | 'quiet_hours_ok' | 'stall_limit' | 'daily_at' | 'team_limits'>,
   options: GoalOptions,
 ): SessionsForm {
   return {
+    ...(goal.team_limits && {
+      tasks_per_session: String(goal.team_limits.tasks), task_token_cap: String(goal.team_limits.task_tokens),
+    }),
     sessions_per_day: String(goal.sessions_per_day),
     gap_minutes: String(goal.min_interval_seconds / 60),
     jobs_per_day: String(goal.jobs_per_day),
@@ -1248,6 +1257,11 @@ function numberChanged(form: SessionsForm, start: SessionsForm, field: SessionsN
 /** Only what changed, as the route takes it. */
 export function sessionsBody(form: SessionsForm, start: SessionsForm): SessionsBody {
   const body: SessionsBody = {};
+  for (const key of ['tasks_per_session', 'task_token_cap'] as const) {
+    if (start[key] !== undefined && typedNumber(form[key] ?? '') !== typedNumber(start[key])) {
+      body[key] = typedNumber(form[key] ?? '');
+    }
+  }
   // A once-a-day goal's sessions per day is not read by the server: it is neither sent nor checked.
   if (!form.daily && numberChanged(form, start, 'sessions_per_day')) body.sessions_per_day = typedNumber(form.sessions_per_day);
   if (numberChanged(form, start, 'gap_minutes')) body.min_interval_seconds = typedNumber(form.gap_minutes) * 60;
@@ -1279,8 +1293,15 @@ export function sessionsProblem(form: SessionsForm, start: SessionsForm, options
     if (!Number.isInteger(value)) return capital(`${words} must be a whole number`);
     if (!inRange(value, low, high)) return capital(`${words} must be at least ${formatNumber(low)} and at most ${formatNumber(high)}${unit}`);
   }
+  const body = sessionsBody(form, start);
+  for (const [value, label, min, max] of [
+    [body.tasks_per_session, 'Tasks per session', 1, 24], [body.task_token_cap, 'Tokens per task', 20000, 500000],
+  ] as const) {
+    if (value !== undefined && (!Number.isInteger(value) || value < min || value > max))
+      return `${label} must be a whole number between ${formatNumber(min)} and ${formatNumber(max)}.`;
+  }
   if (form.daily && !TIME_OF_DAY.test(form.daily_at.trim())) return TIME_PROBLEM;
-  if (!Object.keys(sessionsBody(form, start)).length) return SESSIONS_UNCHANGED_TEXT;
+  if (!Object.keys(body).length) return SESSIONS_UNCHANGED_TEXT;
   return null;
 }
 
@@ -1288,7 +1309,11 @@ export function sessionsProblem(form: SessionsForm, start: SessionsForm, options
  * a session now (`runNow`); and when the stall limit is lowered, that a goal whose newest sessions already reach it is
  * paused (the server's next check pauses it; the change never does). */
 export function sessionsNote(form: SessionsForm, start: SessionsForm, runNow: boolean): string {
-  const note = runNow ? `${SESSIONS_NOTE} ${RUN_NOW_NOTE}` : SESSIONS_NOTE;
+  const { task_token_cap, tasks_per_session, ...pacing } = sessionsBody(form, start);
+  const taskNote = task_token_cap !== undefined || tasks_per_session !== undefined
+    ? 'Task limits apply to new assignments, including in the current session.' : '';
+  if (taskNote && !Object.keys(pacing).length) return taskNote;
+  const note = [taskNote, runNow ? `${SESSIONS_NOTE} ${RUN_NOW_NOTE}` : SESSIONS_NOTE].filter(Boolean).join(' ');
   const stall = typedNumber(form.stall_limit);
   if (!numberChanged(form, start, 'stall_limit') || !(stall < typedNumber(start.stall_limit))) return note;
   const newest = stall === 1 ? 'its last session' : `its last ${stall} sessions in a row`;

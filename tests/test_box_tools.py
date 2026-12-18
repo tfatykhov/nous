@@ -822,6 +822,10 @@ def test_the_tools_are_registered_only_where_the_socket_is(tmp_path, monkeypatch
     made = register_box_tools(dispatcher, settings(), None)
     assert [box.client._path for box in made._places._boxes] == [str(tmp_path / n / "box.sock") for n in ("1", "2")]
     assert dispatcher.is_registered("box_run") and dispatcher.is_registered("box_keep") and team_task.box_ready()
+    from nous.api.builtin_tools import register_builtin_tools
+
+    register_builtin_tools(dispatcher, settings())
+    assert all(dispatcher.is_registered(name) for name in team_task.PROGRESS_WRITES)
 
 
 # ---- with the goal and its task (real Postgres) --------------------------------------------------------------------
@@ -1544,3 +1548,26 @@ async def test_a_sandbox_member_needs_difficulty_too(runner_env, tmp_path):  # n
     assert not error, text
     [row] = await rows(w)
     assert (row.difficulty, row.model_source) == ("hard", "difficulty") and "box_run" in row.tools
+
+
+@pg
+async def test_progress_extends_until_repeated_commands_force_a_partial_report(runner_env, tmp_path, at_once):  # noqa: F811
+    commands = [[use("box_run", command="make test")] for _ in range(4)]
+    w = await boxed(runner_env, tmp_path, *commands)
+    w.model.usage = {"input_tokens": 9900, "output_tokens": 100}
+    text, error = await assign(w, BOX, token_cap=20_000)
+    assert not error, text
+    [run] = await runs(w)
+    w.box.answers = [ran()] * 6 + [b"STATUS.md\n", b"work in progress"]
+    _, result = await _execute(w, run)
+    [task] = await rows(w)
+    assert (task.token_cap, task.extended_to, task.extensions) == (20_000, 30_000, 1)
+    assert result.outcome == "partial_cap"
+    assert [call[0] for call in w.box.calls].count("make test") == 3
+    assert w.model.calls[-1]["skip_thinking"] and "tool_choice" not in w.model.calls[-2]
+    assert str(w.model.calls[-1]["system_prompt"]).count("80% of this task") == 1
+    row = await w.env.heart.subtasks.get(run.id)
+    assert row.report_jsonb["cap"] == 30_000 and row.report_jsonb["tokens"] == 40_000
+    assert "STATUS.md" in str(row.report_jsonb["files"])
+    status, failed = await tools(w).team_status()
+    assert not failed and "stopped at its token cap, partial report" in status

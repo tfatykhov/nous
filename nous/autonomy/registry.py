@@ -275,9 +275,19 @@ LIMITS: tuple[Limit, ...] = (
         "tokens",
         20_000,
         500_000,
-        "Starting value for new goals with a team. New input (with cache writes) and output of one member's task. At the limit "
-        "it is asked for its report.",
+        "Starting token cap for new team tasks. Counts new input, cache writes and output. "
+        "At the cap a task may get an extension or be asked to report.",
         _NEW_TEAMS,
+    ),
+    Limit(
+        "team_task_cap_ceiling_x", "Maximum task size", "times the starting cap", 1, 5,
+        "How large a task can be at assignment or after extensions, up to two million tokens.",
+        "At the next assignment or extension.",
+    ),
+    Limit(
+        "team_task_extension_pct", "Extra tokens per extension", "percent", 10, 100,
+        "How much of the task's original token cap to add each time it makes progress.",
+        "At the next extension.",
     ),
     Limit(
         "goal_attachment_max_mb",
@@ -852,6 +862,13 @@ ENTRIES: tuple[Entry, ...] = (
         _formation_loosens,
         values=_SWITCH,
         card=TEAM,
+    ),
+    Entry(
+        "team_task_extension_mode", "Extend tasks that make progress",
+        "Allow more tokens when the task is making progress and both budgets have room.",
+        "switch", "auto", "At the next task cap.",
+        lambda value: None if value in ("auto", "off") else "Choose automatic or off.",
+        _loosens_nothing, values=("auto", "off"), card=TEAM,
     ),
     Entry(
         "brief_check_mode",

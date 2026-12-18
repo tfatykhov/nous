@@ -95,7 +95,7 @@ class TaskView:
             return QUEUED if self.run.status == "pending" else WORKING
         if self.run.status == "cancelled":
             return CANCELLED
-        if self.run.final_outcome == "incomplete_blocked":
+        if self.run.final_outcome in ("incomplete_blocked", "partial_cap"):
             return COULD_NOT
         return DONE if (self.run.status, self.run.final_outcome) == ("completed", "completed") else FAILED
 

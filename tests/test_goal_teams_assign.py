@@ -199,7 +199,7 @@ async def test_a_task_and_its_run_are_written_together(runner_env, tmp_path):  #
     context = ExecutionContext.for_subtask(run, "subtask-1")
     assert context.team_task == folder.TeamTask(task.id, w.root.id, 1, task.token_cap)
     assert context.root_intention_id == w.root.id and context.writes_no_memory
-    assert f"run {run.id}" in text and f"intentions/{w.root.id}/tasks/1/" in text and "7 of 8 tasks" in text
+    assert f"run {run.id}" in text and f"intentions/{w.root.id}/tasks/1/" in text and "11 of 12 tasks" in text
     assert await checks(w) == []
 
 
@@ -1497,7 +1497,7 @@ async def test_the_status_names_each_task_and_what_is_left(runner_env, tmp_path)
     assert first.startswith("1. Read the notes (Reader 1): done, tokens 1,000 of 300,000, run " + str(run.id))
     assert files == [f"The files they wrote. {IS_DATA}", "| Task 1: out/prices x.md"] and "input-1" not in text
     assert second.startswith("2. Find the price (Researcher 1): not started") and "continues task 1" in second
-    assert "task=2" in second and "6 of 8 tasks" in text
+    assert "task=2" in second and "10 of 12 tasks" in text
 
 
 async def test_a_cancelled_task_is_said_to_bring_no_result(runner_env, tmp_path):  # noqa: F811
@@ -2433,3 +2433,48 @@ async def test_team_status_lists_the_roles_that_can_be_used_now(runner_env, tmp_
     assert "a role it lists (persona) when one fits" in team_tools.TASK_ASSIGN_SCHEMA["description"]
     text, is_error = await assign(w, persona="Price reader")  # a listed name is one task_assign takes
     assert not is_error, text
+
+
+async def test_task_cap_assignment_extension_and_owner_edits(runner_env, tmp_path):  # noqa: F811
+    from nous.cognitive.schemas import ToolResult
+    from nous.storage.models import GoalJournal
+
+    w = await world(runner_env, tmp_path)
+    goal = await w.store.change_sessions(
+        w.goal.id, changes={"task_token_cap": 100_000, "tasks_per_session": 9}, actor="owner"
+    )
+    assert (goal.task_token_cap, goal.tasks_per_session) == (100_000, 9)
+    for cap in (True, 19_999, 300_001, 20_000.5):
+        await refused(w, "token_cap", token_cap=cap)
+    assert not (await assign(w, token_cap=200_000))[1]
+    [run] = await runs(w)
+    stamp = ExecutionContext.for_subtask(run, "subtask-1").team_task
+    assert stamp.cap == 200_000
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.id == run.id).values(status="running"))
+        await s.commit()
+    evidence = folder.CapEvidence()
+    evidence.collect([ToolResult(tool_name="box_run", result="Exit code: 0")])
+    settings = w.env.settings
+
+    async def extend(current):
+        return await team_tools.extend_task(w.db, settings, stamp, run.id, current, evidence)
+
+    await set_goal(w, session_budget=300_000)
+    assert await extend(200_000) is None
+    await set_goal(w, session_budget=2_000_000)
+    settings._team_task_extension_mode = "off"
+    assert await extend(200_000) is None
+    settings._team_task_extension_mode = "auto"
+    assert await extend(200_000) == 300_000
+    assert await extend(200_000) is None
+    assert await extend(300_000) == 400_000
+    settings.team_task_cap_ceiling_x = 2
+    assert await extend(400_000) is None
+    async with w.db.session() as s:
+        [view] = await tasks_of(s, w.agent, w.row.id)
+        assert view.reserved(datetime.now(UTC)) == 200_000
+        assert (view.task.extended_to, view.task.extensions) == (400_000, 2)
+        journal = list(await s.scalars(select(GoalJournal).where(GoalJournal.goal_id == goal.id)))
+        assert sum(j.kind == "extension" for j in journal) == 2
+        assert any("tasks per session" in j.text and "tokens per task" in j.text for j in journal)

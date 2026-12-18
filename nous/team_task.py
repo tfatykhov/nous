@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import unicodedata
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -212,6 +213,49 @@ def shared_of(root_id: UUID, tools: Sequence[str], shared_out: bool) -> WriteFol
 def notes_folder(root_id: UUID, n: int) -> WriteFolder:
     """The notes of one task, where a run with the sandbox writes: within ``NOTES_BYTES``."""
     return WriteFolder((*task_folder(root_id, n).parts, NOTES_DIR), INPUTS_DIR, NOTES_BYTES)
+
+
+PROGRESS_WRITES = frozenset({"write_file", "box_keep"})
+PARTIAL_CAP = "stopped at its token cap, partial report"
+
+
+@dataclass
+class CapEvidence:
+    """Run-local evidence. Keep hashes, never raw commands or file contents."""
+
+    calls: list[tuple[str, str, bool, bool]] = field(default_factory=list)
+    text: str = ""
+    stopped_at: int | None = None
+
+    def collect(self, results: Sequence[Any]) -> None:
+        for result in results[len(self.calls) :]:
+            name = result.tool_name
+            digest = hashlib.sha256(json.dumps(result.arguments, sort_keys=True, default=str).encode()).hexdigest()
+            failed = result.error is not None
+            if name == "box_run":
+                failed = failed or (result.result or "").rstrip().split("\n")[-1] != "Exit code: 0"
+            progress = not failed and (name in PROGRESS_WRITES or name == "box_run")
+            self.calls.append((name, digest, failed, progress))
+
+    def progressing(self) -> bool:
+        counts = Counter((name, digest) for name, digest, _, _ in self.calls[-10:])
+        return (
+            max(counts.values(), default=0) < 3
+            and not (len(self.calls) >= 5 and all(failed for _, _, failed, _ in self.calls[-5:]))
+            and any(progress for _, _, _, progress in self.calls[-15:])
+        )
+
+    def report(self, spent: int, files: list[str]) -> dict[str, Any]:
+        return {
+            "synthesized": True,
+            "summary": f"{PARTIAL_CAP}. {self.text}".strip(),
+            "files": files,
+            "tokens": spent,
+            "cap": self.stopped_at,
+            "calls": [
+                {"tool": name, "outcome": "error" if failed else "success"} for name, _, failed, _ in self.calls[-10:]
+            ],
+        }
 
 
 @dataclass(frozen=True)

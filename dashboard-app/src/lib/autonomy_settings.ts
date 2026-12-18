@@ -177,10 +177,10 @@ export const PREFERENCES_TEXT =
 /** The limits that are shown on the Team tab, in the order shown there, and not on the Limits tab. */
 export const TEAM_LIMIT_KEYS: readonly string[] = [
   'team_size_default', 'team_tasks_default', 'team_rounds_default', 'team_session_budget_default', 'team_task_cap_default',
-  'brief_checks_per_day',
+  'brief_checks_per_day', 'team_task_cap_ceiling_x', 'team_task_extension_pct',
 ];
-export const TEAM_LIMITS_TITLE = 'Starting values for new goals with a team';
-export const TEAM_LIMITS_HINT = 'A goal keeps the values it was made with. The checks a day are for all teams together.';
+export const TEAM_LIMITS_TITLE = 'Team limits and starting values';
+export const TEAM_LIMITS_HINT = 'New goals start with these task limits. Extension settings apply to running tasks.';
 export const TEAM_LIMITS_ELSEWHERE = 'The numbers of teams are on the Team tab.';
 
 export const LIMITS_SUBTITLE = 'How much background work may do, and for how long. A change applies without a restart.';

@@ -20,7 +20,7 @@ pytestmark = pytest.mark.postgres_only
 
 STARTING = {
     "team_size": 5,
-    "tasks_per_session": 8,
+    "tasks_per_session": 12,
     "planning_rounds": 12,
     "session_budget": 2_000_000,
     "task_token_cap": 300_000,

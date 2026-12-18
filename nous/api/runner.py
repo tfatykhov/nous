@@ -2461,10 +2461,11 @@ class AgentRunner:
         # can read what the calls that returned cost when the turn raises, times out or is cancelled. Callers
         # pass {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}. Only the continuation runner does.
         usage_out: dict[str, int] | None = None,
-        # A team's run (the hardened executor passes both, and only for one): the tokens it may spend over the turn,
-        # and what says that it was stopped. See _tool_loop.
+        # Team runs share cap evidence with the executor for the partial report. See _tool_loop.
         token_cap: int | None = None,
         stop_check: Callable[[], Awaitable[bool]] | None = None,
+        extend_cap: Callable[[int, team_task.CapEvidence], Awaitable[int | None]] | None = None,
+        cap_evidence: team_task.CapEvidence | None = None,
         max_rounds: int | None = None,  # F125: the rounds of this turn; None: NOUS_MAX_TURNS
         # A team task's images (``team_task.image_block``): before the user message's text, counted in IMAGES_PER_TURN.
         # Not attachments: nothing of them is kept, ingested or remembered.
@@ -2810,6 +2811,7 @@ class AgentRunner:
                             **({"images_sent": len(first_images)} if first_images else {}),
                             # Passed only for a team's run, so every other call is as before.
                             **({"token_cap": token_cap} if token_cap is not None else {}),
+                            **({"extend_cap": extend_cap, "cap_evidence": cap_evidence} if extend_cap else {}),
                             **({"stop_check": stop_check} if stop_check is not None else {}),
                             **({"max_rounds": max_rounds} if max_rounds is not None else {}),
                         )
@@ -5277,6 +5279,8 @@ class AgentRunner:
         trace_id: str | None = None,  # F108: the turn's trace (TurnContext.trace_id), on its model-call rows
         token_cap: int | None = None,  # a team's run: see below
         stop_check: Callable[[], Awaitable[bool]] | None = None,
+        extend_cap: Callable[[int, team_task.CapEvidence], Awaitable[int | None]] | None = None,
+        cap_evidence: team_task.CapEvidence | None = None,
         max_rounds: int | None = None,
         images_sent: int = 0,  # the images the turn's first message carries (run_turn's first_images)
     ) -> tuple[str, list[ToolResult], dict[str, int], list[str]]:
@@ -5363,6 +5367,8 @@ class AgentRunner:
         # its place, on every later call of the run: the history the model saw is never edited. Never in messages.
         sent_notes: list[tuple[int, str]] = []
         box_warn_at = ctx.box_warn_at
+        cap_warned = False
+        evidence = cap_evidence or team_task.CapEvidence()
         # A review role's run: the prompt of its last call in tokens, how many messages it held (review_room), and the
         # results of the last batch that did not fit the model's context (review_fit).
         review_prompt, review_seen, review_full = 0, 0, 0
@@ -5458,8 +5464,15 @@ class AgentRunner:
                 "model_override": model_override,
                 "is_background": is_background,
                 "tail_notes": [*sent_notes, (len(messages) - 1, CLOSING_REPORT_NOTE)],
+                "tool_choice": {"type": "tool", "name": worker_options.FINAL_REPORT},
+                "skip_thinking": True,
             }
+            if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
+                evidence.stopped_at = token_cap
+                evidence.collect(all_tool_results)
             response = await request(kwargs, loop_call_context, window)
+            if text := self._extract_text(response.content).strip():
+                evidence.text = text[:2000].replace("\x00", "")
             if response.usage:
                 total_usage["input_tokens"] += billed_input(response.usage)
                 total_usage["output_tokens"] += response.usage.get("output_tokens", 0)
@@ -5519,6 +5532,7 @@ class AgentRunner:
                     )
                 if runs and not is_error:
                     return "Report submitted."
+            evidence.collect(all_tool_results)
             return self._extract_text(response.content)
 
         while turns < max_turns:
@@ -5532,10 +5546,24 @@ class AgentRunner:
             if stop_check is not None and await stop_check():
                 logger.info("A team's run was stopped before its next model call (session=%s)", session_id)
                 return "Stopped.", all_tool_results, total_usage, all_thinking_blocks
-            if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
+            spent = total_usage["input_tokens"] + total_usage["output_tokens"]
+            if token_cap is not None and not ctx.review and not cap_warned and spent * 5 >= token_cap * 4:
+                warning = ("80% of this task's tokens are used. Write your state to a file (STATUS.md) and keep it "
+                           "with box_keep if you work in the sandbox, then finish, or say in your report what is left.")
+                if isinstance(system_prompt, dict):
+                    system_prompt = {**system_prompt, "dynamic": system_prompt.get("dynamic", "") + "\n\n" + warning}
+                else:
+                    system_prompt += "\n\n" + warning
+                cap_warned = True
+            if token_cap is not None and spent >= token_cap:
                 logger.info("A team's run reached its token cap (session=%s)", session_id)
                 if ctx.review:  # no closing call: a role not done reading goes on in a fresh run
                     raise team_task.ReviewRunEnded("the run reached its token cap")
+                evidence.collect(all_tool_results)
+                new_cap = await extend_cap(token_cap, evidence) if extend_cap else None
+                if new_cap is not None and new_cap > token_cap:
+                    token_cap = new_cap
+                    continue
                 return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
             # F064.1 ping site 1 — top of every iteration. Fires for both
             # tool-using and text-only turns. asyncio.shield prevents a
@@ -5687,6 +5715,8 @@ class AgentRunner:
             # reporting stop_reason='end_turn' (the message ends with a thinking block AFTER
             # the tool_use). Gating on stop_reason=='tool_use' silently dropped those tool
             # calls -> turns=0, empty answer. Dispatch whenever tool_use blocks are present.
+            if team_report and (text := self._extract_text(api_response.content).strip()):
+                evidence.text = text[:2000].replace("\x00", "")
             if text_ends == 2:  # the report as JSON runs as the call it stands for, by the same path; else as before
                 ended_with = self._extract_text(api_response.content)
                 try:
@@ -5715,6 +5745,12 @@ class AgentRunner:
                     messages.append({"role": "assistant", "content": api_response.content})
                     told = TEXT_END_NOTE if text_ends == 1 else REPORT_AS_JSON_NOTE
                     messages.append({"role": "user", "content": told})
+                    turns += 1
+                    continue
+                if (team_report and not ctx.review
+                        and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap):
+                    messages.append({"role": "assistant", "content": api_response.content})
+                    messages.append({"role": "user", "content": TEXT_END_NOTE})
                     turns += 1
                     continue
                 response_text = said

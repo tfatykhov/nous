@@ -69,6 +69,7 @@
   let setsRow = $derived(entries.find((e) => e.key === SETS));
   let rolesRow = $derived(entries.find((e) => e.key === ROLES));
   let typesRow = $derived(entries.find((e) => e.key === TYPES));
+  let extensions = $derived(entries.find((e) => e.key === 'team_task_extension_mode'));
   let coordinator = $derived(entries.find((e) => e.key === COORDINATOR));
   let resources = $derived(entries.find((e) => e.key === RESOURCES));
   let formation = $derived(entries.find((e) => e.key === FORMATION));
@@ -387,7 +388,7 @@
         <label class="opt opt-{word}" class:on={row.value === word}>
           <input type="radio" id="team-{name}-{word}" name="team-{name}" value={word} checked={row.value === word}
             aria-describedby="team-{name}-d" onchange={() => void save(row.key, row.key, word, SAVED_TEXT, 'Turn on')} />
-          <span>{SWITCH_WORDS[word] ?? word}</span>
+          <span>{word === 'auto' ? 'Automatic' : SWITCH_WORDS[word] ?? word}</span>
         </label>
       {/each}
     </fieldset>
@@ -588,6 +589,7 @@
       {@render changed(resources)}
     </section>
   {/if}
+  {#if extensions}{@render onOff(extensions, 'extensions')}{/if}
   {#if autoFinish}{@render onOff(autoFinish, 'auto-finish')}{/if}
   {#if review}
     <section class="card" aria-labelledby="team-review">
