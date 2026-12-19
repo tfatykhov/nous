@@ -8,8 +8,8 @@
     CHANNEL_HINT, DRAFT_NOTE, LIMIT_LABEL, PRESET_LABEL, PRESET_NAMES, createBody, createGoal, createProblems, formatNumber, limitFields,
     commandsMostHours, commandsProblem, commandsSentence, createRefusalText, newGoalTools, presetLine, typedNumber,
     HOW_OFTEN_TEXT, ONCE_A_DAY_SESSIONS_NOTE, dailyHint, formRange, zoneWords, type CreateBody, type CreateForm, type GoalOptions,
-    STARTING_POINTS, TEAM_CHECKS_LABEL, TEAM_HINT, TEAM_LABEL, TEAM_NO_COMMANDS, TEAM_NUMBERS_NOTE, TEAM_NUMBERS_TITLE,
-    TEAM_REFUSES_NOTE, TEAM_START_LABEL, TEAM_START_TITLE, teamUseText, doneAfter, goalAction, noTeamText, refusalText, teamDraftText, teamUnknownText, teamNumbers, teamStartText,
+    DONE_PLACEHOLDER, TEAM_CHECKS_LABEL, TEAM_HINT, TEAM_LABEL, TEAM_NO_COMMANDS, TEAM_NUMBERS_NOTE, TEAM_NUMBERS_TITLE,
+    TEAM_REFUSES_NOTE, TEAM_START_LABEL, teamUseText, goalAction, noTeamText, refusalText, teamDraftText, teamUnknownText, teamNumbers, teamStartText,
     type NumberLimit, FILES_ACCEPT, FILES_HINT, FILES_KINDS_TEXT, attachFiles, filesFailedText, sizeText,
   } from '../../lib/goals';
   import { routeHref } from '../../lib/router';
@@ -26,8 +26,8 @@
   // the server's description, and the server's sentence typed (spaces around it aside); Create stays off until then.
   // With goal pacing on, "How often should it work?" follows the sizes: as often as the size allows, or once a day from
   // a time of the server's zone; the time is sent only for once a day.
-  // With teams on, the goal can be worked on with a team: its numbers as the server starts them, a starting point in
-  // words, and Start, which makes the goal and approves it in one press (`team`: the form opens with it ticked). When
+  // With teams on, the goal can be worked on with a team: its numbers as the server starts them, and Start, which
+  // makes the goal and approves it in one press (`team`: the form opens with it ticked). When
   // the approval is refused the draft stands, the sentence says so, and Start is not pressed a second time. Where the
   // server has the sandbox, the team may be allowed it here, with its home network and its repositories; the sentence
   // of what that allows stands beside it, and Start is the yes.
@@ -104,7 +104,6 @@
   let teamTicked = $state(askedTeam());
   let keepSolo = $state(false);
   const withTeam = $derived(teams !== null && teams.off === null && teamTicked);
-  let point = $state<string | null>(null);
   const box = $derived(teams?.sandbox.installed ? teams.sandbox : null);
   let deliveryRule = $state<DeliveryRule | null>(null);
   let boxOn = $state(false);
@@ -118,11 +117,6 @@
       ? { deadline_days: typedNumber(form.limits.deadline_days), total_budget: typedNumber(form.limits.total_budget), day_budget: typedNumber(form.limits.day_budget) }
       : (options.presets?.[form.preset] ?? null),
   );
-  function choosePoint(key: string) {
-    point = key;
-    const done = STARTING_POINTS.find((p) => p.key === key)?.done;
-    if (done) form.done_when = doneAfter(form.done_when, done);
-  }
 
   const commandsWrong = $derived(
     cmd && commandsOn && !withTeam ? commandsProblem(cmd, hours, commandsTyped, most) : null,
@@ -207,7 +201,8 @@
     </div>
     <div class="field">
       <label for="goal-new-done">What done looks like</label>
-      <textarea id="goal-new-done" rows="2" bind:value={form.done_when} maxlength={options.bounds?.done_when} disabled={sending}></textarea>
+      <textarea id="goal-new-done" rows="2" bind:value={form.done_when} maxlength={options.bounds?.done_when} disabled={sending}
+        placeholder={DONE_PLACEHOLDER}></textarea>
     </div>
 
     <div class="files" role="group" aria-labelledby="goal-new-files-l">
@@ -257,19 +252,6 @@
         <span class="hint" id="goal-new-team-d">{teams.off ?? TEAM_HINT}</span>
         {/if}
         {#if withTeam}
-          <fieldset class="sizes" disabled={sending}>
-            <legend>{TEAM_START_TITLE}</legend>
-            <div class="cards">
-              {#each STARTING_POINTS as p (p.key)}
-                <label class="size" class:chosen={point === p.key} class:later={p.done === null}>
-                  <input type="radio" name="goal-new-point" id="goal-new-point-{p.key}" value={p.key} checked={point === p.key}
-                    disabled={p.done === null} onchange={() => choosePoint(p.key)} />
-                  <span class="size-name">{p.label}</span>
-                  <span class="hint">{p.hint}</span>
-                </label>
-              {/each}
-            </div>
-          </fieldset>
           <div class="numbers">
             <span class="numbers-title">{TEAM_NUMBERS_TITLE}</span>
             <dl>
@@ -499,8 +481,6 @@
     cursor: pointer; transition: background var(--transition); }
   .pick:hover { background: var(--wash); }
   .pick:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-  .size.later { cursor: default; opacity: 0.6; }
-  .size.later:hover { background: none; }
   .numbers-title { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
   .numbers dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.375rem 1rem; margin: 0.25rem 0; font-size: 0.8125rem; }
   .numbers dt { font-size: 0.75rem; color: var(--muted); }
