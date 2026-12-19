@@ -7,7 +7,7 @@ import asyncio
 import dataclasses
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2503,10 +2503,12 @@ async def test_coordination_skill_in_lead_turn(runner_env, tmp_path, caplog, mod
     await first_result(w, w.root)
     with caplog.at_level("INFO", logger="nous.handlers.continuation_runner"):
         assert await w.cont.run_arrival(w.root.id) is not None
-    prompt = str(w.model.calls[0]["messages"][0]["content"])
+    prompt = str(w.model.calls[0]["system_prompt"])
+    message = str(w.model.calls[0]["messages"][0]["content"])
+    assert "## Why" in message and "## How to coordinate" not in message
     records = [r for r in caplog.records if name in r.getMessage() and r.name == "nous.handlers.continuation_runner"]
     if mode == "active":
-        assert prompt.index("## How to coordinate") < prompt.index("Keep a shared checklist.") < prompt.index("## Why")
+        assert prompt.index("## How to coordinate") < prompt.index("Keep a shared checklist.")
         assert "Compare outputs" in prompt and len(records) == 1
         assert str(skill.id) in records[0].message and f"version {skill.version}" in records[0].message
     else:
@@ -2560,7 +2562,8 @@ def test_difficulty_words_describe_stakes():
     assert "routine checks" in worker_options.MODEL_NOTES[SONNET]
 
 
-async def test_failed_retry_keeps_dependency_handoff(runner_env, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("how", ["task", "continues"])
+async def test_failed_retry_keeps_dependency_handoff(runner_env, tmp_path, how):  # noqa: F811
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_models = (SONNET, OPUS)
     t = tools(w)
@@ -2570,7 +2573,7 @@ async def test_failed_retry_keeps_dependency_handoff(runner_env, tmp_path):  # n
     await finish(w, (await runs(w))[0], result="See out/prices.md.")
     assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
     await finish(w, (await runs(w))[1], status="failed", final_outcome="errored")
-    said, error = await assign(w, member="Bo", task=2, on=tools(w, arrival_n=3))
+    said, error = await assign(w, member="Bo", on=tools(w, arrival_n=3), **{how: 2})
     assert not error, said
     _, original, retry = await rows(w)
     assert retry.after == original.after == [1]
@@ -2579,15 +2582,16 @@ async def test_failed_retry_keeps_dependency_handoff(runner_env, tmp_path):  # n
     assert "See out/prices.md." in copy and "Kettle: 12" in copy
 
 
-async def test_redo_from_original_follows_the_latest_run(runner_env, tmp_path):  # noqa: F811
+@pytest.mark.parametrize(("how", "parent"), [("task", 2), ("continues", 1)])
+async def test_redo_from_original_follows_the_latest_run(runner_env, tmp_path, how, parent):  # noqa: F811
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
     assert not (await assign(w, difficulty="simple"))[1]
     for arrival in (2, 3):
         await finish(w, (await runs(w))[-1], status="failed", final_outcome="errored")
-        said, error = await assign(w, task=1, difficulty="simple", on=tools(w, arrival_n=arrival))
+        said, error = await assign(w, difficulty="simple", on=tools(w, arrival_n=arrival), **{how: 1})
         assert not error, said
-    assert [(t.model, t.continues_n) for t in await rows(w)] == [(HAIKU, None), (SONNET, 1), (OPUS, 2)]
+    assert [(t.model, t.continues_n) for t in await rows(w)] == [(HAIKU, None), (SONNET, 1), (OPUS, parent)]
     await finish(w, (await runs(w))[-1])
     said, error = await assign(w, task=1, on=tools(w, arrival_n=4))
     assert not error and "already redone as task 3" in said
@@ -2622,9 +2626,30 @@ async def test_replaying_a_revision_after_its_run_failed_does_not_redo(runner_en
             await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
 
 
-async def test_coordination_uses_a_separate_cache_breakpoint(runner_env, tmp_path):  # noqa: F811
-    done = use("resolve_intention", decision="drop", note="Stop.", progress=True, confidence=0.8)
-    w = await world(runner_env, tmp_path, [done])
+@pytest.mark.parametrize("split", [True, False])
+async def test_coordination_shares_a_cached_prefix_twenty_minutes_apart(runner_env, tmp_path, monkeypatch, split):  # noqa: F811
+    w = await world(
+        runner_env,
+        tmp_path,
+        [use("task_assign", **PRIVATE)],
+        [use("resolve_intention", decision="continue", note="Next.", progress=True, confidence=0.8)],
+        [use("resolve_intention", decision="drop", note="Stop.", progress=True, confidence=0.8)],
+    )
+    w.env.settings.cache_split_system_prompt = split
+    before = w.env.runner._cognitive.pre_turn
+    now = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+
+    async def timed(*args, **kwargs):
+        ctx = await before(*args, **kwargs)
+        clock = f"Current Date/Time: {now:%H:%M} UTC"
+        return ctx.model_copy(
+            update={
+                "system_prompt": "Identity\n\n" + clock,
+                "sections_by_tier": {"static": "Identity", "semi_stable": "Context", "dynamic": clock},
+            }
+        )
+
+    monkeypatch.setattr(w.env.runner._cognitive, "pre_turn", timed)
     await w.env.heart.store_procedure(
         ProcedureInput(
             name="team-coordination",
@@ -2635,14 +2660,24 @@ async def test_coordination_uses_a_separate_cache_breakpoint(runner_env, tmp_pat
     )
     await first_result(w, w.root)
     assert await w.cont.run_arrival(w.root.id) is not None
-    payload = w.env.runner._build_api_payload(
-        {"static": "system", "semi_stable": "context", "dynamic": "turn"}, w.model.calls[0]["messages"]
-    )
-    blocks = payload["messages"][0]["content"]
-    assert isinstance(blocks, list) and len(blocks) >= 2
-    assert blocks[0].get("cache_control") and "A stable checklist." in blocks[0]["text"]
-    assert "## Why" not in blocks[0]["text"] and "## Why" in blocks[1]["text"]
-    assert str(payload).count("'cache_control':") <= 4
+    [run] = await runs(w)
+    child = await intention_of(w, run)
+    await finish(w, run)
+    await record(w.env, child, body="The result of reading the notes.")
+    now += timedelta(minutes=20)
+    assert await w.cont.run_arrival(w.root.id) is not None
+
+    prefixes = []
+    for call, time in zip(w.model.calls[::2], ("12:00", "12:20"), strict=True):
+        payload = w.env.runner._build_api_payload(call["system_prompt"], call["messages"], call["tools"])
+        blocks = payload["system"]
+        [index] = [i for i, block in enumerate(blocks) if "A stable checklist." in block["text"]]
+        assert blocks[index].get("cache_control")
+        assert time in str(blocks[index + 1 :])
+        assert "A stable checklist." not in str(payload["messages"])
+        assert str(payload).count("'cache_control':") <= 4
+        prefixes.append((payload["tools"], blocks[: index + 1]))
+    assert prefixes[0] == prefixes[1]
 
 
 async def test_stronger_difficulty_choice_is_not_an_escalation(runner_env, tmp_path):  # noqa: F811
@@ -2695,3 +2730,66 @@ async def test_replay_of_a_redo_stored_before_keys_included_the_task_number(runn
     await finish(w, (await runs(w))[1], status="failed", final_outcome="errored")
     said, error = await assign(w, continues=1, on=tools(w, arrival_n=2))
     assert not error and "already given out" in said and len(await runs(w)) == 2
+
+
+async def test_split_continuations_cannot_settle_a_failed_sibling(runner_env, tmp_path):  # noqa: F811
+    from nous.goals import review_flow
+    from nous.goals.team_work import tasks_of
+
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    assert not (await assign(w, difficulty="simple"))[1]
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    turn = tools(w, arrival_n=2)
+    for name in ("Ann", "Bo"):
+        said, error = await assign(w, member=name, difficulty="simple", continues=1, on=turn)
+        assert not error, said
+    _, one, two = await runs(w)
+    await finish(w, one, status="failed", final_outcome="errored")
+    await finish(w, two)
+    async with w.db.session() as s:
+        work = await tasks_of(s, w.agent, w.row.id)
+    problems = review_flow.unready([(w.row.n, v) for v in work], w.row.n)
+    assert len(problems) == 1 and "task 2" in problems[0]
+    assert [v.task.continues_n for v in work] == [None, 1, 1]
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected", "source"),
+    [
+        ({"type": "finder"}, HAIKU, "type"),
+        ({"model": HAIKU}, HAIKU, "explicit"),
+        ({"difficulty": "hard"}, OPUS, "difficulty"),
+        ({"difficulty": "simple"}, SONNET, "escalated"),
+    ],
+)
+async def test_stopped_redo_model_precedence(runner_env, tmp_path, choice, expected, source):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    w.env.settings._worker_member_types = {
+        "finder": {"about": "Look up prices.", "tools": OUT["tools"], "model": HAIKU}
+    }
+    await assign(w, OUT, difficulty="simple", on=tools(w, client=Client(CLEAN)))
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    turn = tools(w, arrival_n=2, client=Client(FOUND, CLEAN))
+    await assign(w, OUT, task=1, difficulty="simple", on=turn)
+    stopped = (await rows(w))[-1]
+    assert stopped.model == SONNET and stopped.run_id is None
+    base = {k: v for k, v in OUT.items() if not (k == "tools" and "type" in choice)}
+    said, error = await assign(w, base, task=2, on=turn, brief="Find what Tool A costs.", **choice)
+    assert not error, said
+    redo = (await rows(w))[-1]
+    assert (redo.continues_n, redo.model, redo.model_source) == (1, expected, source)
+    assert (await runs(w))[-1].model == expected
+
+
+async def test_waiting_redo_does_not_spawn_a_second_retry(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    t = tools(w)
+    assert not (await assign(w, member="Ann", on=t))[1]
+    assert not (await assign(w, member="Bo", on=t))[1]
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    assert not (await assign(w, member="Cy", continues=1, after=[2], on=tools(w, arrival_n=2)))[1]
+    said, error = await assign(w, member="Ann", task=1, on=tools(w, arrival_n=3))
+    assert not error and "Task 3" in said and "already given out" in said
+    assert len(await rows(w)) == 3 and len(await runs(w)) == 2

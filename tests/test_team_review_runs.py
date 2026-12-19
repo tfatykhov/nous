@@ -1816,7 +1816,8 @@ async def test_retained_note_lets_critic_finish_reading(runner_env, tmp_path, ve
     assert [item["id"] for item in row.verdict["upheld"]] == ["F2"]
 
 
-async def test_reviewer_reads_on_after_critic_drops_last_blocker(runner_env, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("report", ["approve", "new_blocker", "empty"])
+async def test_reviewer_reads_on_after_critic_drops_last_blocker(runner_env, tmp_path, report):  # noqa: F811
     w = await ready(runner_env, tmp_path, text=TEXT + "pot,3.00\n")
     issues = [
         {**BUG, "file": w.rel, "id": "F1", "severity": "P2", "claim": "Wrong price"},
@@ -1835,6 +1836,16 @@ async def test_reviewer_reads_on_after_critic_drops_last_blocker(runner_env, tmp
         {"id": "F2", "verdict": "AGREE"},
     ]
     assert await answer(w, {"verdicts": verdicts}) == "started the reviewer, exchange 2"
+    if report == "new_blocker":
+        new = {"file": w.rel, "line": 3, "quote": "pot,3.00", "id": "F3", "severity": "P1", "claim": "Wrong total"}
+        assert await answer(w, {"verdict": "findings", "findings": [new]}) == "started the critic, exchange 2"
+        assert await answer(w, {"verdicts": [{"id": "F3", "verdict": "AGREE"}]}) == "findings"
+        [review] = await reviews(w)
+        assert [f["id"] for f in review.verdict["upheld"]] == ["F2", "F3"]
+        return
+    if report == "empty":
+        assert await answer(w, {"verdict": "findings"}) == "started the reviewer, exchange 2"
+        assert "findings" in (await turns(w))[-2].block
     assert await answer(w, {"verdict": "approve"}) == "pass"
 
 
@@ -1890,3 +1901,40 @@ async def test_replayed_pass_lets_critic_complete_missing_reading(runner_env, tm
     await _done(w, (await turns(w))[-1], agree)
     assert await step(w) == "started the critic, exchange 2"
     assert await answer(w, agree) == "pass"
+
+
+@pytest.mark.parametrize("reader", [1, 2, 3])
+async def test_all_out_of_scope_still_audits_approval(runner_env, tmp_path, reader):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    async with w.db.session() as s:
+        request = {**row.request, "reader": reader}
+        await s.execute(update(type(row)).where(type(row).id == row.id).values(request=request))
+        await s.commit()
+    item = {**BUG, "file": w.rel, "id": "F1", "severity": "P2", "claim": "Unrequested change"}
+    await answer(w, {"verdict": "findings", "findings": [item]})
+    cite = {"file": "INTENT", "line": 1, "quote": review_runs.texts(row)["INTENT"][0]}
+    drop = {"id": "F1", "verdict": "OUT_OF_SCOPE", "why": "Not required", "cite": cite}
+    assert await answer(w, {"verdicts": [drop]}) == "started the reviewer, exchange 2"
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 2"
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+
+
+async def test_disputed_severity_at_cap_holds_for_owner(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    cite = {**BUG, "file": w.rel}
+    await answer(w, {"verdict": "approve"})
+    doubt = {"id": "approval", "verdict": "DISAGREE_CONCERN", "why": "Check the price"}
+    await answer(w, {"verdicts": [doubt]})
+    keep = {"id": "approval", "action": "maintain", "why": "Correct", "cite": cite}
+    await answer(w, {"verdict": "approve", "responses": [keep]})
+    await answer(w, {"verdicts": [doubt]})
+    note = {**cite, "id": "F1", "severity": "P3", "claim": "Incorrect total"}
+    withdraw = {"id": "approval", "action": "withdraw", "why": "Price is wrong"}
+    r3 = {"verdict": "findings", "responses": [withdraw], "findings": [note]}
+    assert await answer(w, r3) == "started the critic, exchange 3"
+    challenge = {"id": "F1", "verdict": "DISAGREE_CONCERN", "severity": "P1", "why": "Wrong result"}
+    assert await answer(w, {"verdicts": [challenge]}) == "unresolved"
+    [row] = await reviews(w)
+    assert row.verdict["unresolved"] == [note] and not row.verdict["notes"]
+    assert (await cycle_now(w)).hold_reason == "unresolved"

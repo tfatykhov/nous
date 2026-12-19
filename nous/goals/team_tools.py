@@ -283,7 +283,11 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "given each file's nous-artifact: reference, puts it where the content goes in its call, even inside "
                 "code, and the service decodes it from base64.",
             },
-            "continues": {"type": "integer", "description": "Optional. The number of an earlier task this one redoes."},
+            "continues": {
+                "type": "integer",
+                "description": "Optional. The number of the task this one redoes, in whole or in part. "
+                "It inherits that task's dependencies unless you supply after.",
+            },
             "after": {
                 "type": "array",
                 "items": {"type": "integer"},
@@ -298,7 +302,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "task": {
                 "type": "integer",
                 "description": "Retry an unstarted task by number. A failed or token-capped task gets a new number "
-                "linked to the original and a stronger difficulty model when available.",
+                "linked to the latest attempt and a stronger difficulty model when available. "
+                "A waiting redo will start by itself once its dependencies are done.",
             },
             "purpose": {
                 "type": "string",
@@ -527,14 +532,14 @@ def _same_choice(task: TeamTask, selection: dict[str, Any]) -> bool:
     return selection == {key: recorded.get(key) for key in selection}
 
 
-def _latest_run(views: Sequence[TaskView], original: TaskView) -> TaskView:
-    """Follow every descendant in session order. A brief that never ran cannot replace a run."""
+def _latest_attempt(views: Sequence[TaskView], original: TaskView, *, runs_only: bool) -> TaskView:
+    """A pending redo prevents duplicate retries, but only an actual run can set a model floor."""
     chain = {original.task.n}
     latest = original
     for view in views:
         if view.task.n > original.task.n and view.task.continues_n in chain:
             chain.add(view.task.n)
-            if view.task.run_id is not None:
+            if view.task.run_id is not None or (not runs_only and view.task.not_started != DROPPED):
                 latest = view
     return latest
 
@@ -1062,7 +1067,9 @@ class TeamTools:
                         preserved = stopped
                     selection["revision_arrival"] = self._arrival_n
                 elif original is not None:
-                    last = _latest_run(views, original)
+                    if retry is None and "after" not in kwargs:
+                        after = original.task.after
+                    last = _latest_attempt(views, original, runs_only=retry is None)
                     previous, run = last.task, last.run
                     if retry is not None and previous.n != retry and last.state == DONE and not last.partial_cap:
                         return f"Task {retry} was already redone as task {previous.n}. Nothing new was started."
@@ -1081,7 +1088,7 @@ class TeamTools:
                             failed_model = run.model or previous.model
                         if retry is not None:
                             after = previous.after
-                        continues, retry = previous.n, None
+                            continues, retry = previous.n, None
         if difficulty is None and not replay:  # only the replay of a call of before migration 151 has none
             raise _Refused(DIFFICULTY_MISSING)
         if replay:
@@ -1089,10 +1096,12 @@ class TeamTools:
             answer = self._say_repeated(task, retry, same)
             return f"{answer}\n{note}" if note else answer
         source = "explicit" if model_named else "type" if model else "difficulty"
-        if preserved is not None and not model_named:
-            model, source = preserved.model, preserved.model_source
         if model is None:
             model = worker_options.model_for(settings, difficulty)
+            if preserved is not None:
+                tiers = worker_options.MODEL_TIERS
+                if preserved.model not in tiers or model not in tiers[tiers.index(preserved.model) + 1:]:
+                    model, source = preserved.model, preserved.model_source
             if model is None:
                 raise _Refused(_no_pick(settings))
             if failed_model:

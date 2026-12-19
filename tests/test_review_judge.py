@@ -357,3 +357,11 @@ def test_severity_challenge_must_be_raised_or_withdrawn():
     withdraw = {**keep, "action": "withdraw", "why": "Refuted"}
     state, nxt = run(*turns, env("reviewer", 2, verdict="approve", responses=[withdraw]))
     assert state.dropped == ["F1"] and nxt == j.Next("run", "critic", 2)
+
+
+@pytest.mark.parametrize(("role", "field"), [("reviewer", "responses"), ("critic", "verdicts")])
+def test_example_shows_optional_severity(role, field):
+    sample = j.envelope_spec(role, 2, DIGEST).split(f'"{field}":')[1]
+    assert '"severity"' in sample and '"P1"' in sample and '"P2"' in sample
+    old = j.envelope_spec(role, 2, DIGEST, notes_enabled=False).split(f'"{field}":')[1]
+    assert '"severity"' not in old

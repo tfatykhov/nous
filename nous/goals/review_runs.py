@@ -906,11 +906,11 @@ _ROLE_WORDS = {
     ),
     ("reviewer", False): (
         f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
-        "and not OUT_OF_SCOPE: maintain the finding with code that survives the objection, or withdraw it. You may not "
-        "add a finding, and you may not withdraw one only because the critic called it speculative: a withdrawal "
-        "after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, approve again "
-        "with a citation that grounds it, or withdraw it and raise, each cited, the findings you now see: only then "
-        "may you add findings. Approving again, or withdrawing your last finding, is an approval: "
+        "and not OUT_OF_SCOPE. Maintain the finding with code that survives the objection, or withdraw it. A "
+        "withdrawal after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, "
+        "approve again with a citation that grounds it, or withdraw it and raise the findings you now see. "
+        "Add new cited findings with fresh IDs only when withdrawing approval or sent back to finish reading. "
+        "Approving again, or withdrawing your last finding, is an approval: "
         f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} When the critic proposes a higher severity, withdraw the P3 "
         'or maintain it with "severity": "P1" or "P2" in its response and a citation. '
         f"Omit severity on other responses.{_SEVERITY}"
@@ -967,7 +967,7 @@ def brief(
         shown += "\n(none: the work is the summary)"
     words = {LEGACY: _LEGACY_WORDS, FULL_READ: _V2_WORDS, READER: _ROLE_WORDS}[reader(row)]
     turn = words[(role, exchange == 1)] if role == "reviewer" else words[("critic", True)]
-    spec = review_judge.envelope_spec(role, exchange, str(row.digest))
+    spec = review_judge.envelope_spec(role, exchange, str(row.digest), notes_enabled=reader(row) == READER)
     again = (
         "\n\nYour last run of this turn ended before its report; what it received counts."
         if rejected and rejected.startswith(CONTINUED)
@@ -1177,7 +1177,10 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
                 ):
                     return replace(step, turn=turn, held=unread_held)
                 nxt = review_judge.Next("run", role, exchange)
-                ask = 'judge "approval"' if role == "critic" else "confirm your approval with no responses"
+                ask = (
+                    'judge "approval"' if role == "critic"
+                    else "approve or report new cited findings with fresh IDs. Send no responses"
+                )
                 extra = (f"Finish reading before you {ask}. {owed_words(files, missing)}.",)
                 break
         return replace(step, turn=turn, state=state, next=nxt, notes=(*notes, *extra, *shown(nxt)))

@@ -206,6 +206,7 @@ class ArrivalState:
     # What the arrival's model calls cost so far, added as each returns: every failure path charges it (2e).
     tokens_in: int = 0
     tokens_out: int = 0
+    coordination: str | None = None
 
     @property
     def has_proposals(self) -> bool:
@@ -1583,16 +1584,15 @@ class ContinuationRunner:
         # F114: a goal session's root sees its goal, and gets the goal tools (extra tools, below).
         goal_turn = await self._goal_turn(claim.root_id, observed) if self._goal_turns is not None else None
         team = goal_turn is not None and goal_turn.team
-        coordination = ""
         if team and limits.own is not None:
             try:
                 skill = await worker_options.team_skill(self._heart, settings, "team-coordination")
             except Exception as exc:
                 logger.warning("Arrival %s skipped team-coordination (%s)", arrival_id, type(exc).__name__)
             else:
-                coordination = f"## How to coordinate\n{neutralize_delimiters(skill.body)}\n\n"
+                state.coordination = f"## How to coordinate\n{neutralize_delimiters(skill.body)}"
                 logger.info("Arrival %s used team-coordination %s version %s", arrival_id, skill.id, skill.version)
-        prompt = coordination + build_arrival_prompt(
+        prompt = build_arrival_prompt(
             claim,
             earlier,
             spawned,
@@ -1618,7 +1618,6 @@ class ContinuationRunner:
             # R4: the children this turn spawns inherit the root's Plan decision (the turn makes none of its own).
             decision_id=str(root_decision) if root_decision is not None else None,
             coordinator=team,
-            coordination_chars=len(coordination),
             outside=goal_turn.outside if team else False,
         )
         extra_tools: dict[str, tuple[dict, Any]] = {
@@ -1783,6 +1782,7 @@ class ContinuationRunner:
                 force_tool_on_penultimate=None,  # 5.5-generation models reject a forced tool_choice (spec 4.4)
                 context=context,
                 usage_out=spent,
+                system_prompt_prefix=state.coordination,
             )
         finally:
             state.tokens_in += spent["input_tokens"]
