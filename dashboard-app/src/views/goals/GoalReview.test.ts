@@ -174,3 +174,10 @@ describe('GoalReview', () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 });
+
+it('shows passed P3 notes separately as plain text', () => {
+  show({ ...OPEN, phase: 'passed', generation: 1, notes: ['P3 <b>Typo</b>'], notes_total: 1 });
+  expect(screen.getByRole('heading', { name: 'Notes' })).toBeTruthy();
+  expect(screen.getByText('P3 <b>Typo</b>')).toBeTruthy();
+  expect(screen.queryByText('What the reviewer found')).toBeNull();
+});

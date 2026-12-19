@@ -2523,7 +2523,7 @@ async def test_coordination_skill_in_lead_turn(runner_env, tmp_path, caplog, mod
         (SONNET, "failed", {"task": 1, "model": HAIKU}, (HAIKU, SONNET, OPUS), HAIKU, "explicit"),
         (SONNET, "failed", {"task": 1, "type": "reader"}, (HAIKU, SONNET, OPUS), HAIKU, "type"),
         (OPUS, "failed", {"task": 1, "difficulty": "simple"}, (SONNET, OPUS), OPUS, "difficulty"),
-        (HAIKU, "failed", {"task": 1, "difficulty": "hard"}, (HAIKU, SONNET, OPUS), OPUS, "escalated"),
+        (HAIKU, "failed", {"task": 1, "difficulty": "hard"}, (HAIKU, SONNET, OPUS), OPUS, "difficulty"),
         (HAIKU, "failed", {"continues": 1, "difficulty": "simple"}, (HAIKU, OPUS), OPUS, "escalated"),
         (SONNET, "failed", {"task": 1}, (HAIKU, SONNET), SONNET, "difficulty"),
     ],
@@ -2577,3 +2577,121 @@ async def test_failed_retry_keeps_dependency_handoff(runner_env, tmp_path):  # n
     assert retry.model == OPUS and retry.continues_n == 2
     copy = task_path(w, retry.n, "inputs/input-1").read_text()
     assert "See out/prices.md." in copy and "Kettle: 12" in copy
+
+
+async def test_redo_from_original_follows_the_latest_run(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    assert not (await assign(w, difficulty="simple"))[1]
+    for arrival in (2, 3):
+        await finish(w, (await runs(w))[-1], status="failed", final_outcome="errored")
+        said, error = await assign(w, task=1, difficulty="simple", on=tools(w, arrival_n=arrival))
+        assert not error, said
+    assert [(t.model, t.continues_n) for t in await rows(w)] == [(HAIKU, None), (SONNET, 1), (OPUS, 2)]
+    await finish(w, (await runs(w))[-1])
+    said, error = await assign(w, task=1, on=tools(w, arrival_n=4))
+    assert not error and "already redone as task 3" in said
+    assert len(await runs(w)) == 3
+
+
+async def test_revising_a_stopped_redo_keeps_its_choice(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    await assign(w, OUT, on=tools(w, client=Client(CLEAN)))
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    turn = tools(w, arrival_n=2, client=Client(FOUND, CLEAN))
+    await assign(w, OUT, task=1, on=turn)
+    assert (await rows(w))[-1].model_source == "escalated"
+    said, error = await assign(w, OUT, task=2, on=turn, brief="Find what Tool A costs.", difficulty="simple")
+    assert not error, said
+    _, redo = await rows(w)
+    assert (redo.continues_n, redo.model, redo.model_source) == (1, OPUS, "escalated")
+
+
+async def test_replaying_a_revision_after_its_run_failed_does_not_redo(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    await assign(w, OUT, on=tools(w, client=Client(FOUND)))
+    for replay in (False, True):
+        turn = tools(w, arrival_n=2, client=Client(CLEAN))
+        said, error = await assign(w, OUT, task=1, on=turn, brief="Find what Tool A costs.")
+        assert not error, said
+        if replay:
+            assert "already given out" in said and len(await runs(w)) == 1
+        else:
+            await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+
+
+async def test_coordination_uses_a_separate_cache_breakpoint(runner_env, tmp_path):  # noqa: F811
+    done = use("resolve_intention", decision="drop", note="Stop.", progress=True, confidence=0.8)
+    w = await world(runner_env, tmp_path, [done])
+    await w.env.heart.store_procedure(
+        ProcedureInput(
+            name="team-coordination",
+            description="A stable checklist.",
+            core_patterns=["Compare outputs"],
+            tags=["skill"],
+        )
+    )
+    await first_result(w, w.root)
+    assert await w.cont.run_arrival(w.root.id) is not None
+    payload = w.env.runner._build_api_payload(
+        {"static": "system", "semi_stable": "context", "dynamic": "turn"}, w.model.calls[0]["messages"]
+    )
+    blocks = payload["messages"][0]["content"]
+    assert isinstance(blocks, list) and len(blocks) >= 2
+    assert blocks[0].get("cache_control") and "A stable checklist." in blocks[0]["text"]
+    assert "## Why" not in blocks[0]["text"] and "## Why" in blocks[1]["text"]
+    assert str(payload).count("'cache_control':") <= 4
+
+
+async def test_stronger_difficulty_choice_is_not_an_escalation(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    assert not (await assign(w, difficulty="simple"))[1]
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    said, error = await assign(w, task=1, difficulty="hard", on=tools(w, arrival_n=2))
+    assert not error, said
+    _, redo = await rows(w)
+    assert (redo.model, redo.model_source) == (OPUS, "difficulty")
+
+
+async def test_successful_redo_is_not_run_again(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    assert not (await assign(w, difficulty="simple"))[1]
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    assert not (await assign(w, task=1, on=tools(w, arrival_n=2)))[1]
+    await finish(w, (await runs(w))[-1])
+    said, error = await assign(w, task=1, on=tools(w, arrival_n=3))
+    assert not error and "already redone as task 2" in said
+    assert len(await rows(w)) == 2
+
+
+async def test_replay_key_distinguishes_different_failed_tasks(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (SONNET, OPUS)
+    t = tools(w)
+    for member in ("Ann", "Bo"):
+        assert not (await assign(w, member=member, on=t))[1]
+    for run in await runs(w):
+        await finish(w, run, status="failed", final_outcome="errored")
+    for n, member in ((1, "Ann"), (2, "Bo")):
+        said, error = await assign(w, member=member, task=n, on=tools(w, arrival_n=2))
+        assert not error, said
+    assert [t.continues_n for t in await rows(w)] == [None, None, 1, 2]
+
+
+async def test_replay_of_a_redo_stored_before_keys_included_the_task_number(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (SONNET, OPUS)
+    assert not (await assign(w))[1]
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    assert not (await assign(w, continues=1, on=tools(w, arrival_n=2)))[1]
+    _, redo = await rows(w)
+    async with w.db.session() as s:
+        await s.execute(update(TeamTask).where(TeamTask.id == redo.id).values(assign_key="2:1"))
+        await s.commit()
+    await finish(w, (await runs(w))[1], status="failed", final_outcome="errored")
+    said, error = await assign(w, continues=1, on=tools(w, arrival_n=2))
+    assert not error and "already given out" in said and len(await runs(w)) == 2

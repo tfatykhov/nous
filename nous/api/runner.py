@@ -2676,6 +2676,16 @@ class AgentRunner:
                     )
                 elif warnings:
                     conversation.messages[-1] = Message(role="user", content=msg_text, text_content=msg_text)
+            if _ctx.coordinator and _ctx.coordination_chars and len(conversation.messages) == 1:
+                split = _ctx.coordination_chars
+                conversation.messages[-1] = Message(
+                    role="user",
+                    content=[
+                        {"type": "text", "text": user_message[:split], "cache_control": {"type": "ephemeral"}},
+                        {"type": "text", "text": user_message[split:]},
+                    ],
+                    text_content=user_message,
+                )
             if first_images:
                 conversation.messages[-1] = Message(
                     role="user",
@@ -3253,6 +3263,15 @@ class AgentRunner:
                 },
             ]
             cache_break = None
+
+        # A lead's skill and the newest user message need two of the four cache breakpoints.
+        # Use the same TTL for both, including on later calls in the tool loop.
+        first = cached_messages[0].get("content") if cached_messages else None
+        if isinstance(first, list) and len(first) > 1 and "cache_control" in first[0]:
+            prefix = {**first[0], "cache_control": cache}
+            cached_messages[0] = {**cached_messages[0], "content": [prefix, *first[1:]]}
+            if sum("cache_control" in block for block in system_blocks) > 2:
+                system_blocks[0].pop("cache_control", None)
 
         payload: dict[str, Any] = {
             "model": model_override or self._settings.model,

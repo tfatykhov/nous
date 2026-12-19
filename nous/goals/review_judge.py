@@ -11,8 +11,10 @@ called speculative. When R approves without notes, C gives a verdict on the appr
 
 An upheld P1 or P2 blocks the review. Upheld P3s alone pass as notes once there is no open blocker. An
 approval C does not agree with goes back to R at the next exchange, who either approves again with a citation that
-grounds it, or withdraws the approval and raises the findings it now sees (each cited, C judges them as R1's). A PASS
-needs C's AGREE by C3: an approval still disputed after C3 is UNRESOLVED. Every citation given is checked against the
+grounds it, or withdraws the approval and raises the findings it now sees (each cited, C judges them as R1's).
+A disputed approval stays unresolved at the cap. A disputed P3 alone passes as a note then, even without AGREE.
+A critic challenging a P3's severity asks for P1 or P2. R must raise it or withdraw it.
+Every citation given is checked against the
 frozen work, wherever it stands. A finding the harness raised itself (``State.forced``: a commit it found missing) is
 upheld whatever R and C say: it makes FINDINGS where there would be a PASS or UNRESOLVED.
 """
@@ -60,6 +62,7 @@ class Finding(Citation):
 
 
 class Response(_Strict):
+    severity: Literal["P1", "P2"] | None = None  # raise a disputed P3 on maintain
     id: str = Field(min_length=1, max_length=10)
     action: Literal["maintain", "withdraw"]
     why: str = Field(min_length=1, max_length=2000)
@@ -76,6 +79,7 @@ class ReviewerTurn(_Strict):
 
 
 class CriticVerdict(_Strict):
+    severity: Literal["P1", "P2"] | None = None  # proposed severity on a disagreement
     id: str = Field(min_length=1, max_length=10)
     verdict: Literal["AGREE", "DISAGREE_EVIDENCE", "DISAGREE_CONCERN", "OUT_OF_SCOPE"]
     why: str = Field(default="", max_length=2000)
@@ -186,9 +190,15 @@ class State:
     approved_by_r: bool = False
     approval_withdrawn: bool = False
     approval_agreed: bool = False
+    notes_enabled: bool = True  # fixed when the candidate is frozen
+    maintained: list[str] = field(default_factory=list)  # disputed findings now back with the critic
 
     def blocks(self, fid: str) -> bool:
-        return fid in self.forced or self.findings[fid].severity in ("P1", "P2")
+        return not self.notes_enabled or fid in self.forced or self.findings[fid].severity in ("P1", "P2")
+
+    def open_notes(self) -> list[str]:
+        """Unsettled P3s become notes at the cap, including when a role run ends before the last audit."""
+        return [fid for fid in (*self.disputed, *self.maintained) if fid != APPROVAL and not self.blocks(fid)]
 
 
 def _need_cite(cite: Citation | None, frozen: Mapping[str, Sequence[str]], what: str) -> None:
@@ -213,13 +223,14 @@ def apply(state: State, turn: Turn, frozen: Mapping[str, Sequence[str]]) -> None
 
 
 def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[str]]) -> None:
+    new_blocker = any(not state.notes_enabled or f.severity != "P3" for f in turn.findings)
     if turn.exchange == 1:
         if turn.responses:
             raise Malformed("the first review answers nothing")
         ids = [f.id for f in turn.findings]
         if len(set(ids)) != len(ids):
             raise Malformed("a finding id is used twice")
-        if turn.verdict == "approve" and any(f.severity != "P3" for f in turn.findings):
+        if turn.verdict == "approve" and new_blocker:
             raise Malformed("approve means no P1 or P2 findings")
         if turn.verdict == "findings" and not ids:
             raise Malformed("findings means at least one")
@@ -242,9 +253,16 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
     if sorted(got) != sorted(owed):
         raise Malformed(f"the review must answer exactly {', '.join(owed) or 'nothing'}")
     maintained: list[str] = []
+    upgrades: dict[str, Finding] = {}
     withdrawn_approval = False
     for r in turn.responses:
         verdict = state.disputed[r.id]
+        if r.severity is not None:
+            if r.id == APPROVAL or state.blocks(r.id) or r.action != "maintain":
+                raise Malformed("only a maintained P3 can be raised to P1 or P2")
+            upgrades[r.id] = state.findings[r.id].model_copy(update={"severity": r.severity})
+        elif verdict.severity and r.action == "maintain":
+            raise Malformed(f"raise or withdraw {r.id}: the critic disputed its severity")
         if r.id == APPROVAL:
             if r.action == "maintain":
                 _need_cite(r.cite, frozen, "keeping the approval")
@@ -264,9 +282,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         if r.action == "maintain":
             maintained.append(r.id)
     approves = turn.verdict == "approve"
-    if approves and (
-        any(state.blocks(fid) for fid in maintained + state.upheld) or any(f.severity != "P3" for f in turn.findings)
-    ):
+    if approves and (new_blocker or upgrades or any(state.blocks(fid) for fid in maintained + state.upheld)):
         raise Malformed("approve means no P1 or P2 is maintained, raised or upheld")
     if not approves and not (maintained or withdrawn_approval or state.upheld):
         raise Malformed("findings means at least one maintained, raised or upheld finding")
@@ -274,20 +290,27 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         if r.id != APPROVAL and r.action == "withdraw":
             state.dropped.append(r.id)
     state.findings.update({f.id: f for f in turn.findings})
+    state.findings.update(upgrades)
+    state.maintained = maintained
     state.disputed = {}
     state.approval_withdrawn = withdrawn_approval
     state.approved_by_r = approves
     state.to_audit = [*maintained, *raised]
     # A critic who upheld a note may have read only the cited lines. Audit the final approval too.
-    if not state.to_audit and not any(state.blocks(fid) for fid in state.upheld):
+    if owed and not state.to_audit and not any(state.blocks(fid) for fid in state.upheld):
         state.to_audit = [APPROVAL]
 
 
 def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]]) -> None:
     got = [v.id for v in turn.verdicts]
-    if sorted(got) != sorted(state.to_audit):
-        raise Malformed(f"the critic must judge exactly {', '.join(state.to_audit) or 'nothing'}")
+    expected = state.to_audit
+    if not expected and state.notes_enabled and outcome(state).kind == "pass":
+        expected = [APPROVAL]  # completing missing reading after an otherwise settled review
+    if sorted(got) != sorted(expected):
+        raise Malformed(f"the critic must judge exactly {', '.join(expected) or 'nothing'}")
     for v in turn.verdicts:
+        if v.severity and (v.id == APPROVAL or state.blocks(v.id) or not v.verdict.startswith("DISAGREE_")):
+            raise Malformed("only a disagreement on a P3 may propose a higher severity")
         if v.id == APPROVAL and v.verdict == "OUT_OF_SCOPE":
             raise Malformed("an approval is not out of scope")
         if v.verdict != "AGREE" and not v.why.strip():
@@ -317,6 +340,7 @@ def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]])
         else:
             state.disputed[v.id] = v
     state.to_audit = []
+    state.maintained = []
 
 
 @dataclass(frozen=True)
@@ -334,7 +358,7 @@ def outcome(state: State) -> Next:
         return Next("findings")
     if any(fid == APPROVAL or state.blocks(fid) for fid in (*state.disputed, *state.to_audit)):
         return Next("unresolved")
-    return Next("pass" if state.upheld or state.approval_agreed else "unresolved")
+    return Next("pass" if state.upheld or state.approval_agreed or state.open_notes() else "unresolved")
 
 
 def decide(state: State, done: Sequence[tuple[str, int]]) -> Next:
@@ -350,10 +374,16 @@ def decide(state: State, done: Sequence[tuple[str, int]]) -> Next:
     return outcome(state)
 
 
-def replay(turns: Sequence[Turn], frozen: Mapping[str, Sequence[str]], forced: Sequence[Finding] = ()) -> State:
+def replay(
+    turns: Sequence[Turn],
+    frozen: Mapping[str, Sequence[str]],
+    forced: Sequence[Finding] = (),
+    *,
+    notes_enabled: bool = True,
+) -> State:
     """``state`` after ``turns``, each checked again in order (they were accepted once; a changed frozen file makes one
     Malformed). ``forced``: the harness's own findings, upheld from the start (ids not of R's ``F<n>`` form)."""
-    state = State(findings={f.id: f for f in forced}, forced=[f.id for f in forced])
+    state = State(findings={f.id: f for f in forced}, forced=[f.id for f in forced], notes_enabled=notes_enabled)
     for turn in turns:
         apply(state, turn, frozen)
     return state

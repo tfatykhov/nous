@@ -164,6 +164,7 @@ class ExecutionContext:
     # A decision turn of a goal session that was started with a team: its tools and calls are held to
     # tool_policy.coordinator_allows. Set by the continuation runner from the session's row.
     coordinator: bool = False
+    coordination_chars: int = 0  # stable prefix of the first message of a team lead turn
     # A coordinator's turn whose goal has given a member that can go online a task: what it reads can come from outside,
     # and so can what it stores (tools.py marks its memory writes). A mark (OutsideMark) can be set during the turn.
     outside: bool | OutsideMark = False

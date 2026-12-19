@@ -578,7 +578,6 @@ def build_arrival_prompt(
     unverified: Sequence[tuple[Any, list[ClaimViolation]]] = (),
     goal_block: str | None = None,
     owner_sends: Sequence[str] = (),
-    coordination: str | None = None,
     team: bool = False,
     outside_runs: frozenset[UUID] = frozenset(),
 ) -> str:
@@ -605,8 +604,6 @@ def build_arrival_prompt(
         "owner, ask through resolve_intention.",
         "",
     ]
-    if team and limits.own is not None and coordination:
-        lines += ["## How to coordinate", neutralize_delimiters(coordination), ""]
     if owner_sends:
         lines += [
             f"One exception: you may send to the owner alone with {' and '.join(owner_sends)} without asking "
@@ -1586,16 +1583,16 @@ class ContinuationRunner:
         # F114: a goal session's root sees its goal, and gets the goal tools (extra tools, below).
         goal_turn = await self._goal_turn(claim.root_id, observed) if self._goal_turns is not None else None
         team = goal_turn is not None and goal_turn.team
-        coordination = None
+        coordination = ""
         if team and limits.own is not None:
             try:
                 skill = await worker_options.team_skill(self._heart, settings, "team-coordination")
             except Exception as exc:
                 logger.warning("Arrival %s skipped team-coordination (%s)", arrival_id, type(exc).__name__)
             else:
-                coordination = skill.body
+                coordination = f"## How to coordinate\n{neutralize_delimiters(skill.body)}\n\n"
                 logger.info("Arrival %s used team-coordination %s version %s", arrival_id, skill.id, skill.version)
-        prompt = build_arrival_prompt(
+        prompt = coordination + build_arrival_prompt(
             claim,
             earlier,
             spawned,
@@ -1606,7 +1603,6 @@ class ContinuationRunner:
             unverified=unverified if mode in ("warn", "enforce") else (),
             goal_block=goal_turn.block if goal_turn is not None else None,
             owner_sends=self._owner_sends(session_id),
-            coordination=coordination,
             team=team,
             outside_runs=goal_turn.outside_runs if goal_turn is not None else frozenset(),
         )
@@ -1622,6 +1618,7 @@ class ContinuationRunner:
             # R4: the children this turn spawns inherit the root's Plan decision (the turn makes none of its own).
             decision_id=str(root_decision) if root_decision is not None else None,
             coordinator=team,
+            coordination_chars=len(coordination),
             outside=goal_turn.outside if team else False,
         )
         extra_tools: dict[str, tuple[dict, Any]] = {

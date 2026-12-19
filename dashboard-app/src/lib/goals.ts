@@ -189,6 +189,8 @@ export interface ReviewCycle {
   held_why?: string | null;
   findings: string[];
   findings_total: number;
+  notes?: string[];
+  notes_total?: number;
   checks: ReviewCheck[];
   checks_total: number;
   can_restart: boolean;

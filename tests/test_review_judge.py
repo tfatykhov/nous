@@ -314,3 +314,46 @@ def test_a_note_cannot_resolve_a_disputed_blocker_but_survives_its_withdrawal():
         env("critic", 2, verdicts=[{"id": "approval", "verdict": "AGREE"}]),
     )
     assert nxt.kind == "pass" and state.upheld == ["F2"] and state.dropped == ["F1"]
+
+
+def test_only_disputed_note_at_cap_passes():
+    note = {**finding(), "severity": "P3"}
+    state, _ = run(
+        env("reviewer", 1, verdict="findings", findings=[note]),
+        env("critic", 1, verdicts=[{"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "Spelling is fine"}]),
+    )
+    assert j.decide(state, [("critic", j.EXCHANGES)]).kind == "pass"
+
+
+def test_critic_can_challenge_a_p3_as_too_low():
+    note = {**finding(), "severity": "P3"}
+    challenge = {"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "A wrong result is P1"}
+    state, nxt = run(
+        env("reviewer", 1, verdict="approve", findings=[note]),
+        env("critic", 1, verdicts=[challenge]),
+    )
+    assert nxt == j.Next("run", "reviewer", 2)
+    reply = {"id": "F1", "action": "maintain", "why": "Raised to P1", "cite": BUG, "severity": "P1"}
+    j.apply(
+        state,
+        j.parse(env("reviewer", 2, verdict="findings", responses=[reply]), role="reviewer", exchange=2, digest=DIGEST),
+        FROZEN,
+    )
+    assert state.findings["F1"].severity == "P1"
+
+
+def test_severity_challenge_must_be_raised_or_withdrawn():
+    challenge = {"id": "F1", "verdict": "DISAGREE_CONCERN", "severity": "P1", "why": "Wrong result"}
+    turns = [
+        env("reviewer", 1, verdict="approve", findings=[{**finding(), "severity": "P3"}]),
+        env("critic", 1, verdicts=[challenge]),
+    ]
+    keep = {"id": "F1", "action": "maintain", "why": "Wrong result", "cite": BUG}
+    with pytest.raises(j.Malformed, match="raise or withdraw"):
+        run(*turns, env("reviewer", 2, verdict="approve", responses=[keep]))
+    raised = env("reviewer", 2, verdict="findings", responses=[{**keep, "severity": "P1"}])
+    state, nxt = run(*turns, raised, env("critic", 2, verdicts=[{"id": "F1", "verdict": "AGREE"}]))
+    assert state.findings["F1"].severity == "P1" and nxt.kind == "findings"
+    withdraw = {**keep, "action": "withdraw", "why": "Refuted"}
+    state, nxt = run(*turns, env("reviewer", 2, verdict="approve", responses=[withdraw]))
+    assert state.dropped == ["F1"] and nxt == j.Next("run", "critic", 2)

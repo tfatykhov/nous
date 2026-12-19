@@ -201,7 +201,7 @@ def retry_model(settings: Any, previous: str, picked: str) -> tuple[str, str]:
     allowed = model_list(settings)
     higher = MODEL_TIERS[MODEL_TIERS.index(previous) + 1:]
     if picked in higher:
-        return picked, "escalated"
+        return picked, "difficulty"
     for model in higher:
         if model in allowed:
             return model, "escalated"

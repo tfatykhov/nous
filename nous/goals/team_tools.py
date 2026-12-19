@@ -446,6 +446,7 @@ class Asked:
     continues: int | None
     retry: int | None
     justify: str | None
+    redo_of: int | None = None  # number the lead named, stable even when the chain grows
     tokens: Mapping[str, str] = field(default_factory=dict)
     guidance: str = ""
     approved: bool = False  # the owner's yes to the task ``retry`` as it stands, whatever the check found in it
@@ -524,6 +525,18 @@ def _same_choice(task: TeamTask, selection: dict[str, Any]) -> bool:
     if recorded is None:
         return selection["difficulty"] is None and selection["model"] in (None, first.get("model"))
     return selection == {key: recorded.get(key) for key in selection}
+
+
+def _latest_run(views: Sequence[TaskView], original: TaskView) -> TaskView:
+    """Follow every descendant in session order. A brief that never ran cannot replace a run."""
+    chain = {original.task.n}
+    latest = original
+    for view in views:
+        if view.task.n > original.task.n and view.task.continues_n in chain:
+            chain.add(view.task.n)
+            if view.task.run_id is not None:
+                latest = view
+    return latest
 
 
 def _model_allowed(settings: Any, model: str) -> None:
@@ -991,7 +1004,7 @@ class TeamTools:
             kwargs = {key: value for key, value in kwargs.items() if key != "member"}
         if kwargs.get("member") is None:
             label = kwargs["type"].capitalize() if isinstance(kwargs.get("type"), str) else "Member"
-            kwargs = {**kwargs, "member": await self._next_member(label, kwargs.get("task"), side)}
+            kwargs = {**kwargs, "member": await self._next_member(label, retry, side, continues)}
         member = _member(kwargs)
         connected_in_brief = set(re.findall(r"\bmcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+", brief))
         missing = sorted(set(worker_options.named_tools_outside(brief, tools)) | (connected_in_brief - set(tools)))
@@ -1029,25 +1042,46 @@ class TeamTools:
             persona = await worker_options.resolve_persona(self._heart, settings, name)
             if team.private_skill(persona.name, settings.team_private_skills):
                 raise private
-        failed_model = None
-        async with self._db.session() as s:
-            task = await self._replay(s, retry)
-            previous = task if retry is not None else await self._task(s, continues)
-            if previous is not None and previous.run_id is not None:
-                run = await s.get(Subtask, previous.run_id)
-                if run and (run.status == "failed" or TaskView(previous, run).partial_cap):
-                    failed_model = run.model or previous.model
-                    if retry is not None:
-                        # A run already consumed a task and budget. Keep it and replay the redo by this step's key.
-                        if purpose != previous.purpose:
-                            raise _Refused(f"task {retry} is a {previous.purpose} task: a retry keeps its purpose")
-                        if continues is not None and continues != retry:
-                            raise _Refused("a failed task retry continues that same task")
-                        after = previous.after
-                        continues, retry = retry, None
-                        task = await self._replay(s, None)
         selection = {"type": type_named, "model": model_named, "difficulty": difficulty}
-        replay = task is not None and (retry is not None or _same_choice(task, selection))
+        redo_of = retry or continues
+        failed_model = None
+        preserved = None
+        async with self._db.session() as s:
+            # Check the original call before following newer runs, whose outcomes can change between replays.
+            task = await self._replay(s, None, redo_of)
+            replay = task is not None and _same_choice(task, selection)
+            if replay:
+                retry = None  # the original assignment took a position in this step
+            elif redo_of is not None:
+                views = await tasks_of(s, self._agent_id, self._ref.session_id)
+                original = next((v for v in views if v.task.n == redo_of), None)
+                if retry is not None and original and original.task.run_id is None:
+                    stopped = original.task
+                    if stopped.continues_n is not None:
+                        continues = stopped.continues_n
+                        preserved = stopped
+                    selection["revision_arrival"] = self._arrival_n
+                elif original is not None:
+                    last = _latest_run(views, original)
+                    previous, run = last.task, last.run
+                    if retry is not None and previous.n != retry and last.state == DONE and not last.partial_cap:
+                        return f"Task {retry} was already redone as task {previous.n}. Nothing new was started."
+                    same_turn = (previous.selection or {}).get("revision_arrival") == self._arrival_n or (
+                        previous.assign_key.startswith(f"{self._arrival_n}:")
+                    )
+                    failed = run is not None and (run.status == "failed" or last.partial_cap)
+                    if retry is not None and (same_turn or not failed):
+                        task, replay = previous, True
+                    elif run is not None:
+                        if retry is not None and purpose != previous.purpose:
+                            raise _Refused(f"task {retry} is a {previous.purpose} task: a retry keeps its purpose")
+                        if retry is not None and continues not in (None, retry):
+                            raise _Refused("a failed task retry continues that same task")
+                        if failed:
+                            failed_model = run.model or previous.model
+                        if retry is not None:
+                            after = previous.after
+                        continues, retry = previous.n, None
         if difficulty is None and not replay:  # only the replay of a call of before migration 151 has none
             raise _Refused(DIFFICULTY_MISSING)
         if replay:
@@ -1055,6 +1089,8 @@ class TeamTools:
             answer = self._say_repeated(task, retry, same)
             return f"{answer}\n{note}" if note else answer
         source = "explicit" if model_named else "type" if model else "difficulty"
+        if preserved is not None and not model_named:
+            model, source = preserved.model, preserved.model_source
         if model is None:
             model = worker_options.model_for(settings, difficulty)
             if model is None:
@@ -1074,6 +1110,7 @@ class TeamTools:
             difficulty=difficulty,
             model_source=source,
             selection=selection,
+            redo_of=redo_of,
             purpose=purpose,
             persona=persona,
             inputs=tuple(inputs),
@@ -1107,10 +1144,10 @@ class TeamTools:
                 typed[arg] = member_type[key]
         return typed
 
-    async def _next_member(self, label: str, retry: Any, side: str) -> str:
+    async def _next_member(self, label: str, retry: int | None, side: str, continues: int | None) -> str:
         """``<label> k`` for the first k whose member has no open or waiting task and has not worked the other side
         than ``side`` (the rule of ``_limits``); on a step or a task tried again, the member it was given."""
-        same = TeamTask.n == retry if type(retry) is int else TeamTask.assign_key == self._key
+        same = TeamTask.n == retry if retry is not None else TeamTask.assign_key == self._assignment_key(continues)
         async with self._db.session() as s:
             query = select(TeamTask.member).where(
                 TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, same
@@ -1217,17 +1254,23 @@ class TeamTools:
 
     async def _repeated(self, s: AsyncSession, asked: Asked) -> str | None:
         """The answer to an assignment an earlier try of this step made already. None for a new one."""
-        task = await self._replay(s, asked.retry)
+        task = await self._replay(s, asked.retry, asked.redo_of)
         if task is None:
             return None
         same = (task.member, task.title, task.done_when) == (asked.member, asked.title, asked.done_when)
         return self._say_repeated(task, asked.retry, same)
 
-    async def _replay(self, s: AsyncSession, retry: int | None) -> TeamTask | None:
+    def _assignment_key(self, redo_of: int | None) -> str:
+        return self._key if redo_of is None else f"{self._key}:redo:{redo_of}"
+
+    async def _replay(self, s: AsyncSession, retry: int | None, redo_of: int | None) -> TeamTask | None:
         """The task an earlier try of this step gave out already: by its key, and a retry's by the number of the task,
         which has a run by then."""
         if retry is None:
-            same = TeamTask.assign_key == self._key
+            same = TeamTask.assign_key == self._assignment_key(redo_of)
+            if redo_of is not None:
+                # Older redos used just the step key. Match them only for the same predecessor.
+                same = or_(same, and_(TeamTask.assign_key == self._key, TeamTask.continues_n == redo_of))
         else:
             same = and_(TeamTask.n == retry, TeamTask.run_id.is_not(None))
         query = select(TeamTask).where(
@@ -1800,7 +1843,7 @@ class TeamTools:
                 session_id=self._ref.session_id,
                 root_id=self._ref.root_id,
                 n=max((v.task.n for v in views), default=0) + 1,
-                assign_key=self._key,
+                assign_key=self._assignment_key(asked.redo_of),
                 after=list(asked.after),
                 **texts,
             )
