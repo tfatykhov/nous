@@ -240,12 +240,13 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "difficulty": {
                 "type": "string",
                 "enum": list(worker_options.DIFFICULTIES),
-                "description": "Required for a new task and for one tried again with task: how much reasoning and "
-                "uncertainty the work holds, not which tools it has. simple: a lookup, an extraction, one command or a "
-                "short summary. standard: routine research, writing or implementation. hard: debugging across modules, "
-                "long synthesis, review or "
-                "uncertain reasoning. It picks the member's model (team_status shows which) unless you name one or its "
-                "member type has its own.",
+                "description": "Required for new tasks and retries. Rate how hard the work is to get right and how "
+                "quietly errors pass. simple: mechanical work like a lookup, one command, packaging or reporting "
+                "hashes. standard: a clear spec where tests catch mistakes, integration, most writing or a re-check "
+                "of a narrow change. hard: a precise or graded result where mistakes pass silently, including "
+                "mathematics, algorithms, numerical methods, interpreting a spec, concurrency, security, a fix whose "
+                "cause is unknown or an audit of such work. The code that is the goal's main deliverable is hard "
+                "whenever it is any of these. Checking is not hard by itself.",
             },
             "model": {
                 "type": "string",
@@ -294,7 +295,11 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "one's final report and the text files it wrote in out/ and notes/, cut to a share of "
                 f"{team_task.INPUTS_CHARS_MAX:,} characters.",
             },
-            "task": {"type": "integer", "description": "The number of a task that was not started, to try it again."},
+            "task": {
+                "type": "integer",
+                "description": "Retry an unstarted task by number. A failed or token-capped task gets a new number "
+                "linked to the original and a stronger difficulty model when available.",
+            },
             "purpose": {
                 "type": "string",
                 "enum": list(PURPOSES),
@@ -454,7 +459,7 @@ class Asked:
     purpose: str = "build"  # or delivery: a task that hands on work whose review passed
     token_cap: int | None = None
     difficulty: str | None = None  # as the lead rated it; None only for a task of before migration 151 (``_stood``)
-    model_source: str | None = None  # explicit, type or difficulty: where ``model`` came from
+    model_source: str | None = None  # explicit, type, difficulty or escalated: where ``model`` came from
     selection: dict[str, Any] | None = None  # the call's type, model and difficulty (None for each left out)
 
     @property
@@ -1024,8 +1029,22 @@ class TeamTools:
             persona = await worker_options.resolve_persona(self._heart, settings, name)
             if team.private_skill(persona.name, settings.team_private_skills):
                 raise private
+        failed_model = None
         async with self._db.session() as s:
             task = await self._replay(s, retry)
+            previous = task if retry is not None else await self._task(s, continues)
+            if previous is not None and previous.run_id is not None:
+                run = await s.get(Subtask, previous.run_id)
+                if run and (run.status == "failed" or TaskView(previous, run).partial_cap):
+                    failed_model = run.model or previous.model
+                    if retry is not None:
+                        # A run already consumed a task and budget. Keep it and replay the redo by this step's key.
+                        if purpose != previous.purpose:
+                            raise _Refused(f"task {retry} is a {previous.purpose} task: a retry keeps its purpose")
+                        if continues is not None and continues != retry:
+                            raise _Refused("a failed task retry continues that same task")
+                        continues, retry = retry, None
+                        task = await self._replay(s, None)
         selection = {"type": type_named, "model": model_named, "difficulty": difficulty}
         replay = task is not None and (retry is not None or _same_choice(task, selection))
         if difficulty is None and not replay:  # only the replay of a call of before migration 151 has none
@@ -1039,6 +1058,8 @@ class TeamTools:
             model = worker_options.model_for(settings, difficulty)
             if model is None:
                 raise _Refused(_no_pick(settings))
+            if failed_model:
+                model, source = worker_options.retry_model(settings, failed_model, model)
         _model_allowed(settings, model)  # the model the member gets, however it was chosen
         return Asked(
             member=member,

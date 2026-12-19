@@ -1134,7 +1134,7 @@ async def test_a_second_round_that_is_clean_starts_the_same_task(runner_env, tmp
         "model": "claude-background",
         "difficulty": "standard",
         "model_source": "difficulty",
-        "model_policy": 1,
+        "model_policy": 2,
     }
     assert (task.difficulty, task.model_source) == ("simple", "difficulty")  # a revised brief is rated anew
     assert "Find what Tool A costs." in run.task and "kettle" not in run.task
@@ -2139,6 +2139,7 @@ async def test_difficulty_picks_the_model_never_the_background_model_off_the_lis
     )
     chosen = [(t.model, t.difficulty, t.model_source, t.model_policy) for t in await rows(w)]
     policy = worker_options.DIFFICULTY_POLICY
+    assert policy == 2
     assert chosen == [
         (HAIKU, "standard", "difficulty", policy),
         (OPUS, "hard", "difficulty", policy),
@@ -2282,7 +2283,7 @@ async def test_a_waiting_task_keeps_its_choice_and_is_blocked_when_the_owner_tak
     _one, two, three, four = await rows(w)
     assert (two.not_started, two.run_id, two.model) == ("blocked", None, OPUS)  # never picked again
     assert (three.model, three.difficulty, three.run_id is not None) == (HAIKU, None, True), said
-    assert (four.model, four.difficulty, four.model_source, four.model_policy) == (SONNET, "standard", "difficulty", 1)
+    assert (four.model, four.difficulty, four.model_source, four.model_policy) == (SONNET, "standard", "difficulty", 2)
     assert [run.model for run in await runs(w)][1:] == [HAIKU, SONNET]
 
 
@@ -2481,3 +2482,79 @@ async def test_task_cap_assignment_extension_and_owner_edits(runner_env, tmp_pat
         journal = list(await s.scalars(select(GoalJournal).where(GoalJournal.goal_id == goal.id)))
         assert sum(j.kind == "extension" for j in journal) == 2
         assert any("tasks per session" in j.text and "tokens per task" in j.text for j in journal)
+
+
+@pytest.mark.parametrize("mode", ["active", "private", "missing", "invalid"])
+async def test_coordination_skill_in_lead_turn(runner_env, tmp_path, caplog, mode):  # noqa: F811
+    done = use("resolve_intention", decision="drop", note="Stop.", progress=True, confidence=0.8)
+    w = await world(runner_env, tmp_path, [done])
+    name = "team-coordination"
+    if mode != "missing":
+        skill = await w.env.heart.store_procedure(
+            ProcedureInput(
+                name=name,
+                description="Keep a shared checklist.",
+                core_patterns=["Compare outputs"],
+                tags=[] if mode == "invalid" else ["skill"],
+            )
+        )
+    if mode == "private":
+        w.env.settings._team_private_skills = (" TEAM-COORDINATION ",)
+    await first_result(w, w.root)
+    with caplog.at_level("INFO", logger="nous.handlers.continuation_runner"):
+        assert await w.cont.run_arrival(w.root.id) is not None
+    prompt = str(w.model.calls[0]["messages"][0]["content"])
+    records = [r for r in caplog.records if name in r.getMessage() and r.name == "nous.handlers.continuation_runner"]
+    if mode == "active":
+        assert prompt.index("## How to coordinate") < prompt.index("Keep a shared checklist.") < prompt.index("## Why")
+        assert "Compare outputs" in prompt and len(records) == 1
+        assert str(skill.id) in records[0].message and f"version {skill.version}" in records[0].message
+    else:
+        assert "## How to coordinate" not in prompt and "Keep a shared checklist." not in prompt
+        assert len(records) == 1 and records[0].levelname == "WARNING"
+
+
+@pytest.mark.parametrize(
+    ("previous", "status", "options", "allowed", "expected", "source"),
+    [
+        (SONNET, "failed", {"task": 1}, (HAIKU, SONNET, OPUS), OPUS, "escalated"),
+        (SONNET, "partial", {"task": 1}, (SONNET, OPUS), OPUS, "escalated"),
+        (SONNET, "completed", {"continues": 1}, (SONNET, OPUS), SONNET, "difficulty"),
+        (SONNET, "failed", {"task": 1, "model": HAIKU}, (HAIKU, SONNET, OPUS), HAIKU, "explicit"),
+        (SONNET, "failed", {"task": 1, "type": "reader"}, (HAIKU, SONNET, OPUS), HAIKU, "type"),
+        (OPUS, "failed", {"task": 1, "difficulty": "simple"}, (SONNET, OPUS), OPUS, "difficulty"),
+        (HAIKU, "failed", {"task": 1, "difficulty": "hard"}, (HAIKU, SONNET, OPUS), OPUS, "escalated"),
+        (HAIKU, "failed", {"continues": 1, "difficulty": "simple"}, (HAIKU, OPUS), OPUS, "escalated"),
+        (SONNET, "failed", {"task": 1}, (HAIKU, SONNET), SONNET, "difficulty"),
+    ],
+)
+async def test_model_on_redo(runner_env, tmp_path, previous, status, options, allowed, expected, source):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = allowed
+    w.env.settings._worker_member_types = {"reader": {**READER, "model": HAIKU}}
+    assert not (await assign(w, model=previous))[1]
+    [first] = await runs(w)
+    if status == "partial":
+        await finish(
+            w,
+            first,
+            status="failed",
+            final_outcome="incomplete_no_terminal",
+            metadata_={**first.metadata_, "partial_cap": True},
+        )
+    else:
+        await finish(w, first, status=status, final_outcome="errored" if status == "failed" else "completed")
+    for _ in range(2):
+        said, error = await assign(w, UNNAMED if "type" in options else PRIVATE, on=tools(w, arrival_n=2), **options)
+        assert not error, said
+    original, redo = await rows(w)
+    assert original.run_id == first.id and redo.continues_n == original.n
+    assert (redo.model, redo.model_source, redo.model_policy) == (expected, source, 2)
+    assert [r.model for r in await runs(w)] == [previous, expected]
+
+
+def test_difficulty_words_describe_stakes():
+    text = team_tools.TASK_ASSIGN_SCHEMA["input_schema"]["properties"]["difficulty"]["description"]
+    assert "Checking is not hard by itself." in text and "numerical methods" in text
+    assert "high-stakes work" in worker_options.MODEL_NOTES[OPUS]
+    assert "routine checks" in worker_options.MODEL_NOTES[SONNET]

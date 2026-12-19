@@ -123,18 +123,10 @@ def _hash(text: str) -> str:
 async def pin_skill(heart: Any, settings: Any) -> worker_options.Persona:
     """The owner's skill ``SKILL`` as it is now: the review row records its id, version and text hash. The switch
     being on is the owner's approval, so no ``worker_personas`` entry is asked for. Raises Held."""
-    from nous.autonomy.team import private_skill
-
     try:
-        procedure = await heart.get_procedure_by_name(SKILL)
-        if procedure is None or private_skill(procedure.name, settings.team_private_skills):
-            raise Held("reviewer_unavailable", f"there is no active skill named {SKILL}")
-        persona = await worker_options.load_persona(heart, procedure.id, procedure.version)
+        return await worker_options.team_skill(heart, settings, SKILL)
     except worker_options.WorkerOptionsError as e:
         raise Held("reviewer_unavailable", str(e)) from None
-    if (problem := worker_options.body_problem(persona.body)) is not None:
-        raise Held("reviewer_unavailable", f"the skill {SKILL} {problem}")
-    return persona
 
 
 async def pinned_skill(heart: Any, settings: Any, row: GoalReview) -> worker_options.Persona:
@@ -597,7 +589,9 @@ def owed(files: Mapping[str, Sequence[str]], read: Mapping[str, Sequence[tuple[i
 def approves(turn: review_judge.Turn) -> str | None:
     """What ``turn`` approves, or None: R's approve (also one that withdraws its last finding), C's AGREE with it."""
     if isinstance(turn, review_judge.ReviewerTurn):
-        return "approved" if turn.verdict == "approve" else None
+        if turn.verdict == "approve" or (turn.findings and all(f.severity == "P3" for f in turn.findings)):
+            return "approved"
+        return None
     if any(v.id == review_judge.APPROVAL and v.verdict == "AGREE" for v in turn.verdicts):
         return "agreed with the approval"
     return None
@@ -853,6 +847,15 @@ TEAM_FILES = (
     "private, or of the online members' common folder while the owner's switch for it is on, as context you may "
     "not cite"
 )
+_SEVERITY = (
+    "\nSeverity — what blocks\n"
+    "P1: a wrong result; a crash; a NaN, infinity or division by zero reachable on valid input; a departure from a "
+    "stated definition, formula, bound or signature; a missing required deliverable; data loss; a security hole.\n"
+    "P2: an implied edge case with no test; an open convention chosen silently; a test that can't fail; required "
+    "report content wrong in substance.\n"
+    "P3: everything else.\n"
+    "P3 findings are notes. Passing with notes requires both roles to read every frozen file in full."
+)
 _ROLE_WORDS = {
     ("reviewer", True): (
         "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
@@ -862,7 +865,8 @@ _ROLE_WORDS = {
         f"needs only the lines it cites. {_FULL_READ} A text file you cannot read, or work INTENT asks for that is "
         "missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file under COMMITS/ "
         "is the harness's check of a commit range the lead names: read the diff there as the work; a commit it did "
-        "not find is already the harness's own finding. Approve only when you find nothing."
+        "not find is already the harness's own finding. Approve when you find no P1 or P2. Include P3 notes in "
+        f"findings even when approving.{_SEVERITY}"
     ),
     ("reviewer", False): (
         f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
@@ -871,7 +875,7 @@ _ROLE_WORDS = {
         "after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, approve again "
         "with a citation that grounds it, or withdraw it and raise, each cited, the findings you now see: only then "
         "may you add findings. Approving again, or withdrawing your last finding, is an approval: "
-        f"{_FULL_READ[0].lower()}{_FULL_READ[1:]}"
+        f"{_FULL_READ[0].lower()}{_FULL_READ[1:]}{_SEVERITY}"
     ),
     ("critic", True): (
         f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may be "
@@ -880,9 +884,10 @@ _ROLE_WORDS = {
         "file:line and quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no "
         f"such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} "
         f"or of a text file under {review_flow.ATTACHMENTS_DIR}/ that shows it. A verdict on a finding needs only the "
-        'lines it cites. When R approved, give one verdict with id "approval": AGREE, or a disagreement with your '
+        "lines it cites. OUT_OF_SCOPE never applies to a P1 in delivered code. Judge each P3 note by its id. "
+        'When R approved without findings, give one verdict with id "approval": AGREE, or a disagreement with your '
         f"reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} Every citation you "
-        "give is checked against the files, whatever the verdict."
+        f"give is checked against the files, whatever the verdict.{_SEVERITY}"
     ),
 }
 
@@ -1147,11 +1152,15 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
                 unread = True
                 raise review_judge.Malformed(owed_problem(what, *owe))
             review_judge.apply(state, parsed, frozen)
+            nxt = review_judge.decide(state, [*done, (running.role, running.exchange)])
+            # Agreeing with a P3 can pass the work without an explicit approval verdict.
+            if nxt.kind == "pass" and (owe := owing(running.role))[1]:
+                unread = True
+                state = review_judge.replay(_accepted(turns, row), frozen, forced)
+                raise review_judge.Malformed(owed_problem("passed the work with notes", *owe))
         except review_judge.Malformed as e:
             ok, why = False, str(e)
         else:
-            done.append((running.role, running.exchange))
-            nxt = review_judge.decide(state, done)
             if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
                 if reading:
                     return replace(step, turn=("done", parsed.model_dump(), None), held=read_out)
@@ -1188,7 +1197,10 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     if runs >= ROLE_RUNS_MAX:
         if reading:
             return replace(step, turn=("failed", None, why[:2000]), held=read_out)
-        return replace(step, turn=("failed", None, why[:2000]), state=state, next=_cap(state))
+        nxt = _cap(state)
+        if nxt.kind == "pass" and any(owing(role)[1] for role in ("reviewer", "critic")):
+            return replace(step, turn=("failed", None, why[:2000]), held=unread_held)
+        return replace(step, turn=("failed", None, why[:2000]), state=state, next=nxt)
     again = review_judge.Next("run", running.role, running.exchange)
     return replace(
         step,
@@ -1201,9 +1213,8 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
 
 
 def _cap(state: review_judge.State) -> review_judge.Next:
-    """The outcome when the role runs are used up: as ``review_judge.decide`` at C3, findings if any is upheld (by the
-    critic or the harness), else unresolved."""
-    return review_judge.Next("findings" if state.upheld or state.forced else "unresolved")
+    """Exhausting the role runs uses the same decision as the final exchange."""
+    return review_judge.outcome(state)
 
 
 def _failed_turn(running: GoalReviewTurn | None, why: str) -> tuple[str, None, str] | None:
@@ -1841,6 +1852,8 @@ async def _outcome(
     result in the harness's words (into the last run's intention)."""
     state: review_judge.State | None = getattr(detail, "state", None)
     upheld = [*state.forced, *state.upheld] if state else []
+    blocking = [fid for fid in upheld if state and state.blocks(fid)]
+    notes = [fid for fid in upheld if fid not in blocking]
     disputed = [fid for fid in (state.disputed if state else {}) if fid != review_judge.APPROVAL]
     verdict = {
         "outcome": kind,
@@ -1853,18 +1866,18 @@ async def _outcome(
     if kind == "pass":
         row.state = "pass"
         body = (
-            f"The review of candidate {generation} passed: the reviewer approved and the critic agreed. Deliver as the "
+            f"The review of candidate {generation} passed. Deliver as the "
             'goal asks (task_assign with purpose "delivery"), then claim done with goal_note kind "done_claim".'
         )
     elif kind == "findings":
         failed = await review_flow.failures(s, cycle) + 1  # read before this review is one of them
         row.state = "findings"
-        lines = "\n".join(_finding_lines(state, upheld)) if state else ""
+        lines = "\n".join(_finding_lines(state, blocking)) if state else ""
         commits = row.request.get("commits") or []  # as the lead named them, checked by review_flow.commits_of
         if failed >= 2:
             hold = "two_failed_reviews"
         body = (
-            f"The review of candidate {generation} upheld {len(upheld)} finding(s), quality review {failed} of 2:\n"
+            f"The review of candidate {generation} upheld {len(blocking)} finding(s), quality review {failed} of 2:\n"
             f"{lines}\n"
             + (
                 "Assign tasks that fix them, then call ready_for_review again."
@@ -1888,6 +1901,8 @@ async def _outcome(
             f"The review of candidate {generation} stopped: {HOLD_WORDS[hold]}. The goal waits for the owner. Do not "
             "claim done." + (f"\nWhy: {verdict['why']}" if verdict.get("why") else "")
         )
+    if notes and state:
+        body += "\nNotes (non-blocking):\n" + "\n".join(_finding_lines(state, notes))
     row.verdict, row.decided_at, row.updated_at = verdict, now, now
     cycle.version += 1
     cycle.updated_at = now

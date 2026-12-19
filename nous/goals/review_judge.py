@@ -7,10 +7,9 @@ to a disputed approval. C gives one verdict per finding R put to it: AGREE uphol
 INTENT, or of a text file the owner attached, that shows it is not asked for) drops it, DISAGREE_EVIDENCE (with its
 own citation) and DISAGREE_CONCERN (a reason, no citation) send it back to R, who maintains it with a citation or
 withdraws it. A withdrawal after a mere concern needs a citation too: R may not give up a finding only because it was
-called speculative. When R approves (it holds no finding), C gives a verdict on the approval itself.
+called speculative. When R approves without notes, C gives a verdict on the approval itself.
 
-After a C turn: nothing left to argue and some finding upheld is FINDINGS; nothing upheld, nothing left and the
-approval agreed is PASS; anything left after C3 is UNRESOLVED, unless some finding was upheld, which is FINDINGS. An
+An upheld P1 or P2 blocks the review. Upheld P3s alone pass as notes once there is no open blocker. An
 approval C does not agree with goes back to R at the next exchange, who either approves again with a citation that
 grounds it, or withdraws the approval and raises the findings it now sees (each cited, C judges them as R1's). A PASS
 needs C's AGREE by C3: an approval still disputed after C3 is UNRESOLVED. Every citation given is checked against the
@@ -188,6 +187,9 @@ class State:
     approval_withdrawn: bool = False
     approval_agreed: bool = False
 
+    def blocks(self, fid: str) -> bool:
+        return fid in self.forced or self.findings[fid].severity in ("P1", "P2")
+
 
 def _need_cite(cite: Citation | None, frozen: Mapping[str, Sequence[str]], what: str) -> None:
     if cite is None:
@@ -217,8 +219,10 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         ids = [f.id for f in turn.findings]
         if len(set(ids)) != len(ids):
             raise Malformed("a finding id is used twice")
-        if (turn.verdict == "approve") != (not turn.findings):
-            raise Malformed("approve means no findings, and findings means at least one")
+        if turn.verdict == "approve" and any(f.severity != "P3" for f in turn.findings):
+            raise Malformed("approve means no P1 or P2 findings")
+        if turn.verdict == "findings" and not ids:
+            raise Malformed("findings means at least one")
         for f in turn.findings:
             _need_cite(f, frozen, f"finding {f.id}")
         state.findings.update({f.id: f for f in turn.findings})
@@ -259,9 +263,13 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
             _check_cite(r.cite, frozen, f"withdraw of {r.id}")
         if r.action == "maintain":
             maintained.append(r.id)
-    approves = not maintained and not withdrawn_approval and not state.upheld
-    if (turn.verdict == "approve") != approves:
-        raise Malformed("approve means no finding is maintained, raised or upheld")
+    approves = turn.verdict == "approve"
+    if approves and (
+        any(state.blocks(fid) for fid in maintained + state.upheld) or any(f.severity != "P3" for f in turn.findings)
+    ):
+        raise Malformed("approve means no P1 or P2 is maintained, raised or upheld")
+    if not approves and not (maintained or withdrawn_approval or state.upheld):
+        raise Malformed("findings means at least one maintained, raised or upheld finding")
     for r in turn.responses:
         if r.id != APPROVAL and r.action == "withdraw":
             state.dropped.append(r.id)
@@ -269,7 +277,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
     state.disputed = {}
     state.approval_withdrawn = withdrawn_approval
     state.approved_by_r = approves
-    state.to_audit = [*maintained, *raised] or ([APPROVAL] if approves else [])
+    state.to_audit = [*maintained, *raised] or ([] if state.upheld else [APPROVAL])
 
 
 def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]]) -> None:
@@ -317,28 +325,26 @@ class Next:
     exchange: int = 0
 
 
+def outcome(state: State) -> Next:
+    """An agreed note can pass, but cannot settle an outstanding P1, P2 or disputed approval."""
+    if state.forced or any(state.blocks(fid) for fid in state.upheld):
+        return Next("findings")
+    if any(fid == APPROVAL or state.blocks(fid) for fid in (*state.disputed, *state.to_audit)):
+        return Next("unresolved")
+    return Next("pass" if state.upheld or state.approval_agreed else "unresolved")
+
+
 def decide(state: State, done: Sequence[tuple[str, int]]) -> Next:
     """The next step after the accepted turns ``done`` (role, exchange), in order, as ``state`` holds them."""
     if not done:
         return Next("run", "reviewer", 1)
     role, exchange = done[-1]
-    upheld = state.upheld or state.forced
     if role == "reviewer":
-        if state.to_audit:
-            return Next("run", "critic", exchange)
-        # all R had left it withdrew, and something was upheld
-        return Next("findings")
-    if not state.disputed:
-        if upheld:
-            return Next("findings")
-        if state.approval_agreed:
-            return Next("pass")
-        if exchange < EXCHANGES:  # everything withdrawn or out of scope: R is to say it approves
-            return Next("run", "reviewer", exchange + 1)
-        return Next("unresolved")
-    if exchange < EXCHANGES:
+        return Next("run", "critic", exchange) if state.to_audit else outcome(state)
+    if exchange < EXCHANGES and (state.disputed or not (state.upheld or state.forced or state.approval_agreed)):
+        # Answer a dispute or explicitly approve after all findings were dropped.
         return Next("run", "reviewer", exchange + 1)
-    return Next("findings") if upheld else Next("unresolved")
+    return outcome(state)
 
 
 def replay(turns: Sequence[Turn], frozen: Mapping[str, Sequence[str]], forced: Sequence[Finding] = ()) -> State:

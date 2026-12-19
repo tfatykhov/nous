@@ -290,3 +290,25 @@ def test_parse_takes_a_fenced_block():
         + "\n```"
     )
     assert j.parse(text, role="reviewer", exchange=1, digest=DIGEST).verdict == "approve"
+
+
+def test_a_note_cannot_resolve_a_disputed_blocker_but_survives_its_withdrawal():
+    note = {**finding("F2"), "severity": "P3", "claim": "typo"}
+    turns = [
+        env("reviewer", 1, verdict="findings", findings=[finding(), note]),
+        env(
+            "critic",
+            1,
+            verdicts=[
+                {"id": "F1", "verdict": "DISAGREE_EVIDENCE", "why": "doc", "cite": GOOD},
+                {"id": "F2", "verdict": "AGREE"},
+            ],
+        ),
+    ]
+    state, nxt = run(*turns)
+    assert nxt == j.Next("run", "reviewer", 2)
+    assert j.decide(state, [("critic", j.EXCHANGES)]).kind == "unresolved"
+    state, nxt = run(
+        *turns, env("reviewer", 2, verdict="approve", responses=[{"id": "F1", "action": "withdraw", "why": "fair"}])
+    )
+    assert nxt.kind == "pass" and state.upheld == ["F2"] and state.dropped == ["F1"]

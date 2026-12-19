@@ -1741,3 +1741,49 @@ def test_a_late_runs_reading_counts_nothing():
 
     assert review_runs.credited(row, [turn("1", "late")], "reviewer", bound) == {}
     assert review_runs.credited(row, [turn("1", "late"), turn("2", "done")], "reviewer", bound) == {"f": [(0, 5)]}
+
+
+@pytest.mark.parametrize(
+    ("severity", "verdict", "outcome"),
+    [
+        ("P3", "findings", "pass"),
+        ("P3", "approve", "pass"),
+        ("P2", "findings", "findings"),
+    ],
+)
+async def test_review_severity_and_lead_notes(runner_env, tmp_path, severity, verdict, outcome):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    item = {"id": "F1", "severity": severity, "claim": "Check the price label", **{**BUG, "file": w.rel}}
+    assert await answer(w, {"verdict": verdict, "findings": [item]}) == "started the critic, exchange 1"
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == outcome
+    [row] = await reviews(w)
+    assert row.state == outcome and row.verdict["upheld"][0]["severity"] == severity
+    last = (await turns(w))[-1]
+    async with w.db.session() as s:
+        inbox = await s.scalar(select(ResultInbox).where(ResultInbox.source_id == last.run_id))
+    assert "Check the price label" in inbox.body
+    if severity == "P3":
+        assert "Notes" in inbox.body and "done_claim" in inbox.body and "quality review" not in inbox.body
+    else:
+        assert "quality review 1 of 2" in inbox.body
+
+
+def test_review_severity_words_and_cap():
+    for words in review_runs._ROLE_WORDS.values():
+        assert "a wrong result" in words and "an implied edge case with no test" in words and "everything else" in words
+    assert "OUT_OF_SCOPE never applies to a P1 in delivered code" in review_runs._ROLE_WORDS["critic", True]
+    note = review_judge.Finding(id="F1", severity="P3", claim="typo", **{**BUG, "file": "notes.txt"})
+    state = review_judge.State(findings={"F1": note}, upheld=["F1"])
+    assert review_runs._cap(state).kind == "pass"
+    state.forced.append("F1")
+    assert review_runs._cap(state).kind == "findings"
+    assert review_judge.decide(state, [("critic", 1)]).kind == "findings"
+
+
+async def test_p3_agreement_still_requires_reading_the_work(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    note = {**BUG, "file": w.rel, "id": "F1", "severity": "P3", "claim": "Typo"}
+    await answer(w, {"verdict": "approve", "findings": [note]})
+    agree = {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}
+    assert await answer(w, agree, read=False) == "started the critic, exchange 1"
+    assert await answer(w, agree) == "pass"
