@@ -147,21 +147,15 @@ describe('Goals: a goal with a team', () => {
     expect(within(form).getByText(/not started until you choose how their briefs are checked/)).toBeTruthy();
   });
 
-  it('a starting point fills what done looks like, and never over the owner\'s own words; Coding waits', async () => {
+  it('a team goal offers no starting points, and what done looks like shows examples', async () => {
     options = withTeams();
     const form = await openForm();
     await fireEvent.click(box(form));
     const done = within(form).getByLabelText('What done looks like') as HTMLTextAreaElement;
-    const point = (name: string) => form.querySelector<HTMLInputElement>(`#goal-new-point-${name}`)!;
-    await fireEvent.click(point('research'));
-    expect(done.value).toContain('Every claim has its source');
-    await fireEvent.click(point('writing'));
-    expect(done.value).toContain('One finished text');
-    await type(form, 'What done looks like', 'My own words');
-    await fireEvent.click(point('research'));
-    expect(done.value).toBe('My own words');
-    expect(point('coding').disabled).toBe(true);
-    expect(within(form).getByText('Not available yet.')).toBeTruthy();
+    expect(done.value).toBe('');
+    expect(done.placeholder).toMatch(/^For example: /);
+    expect(form.querySelector('[name="goal-new-point"]')).toBeNull();
+    expect(within(form).queryByText('Not available yet.')).toBeNull();
   });
 
   it('binds automatic delivery to the owner-selected file, future steps and chat', async () => {

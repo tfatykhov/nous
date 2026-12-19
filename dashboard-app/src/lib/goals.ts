@@ -454,7 +454,9 @@ export const TEAM_NUMBERS_TITLE = 'What the team starts with';
 export const TEAM_NUMBERS_NOTE = 'Set for new goals on Limits and tools, Team.';
 export const TEAM_CHECKS_LABEL = 'Checks of briefs a day, for all teams';
 export const TEAM_REFUSES_NOTE = 'Members that can go online are not started until you choose how their briefs are checked.';
-export const TEAM_START_TITLE = 'Starting point';
+/** Examples in the empty "What done looks like" box. */
+export const DONE_PLACEHOLDER =
+  'For example: every claim has its source beside it. Or: the tests pass and the code is in the repository.';
 export const TEAM_START_LABEL = 'Start';
 export const TEAM_NO_COMMANDS = 'A goal with a team cannot be allowed to run any command.';
 
@@ -466,20 +468,6 @@ export const teamNumbers = (l: TeamLimits): { label: string; value: string }[] =
   { label: 'Tokens in one session', value: formatNumber(l.session_tokens) },
   { label: 'Tokens of one task', value: formatNumber(l.task_tokens) },
 ];
-
-/** The starting points of a goal with a team: the sentence each puts in "What done looks like", where that is empty or
- * still holds another one's. `coding` waits. */
-export const STARTING_POINTS = [
-  { key: 'research', label: 'Research', hint: 'Read sources, compare them, say what each claim rests on.', done: 'Every claim has its source beside it, and what could not be found is said plainly.' },
-  { key: 'writing', label: 'Writing', hint: 'Turn notes and files into one finished text.', done: 'One finished text, with every open point marked in it.' },
-  { key: 'coding', label: 'Coding', hint: 'Not available yet.', done: null },
-] as const;
-
-/** "What done looks like" after a starting point was chosen: its sentence, unless the owner wrote one. */
-export function doneAfter(current: string, done: string): string {
-  const own = current.trim();
-  return own === '' || STARTING_POINTS.some((p) => p.done === own) ? done : current;
-}
 
 /** What the owner reads before a goal with a team is started: made and approved in one press. */
 export function teamStartText(limits: Pick<Limits, 'deadline_days' | 'total_budget' | 'day_budget'>): string {
