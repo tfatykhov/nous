@@ -69,6 +69,17 @@
     {#if shownOfText(cycle.findings.length, cycle.findings_total)}<p class="line">{shownOfText(cycle.findings.length, cycle.findings_total)}</p>{/if}
   {/if}
 
+  {#if cycle.notes?.length}
+    <h4>Notes</h4>
+    <p class="line">{REVIEW_UNTRUSTED_TEXT}</p>
+    <ul class="findings">
+      {#each cycle.notes as note, i (i)}<li>{note}</li>{/each}
+    </ul>
+    {#if cycle.notes_total && cycle.notes_total > cycle.notes.length}
+      <p class="line">{shownOfText(cycle.notes.length, cycle.notes_total)}</p>
+    {/if}
+  {/if}
+
   {#if cycle.checks.length}
     <h4>{REVIEW_CHECKS_TITLE}</h4>
     <ul class="checks">

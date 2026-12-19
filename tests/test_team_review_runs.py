@@ -1559,7 +1559,7 @@ async def test_a_review_run_queued_before_the_stamp_is_told_the_old_reader(runne
     assert ("An approval counts only once" in block) is (stamp is True)
 
 
-@pytest.mark.parametrize("value", [3, "2", True, None])
+@pytest.mark.parametrize("value", [4, "2", True, None])
 async def test_a_review_frozen_under_an_unknown_reader_reads_nothing_and_holds(runner_env, tmp_path, value):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     [row] = await reviews(w)
@@ -1638,7 +1638,12 @@ async def test_intent_and_summary_shown_in_a_brief_count_only_once_a_request_del
         c1 = (await turns(w))[-1]
         await read_whole(w, c1)
         await _done(w, c1, agree)
-        assert await step(w) == ("pass" if delivered else "held: reviewer_unavailable")
+        if delivered:
+            assert await step(w) == "pass"
+        else:
+            assert await step(w) == "started the reviewer, exchange 2"
+            assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 2"
+            assert await answer(w, {"verdict": "approve"}) == "pass"
         return
     if not delivered:
         assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
@@ -1741,3 +1746,195 @@ def test_a_late_runs_reading_counts_nothing():
 
     assert review_runs.credited(row, [turn("1", "late")], "reviewer", bound) == {}
     assert review_runs.credited(row, [turn("1", "late"), turn("2", "done")], "reviewer", bound) == {"f": [(0, 5)]}
+
+
+@pytest.mark.parametrize(
+    ("severity", "verdict", "outcome"),
+    [
+        ("P3", "findings", "pass"),
+        ("P3", "approve", "pass"),
+        ("P2", "findings", "findings"),
+    ],
+)
+async def test_review_severity_and_lead_notes(runner_env, tmp_path, severity, verdict, outcome):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    item = {"id": "F1", "severity": severity, "claim": "Check the price label", **{**BUG, "file": w.rel}}
+    assert await answer(w, {"verdict": verdict, "findings": [item]}) == "started the critic, exchange 1"
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == outcome
+    [row] = await reviews(w)
+    assert row.state == outcome and row.verdict["upheld"][0]["severity"] == severity
+    last = (await turns(w))[-1]
+    async with w.db.session() as s:
+        inbox = await s.scalar(select(ResultInbox).where(ResultInbox.source_id == last.run_id))
+    assert "Check the price label" in inbox.body
+    if severity == "P3":
+        assert "Notes" in inbox.body and "done_claim" in inbox.body and "quality review" not in inbox.body
+    else:
+        assert "quality review 1 of 2" in inbox.body
+
+
+def test_review_severity_words_and_cap():
+    for words in review_runs._ROLE_WORDS.values():
+        assert "a wrong result" in words and "an implied edge case with no test" in words and "everything else" in words
+    assert "OUT_OF_SCOPE never applies to a P1 in delivered code" in review_runs._ROLE_WORDS["critic", True]
+    note = review_judge.Finding(id="F1", severity="P3", claim="typo", **{**BUG, "file": "notes.txt"})
+    state = review_judge.State(findings={"F1": note}, upheld=["F1"])
+    assert review_runs._cap(state).kind == "pass"
+    state.forced.append("F1")
+    assert review_runs._cap(state).kind == "findings"
+    assert review_judge.decide(state, [("critic", 1)]).kind == "findings"
+
+
+async def test_p3_agreement_still_requires_reading_the_work(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    note = {**BUG, "file": w.rel, "id": "F1", "severity": "P3", "claim": "Typo"}
+    await answer(w, {"verdict": "approve", "findings": [note]})
+    agree = {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}
+    assert await answer(w, agree, read=False) == "started the critic, exchange 1"
+    assert await answer(w, agree) == "pass"
+
+
+@pytest.mark.parametrize("verdict", ["approve", "findings"])
+async def test_retained_note_lets_critic_finish_reading(runner_env, tmp_path, verdict):  # noqa: F811
+    w = await ready(runner_env, tmp_path, text=TEXT + "pot,3.00\n")
+    cite = {**BUG, "file": w.rel}
+    issues = [
+        {**cite, "id": "F1", "severity": "P2", "claim": "Wrong price"},
+        {"file": w.rel, "line": 1, "quote": "kettle,9.99", "id": "F2", "severity": "P3", "claim": "Typo"},
+    ]
+    assert await answer(w, {"verdict": "findings", "findings": issues}) == "started the critic, exchange 1"
+    await received(w, (await turns(w))[-1], {w.rel: [[0, len(TEXT)]]})
+    verdicts = [
+        {"id": "F1", "verdict": "DISAGREE_EVIDENCE", "why": "Price matches", "cite": cite},
+        {"id": "F2", "verdict": "AGREE"},
+    ]
+    assert await answer(w, {"verdicts": verdicts}, read=False) == "started the reviewer, exchange 2"
+    withdraw = {"id": "F1", "action": "withdraw", "why": "Agreed"}
+    assert await answer(w, {"verdict": verdict, "responses": [withdraw]}) == "started the critic, exchange 2"
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+    [row] = await reviews(w)
+    assert [item["id"] for item in row.verdict["upheld"]] == ["F2"]
+
+
+@pytest.mark.parametrize("report", ["approve", "new_blocker", "empty"])
+async def test_reviewer_reads_on_after_critic_drops_last_blocker(runner_env, tmp_path, report):  # noqa: F811
+    w = await ready(runner_env, tmp_path, text=TEXT + "pot,3.00\n")
+    issues = [
+        {**BUG, "file": w.rel, "id": "F1", "severity": "P2", "claim": "Wrong price"},
+        {"file": w.rel, "line": 1, "quote": "kettle,9.99", "id": "F2", "severity": "P3", "claim": "Typo"},
+    ]
+    await received(w, (await turns(w))[0], {w.rel: [[0, len(TEXT)]]})
+    assert await answer(w, {"verdict": "findings", "findings": issues}, read=False) == "started the critic, exchange 1"
+    intent = review_runs.texts((await reviews(w))[0])["INTENT"]
+    verdicts = [
+        {
+            "id": "F1",
+            "verdict": "OUT_OF_SCOPE",
+            "why": "Not required",
+            "cite": {"file": "INTENT", "line": 1, "quote": intent[0]},
+        },
+        {"id": "F2", "verdict": "AGREE"},
+    ]
+    assert await answer(w, {"verdicts": verdicts}) == "started the reviewer, exchange 2"
+    if report == "new_blocker":
+        new = {"file": w.rel, "line": 3, "quote": "pot,3.00", "id": "F3", "severity": "P1", "claim": "Wrong total"}
+        assert await answer(w, {"verdict": "findings", "findings": [new]}) == "started the critic, exchange 2"
+        assert await answer(w, {"verdicts": [{"id": "F3", "verdict": "AGREE"}]}) == "findings"
+        [review] = await reviews(w)
+        assert [f["id"] for f in review.verdict["upheld"]] == ["F2", "F3"]
+        return
+    if report == "empty":
+        assert await answer(w, {"verdict": "findings"}) == "started the reviewer, exchange 2"
+        assert "findings" in (await turns(w))[-2].block
+    assert await answer(w, {"verdict": "approve"}) == "pass"
+
+
+async def test_reader_two_keeps_old_words_and_old_judge(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    async with w.db.session() as s:
+        await s.execute(update(type(row)).where(type(row).id == row.id).values(request={**row.request, "reader": 2}))
+        await s.commit()
+    note = {**BUG, "file": w.rel, "id": "F1", "severity": "P3", "claim": "Typo"}
+    assert await answer(w, {"verdict": "findings", "findings": [note]}) == "started the critic, exchange 1"
+    critic = (await turns(w))[-1]
+    async with w.db.session() as s:
+        brief = (await s.get(TeamTask, critic.task_id)).brief
+    assert "Severity — what blocks" not in brief
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
+
+
+async def test_passed_cycle_shows_notes_separately(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    note = {**BUG, "file": w.rel, "id": "F1", "severity": "P3", "claim": "Typo"}
+    await answer(w, {"verdict": "approve", "findings": [note]})
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "pass"
+    cycle = (await GoalReviewService(w.db, w.env.settings, w.store).view(w.agent, str(w.goal.id)))["cycle"]
+    assert cycle["findings"] == [] and "Typo" in cycle["notes"][0]
+
+
+async def test_disputed_p3_reaches_lead_at_exchange_cap(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    cite = {**BUG, "file": w.rel}
+    note = {**cite, "id": "F1", "severity": "P3", "claim": "Check the spelling"}
+    await answer(w, {"verdict": "approve", "findings": [note]})
+    doubt = {"verdicts": [{"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "Spelling looks right"}]}
+    for exchange in (2, 3):
+        assert await answer(w, doubt) == f"started the reviewer, exchange {exchange}"
+        keep = {"id": "F1", "action": "maintain", "why": "Typo", "cite": cite}
+        said = await answer(w, {"verdict": "approve", "responses": [keep]})
+        assert said == f"started the critic, exchange {exchange}"
+    assert await answer(w, doubt) == "pass"
+    [row] = await reviews(w)
+    assert not row.verdict["upheld"] and not row.verdict["unresolved"]
+    assert row.verdict["notes"][0]["id"] == "F1"
+    last = (await turns(w))[-1]
+    async with w.db.session() as s:
+        inbox = await s.scalar(select(ResultInbox).where(ResultInbox.source_id == last.run_id))
+    assert "Notes" in inbox.body and "Check the spelling" in inbox.body and "done_claim" in inbox.body
+
+
+async def test_replayed_pass_lets_critic_complete_missing_reading(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await answer(w, {"verdict": "approve"})
+    agree = {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}
+    await _done(w, (await turns(w))[-1], agree)
+    assert await step(w) == "started the critic, exchange 2"
+    assert await answer(w, agree) == "pass"
+
+
+@pytest.mark.parametrize("reader", [1, 2, 3])
+async def test_all_out_of_scope_still_audits_approval(runner_env, tmp_path, reader):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    async with w.db.session() as s:
+        request = {**row.request, "reader": reader}
+        await s.execute(update(type(row)).where(type(row).id == row.id).values(request=request))
+        await s.commit()
+    item = {**BUG, "file": w.rel, "id": "F1", "severity": "P2", "claim": "Unrequested change"}
+    await answer(w, {"verdict": "findings", "findings": [item]})
+    cite = {"file": "INTENT", "line": 1, "quote": review_runs.texts(row)["INTENT"][0]}
+    drop = {"id": "F1", "verdict": "OUT_OF_SCOPE", "why": "Not required", "cite": cite}
+    assert await answer(w, {"verdicts": [drop]}) == "started the reviewer, exchange 2"
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 2"
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+
+
+async def test_disputed_severity_at_cap_holds_for_owner(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    cite = {**BUG, "file": w.rel}
+    await answer(w, {"verdict": "approve"})
+    doubt = {"id": "approval", "verdict": "DISAGREE_CONCERN", "why": "Check the price"}
+    await answer(w, {"verdicts": [doubt]})
+    keep = {"id": "approval", "action": "maintain", "why": "Correct", "cite": cite}
+    await answer(w, {"verdict": "approve", "responses": [keep]})
+    await answer(w, {"verdicts": [doubt]})
+    note = {**cite, "id": "F1", "severity": "P3", "claim": "Incorrect total"}
+    withdraw = {"id": "approval", "action": "withdraw", "why": "Price is wrong"}
+    r3 = {"verdict": "findings", "responses": [withdraw], "findings": [note]}
+    assert await answer(w, r3) == "started the critic, exchange 3"
+    challenge = {"id": "F1", "verdict": "DISAGREE_CONCERN", "severity": "P1", "why": "Wrong result"}
+    assert await answer(w, {"verdicts": [challenge]}) == "unresolved"
+    [row] = await reviews(w)
+    assert row.verdict["unresolved"] == [note] and not row.verdict["notes"]
+    assert (await cycle_now(w)).hold_reason == "unresolved"

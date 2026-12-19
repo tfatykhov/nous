@@ -35,11 +35,14 @@ async def view(w) -> dict:
     return shown
 
 
-async def fail_twice(w) -> None:
+async def fail_twice(w, *, with_note=False) -> None:
     finding = {"id": "F1", "severity": "P1", "claim": "wrong price", **{**BUG, "file": w.rel}}
+    findings = [finding]
+    if with_note:
+        findings.append({**finding, "id": "F2", "severity": "P3", "claim": "Typo"})
     for _ in range(2):
-        await answer(w, {"verdict": "findings", "findings": [finding]})
-        await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]})
+        await answer(w, {"verdict": "findings", "findings": findings})
+        await answer(w, {"verdicts": [{"id": f["id"], "verdict": "AGREE"} for f in findings]})
         if (await cycle_now(w)).state == "held":
             return
         async with w.db.session() as s:  # a fix, then the same work ready again (a new candidate after the rev moved)
@@ -280,3 +283,13 @@ async def test_restart_never_shows_a_secret_a_finding_quoted(runner_env, tmp_pat
         said = list(await s.scalars(select(GoalJournal.text).where(GoalJournal.goal_id == w.goal.id)))
     restarted = [t for t in said if t.startswith("The owner restarted the fixing")]
     assert restarted and key not in restarted[0] and "[REDACTED_KEY]" in restarted[0], restarted
+
+
+async def test_restart_does_not_carry_notes_as_findings(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await fail_twice(w, with_note=True)
+    held = (await view(w))["cycle"]
+    assert len(held["notes"]) == 1 and "Typo" in held["notes"][0]
+    await service(w).restart_fixing(w.agent, str(w.goal.id), n=1, version=held["version"], actor="owner")
+    kept = (await view(w))["cycle"]["findings"]
+    assert len(kept) == 1 and kept[0].startswith("F1 (P1)")

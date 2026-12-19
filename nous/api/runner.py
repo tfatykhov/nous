@@ -2729,6 +2729,9 @@ class AgentRunner:
                         system_prompt["static"] = (
                             system_prompt_prefix + "\n\n" + existing if existing else system_prompt_prefix
                         )
+                    elif _ctx.coordinator:
+                        # Keep the skill cacheable even when the rest of the prompt is flat and includes the clock.
+                        system_prompt = {"static": system_prompt_prefix, "dynamic": system_prompt}
                     else:
                         system_prompt = system_prompt_prefix + "\n\n" + system_prompt
 

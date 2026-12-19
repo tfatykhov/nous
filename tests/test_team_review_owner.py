@@ -155,7 +155,10 @@ def test_the_view_is_the_live_policy_and_the_cycle_with_its_phase() -> None:
 def test_each_valid_cycle_is_sent_as_it_is(name: str) -> None:
     cycle = phase_cycles()[name]
     shown = review_field(review_view(cycle))["cycle"]
-    assert shown == {**cycle, "findings_total": len(cycle["findings"]), "checks_total": len(cycle["checks"])}
+    assert shown == {
+        **cycle, "findings_total": len(cycle["findings"]), "notes_total": len(cycle["notes"]),
+        "checks_total": len(cycle["checks"]),
+    }
 
 
 def _bad(cycle: str = "held-two-failed", **change: Any) -> Any:
@@ -207,9 +210,11 @@ def test_a_view_the_contract_does_not_allow_is_no_review(view: Any, reason: str,
 
 def test_the_reviewers_text_is_bounded_in_number_and_length() -> None:
     cycle = held_cycle()
+    cycle["notes"] = ["y" * 5000] * 100
     cycle["findings"] = ["x" * 5000] * 100
     cycle["checks"] = [{"id": "c" * 999, "result": "fail", "refs": ["r" * 999] * 50}] * 100
     shown = review_field(review_view(cycle))["cycle"]
+    assert len(shown["notes"]) == REVIEW_FINDINGS_SHOWN and shown["notes_total"] == 100
     assert len(shown["findings"]) == REVIEW_FINDINGS_SHOWN and shown["findings_total"] == 100
     assert len(shown["checks"]) == REVIEW_CHECKS_SHOWN and shown["checks_total"] == 100
     assert max(len(text) for text in shown["findings"]) == REVIEW_TEXT_CHARS

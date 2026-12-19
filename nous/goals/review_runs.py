@@ -123,18 +123,10 @@ def _hash(text: str) -> str:
 async def pin_skill(heart: Any, settings: Any) -> worker_options.Persona:
     """The owner's skill ``SKILL`` as it is now: the review row records its id, version and text hash. The switch
     being on is the owner's approval, so no ``worker_personas`` entry is asked for. Raises Held."""
-    from nous.autonomy.team import private_skill
-
     try:
-        procedure = await heart.get_procedure_by_name(SKILL)
-        if procedure is None or private_skill(procedure.name, settings.team_private_skills):
-            raise Held("reviewer_unavailable", f"there is no active skill named {SKILL}")
-        persona = await worker_options.load_persona(heart, procedure.id, procedure.version)
+        return await worker_options.team_skill(heart, settings, SKILL)
     except worker_options.WorkerOptionsError as e:
         raise Held("reviewer_unavailable", str(e)) from None
-    if (problem := worker_options.body_problem(persona.body)) is not None:
-        raise Held("reviewer_unavailable", f"the skill {SKILL} {problem}")
-    return persona
 
 
 async def pinned_skill(heart: Any, settings: Any, row: GoalReview) -> worker_options.Persona:
@@ -471,7 +463,8 @@ CONTINUED = "Continued: "  # a turn's block when its run ended before its report
 # Each run's record is bound to its review, role, run, candidate digest and the files' names and hashes; one that is
 # not, or is malformed, counts nothing.
 
-READER = 2  # goal_reviews.request["reader"]: frozen under this reader
+READER = 3  # goal_reviews.request["reader"]: severity rules and full reading
+FULL_READ = 2  # full reading, every upheld finding blocks
 LEGACY = 1  # the reader of a review whose request names none: frozen before the check, it reads frozen files only
 COVERAGE = 1  # goal_review_turns.coverage["v"]
 STAGED_MAX = 400  # pages staged and not yet sent: a run makes fewer calls than this
@@ -483,11 +476,11 @@ def reader(row: GoalReview) -> int | None:
     """The reader ``row`` was frozen under: LEGACY when its request names none, None for one this harness does not
     know (``plan`` holds such a review, and read_goal_file reads none of its files)."""
     value = row.request.get("reader", LEGACY)
-    return value if type(value) is int and value in (LEGACY, READER) else None
+    return value if type(value) is int and value in (LEGACY, FULL_READ, READER) else None
 
 
 def reading_checked(row: GoalReview) -> bool:
-    return reader(row) == READER
+    return reader(row) in (FULL_READ, READER)
 
 
 def manifest(items: Sequence[tuple[str, str, str]], cited: Mapping[str, Sequence[str]]) -> dict[str, str]:
@@ -594,10 +587,14 @@ def owed(files: Mapping[str, Sequence[str]], read: Mapping[str, Sequence[tuple[i
     return missing
 
 
-def approves(turn: review_judge.Turn) -> str | None:
+def approves(turn: review_judge.Turn, *, notes_enabled: bool = True) -> str | None:
     """What ``turn`` approves, or None: R's approve (also one that withdraws its last finding), C's AGREE with it."""
     if isinstance(turn, review_judge.ReviewerTurn):
-        return "approved" if turn.verdict == "approve" else None
+        if turn.verdict == "approve" or (
+            notes_enabled and turn.findings and all(f.severity == "P3" for f in turn.findings)
+        ):
+            return "approved"
+        return None
     if any(v.id == review_judge.APPROVAL and v.verdict == "AGREE" for v in turn.verdicts):
         return "agreed with the approval"
     return None
@@ -647,7 +644,7 @@ async def report_problem(db: Any, settings: Any, task_id: uuid.UUID, report: Map
                 )
             except review_judge.Malformed:
                 return None
-            if (what := approves(parsed)) is None:
+            if (what := approves(parsed, notes_enabled=reader(row) == READER)) is None:
                 return None
             items = await frozen_items(s, row)
             turns = await turns_of(s, row.id)
@@ -853,7 +850,7 @@ TEAM_FILES = (
     "private, or of the online members' common folder while the owner's switch for it is on, as context you may "
     "not cite"
 )
-_ROLE_WORDS = {
+_V2_WORDS = {
     ("reviewer", True): (
         "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
         "under COMMITS/ too, are the work and the only text you may cite; "
@@ -883,6 +880,55 @@ _ROLE_WORDS = {
         'lines it cites. When R approved, give one verdict with id "approval": AGREE, or a disagreement with your '
         f"reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} Every citation you "
         "give is checked against the files, whatever the verdict."
+    ),
+}
+
+_SEVERITY = (
+    "\nSeverity — what blocks\n"
+    "P1: a wrong result; a crash; a NaN, infinity or division by zero reachable on valid input; a departure from a "
+    "stated definition, formula, bound or signature; a missing required deliverable; data loss; a security hole.\n"
+    "P2: an implied edge case with no test; an open convention chosen silently; a test that can't fail; required "
+    "report content wrong in substance.\n"
+    "P3: everything else.\n"
+    "P3 findings are notes. Passing with notes requires both roles to read every frozen file in full."
+)
+_ROLE_WORDS = {
+    ("reviewer", True): (
+        "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
+        "under COMMITS/ too, are the work and the only text you may cite; "
+        f"{TEAM_FILES}. Read them with read_goal_file, by the path listed. List each defect as a finding "
+        "citing file:line with the exact quoted text; prefer one root-cause finding over several symptoms. A finding "
+        f"needs only the lines it cites. {_FULL_READ} A text file you cannot read, or work INTENT asks for that is "
+        "missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file under COMMITS/ "
+        "is the harness's check of a commit range the lead names: read the diff there as the work; a commit it did "
+        "not find is already the harness's own finding. Approve when you find no P1 or P2. Include P3 notes in "
+        f"findings even when approving.{_SEVERITY}"
+    ),
+    ("reviewer", False): (
+        f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
+        "and not OUT_OF_SCOPE. Maintain the finding with code that survives the objection, or withdraw it. A "
+        "withdrawal after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, "
+        "approve again with a citation that grounds it, or withdraw it and raise the findings you now see. "
+        "Add new cited findings with fresh IDs only when withdrawing approval or sent back to finish reading. "
+        "Approving again, or withdrawing your last finding, is an approval: "
+        f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} When the critic proposes a higher severity, withdraw the P3 "
+        'or maintain it with "severity": "P1" or "P2" in its response and a citation. '
+        f"Omit severity on other responses.{_SEVERITY}"
+    ),
+    ("critic", True): (
+        f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may be "
+        f"cited; {TEAM_FILES}. Audit R's claims, not the code in "
+        "isolation: for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the "
+        "file:line and quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no "
+        f"such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} "
+        f"or of a text file under {review_flow.ATTACHMENTS_DIR}/ that shows it. A verdict on a finding needs only the "
+        "lines it cites. OUT_OF_SCOPE never applies to a P1 in delivered code. Judge each P3 note by its id. "
+        "Disagree when a P3 should be P1 or P2; say which and why. Include the proposed severity in that "
+        'disagreement as "severity": "P1" or "P2". Omit severity otherwise. '
+        "When R approved without findings or withdrew the last blocker leaving only upheld notes, give one verdict "
+        'with id "approval": AGREE, or a disagreement with your '
+        f"reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} Every citation you "
+        f"give is checked against the files, whatever the verdict.{_SEVERITY}"
     ),
 }
 
@@ -919,9 +965,9 @@ def brief(
         )
     elif not names:
         shown += "\n(none: the work is the summary)"
-    words = _ROLE_WORDS if reading_checked(row) else _LEGACY_WORDS
+    words = {LEGACY: _LEGACY_WORDS, FULL_READ: _V2_WORDS, READER: _ROLE_WORDS}[reader(row)]
     turn = words[(role, exchange == 1)] if role == "reviewer" else words[("critic", True)]
-    spec = review_judge.envelope_spec(role, exchange, str(row.digest))
+    spec = review_judge.envelope_spec(role, exchange, str(row.digest), notes_enabled=reader(row) == READER)
     again = (
         "\n\nYour last run of this turn ended before its report; what it received counts."
         if rejected and rejected.startswith(CONTINUED)
@@ -1070,7 +1116,9 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     step = replace(
         step, persona=persona, model=model, frozen=frozen, names=names, notes=notes, binary=binary, bound=bound
     )
-    state = review_judge.replay(_accepted(turns, row), frozen, forced)
+    accepted = _accepted(turns, row)
+    notes_enabled = reader(row) == READER
+    state = review_judge.replay(accepted, frozen, forced, notes_enabled=notes_enabled)
     done = [(t.role, t.exchange) for t in turns if t.state == "done"]
     runs = len(turns)
 
@@ -1113,15 +1161,37 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     reading = any(t.state == "failed" and (t.block or "").startswith(UNREAD) and t not in reads for t in turns)
     read_out = Held("reviewer_unavailable", f"the review's {ROLE_RUNS_MAX} role runs were used up reading the work")
     read_on = Held("reviewer_unavailable", f"the work was not read whole in {READING_RUNS_MAX} runs that read on")
+
+    def finish(nxt: review_judge.Next, turn: tuple | None = None) -> Step:
+        """A provisional pass can leave the other role owing pages. Give that role its next reading turn."""
+        extra = ()
+        if nxt.kind == "pass":
+            for role in ("reviewer", "critic"):
+                files, missing = owing(role)
+                if not missing:
+                    continue
+                exchange = 1 + max((t.exchange for t in turns if t.role == role), default=0)
+                if (
+                    not notes_enabled or runs >= ROLE_RUNS_MAX or len(reads) >= READING_RUNS_MAX
+                    or exchange > review_judge.EXCHANGES
+                ):
+                    return replace(step, turn=turn, held=unread_held)
+                nxt = review_judge.Next("run", role, exchange)
+                ask = (
+                    'judge "approval"' if role == "critic"
+                    else "approve or report new cited findings with fresh IDs. Send no responses"
+                )
+                extra = (f"Finish reading before you {ask}. {owed_words(files, missing)}.",)
+                break
+        return replace(step, turn=turn, state=state, next=nxt, notes=(*notes, *extra, *shown(nxt)))
+
     if running is None:  # nothing ran yet, or a turn to start after a crash between two steps
         nxt = review_judge.decide(state, done)
         if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
             if reading:
                 return replace(step, held=read_out)
             nxt = _cap(state)
-        if nxt.kind == "pass" and any(owing(role)[1] for role in ("reviewer", "critic")):
-            return replace(step, held=unread_held)  # a pass on what was not read is no pass: checked on every step
-        return replace(step, state=state, next=nxt, attempt=1, notes=(*notes, *shown(nxt)))
+        return finish(nxt)
     ok = run is not None and run.status == "completed" and run.final_outcome == "completed"
     # an approval refused because the role was not shown every frozen file whole: here, or by its report's check in a
     # run that then ended with no report
@@ -1143,24 +1213,25 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             parsed = review_judge.parse(
                 _report_text(run), role=running.role, exchange=running.exchange, digest=str(row.digest)
             )
-            if (what := approves(parsed)) is not None and (owe := owing(running.role))[1]:
+            what = approves(parsed, notes_enabled=notes_enabled)
+            if what is not None and (owe := owing(running.role))[1]:
                 unread = True
                 raise review_judge.Malformed(owed_problem(what, *owe))
             review_judge.apply(state, parsed, frozen)
+            nxt = review_judge.decide(state, [*done, (running.role, running.exchange)])
+            # Agreeing with a P3 or withdrawing the last blocker can approve without an explicit approval verdict.
+            if (nxt.kind == "pass" or state.to_audit == [review_judge.APPROVAL]) and (owe := owing(running.role))[1]:
+                unread = True
+                state = review_judge.replay(accepted, frozen, forced, notes_enabled=notes_enabled)
+                raise review_judge.Malformed(owed_problem("passed the work with notes", *owe))
         except review_judge.Malformed as e:
             ok, why = False, str(e)
         else:
-            done.append((running.role, running.exchange))
-            nxt = review_judge.decide(state, done)
             if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
                 if reading:
                     return replace(step, turn=("done", parsed.model_dump(), None), held=read_out)
                 nxt = _cap(state)
-            if nxt.kind == "pass" and any(owing(role)[1] for role in ("reviewer", "critic")):
-                return replace(step, turn=("failed", None, str(unread_held)[:2000]), held=unread_held)
-            return replace(
-                step, turn=("done", parsed.model_dump(), None), state=state, next=nxt, notes=(*notes, *shown(nxt))
-            )
+            return finish(nxt, ("done", parsed.model_dump(exclude_unset=True), None))
     if run is not None and (run.error or "").startswith(f"{team_task.ReviewRunEnded.__name__}:"):
         # Not a failure: a fresh run reads on from what this one received. One that received nothing new would loop.
         why = f"the {running.role}'s run ended before its report: {run.error.split(':', 1)[1].strip()}"
@@ -1188,7 +1259,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     if runs >= ROLE_RUNS_MAX:
         if reading:
             return replace(step, turn=("failed", None, why[:2000]), held=read_out)
-        return replace(step, turn=("failed", None, why[:2000]), state=state, next=_cap(state))
+        return finish(_cap(state), ("failed", None, why[:2000]))
     again = review_judge.Next("run", running.role, running.exchange)
     return replace(
         step,
@@ -1201,9 +1272,8 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
 
 
 def _cap(state: review_judge.State) -> review_judge.Next:
-    """The outcome when the role runs are used up: as ``review_judge.decide`` at C3, findings if any is upheld (by the
-    critic or the harness), else unresolved."""
-    return review_judge.Next("findings" if state.upheld or state.forced else "unresolved")
+    """Exhausting the role runs uses the same decision as the final exchange."""
+    return review_judge.outcome(state)
 
 
 def _failed_turn(running: GoalReviewTurn | None, why: str) -> tuple[str, None, str] | None:
@@ -1841,11 +1911,16 @@ async def _outcome(
     result in the harness's words (into the last run's intention)."""
     state: review_judge.State | None = getattr(detail, "state", None)
     upheld = [*state.forced, *state.upheld] if state else []
-    disputed = [fid for fid in (state.disputed if state else {}) if fid != review_judge.APPROVAL]
+    blocking = [fid for fid in upheld if state and state.blocks(fid)]
+    notes = [fid for fid in upheld if fid not in blocking]
+    if state:
+        notes.extend(state.open_notes())
+    disputed = [fid for fid in (state.disputed if state else {}) if fid != review_judge.APPROVAL and fid not in notes]
     verdict = {
         "outcome": kind,
         "upheld": [state.findings[f].model_dump() for f in upheld] if state else [],
         "unresolved": [state.findings[f].model_dump() for f in disputed] if state else [],
+        "notes": [state.findings[f].model_dump() for f in notes] if state else [],
         "dropped": list(state.dropped) if state else [],
     }
     hold: str | None = None
@@ -1853,18 +1928,18 @@ async def _outcome(
     if kind == "pass":
         row.state = "pass"
         body = (
-            f"The review of candidate {generation} passed: the reviewer approved and the critic agreed. Deliver as the "
+            f"The review of candidate {generation} passed. Deliver as the "
             'goal asks (task_assign with purpose "delivery"), then claim done with goal_note kind "done_claim".'
         )
     elif kind == "findings":
         failed = await review_flow.failures(s, cycle) + 1  # read before this review is one of them
         row.state = "findings"
-        lines = "\n".join(_finding_lines(state, upheld)) if state else ""
+        lines = "\n".join(_finding_lines(state, blocking)) if state else ""
         commits = row.request.get("commits") or []  # as the lead named them, checked by review_flow.commits_of
         if failed >= 2:
             hold = "two_failed_reviews"
         body = (
-            f"The review of candidate {generation} upheld {len(upheld)} finding(s), quality review {failed} of 2:\n"
+            f"The review of candidate {generation} upheld {len(blocking)} finding(s), quality review {failed} of 2:\n"
             f"{lines}\n"
             + (
                 "Assign tasks that fix them, then call ready_for_review again."
@@ -1888,6 +1963,8 @@ async def _outcome(
             f"The review of candidate {generation} stopped: {HOLD_WORDS[hold]}. The goal waits for the owner. Do not "
             "claim done." + (f"\nWhy: {verdict['why']}" if verdict.get("why") else "")
         )
+    if notes and state:
+        body += "\nNotes (non-blocking):\n" + "\n".join(_finding_lines(state, notes))
     row.verdict, row.decided_at, row.updated_at = verdict, now, now
     cycle.version += 1
     cycle.updated_at = now

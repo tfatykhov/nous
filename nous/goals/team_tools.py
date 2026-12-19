@@ -240,12 +240,13 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "difficulty": {
                 "type": "string",
                 "enum": list(worker_options.DIFFICULTIES),
-                "description": "Required for a new task and for one tried again with task: how much reasoning and "
-                "uncertainty the work holds, not which tools it has. simple: a lookup, an extraction, one command or a "
-                "short summary. standard: routine research, writing or implementation. hard: debugging across modules, "
-                "long synthesis, review or "
-                "uncertain reasoning. It picks the member's model (team_status shows which) unless you name one or its "
-                "member type has its own.",
+                "description": "Required for new tasks and retries. Rate how hard the work is to get right and how "
+                "quietly errors pass. simple: mechanical work like a lookup, one command, packaging or reporting "
+                "hashes. standard: a clear spec where tests catch mistakes, integration, most writing or a re-check "
+                "of a narrow change. hard: a precise or graded result where mistakes pass silently, including "
+                "mathematics, algorithms, numerical methods, interpreting a spec, concurrency, security, a fix whose "
+                "cause is unknown or an audit of such work. The code that is the goal's main deliverable is hard "
+                "whenever it is any of these. Checking is not hard by itself.",
             },
             "model": {
                 "type": "string",
@@ -282,7 +283,11 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "given each file's nous-artifact: reference, puts it where the content goes in its call, even inside "
                 "code, and the service decodes it from base64.",
             },
-            "continues": {"type": "integer", "description": "Optional. The number of an earlier task this one redoes."},
+            "continues": {
+                "type": "integer",
+                "description": "Optional. The number of the task this one redoes, in whole or in part. "
+                "It inherits that task's dependencies unless you supply after.",
+            },
             "after": {
                 "type": "array",
                 "items": {"type": "integer"},
@@ -294,7 +299,12 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "one's final report and the text files it wrote in out/ and notes/, cut to a share of "
                 f"{team_task.INPUTS_CHARS_MAX:,} characters.",
             },
-            "task": {"type": "integer", "description": "The number of a task that was not started, to try it again."},
+            "task": {
+                "type": "integer",
+                "description": "Retry an unstarted task by number. A failed or token-capped task gets a new number "
+                "linked to the latest attempt and a stronger difficulty model when available. "
+                "A waiting redo will start by itself once its dependencies are done.",
+            },
             "purpose": {
                 "type": "string",
                 "enum": list(PURPOSES),
@@ -441,6 +451,7 @@ class Asked:
     continues: int | None
     retry: int | None
     justify: str | None
+    redo_of: int | None = None  # number the lead named, stable even when the chain grows
     tokens: Mapping[str, str] = field(default_factory=dict)
     guidance: str = ""
     approved: bool = False  # the owner's yes to the task ``retry`` as it stands, whatever the check found in it
@@ -454,7 +465,7 @@ class Asked:
     purpose: str = "build"  # or delivery: a task that hands on work whose review passed
     token_cap: int | None = None
     difficulty: str | None = None  # as the lead rated it; None only for a task of before migration 151 (``_stood``)
-    model_source: str | None = None  # explicit, type or difficulty: where ``model`` came from
+    model_source: str | None = None  # explicit, type, difficulty or escalated: where ``model`` came from
     selection: dict[str, Any] | None = None  # the call's type, model and difficulty (None for each left out)
 
     @property
@@ -519,6 +530,18 @@ def _same_choice(task: TeamTask, selection: dict[str, Any]) -> bool:
     if recorded is None:
         return selection["difficulty"] is None and selection["model"] in (None, first.get("model"))
     return selection == {key: recorded.get(key) for key in selection}
+
+
+def _latest_attempt(views: Sequence[TaskView], original: TaskView, *, runs_only: bool) -> TaskView:
+    """A pending redo prevents duplicate retries, but only an actual run can set a model floor."""
+    chain = {original.task.n}
+    latest = original
+    for view in views:
+        if view.task.n > original.task.n and view.task.continues_n in chain:
+            chain.add(view.task.n)
+            if view.task.run_id is not None or (not runs_only and view.task.not_started != DROPPED):
+                latest = view
+    return latest
 
 
 def _model_allowed(settings: Any, model: str) -> None:
@@ -986,7 +1009,7 @@ class TeamTools:
             kwargs = {key: value for key, value in kwargs.items() if key != "member"}
         if kwargs.get("member") is None:
             label = kwargs["type"].capitalize() if isinstance(kwargs.get("type"), str) else "Member"
-            kwargs = {**kwargs, "member": await self._next_member(label, kwargs.get("task"), side)}
+            kwargs = {**kwargs, "member": await self._next_member(label, retry, side, continues)}
         member = _member(kwargs)
         connected_in_brief = set(re.findall(r"\bmcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+", brief))
         missing = sorted(set(worker_options.named_tools_outside(brief, tools)) | (connected_in_brief - set(tools)))
@@ -1024,10 +1047,48 @@ class TeamTools:
             persona = await worker_options.resolve_persona(self._heart, settings, name)
             if team.private_skill(persona.name, settings.team_private_skills):
                 raise private
-        async with self._db.session() as s:
-            task = await self._replay(s, retry)
         selection = {"type": type_named, "model": model_named, "difficulty": difficulty}
-        replay = task is not None and (retry is not None or _same_choice(task, selection))
+        redo_of = retry or continues
+        failed_model = None
+        preserved = None
+        async with self._db.session() as s:
+            # Check the original call before following newer runs, whose outcomes can change between replays.
+            task = await self._replay(s, None, redo_of)
+            replay = task is not None and _same_choice(task, selection)
+            if replay:
+                retry = None  # the original assignment took a position in this step
+            elif redo_of is not None:
+                views = await tasks_of(s, self._agent_id, self._ref.session_id)
+                original = next((v for v in views if v.task.n == redo_of), None)
+                if retry is not None and original and original.task.run_id is None:
+                    stopped = original.task
+                    if stopped.continues_n is not None:
+                        continues = stopped.continues_n
+                        preserved = stopped
+                    selection["revision_arrival"] = self._arrival_n
+                elif original is not None:
+                    if retry is None and "after" not in kwargs:
+                        after = original.task.after
+                    last = _latest_attempt(views, original, runs_only=retry is None)
+                    previous, run = last.task, last.run
+                    if retry is not None and previous.n != retry and last.state == DONE and not last.partial_cap:
+                        return f"Task {retry} was already redone as task {previous.n}. Nothing new was started."
+                    same_turn = (previous.selection or {}).get("revision_arrival") == self._arrival_n or (
+                        previous.assign_key.startswith(f"{self._arrival_n}:")
+                    )
+                    failed = run is not None and (run.status == "failed" or last.partial_cap)
+                    if retry is not None and (same_turn or not failed):
+                        task, replay = previous, True
+                    elif run is not None:
+                        if retry is not None and purpose != previous.purpose:
+                            raise _Refused(f"task {retry} is a {previous.purpose} task: a retry keeps its purpose")
+                        if retry is not None and continues not in (None, retry):
+                            raise _Refused("a failed task retry continues that same task")
+                        if failed:
+                            failed_model = run.model or previous.model
+                        if retry is not None:
+                            after = previous.after
+                            continues, retry = previous.n, None
         if difficulty is None and not replay:  # only the replay of a call of before migration 151 has none
             raise _Refused(DIFFICULTY_MISSING)
         if replay:
@@ -1037,8 +1098,14 @@ class TeamTools:
         source = "explicit" if model_named else "type" if model else "difficulty"
         if model is None:
             model = worker_options.model_for(settings, difficulty)
+            if preserved is not None:
+                tiers = worker_options.MODEL_TIERS
+                if preserved.model not in tiers or model not in tiers[tiers.index(preserved.model) + 1:]:
+                    model, source = preserved.model, preserved.model_source
             if model is None:
                 raise _Refused(_no_pick(settings))
+            if failed_model:
+                model, source = worker_options.retry_model(settings, failed_model, model)
         _model_allowed(settings, model)  # the model the member gets, however it was chosen
         return Asked(
             member=member,
@@ -1052,6 +1119,7 @@ class TeamTools:
             difficulty=difficulty,
             model_source=source,
             selection=selection,
+            redo_of=redo_of,
             purpose=purpose,
             persona=persona,
             inputs=tuple(inputs),
@@ -1085,10 +1153,10 @@ class TeamTools:
                 typed[arg] = member_type[key]
         return typed
 
-    async def _next_member(self, label: str, retry: Any, side: str) -> str:
+    async def _next_member(self, label: str, retry: int | None, side: str, continues: int | None) -> str:
         """``<label> k`` for the first k whose member has no open or waiting task and has not worked the other side
         than ``side`` (the rule of ``_limits``); on a step or a task tried again, the member it was given."""
-        same = TeamTask.n == retry if type(retry) is int else TeamTask.assign_key == self._key
+        same = TeamTask.n == retry if retry is not None else TeamTask.assign_key == self._assignment_key(continues)
         async with self._db.session() as s:
             query = select(TeamTask.member).where(
                 TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, same
@@ -1195,17 +1263,23 @@ class TeamTools:
 
     async def _repeated(self, s: AsyncSession, asked: Asked) -> str | None:
         """The answer to an assignment an earlier try of this step made already. None for a new one."""
-        task = await self._replay(s, asked.retry)
+        task = await self._replay(s, asked.retry, asked.redo_of)
         if task is None:
             return None
         same = (task.member, task.title, task.done_when) == (asked.member, asked.title, asked.done_when)
         return self._say_repeated(task, asked.retry, same)
 
-    async def _replay(self, s: AsyncSession, retry: int | None) -> TeamTask | None:
+    def _assignment_key(self, redo_of: int | None) -> str:
+        return self._key if redo_of is None else f"{self._key}:redo:{redo_of}"
+
+    async def _replay(self, s: AsyncSession, retry: int | None, redo_of: int | None) -> TeamTask | None:
         """The task an earlier try of this step gave out already: by its key, and a retry's by the number of the task,
         which has a run by then."""
         if retry is None:
-            same = TeamTask.assign_key == self._key
+            same = TeamTask.assign_key == self._assignment_key(redo_of)
+            if redo_of is not None:
+                # Older redos used just the step key. Match them only for the same predecessor.
+                same = or_(same, and_(TeamTask.assign_key == self._key, TeamTask.continues_n == redo_of))
         else:
             same = and_(TeamTask.n == retry, TeamTask.run_id.is_not(None))
         query = select(TeamTask).where(
@@ -1778,7 +1852,7 @@ class TeamTools:
                 session_id=self._ref.session_id,
                 root_id=self._ref.root_id,
                 n=max((v.task.n for v in views), default=0) + 1,
-                assign_key=self._key,
+                assign_key=self._assignment_key(asked.redo_of),
                 after=list(asked.after),
                 **texts,
             )

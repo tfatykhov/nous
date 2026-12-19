@@ -108,15 +108,15 @@ DEFAULT_SETS: dict[str, tuple[str, ...]] = {
 }
 # The models the owner can pick besides the two configured ones, and what each is for.
 MODEL_NOTES: dict[str, str] = {
-    "claude-opus-5-5": "Strongest: hard reasoning, long synthesis, review. Slowest and costliest.",
-    "claude-sonnet-5-5": "Research, summaries, routine work.",
+    "claude-opus-5-5": "Strongest: precise or high-stakes work, hard reasoning, audits of such work. Costliest.",
+    "claude-sonnet-5-5": "Clear-spec implementation, research, integration, routine checks.",
     "claude-haiku-5-5": "Fastest and cheapest: lookups, extraction, simple summaries. Weaker on long reasoning.",
 }
 # A team build's difficulty, as its lead rates it, picks the member's model among these known tiers, cheapest first
 # (``model_for``). DIFFICULTY_POLICY is stored with each choice: raise it when the rule changes.
 MODEL_TIERS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
 DIFFICULTIES = ("simple", "standard", "hard")
-DIFFICULTY_POLICY = 1
+DIFFICULTY_POLICY = 2
 # Tools a list may not name although a task may use them: they change Nous's own rules, schedules or records, run code
 # that can call any other tool, or store work that another turn takes up. A tool that starts other work and the
 # harness's per-turn tools are refused too.
@@ -192,6 +192,20 @@ def model_for(settings: Any, difficulty: str) -> str | None:
     if difficulty == "hard":
         return tiers[-1]
     return background or ("claude-sonnet-5-5" if "claude-sonnet-5-5" in tiers else tiers[0])
+
+
+def retry_model(settings: Any, previous: str, picked: str) -> tuple[str, str]:
+    """The model and source for a difficulty retry. Keep a stronger pick or move up one allowed tier."""
+    if previous not in MODEL_TIERS:
+        return picked, "difficulty"
+    allowed = model_list(settings)
+    higher = MODEL_TIERS[MODEL_TIERS.index(previous) + 1:]
+    if picked in higher:
+        return picked, "difficulty"
+    for model in higher:
+        if model in allowed:
+            return model, "escalated"
+    return (previous if previous in allowed else picked), "difficulty"
 
 
 def model_problem(settings: Any, model: str | None) -> str | None:
@@ -826,6 +840,21 @@ async def resolve_persona(heart: Any, settings: Any, name: str) -> Persona:
     problem = body_problem(persona.body)
     if problem is not None:
         raise WorkerOptionsError(f"{shown} {problem}")
+    return persona
+
+
+async def team_skill(heart: Any, settings: Any, name: str) -> Persona:
+    """Load a harness-selected team skill at its current recorded version."""
+    from nous.autonomy.team import private_skill
+
+    procedure = await heart.get_procedure_by_name(name)
+    if procedure is None or private_skill(procedure.name, settings.team_private_skills):
+        raise WorkerOptionsError(f"there is no active skill named {name}")
+    persona = await load_persona(heart, procedure.id, procedure.version)
+    if private_skill(persona.name, settings.team_private_skills):
+        raise WorkerOptionsError(f"there is no active skill named {name}")
+    if (problem := body_problem(persona.body)) is not None:
+        raise WorkerOptionsError(f"the skill {name} {problem}")
     return persona
 
 

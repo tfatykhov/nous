@@ -16,6 +16,7 @@ def held_cycle(n: int = 1, version: int = 3) -> CycleView:
         sched_date=None,
         held_reason="two_failed_reviews",
         held_why=None,
+        notes=[],
         findings=["F1: the report cites a file that is not in the candidate"],
         checks=[
             {"id": "c1", "result": "pass", "refs": ["obs-call_1"]},
@@ -29,6 +30,7 @@ def held_cycle(n: int = 1, version: int = 3) -> CycleView:
 def phase_cycles() -> dict[str, CycleView]:
     """One valid cycle per phase (and per hold reason), as the contract's rules allow them."""
     quiet = {
+        "notes": [],
         "findings": [],
         "checks": [],
         "can_restart": False,

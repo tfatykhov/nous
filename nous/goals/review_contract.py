@@ -62,6 +62,7 @@ class CycleView(TypedDict):
     # None otherwise. It can name a file of the work: render as text.
     held_why: str | None
     findings: list[str]
+    notes: list[str]  # non-blocking P3s, never carried into a restarted cycle
     checks: list[Check]
     # A current, held cycle of a one-off goal (daily goals have no restart): always for a hold of the review's own
     # means (reviewer_unavailable, no_capacity); once a goal for a quality hold (two_failed_reviews, unresolved).
