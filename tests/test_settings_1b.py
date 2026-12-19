@@ -290,7 +290,9 @@ async def test_a_copy_that_fails_fails_the_read_and_is_tried_again(db, agent_id,
         return real(*args)
 
     monkeypatch.setattr(store_module, "setting_problem", broken_once)
-    monkeypatch.setattr(store_module, "RETRY_FIRST_SECONDS", 0.01)
+    # Hold the retry until the initial database read has finished, even on a busy host.
+    retry = asyncio.Event()
+    monkeypatch.setattr(store_module, "_sleep", lambda _: retry.wait())
     async with db.session() as session:
         await runtime.load_from_db(session)
     settings, store = await _store(db, agent_id, load=False)
@@ -299,10 +301,8 @@ async def test_a_copy_that_fails_fails_the_read_and_is_tried_again(db, agent_id,
     try:
         assert store.loaded is False and settings.rrf_k == 60 and await _rows(db, agent_id) == {}
         assert runtime.get_rrf_k(settings) == 30  # not loaded: the value RuntimeConfig read still holds
-        for _ in range(500):
-            if store.loaded:
-                break
-            await asyncio.sleep(0.01)
+        retry.set()
+        await asyncio.wait_for(store._retry, timeout=5)
         assert store.loaded is True and settings.rrf_k == 30 and await _rows(db, agent_id) == {"rrf_k": 30}
         assert runtime.store_owns is True and runtime.get_rrf_k(settings) == 30
     finally:

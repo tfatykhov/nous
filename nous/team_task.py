@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import unicodedata
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -212,6 +213,78 @@ def shared_of(root_id: UUID, tools: Sequence[str], shared_out: bool) -> WriteFol
 def notes_folder(root_id: UUID, n: int) -> WriteFolder:
     """The notes of one task, where a run with the sandbox writes: within ``NOTES_BYTES``."""
     return WriteFolder((*task_folder(root_id, n).parts, NOTES_DIR), INPUTS_DIR, NOTES_BYTES)
+
+
+FILES_SHOWN = 20
+_FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
+
+
+def task_files(workspace_dir: Any, root_id: UUID, n: int) -> list[str]:
+    """The files a task wrote, relative to its folder, with what a name may hold here only."""
+    folder = task_folder(root_id, n)
+    base = Path(workspace_dir).joinpath(*folder.parts)
+    shown: list[str] = []
+    for current, dirs, names in os.walk(base):
+        if Path(current) == base:
+            dirs[:] = [d for d in dirs if d.casefold() != folder.closed]
+        dirs.sort()
+        for name in sorted(names):
+            relative = Path(current, name).relative_to(base).as_posix()
+            shown.append(_FILE_UNSAFE.sub("", relative)[:80])
+            if len(shown) >= FILES_SHOWN:
+                return shown
+    return shown
+
+
+PROGRESS_WRITES = frozenset({"write_file", "box_keep"})
+PARTIAL_CAP = "stopped at its token cap, partial report"
+
+
+@dataclass
+class CapEvidence:
+    """Run-local evidence. Keep hashes, never raw commands or file contents."""
+
+    calls: list[tuple[str, str, bool, bool]] = field(default_factory=list)
+    text: str = ""
+    stopped_at: int | None = None
+    box_inputs: set[str] = field(default_factory=set)
+
+    def collect(self, results: Sequence[Any]) -> None:
+        for result in results[len(self.calls) :]:
+            name = result.tool_name
+            digest = hashlib.sha256(json.dumps(result.arguments, sort_keys=True, default=str).encode()).hexdigest()
+            failed = result.error is not None
+            progress = not failed and name in PROGRESS_WRITES
+            if name == "box_run":
+                failed = failed or (result.result or "").rstrip().split("\n")[-1] != "Exit code: 0"
+                progress = not failed and digest not in self.box_inputs
+                self.box_inputs.add(digest)
+            self.calls.append((name, digest, failed, progress))
+
+    def progressing(self) -> bool:
+        recent = self.calls[-15:]
+        box_counts = Counter(digest for name, digest, _, _ in recent if name == "box_run")
+        counts = Counter((name, digest) for name, digest, _, _ in self.calls[-10:])
+        return (
+            max(counts.values(), default=0) < 3
+            and not (len(self.calls) >= 5 and all(failed for _, _, failed, _ in self.calls[-5:]))
+            and any(
+                progress and (name != "box_run" or box_counts[digest] == 1)
+                for name, digest, _, progress in recent
+            )
+        )
+
+    def report(self, spent: int, files: list[str]) -> dict[str, Any]:
+        return {
+            "synthesized": True,
+            "summary": f"{PARTIAL_CAP}. {self.text}".strip(),
+            "files": files,
+            "tokens": spent,
+            "cap": self.stopped_at,
+            "calls": [
+                {"tool": name, "outcome": "error" if failed else "success"} for name, _, failed, _ in self.calls[-10:]
+            ],
+        }
 
 
 @dataclass(frozen=True)
@@ -1081,10 +1154,20 @@ TaskLoader = Callable[[UUID], Awaitable[CheckedTask | None]]
 _task_loader: TaskLoader | None = None
 
 
-def set_task_loader(fn: TaskLoader | None) -> None:
-    """Bind the lookup of a task's record, or clear it. While None, no team task runs."""
-    global _task_loader
-    _task_loader = fn
+TaskExtension = Callable[[TeamTask, UUID, int, CapEvidence], Awaitable[int | None]]
+_task_extension: TaskExtension | None = None
+
+
+def set_task_loader(fn: TaskLoader | None, *, extend: TaskExtension | None = None) -> None:
+    """Bind the lookup and optional budget check together. Clearing the loader clears both."""
+    global _task_loader, _task_extension
+    _task_loader, _task_extension = fn, extend
+
+
+async def extend_task(task: TeamTask, run_id: UUID, current: int, evidence: CapEvidence) -> int | None:
+    if _task_extension is None:
+        return None
+    return await _task_extension(task, run_id, current, evidence)
 
 
 # A review role's run (``review_runs.hooks``): the count of the pages read_goal_file staged for the run of a task id
@@ -1209,7 +1292,10 @@ def box_ready() -> bool:
 async def start_solo_box(task: SoloBox) -> str:
     if _box_start is None:
         raise TeamTaskError("not run: this server has no sandbox")
-    block = await _box_start(task, ())
+    return await _box_start(task, ())
+
+
+async def solo_relays(block: str) -> str:
     relays = await relay_credentials()
     if relays:
         block += "\nFor one box_run command, choose its relay by name: " + ", ".join(sorted(relays)) + "."

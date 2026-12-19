@@ -2086,11 +2086,15 @@ class Settings(BaseSettings):
     _outside_judge_decisions_mode: str = PrivateAttr(default="off")
     # F125 the separate box (nous/autonomy/sandbox.py).
     _box_mode: str = PrivateAttr(default="off")
+    _box_net_default: str = PrivateAttr(default="open")
     _box_home_mode: str = PrivateAttr(default="open")
     brief_checks_per_day: int = Field(default=200, ge=1)
     # What a new goal with a team starts with (migration 127 holds the same ranges).
+    _team_task_extension_mode: str = PrivateAttr(default="auto")
+    team_task_cap_ceiling_x: int = Field(default=3, ge=1, le=5)
+    team_task_extension_pct: int = Field(default=50, ge=10, le=100)
     team_size_default: int = Field(default=5, ge=1, le=6)
-    team_tasks_default: int = Field(default=8, ge=1, le=24)
+    team_tasks_default: int = Field(default=12, ge=1, le=24)
     team_rounds_default: int = Field(default=12, ge=2, le=40)
     team_session_budget_default: int = Field(default=2_000_000, ge=100_000, le=5_000_000)
     team_task_cap_default: int = Field(default=300_000, ge=20_000, le=500_000)
@@ -5795,6 +5799,10 @@ class Settings(BaseSettings):
         return self._team_formation_mode
 
     @property
+    def team_task_extension_mode(self) -> str:
+        return self._team_task_extension_mode
+
+    @property
     def brief_check_mode(self) -> str:
         """What happens before a task of a team whose tools go online starts: ``refuse``, ``check`` or ``skip``."""
         return self._brief_check_mode
@@ -5879,6 +5887,10 @@ class Settings(BaseSettings):
     def box_mode(self) -> str:
         """``on``: the teams of the goals the owner allowed may run commands in the sandbox; else ``off``."""
         return self._box_mode
+
+    @property
+    def box_net_default(self) -> str:
+        return self._box_net_default
 
     @property
     def box_home_mode(self) -> str:

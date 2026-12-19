@@ -25,7 +25,7 @@ from nous.storage.models import TeamCheck
 ROOT = Path(__file__).resolve().parents[1]
 NUMBERS = {
     "team_size_default": (1, 6, 5, "team_size"),
-    "team_tasks_default": (1, 24, 8, "tasks_per_session"),
+    "team_tasks_default": (1, 24, 12, "tasks_per_session"),
     "team_rounds_default": (2, 40, 12, "planning_rounds"),
     "team_session_budget_default": (100_000, 5_000_000, 2_000_000, "session_budget"),
     "team_task_cap_default": (20_000, 500_000, 300_000, "task_token_cap"),
@@ -39,6 +39,7 @@ def test_both_switches_start_off_and_no_environment_variable_sets_one():
         ("team_formation_mode", "off"),
         ("goal_resource_mode", "off"),
         ("brief_check_mode", "refuse"),
+        ("team_task_extension_mode", "auto"),
         ("brief_check_model", "claude-haiku-5-5"),
         ("file_analysis_model", "claude-haiku-5-5"),
     ):
@@ -123,6 +124,7 @@ async def test_each_is_saved_and_read_at_its_next_use(rig):  # noqa: F811
         ("team_formation_mode", "on", True),
         ("goal_resource_mode", "on", True),
         ("brief_check_mode", "skip", True),
+        ("team_task_extension_mode", "off", False),
         ("brief_check_model", "claude-opus-5-5", False),
         ("file_analysis_model", "claude-opus-5-5", False),
     ):

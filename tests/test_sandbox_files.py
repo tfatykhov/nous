@@ -727,3 +727,30 @@ def test_the_relay_matters_once_there_is_a_repository(folders):  # noqa: F811
 
 def _sentence(words: str) -> str:
     return "this version does not know the reason" if words.startswith("does not") else words
+
+
+async def test_offline_goal_is_written_to_gate_only(folders):  # noqa: F811
+    offline = GoalSandbox(True, False, ("a/b",), ("a/b",), made=("a/b",), net="off")
+    await files_of({**GOALS, "g3": offline}).sync()
+    gate, relay = written(folders, "gate.json"), written(folders, "relay.json")
+    assert gate["v"] == 3 and gate["goals"]["g1"]["net"] == "open"
+    assert gate["goals"]["g3"] == {"home_open": False, "net": "off", "allow": []}
+    assert all("g3" not in relay.get(key, {}) for key in ("goals", "merge", "made"))
+
+
+def test_site_counts_filter_by_goal_and_date(folders):  # noqa: F811
+    folders("gate/gate.json", {})
+    now = time.time()
+    gate = sandbox_files.STATUS / "gate"
+    row = {"goal": "g1", "name": "Site.Example.", "verdict": "ok", "t": datetime.now(UTC).isoformat()}
+    (gate / "gate.log.1").write_text(json.dumps(row) + "\n")
+    (gate / "gate.log").write_text("\n".join(json.dumps({**row, **extra}) for extra in (
+        {}, {"goal": "g2"}, {"t": "2020-01-01T00:00:00Z"}, {"verdict": "not_allowed"},
+    )))
+    counts = {"reached": {"site.example": 2}, "refused": {"site.example": 1}}
+    minute = now - now % 60
+    assert sandbox_files.sites_used("g1", minute) == counts
+    assert sandbox_files.sites_used("g2", minute)["reached"] == {"site.example": 1}
+    (gate / "gate.log").unlink()
+    assert sandbox_files.sites_used("g1", minute + 59) == counts
+    assert sandbox_files.sites_used("g1", minute + 60) == {"reached": {"site.example": 1}, "refused": {}}

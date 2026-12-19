@@ -125,8 +125,10 @@ beforeEach(() => {
   lib.controls.autoRotate = false;
   lib.controls.addEventListener = (name: string, fn: () => void) => { lib.listeners[name] = fn; };
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // The node sheet restores the body scroll lock on a timer after unmount.
+  await waitFor(() => expect(document.body.style.overflow).not.toBe('hidden'));
   vi.unstubAllGlobals();
   document.body.innerHTML = '';
 });

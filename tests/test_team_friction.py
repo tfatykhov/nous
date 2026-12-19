@@ -426,7 +426,7 @@ async def test_a_task_given_more_than_half_its_cap_in_text_is_refused_with_the_n
     (tmp_path / "large.md").write_text("x" * 50_000)
     text = await refused(w, "half of its cap of 20,000 tokens", inputs=["large.md"])
     assert "about 12,5" in text, text  # 50,000 characters of input and the task's own text, at 4 a token
-    text, error = await assign(w, inputs=["small.md"])
+    text, error = await assign(w, inputs=["large.md"], token_cap=30_000)
     assert not error, text
 
 

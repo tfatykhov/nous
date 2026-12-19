@@ -29,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MODE, MODELS, SETS, ROLES = "worker_options_mode", "worker_models", "worker_tool_sets", "worker_personas"
 TYPES = "worker_member_types"
 TEAMS = (
-    "coordinator_mode", "goal_resource_mode", "team_formation_mode", "brief_check_mode", "brief_check_model",
+    "coordinator_mode", "goal_resource_mode", "team_formation_mode", "team_task_extension_mode",
+    "brief_check_mode", "brief_check_model",
     "team_online_shared_mode", "team_read_only_tools", "team_private_skills", "team_public_facts",
     "team_shareable_folders", "team_closed_folders", "file_analysis_model", "goal_auto_finish_mode",
     "goal_review_enabled", "goal_review_model", "team_repositories_mode",

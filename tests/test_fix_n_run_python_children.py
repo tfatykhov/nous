@@ -492,7 +492,7 @@ async def test_what_processes_start_while_the_kill_looks_is_killed_too(tmp_path,
     """Processes that keep starting others are stopped before the kill looks
     again, so nothing they start meanwhile is left running. The script's own
     process starts processes and a second starter, which starts processes."""
-    mark = "spawned-by-" + tmp_path.name
+    mark = f"spawned-by-{os.getpid()}-{tmp_path.name}"  # Parallel suites use the same test directory name.
     forks = (
         "while True:\n"  # a sleep every 50 ms, each marked in its environment
         "    subprocess.Popen(['sleep', '30'], env={'SPAWNED_BY': sys.argv[1]})\n"

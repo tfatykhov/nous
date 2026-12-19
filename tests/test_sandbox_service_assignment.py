@@ -11,7 +11,7 @@ import pytest
 from f099_support import env_factory, runner_env, use  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
 from test_box_tools import BOX, Place, boxed, set_run
-from test_goal_teams_assign import assign, runs, tools
+from test_goal_teams_assign import assign, runs, set_goal, tools
 from test_goal_teams_tools import (
     GRANTS,
     REPORT,
@@ -31,7 +31,7 @@ from nous.integrations.service_request import request_output
 
 
 @pytest.mark.postgres_only
-@pytest.mark.parametrize("scenario", ["success", "revoked_after_dispatch", "rotate_before_dispatch"])
+@pytest.mark.parametrize("scenario", ["success", "revoked_after_dispatch", "rotate_before_dispatch", "offline"])
 async def test_audio_from_an_owner_granted_sandbox_service(runner_env, tmp_path, monkeypatch, scenario):  # noqa: F811
     with io.BytesIO() as buffer:
         with wave.open(buffer, "wb") as media:
@@ -44,6 +44,8 @@ async def test_audio_from_an_owner_granted_sandbox_service(runner_env, tmp_path,
     key = "sample-key-that-stays-in-the-host"
 
     async def ask(_kwargs):
+        if scenario == "offline":
+            await set_goal(w, sandbox_net="off")
         if scenario == "rotate_before_dispatch":
             await store.set_key("speech", "rotated-sample-key", desc.revision)
         return [use(name, input="Read this sample")]
@@ -113,7 +115,7 @@ async def test_audio_from_an_owner_granted_sandbox_service(runner_env, tmp_path,
         await set_run(w, run.id)
         team_task.set_task_loader(task_loader(w.db, w.agent))
         await execute_hardened(run, "service-run", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings)
-        assert len(requests) == (0 if scenario == "rotate_before_dispatch" else 1)
+        assert len(requests) == (0 if scenario in ("offline", "rotate_before_dispatch") else 1)
         if scenario == "success":
             assert list(staged.values()) == [audio]
             (kept,) = tmp_path.rglob("kept-*.wav")
@@ -127,3 +129,13 @@ async def test_audio_from_an_owner_granted_sandbox_service(runner_env, tmp_path,
         team_task.set_task_loader(None)
         team_task.set_box_start(None)
         manager.close()
+
+
+@pytest.mark.postgres_only
+async def test_offline_refuses_assignment_before_credentials(runner_env, tmp_path):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    await set_goal(w, sandbox_net="off")
+    for extra in ({"relay": "speech"}, {"tools": ["set:box", SANDBOX_SERVICE_PREFIX + "speech"]}):
+        text, failed = await assign(w, BOX, **extra)
+        assert failed and "This goal is offline" in text
+    assert not await runs(w)

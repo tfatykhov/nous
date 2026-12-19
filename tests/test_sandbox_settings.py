@@ -38,9 +38,9 @@ pg = pytest.mark.postgres_only
 # ---- the entries (no database) -----------------------------------------------------------------------------------
 
 
-def test_the_two_entries_their_defaults_and_that_no_environment_variable_sets_one():
+def test_the_sandbox_entries_their_defaults_and_that_no_environment_variable_sets_one():
     rows = [(entry.key, entry.kind, entry.default) for entry in ENTRIES if entry.card == SANDBOX]
-    assert rows == [(MODE, "switch", "off"), (HOME, "switch", "open")]
+    assert rows == [(MODE, "switch", "off"), ("box_net_default", "switch", "open"), (HOME, "switch", "open")]
     settings = Settings(_env_file=None, agent_id="a")
     for key, _kind, default in rows:
         assert getattr(settings, key) == default and entry_by_key(key).check(default) is None
@@ -51,6 +51,7 @@ def test_the_two_entries_their_defaults_and_that_no_environment_variable_sets_on
     ("key", "good", "bad"),
     [
         (MODE, ["off", "on"], ["", "ON", None, True, ["on"], {}]),
+        ("box_net_default", ["open", "allowlist", "off"], ["on", "closed", "", True, None]),
         (HOME, ["open", "closed"], ["on", "", None, False, ["open"]]),
     ],
 )
@@ -683,7 +684,7 @@ async def test_each_shape_has_exactly_the_fields_the_screen_reads(teams, folders
     assert set(body["goals"][0]) == fields("SandboxGoal")
     assert set(body["status"]) == fields("SandboxStatus")
     assert words("Tone") == {"off", "ok", "warn", "error"}
-    assert [entry["key"] for entry in body["entries"]] == [MODE, HOME]
+    assert [entry["key"] for entry in body["entries"]] == [MODE, "box_net_default", HOME]
 
 
 @pg

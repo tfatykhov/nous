@@ -7,10 +7,10 @@ import type { GoalSandbox as Own } from '../../lib/goals';
 // F125: what a goal has of the sandbox, over PUT /goals/{ref}/sandbox. The stand-in server keeps what it is sent, refuses
 // one that was made for something else, and asks for a confirmation, as nous/goals/store.py does.
 
-type Part = { on: boolean; home_open: boolean; repositories: string[]; merge: string[]; make_repositories: boolean | null };
+type Part = { net?: string; allow?: string[]; on: boolean; home_open: boolean; repositories: string[]; merge: string[]; make_repositories: boolean | null };
 const CHANGED = "This goal's sandbox has changed since the page was read. Look at it and try again.";
 const partOf = (o: Own): Part => ({
-  on: o.allowed, home_open: o.home_open, repositories: o.repositories, merge: o.merge, make_repositories: o.make_repositories,
+  net: o.net, allow: o.allow, on: o.allowed, home_open: o.home_open, repositories: o.repositories, merge: o.merge, make_repositories: o.make_repositories,
 });
 
 let calls: { method: string; url: string; body: unknown }[] = [];
@@ -56,6 +56,28 @@ const bodies = () => calls.map((c) => c.body);
 const wasOf = (n: number) => (calls[n].body as { was: Part }).was;
 
 describe("a goal's part of the sandbox", () => {
+  it('adds preset host names to the custom list and shows counts for this goal', async () => {
+    show({ allowed: true, net: 'allowlist', allow: ['example.org'], sites: { reached: { 'example.org': 4 }, refused: { 'other.org': 2 } } });
+    expect(radio('Internet', 'Only these sites').checked).toBe(true);
+    expect(screen.getByText('other.org (2)')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Python' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save sites' }));
+    await waitFor(() => expect(calls[0].body).toMatchObject({
+      net: 'allowlist', allow: ['example.org', 'pypi.org', 'files.pythonhosted.org'],
+    }));
+  });
+
+  it('saves the redirect hosts used for Docker layers and GitHub releases', async () => {
+    show({ allowed: true, net: 'allowlist', allow: [] });
+    for (const name of ['Docker Hub', 'GitHub reads']) {
+      await fireEvent.click(screen.getByRole('button', { name }));
+    }
+    await fireEvent.click(screen.getByRole('button', { name: 'Save sites' }));
+    await waitFor(() => expect(calls[0].body).toMatchObject({
+      allow: expect.arrayContaining(['production.cloudfront.docker.com', 'release-assets.githubusercontent.com']),
+    }));
+  });
+
   it('says what allowing it means, and shows the rest only once it is allowed', async () => {
     const where = show();
     expect(within(where).getByText(SANDBOX_WORDS.says)).toBeTruthy();

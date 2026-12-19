@@ -12,7 +12,7 @@
   } from '../../lib/autonomy_settings';
   import { saveTeam } from '../../lib/team_settings';
   import {
-    CONFIRM_LABELS, GOALS_LINK, GOALS_TITLE, HOME, HOME_WORDS, MODE, NO_GOALS_TEXT,
+    NET_WORDS, CONFIRM_LABELS, GOALS_LINK, GOALS_TITLE, HOME, HOME_WORDS, MODE, NO_GOALS_TEXT,
     READ_EVERY_MS, SANDBOX_SUBTITLE, SANDBOX_TITLE, SNAPSHOTS_TEXT, STATE_PILLS, STATE_WORDS,
     goalStateText, homeText, modeText, noSnapshotText, readSandbox, sandboxGoalText, sinceText,
   } from '../../lib/sandbox_settings';
@@ -36,6 +36,7 @@
   let answer = $derived($store.data ?? null);
   let entries = $derived(answer?.entries ?? []);
   let mode = $derived(entries.find((row) => row.key === MODE));
+  let net = $derived(entries.find((row) => row.key === 'box_net_default'));
   let home = $derived(entries.find((row) => row.key === HOME));
   let goals = $derived(answer?.goals ?? []);
   let readLine = $derived(readStateText($store, 'settings'));
@@ -54,7 +55,7 @@
 
   /** What the owner clicked stays checked in the page even when the change was refused or only asked about. */
   function recheck() {
-    for (const row of [mode, home]) {
+    for (const row of [mode, net, home]) {
       const radio = document.getElementById(`box-${row?.key}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
@@ -167,6 +168,15 @@
           <div class="more">
             <p class="description" id="box-d.{mode.key}">{mode.description}</p>
             {@render after(mode)}
+          </div>
+        </li>
+      {/if}
+      {#if net}
+        <li class="row">
+          {@render choice(net, NET_WORDS, () => 'Internet setting saved for new goals.')}
+          <div class="more">
+            <p class="description" id="box-d.{net.key}">{net.description}</p>
+            {@render after(net)}
           </div>
         </li>
       {/if}

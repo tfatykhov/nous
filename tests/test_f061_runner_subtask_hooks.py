@@ -225,6 +225,33 @@ async def test_force_tool_haiku_sets_tool_choice_on_penultimate_turn():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-sonnet-5-5"])
+@pytest.mark.parametrize("thinking", ["off", "adaptive"])
+async def test_member_limits_preserve_thinking_and_cached_prompt(model, thinking):
+    from nous.api.runner import CAP_WARNING_NOTE, CLOSING_REPORT_NOTE
+
+    runner, _ = _make_runner(thinking)
+    runner._api.call = AsyncMock(side_effect=[
+        _api_response(content=[_tool_use("noop", {}, f"t{i}")], stop_reason="tool_use") for i in range(3)
+    ])
+    await runner._tool_loop(
+        system_prompt="sys", conversation=_make_conversation(), frame_id="task", is_subtask=True,
+        max_tool_calls=2, token_cap=180, model_override=model, force_tool_on_penultimate="submit_final_report",
+        extra_tools={"submit_final_report": (
+            SUBMIT_FINAL_REPORT_SCHEMA, make_submit_final_report_executor(SubtaskReportCollector()),
+        )},
+    )
+    first, warned, closing = [call.args[0] for call in runner._api.call.await_args_list]
+    assert first["system"] == warned["system"] == closing["system"]
+    for payload in (first, warned, closing):
+        assert "tool_choice" not in payload
+        assert payload.get("thinking") == ({"type": "adaptive"} if thinking == "adaptive" else None)
+    assert warned["messages"][-1]["content"][-1]["text"] == CAP_WARNING_NOTE
+    assert closing["messages"][-3]["content"][-1]["text"] == CAP_WARNING_NOTE
+    assert closing["messages"][-1]["content"][-1]["text"] == CLOSING_REPORT_NOTE
+
+
+@pytest.mark.asyncio
 async def test_force_tool_thinking_on_does_not_force_tool_choice():
     """Anthropic constraint: tool_choice in {auto,none} when thinking enabled.
 

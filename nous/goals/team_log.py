@@ -114,6 +114,8 @@ def _ending(run: Subtask) -> str:
     error = " ".join((run.error or "").split()).rstrip(".")
     if error == RESTART_ERROR:
         return "Stopped by a restart, did not finish."
+    if (run.metadata_ or {}).get("partial_cap") is True:
+        return "Stopped at its token cap, partial report."
     words = _ENDINGS.get(run.final_outcome or "")
     return words or (f"Did not finish: {error}." if error else "Did not finish.")
 

@@ -56,7 +56,7 @@ async def test_the_session_its_tasks_and_its_log(runner_env):  # noqa: F811
     assert got["team"] is True and got["sessions"] == [w.row.n] and got["session"]["n"] == w.row.n
     assert got["limits"] == {
         "members": 5,
-        "tasks": 8,
+        "tasks": 12,
         "rounds": 12,
         "session_tokens": 2_000_000,
         "task_tokens": 300_000,
@@ -182,3 +182,16 @@ async def test_a_goal_says_whether_it_has_a_team_and_what_holds_its_start(runner
     w.env.settings._coordinator_mode = "off"
     app = app_of(w)
     assert await shown() == (True, "teams are off")
+
+
+async def test_owner_edits_team_limits_even_without_daily_pacing(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    app, path = app_of(w), f"/goals/{w.goal.id}/sessions"
+    for invalid in ({"tasks_per_session": 25}, {"task_token_cap": 19_999}, {"task_token_cap": True}):
+        response = await send(app, "POST", path, headers=OWNER, json=invalid)
+        assert response.status_code in (400, 409)
+    response = await send(app, "POST", path, headers=OWNER, json={"tasks_per_session": 15, "task_token_cap": 123_456})
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["team_limits"]["tasks"] == 15 and detail["team_limits"]["task_tokens"] == 123_456
+    assert "tokens per task" in detail["journal"][0]["text"]

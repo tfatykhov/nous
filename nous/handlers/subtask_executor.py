@@ -327,6 +327,7 @@ async def execute_hardened(
 
     outputs = context.box if not_run is None and "box_keep" in (context.worker_tools or ()) else None
     cancelled = False
+    partial_cap = False
     try:
         for attempt in range(1, max_attempts + 1):
             # Mirror to state BEFORE the attempt runs so an outer wait_for
@@ -522,13 +523,22 @@ async def execute_hardened(
             await team_task.finish_box(outputs, subtask.id)
         raise
     else:
-        if outputs is not None:
-            try:
+        try:
+            if outputs is not None:
                 await team_task.finish_box(outputs, subtask.id)
-            except asyncio.CancelledError:
-                # The worker's timeout can arrive while an otherwise finished run is collecting its files.
-                cancelled = True
-                raise
+            evidence = team_run.get("cap_evidence")
+            if (evidence and evidence.stopped_at is not None and not last_result.ok
+                    and last_result.outcome != "incomplete_blocked"):
+                task = context.team_task
+                files = await asyncio.to_thread(team_task.task_files, settings.workspace_dir, task.root_id, task.n)
+                last_payload = evidence.report(total_in + total_out, files)
+                last_result = ValidationResult.failed("incomplete_no_terminal", team_task.PARTIAL_CAP)
+                partial_cap = True
+                state.last_payload = last_payload
+        except asyncio.CancelledError:
+            # The worker's timeout can arrive while an otherwise finished run is collecting its files.
+            cancelled = True
+            raise
     finally:
         # Skip persist+emit on CancelledError. The outer caller wraps us in
         # asyncio.wait_for and decides the correct final_outcome:
@@ -562,6 +572,7 @@ async def execute_hardened(
                     payload_schema_valid=payload_schema_valid,
                     finish_patch=finish_patch,
                     synthetic=synthetic,
+                    partial_cap=partial_cap,
                 ))
             except asyncio.CancelledError:
                 # F061 PR-3 silent-failure review P1.1: CancelledError
@@ -671,7 +682,14 @@ def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]
             return False
         return row is not None and row.status not in ("pending", "running")
 
-    return {"token_cap": task.cap, "stop_check": stopped}
+    async def extend(current: int, evidence: team_task.CapEvidence) -> int | None:
+        try:
+            return await team_task.extend_task(task, subtask.id, current, evidence)
+        except Exception:
+            logger.exception("Could not check the extension for task %s", task.task_id)
+            return None
+
+    return {"token_cap": task.cap, "stop_check": stopped, "extend_cap": extend, "cap_evidence": team_task.CapEvidence()}
 
 
 def _report_check_mode(settings) -> str | None:
@@ -893,6 +911,7 @@ async def _persist_outcome(
     payload_schema_valid: bool | None = None,
     finish_patch: dict | None = None,
     synthetic: bool = False,
+    partial_cap: bool = False,
 ) -> None:
     """Map ValidationResult onto a heart.subtasks row update.
 
@@ -924,6 +943,10 @@ async def _persist_outcome(
             **({"metadata_patch": patch} if patch else {}),
         )
         return
+
+    if partial_cap and last_payload is not None:
+        common["result"] = last_payload["summary"]
+        common["metadata_patch"] = {**patch, "partial_cap": True, "synthesized": True}
 
     if last_result.outcome == "incomplete_blocked":
         # status='completed' (per spec mechanism 6) but final_outcome surfaces

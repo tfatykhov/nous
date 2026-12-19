@@ -96,6 +96,7 @@ from nous.cognitive.promise_gate import PromiseGate
 from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
 from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.config import Settings, owner_sends_on
+from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -121,6 +122,7 @@ from nous.observability.tool_calls import (
 )
 from nous.runtime_config import RuntimeConfig
 from nous.tool_names import CHANGED_TOOLS, canonical_tool_names
+from nous.worker_options import FINAL_REPORT
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +209,10 @@ TERMINAL_EXTRA_TOOLS: frozenset[str] = frozenset({"submit_final_report", "resolv
 CLOSING_REPORT_NOTE = (
     "This is the last call of this task. Send your final report now with submit_final_report: what you found, each "
     "claim with its source, and what is left. Any other call does not run."
+)
+CAP_WARNING_NOTE = (
+    "80% of this task's tokens are used. Write your state to a file (STATUS.md) and keep it "
+    "with box_keep if you work in the sandbox, then finish, or say in your report what is left."
 )
 # What a team's run is told, once, when it ends its turn with words and no report (_tool_loop): only the tool delivers.
 TEXT_END_NOTE = (
@@ -2461,10 +2467,11 @@ class AgentRunner:
         # can read what the calls that returned cost when the turn raises, times out or is cancelled. Callers
         # pass {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}. Only the continuation runner does.
         usage_out: dict[str, int] | None = None,
-        # A team's run (the hardened executor passes both, and only for one): the tokens it may spend over the turn,
-        # and what says that it was stopped. See _tool_loop.
+        # Team runs share cap evidence with the executor for the partial report. See _tool_loop.
         token_cap: int | None = None,
         stop_check: Callable[[], Awaitable[bool]] | None = None,
+        extend_cap: Callable[[int, team_task.CapEvidence], Awaitable[int | None]] | None = None,
+        cap_evidence: team_task.CapEvidence | None = None,
         max_rounds: int | None = None,  # F125: the rounds of this turn; None: NOUS_MAX_TURNS
         # A team task's images (``team_task.image_block``): before the user message's text, counted in IMAGES_PER_TURN.
         # Not attachments: nothing of them is kept, ingested or remembered.
@@ -2810,6 +2817,7 @@ class AgentRunner:
                             **({"images_sent": len(first_images)} if first_images else {}),
                             # Passed only for a team's run, so every other call is as before.
                             **({"token_cap": token_cap} if token_cap is not None else {}),
+                            **({"extend_cap": extend_cap, "cap_evidence": cap_evidence} if extend_cap else {}),
                             **({"stop_check": stop_check} if stop_check is not None else {}),
                             **({"max_rounds": max_rounds} if max_rounds is not None else {}),
                         )
@@ -3127,7 +3135,7 @@ class AgentRunner:
 
         Status line (``nous.api.status_line``): ``tail_notes`` is (index in ``messages``, text) of every line this run
         has sent, each added after the content of its user message in this payload only, with no ``cache_control``.
-        The newest is on the last user message, after its marked block. None when the payload asks for thinking.
+        The newest follows the last marked block. With thinking, only team cap and closing instructions are sent.
         ``messages`` itself is never changed.
 
         F120 On: a tool result that loaded a tool this request does not send (a request with no tools) carries words
@@ -3280,8 +3288,10 @@ class AgentRunner:
 
         # Status line: each line at its own user message, after the cache breakpoint of the newest. payload["messages"]
         # is cached_messages, a copy: a replaced entry is a new dict, so the caller's messages stay as they were.
-        if tail_notes and "thinking" not in payload:
+        if tail_notes:
             for index, note in tail_notes:
+                if "thinking" in payload and note not in (CAP_WARNING_NOTE, CLOSING_REPORT_NOTE):
+                    continue
                 if 0 <= index < len(cached_messages) and cached_messages[index].get("role") == "user":
                     if cached_messages[index].get("content"):  # an empty content was not marked: nothing to follow
                         cached_messages[index] = with_tail_note(cached_messages[index], note)
@@ -5277,6 +5287,8 @@ class AgentRunner:
         trace_id: str | None = None,  # F108: the turn's trace (TurnContext.trace_id), on its model-call rows
         token_cap: int | None = None,  # a team's run: see below
         stop_check: Callable[[], Awaitable[bool]] | None = None,
+        extend_cap: Callable[[int, team_task.CapEvidence], Awaitable[int | None]] | None = None,
+        cap_evidence: team_task.CapEvidence | None = None,
         max_rounds: int | None = None,
         images_sent: int = 0,  # the images the turn's first message carries (run_turn's first_images)
     ) -> tuple[str, list[ToolResult], dict[str, int], list[str]]:
@@ -5363,13 +5375,15 @@ class AgentRunner:
         # its place, on every later call of the run: the history the model saw is never edited. Never in messages.
         sent_notes: list[tuple[int, str]] = []
         box_warn_at = ctx.box_warn_at
+        cap_warned = False
+        evidence = cap_evidence or team_task.CapEvidence()
         # A review role's run: the prompt of its last call in tokens, how many messages it held (review_room), and the
         # results of the last batch that did not fit the model's context (review_fit).
         review_prompt, review_seen, review_full = 0, 0, 0
         # A team's run that ends its turn with words: told TEXT_END_NOTE the first time (1), asked for its report as
         # JSON the second (2), when its report's schema can be expressed (report_shape).
-        team_report = token_cap is not None and worker_options.FINAL_REPORT in (extra_tools or {})
-        report_tool = extra_tools[worker_options.FINAL_REPORT][0] if team_report and extra_tools else {}
+        team_report = token_cap is not None and FINAL_REPORT in (extra_tools or {})
+        report_tool = extra_tools[FINAL_REPORT][0] if team_report and extra_tools else {}
         report_shape = report_format(report_tool.get("input_schema")) if team_report else None
         text_ends, ended_with = 0, ""
 
@@ -5381,7 +5395,11 @@ class AgentRunner:
         # under adaptive/manual thinking gets thinking, so it is not forced.
         effective_model_for_force = (model_override or self._settings.model).lower()
         thinking_off = self._settings.thinking_mode == "off" or is_legacy_haiku(effective_model_for_force)
-        force_enabled = bool(force_tool_on_penultimate) and thinking_off
+        force_enabled = (
+            bool(force_tool_on_penultimate)
+            and thinking_off
+            and effective_model_for_force not in KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
+        )
         terminate_after_tool_results = False  # set when a terminal extra tool fires
         # F061 round 4 P2-I: cap the number of force_tool_on_penultimate
         # fires within a single run_turn. Without this cap, the >= math
@@ -5459,7 +5477,12 @@ class AgentRunner:
                 "is_background": is_background,
                 "tail_notes": [*sent_notes, (len(messages) - 1, CLOSING_REPORT_NOTE)],
             }
+            if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
+                evidence.stopped_at = token_cap
+                evidence.collect(all_tool_results)
             response = await request(kwargs, loop_call_context, window)
+            if text := self._extract_text(response.content).strip():
+                evidence.text = text[:2000].replace("\x00", "")
             if response.usage:
                 total_usage["input_tokens"] += billed_input(response.usage)
                 total_usage["output_tokens"] += response.usage.get("output_tokens", 0)
@@ -5476,7 +5499,7 @@ class AgentRunner:
                     )
                 received = self._receive(name, tool_input)
                 runs = (
-                    name == worker_options.FINAL_REPORT
+                    name == FINAL_REPORT
                     and bool(extra_tools)
                     and name in extra_tools
                     and block["id"] not in errors
@@ -5519,6 +5542,7 @@ class AgentRunner:
                     )
                 if runs and not is_error:
                     return "Report submitted."
+            evidence.collect(all_tool_results)
             return self._extract_text(response.content)
 
         while turns < max_turns:
@@ -5532,10 +5556,19 @@ class AgentRunner:
             if stop_check is not None and await stop_check():
                 logger.info("A team's run was stopped before its next model call (session=%s)", session_id)
                 return "Stopped.", all_tool_results, total_usage, all_thinking_blocks
-            if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
+            spent = total_usage["input_tokens"] + total_usage["output_tokens"]
+            if token_cap is not None and not ctx.review and not cap_warned and spent * 5 >= token_cap * 4:
+                sent_notes.append((len(messages) - 1, CAP_WARNING_NOTE))
+                cap_warned = True
+            if token_cap is not None and spent >= token_cap:
                 logger.info("A team's run reached its token cap (session=%s)", session_id)
                 if ctx.review:  # no closing call: a role not done reading goes on in a fresh run
                     raise team_task.ReviewRunEnded("the run reached its token cap")
+                evidence.collect(all_tool_results)
+                new_cap = await extend_cap(token_cap, evidence) if extend_cap else None
+                if new_cap is not None and new_cap > token_cap:
+                    token_cap = new_cap
+                    continue
                 return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
             # F064.1 ping site 1 — top of every iteration. Fires for both
             # tool-using and text-only turns. asyncio.shield prevents a
@@ -5671,7 +5704,7 @@ class AgentRunner:
 
             await self._review_credit(ctx, messages)  # its usage counted, before any call of this response runs
             if review_full and not any(
-                isinstance(b, dict) and b.get("name") == worker_options.FINAL_REPORT for b in api_response.content
+                isinstance(b, dict) and b.get("name") == FINAL_REPORT for b in api_response.content
             ):  # the results that fit were delivered; the rest are for a fresh run
                 raise team_task.ReviewRunEnded(f"the model's context is full: {review_full} results were not sent")
 
@@ -5687,6 +5720,8 @@ class AgentRunner:
             # reporting stop_reason='end_turn' (the message ends with a thinking block AFTER
             # the tool_use). Gating on stop_reason=='tool_use' silently dropped those tool
             # calls -> turns=0, empty answer. Dispatch whenever tool_use blocks are present.
+            if team_report and (text := self._extract_text(api_response.content).strip()):
+                evidence.text = text[:2000].replace("\x00", "")
             if text_ends == 2:  # the report as JSON runs as the call it stands for, by the same path; else as before
                 ended_with = self._extract_text(api_response.content)
                 try:
@@ -5695,7 +5730,7 @@ class AgentRunner:
                     report = None
                 if not isinstance(report, dict) or api_response.stop_reason != "end_turn":  # a refusal is no report
                     return ended_with, all_tool_results, total_usage, all_thinking_blocks
-                call = {"type": "tool_use", "id": f"toolu_json_{uuid4().hex[:12]}", "name": worker_options.FINAL_REPORT}
+                call = {"type": "tool_use", "id": f"toolu_json_{uuid4().hex[:12]}", "name": FINAL_REPORT}
                 kept = [b for b in api_response.content if b.get("type") not in ("text", "tool_use")]
                 api_response = dataclasses.replace(api_response, content=[*kept, {**call, "input": report}])
             has_tool_use = any(b.get("type") == "tool_use" for b in api_response.content)
@@ -5715,6 +5750,12 @@ class AgentRunner:
                     messages.append({"role": "assistant", "content": api_response.content})
                     told = TEXT_END_NOTE if text_ends == 1 else REPORT_AS_JSON_NOTE
                     messages.append({"role": "user", "content": told})
+                    turns += 1
+                    continue
+                if (team_report and not ctx.review
+                        and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap):
+                    messages.append({"role": "assistant", "content": api_response.content})
+                    messages.append({"role": "user", "content": TEXT_END_NOTE})
                     turns += 1
                     continue
                 response_text = said

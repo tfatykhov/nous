@@ -627,6 +627,7 @@ class Goal(Base):
         CheckConstraint("total_budget BETWEEN 1 AND 1000000000", name="goals_total_budget_check"),
         CheckConstraint("day_budget > 0", name="goals_day_budget_check"),
         CheckConstraint("deadline_days BETWEEN 1 AND 90", name="goals_deadline_days_check"),
+        CheckConstraint("sandbox_net IN ('open', 'allowlist', 'off')", name="goals_sandbox_net_check"),
         CheckConstraint("sessions_per_day BETWEEN 1 AND 24", name="goals_sessions_per_day_check"),
         CheckConstraint("min_interval_seconds >= 60", name="goals_min_interval_seconds_check"),
         CheckConstraint("jobs_per_day BETWEEN 0 AND 20", name="goals_jobs_per_day_check"),
@@ -727,6 +728,8 @@ class Goal(Base):
     mix_private_web: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # What it has of the sandbox (migration 128): whether its team may use it, the home network, its repositories.
     sandbox: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    sandbox_net: Mapped[str] = mapped_column(Text, nullable=False, server_default="open")
+    sandbox_net_allow: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
     sandbox_home: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     sandbox_repositories: Mapped[list] = mapped_column(
         JSONB, nullable=False, default=list, server_default="'[]'::jsonb"
@@ -813,7 +816,8 @@ class GoalJournal(Base):
     __tablename__ = "goal_journal"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('plan', 'progress', 'report', 'question', 'answer', 'owner_note', 'state', 'done_claim')",
+            "kind IN ('plan', 'progress', 'report', 'question', 'answer', 'owner_note', "
+            "'state', 'done_claim', 'extension')",
             name="goal_journal_kind_check",
         ),
         CheckConstraint("actor IN ('owner', 'host', 'chain', 'harness')", name="goal_journal_actor_check"),
@@ -886,6 +890,7 @@ class TeamTask(Base):
 
     __tablename__ = "team_tasks"
     __table_args__ = (
+        CheckConstraint("extensions >= 0", name="team_tasks_extensions_check"),
         UniqueConstraint("session_id", "n", name="uq_team_tasks_n"),
         UniqueConstraint("session_id", "assign_key", name="uq_team_tasks_key"),
         Index("uq_team_tasks_owner", "id", "agent_id", "goal_id", "cycle_n", unique=True),  # migration 150
@@ -937,6 +942,8 @@ class TeamTask(Base):
     continues_n: Mapped[int | None] = mapped_column(Integer)
     after: Mapped[list] = mapped_column(ARRAY(Integer), nullable=False, default=list, server_default="{}")
     token_cap: Mapped[int] = mapped_column(Integer, nullable=False)
+    extended_to: Mapped[int | None] = mapped_column(Integer)
+    extensions: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     text_hash: Mapped[str] = mapped_column(Text, nullable=False)
     run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
     not_started: Mapped[str | None] = mapped_column(Text)

@@ -321,11 +321,17 @@ class SandboxState(_Body):
     home_open: StrictBool
     repositories: list[Annotated[Text, Field(max_length=200)]] = Field(max_length=1000)
     merge: list[Annotated[Text, Field(max_length=200)]] = Field(default=[], max_length=1000)
+    net: Text = "open"
+    allow: list[Annotated[Text, Field(max_length=254)]] = Field(default=[], max_length=200)
     make_repositories: StrictBool | None = None  # None: as the owner's Team tab says
 
-    def sandbox(self) -> GoalSandbox:
+    def sandbox(self, default: str = "open") -> GoalSandbox:
         """What the store takes."""
-        return GoalSandbox(self.on, self.home_open, tuple(self.repositories), tuple(self.merge), self.make_repositories)
+        return GoalSandbox(
+            self.on, self.home_open, tuple(self.repositories), tuple(self.merge), self.make_repositories,
+            net=self.net if "net" in self.model_fields_set else default,
+            allow=tuple(self.allow),
+        )
 
 
 class NewSandbox(SandboxState):
@@ -384,6 +390,8 @@ class SessionsChange(_Body):
     jobs_per_day: StrictInt | None = None
     quiet_hours_ok: StrictBool | None = None
     stall_limit: StrictInt | None = None
+    tasks_per_session: StrictInt | None = None
+    task_token_cap: StrictInt | None = None
     daily: StrictBool | None = None
     daily_at: Annotated[Text | None, AfterValidator(_time_of_day)] = Field(
         default=None, max_length=5, validate_default=True
@@ -564,7 +572,7 @@ def available_actions(goal: Goal, *, tally: Tally, now: datetime, settings: Any)
         return []
     session_open = tally.open_session is not None
     offered = {"cancel", "budget", "note"}
-    if pacing.zone(settings) is not None:
+    if goal.team or pacing.zone(settings) is not None:
         offered.add("sessions")
     if goal.state == "draft" and owner_channel(settings, goal.origin_channel) is not None:
         offered.add("approve")
@@ -831,6 +839,8 @@ def sandbox_of(goal: Goal, settings: Any, account: str | None = None) -> dict[st
         **sandbox_options(settings),
         **({"says": "This solo goal can use a box on the public network."} if not goal.team else {}),
         "allowed": own.on,
+        "net": own.net,
+        "allow": list(own.allow),
         "home_open": own.home_open,
         "repositories": list(own.repositories),
         "merge": list(own.merge),
@@ -1240,6 +1250,10 @@ def build_goal_routes(
             mode_ended=await mode_ended(goal),
             account=await asyncio.to_thread(lambda: sandbox_files.relay_login(sandbox_files.read_parts())),
         )
+        if "sandbox" in answer:
+            answer["sandbox"]["sites"] = await asyncio.to_thread(
+                sandbox_files.sites_used, sandbox.folder_name(sandbox.goal_ref(goal.short_id)), now.timestamp()
+            )
         answer["review"] = await review_of(goal)
 
         if goal.delivery_rule:
@@ -1597,7 +1611,7 @@ def build_goal_routes(
         if "team" in body.model_fields_set:
             extra["team"] = body.team
         if body.sandbox is not None:
-            extra.update(sandbox=body.sandbox.sandbox(), proof=guard.proof(request))
+            extra.update(sandbox=body.sandbox.sandbox(settings.box_net_default), proof=guard.proof(request))
         try:
             made = await goals.create(
                 title=body.title,

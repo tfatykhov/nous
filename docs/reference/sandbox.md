@@ -1,5 +1,23 @@
 # The separate boxes (F125)
 
+## Internet for each goal
+
+**Rebuild and restart the gate first.** Run `docker compose --profile box build` and restart the gate with the rebuilt image before setting any goal or default to **Only these sites** or **Off**. An older gate rejects version 3 and keeps its last valid settings. A goal can stay online even while the dashboard shows **Off**.
+
+In **Limits > Sandbox**, choose the default for new goals. Existing goals start open. A goal's **Sandbox** section lets the owner change it and see reached and refused sites from the last seven days of available gate logs. Check each preset against real traffic before relying on it. Saving a preset saves the names themselves.
+
+- **Open** keeps the usual address and home network checks.
+- **Only these sites** checks the requested CONNECT or HTTP host before DNS lookup. A list may contain 200 names. Case and a final dot are ignored. `*.example.org` matches subdomains only. Other names and IP literals receive `X-Gate: not_allowed`. All address checks still apply after lookup.
+- **Off** returns `X-Gate: offline` and disables repository access, command relays and sandbox service calls for that goal. Nous's own web tools are separate.
+
+The gate logs the goal, requested `name` and `verdict` for each connection. A refusal does not request approval. The gate checks active connections again when settings change. While all goals are open, the writer keeps `gate.json` at version 2. Version 3 adds `net` and `allow` to every goal next to `home_open`. The gate reads both versions.
+
+### Preset checks
+
+On 2026-12-18 an isolated gate allowed all 29 connections in a live download check across the eight presets. The checks covered a Python wheel, a Rust crate, an npm tarball, Go module archives and checksums, signed Debian and Ubuntu repository metadata, a Docker Hub image layer, Hugging Face model data, and GitHub source and release files. The first run also showed why Docker Hub needs `production.cloudfront.docker.com` and GitHub releases need `release-assets.githubusercontent.com`. Both are redirect destinations. Existing saved lists need these names added manually if those downloads fail.
+
+CDNs can vary by region and artifact. To check a preset again, use a test goal with only that preset, fetch the artifact, and review the goal's reached and refused sites. Confirm the download succeeded as well as checking the gate verdict.
+
 ## Standing access for new goals
 
 In **Limits > Team**, turn on **Let goals use configured resources** and confirm once.

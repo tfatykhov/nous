@@ -238,7 +238,8 @@ describe('the picture', () => {
     const working = bars.find((b) => b.task === 5)!;
     expect([working.to, working.tone]).toEqual([TEAM_NOW, 'info']);
     expect(bars.find((b) => b.task === 4)!.says).toBe(`Task 4, Check the claims: failed. ${RESTARTED_TEXT}`);
-    expect(Object.keys(TASK_WORDS)).toHaveLength(7);
+    expect(TASK_WORDS.partial_cap.text).toContain('partial report');
+    expect(tokensText(teamTask({ tokens: 412000, extended_to: 450000, extensions: 2 }))).toBe('412,000 of 450,000 (extended twice)');
   });
 
   it('a planning that has not ended runs to now', () => {

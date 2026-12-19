@@ -484,6 +484,14 @@ describe('goal pacing: how often a goal works, and changing its session settings
     expect(goals.sessionsBody({ ...daily }, daily)).toEqual({});
   });
 
+  it('sends only changed team limits and checks the cap', () => {
+    const initial = goals.sessionsForm({ ...goal, team_limits: {
+      members: 3, tasks: 12, rounds: 12, session_tokens: 2000000, task_tokens: 300000,
+    } }, options);
+    expect(goals.sessionsBody({ ...initial, tasks_per_session: '15' }, initial)).toEqual({ tasks_per_session: 15 });
+    expect(goals.sessionsProblem({ ...initial, task_token_cap: '19999' }, initial, options)).toContain('Tokens per task');
+  });
+
   it('a gap that is not whole minutes is kept unless it is changed', () => {
     const odd = goals.sessionsForm({ ...goal, min_interval_seconds: 90 }, options);
     expect(odd.gap_minutes).toBe('1.5');

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import posixpath
 import re
 import time
@@ -42,6 +41,7 @@ from nous.storage.models import (
     TeamTask,
     TeamTaskKeep,
 )
+from nous.team_task import task_files as task_files
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +52,6 @@ RESTART_ERROR = "stopped by a restart"
 QUOTE_DAYS = 14
 QUOTES_CLEARED = f"Removed after {QUOTE_DAYS} days."
 CLEAR_SECONDS = 3600.0  # between two clearings of the quotes
-FILES_SHOWN = 20
-_FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
 # F126: the kept files of the session a run's prompt lists (it is in every member's first turn), and a page of
 # read_goal_file's list of them: each at most this many files and characters, all told.
 KEPT_SHOWN, KEPT_CHARS = 40, 8_000
@@ -100,6 +98,10 @@ class TaskView:
         return DONE if (self.run.status, self.run.final_outcome) == ("completed", "completed") else FAILED
 
     @property
+    def partial_cap(self) -> bool:
+        return self.run is not None and (self.run.metadata_ or {}).get("partial_cap") is True
+
+    @property
     def open(self) -> bool:
         return self.state in OPEN
 
@@ -116,12 +118,11 @@ class TaskView:
         return (self.run.tokens_in or 0) + (self.run.tokens_out or 0)
 
     def reserved(self, now: datetime) -> int:
-        """The tokens held back for it: its cap while it waits or its run can still report, and for each run a restart
-        cut off."""
+        """Hold the effective cap for every interrupted run and while the current run waits or can still report."""
         held = self.task.lost_runs
         if self.open or self._unreported(now) or self.task.not_started == WAITING:
             held += 1
-        return held * self.task.token_cap
+        return held * (self.task.extended_to or self.task.token_cap)
 
     def _unreported(self, now: datetime) -> bool:
         """A cancelled run that started and may still report what it spent."""
@@ -176,23 +177,6 @@ async def tasks_of(s: AsyncSession, agent_id: str, session_id: UUID) -> list[Tas
         .execution_options(populate_existing=True)
     )
     return [TaskView(task, run) for task, run in rows]
-
-
-def task_files(workspace_dir: Any, root_id: UUID, n: int) -> list[str]:
-    """The files a task wrote, relative to its folder, with what a name may hold here only."""
-    folder = team_task.task_folder(root_id, n)
-    base = Path(workspace_dir).joinpath(*folder.parts)
-    shown: list[str] = []
-    for current, dirs, names in os.walk(base):
-        if Path(current) == base:
-            dirs[:] = [d for d in dirs if d.casefold() != folder.closed]
-        dirs.sort()
-        for name in sorted(names):
-            relative = Path(current, name).relative_to(base).as_posix()
-            shown.append(_FILE_UNSAFE.sub("", relative)[:80])
-            if len(shown) >= FILES_SHOWN:
-                return shown
-    return shown
 
 
 def _spelling(path: str, workspace_dir: str) -> str:
@@ -934,7 +918,10 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
         async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
             found = (
                 await s.execute(
-                    select(TeamTask, Goal.title, Goal.done_when, Goal.state, Goal.attachments, Subtask.status)
+                    select(
+                        TeamTask, Goal.title, Goal.done_when, Goal.state, Goal.attachments,
+                        Subtask.status, Goal.sandbox_net,
+                    )
                     .join(Goal, Goal.id == TeamTask.goal_id)
                     .join(Subtask, Subtask.id == TeamTask.run_id)
                     .where(TeamTask.agent_id == agent_id, TeamTask.id == task_id, Subtask.agent_id == agent_id)
@@ -942,7 +929,9 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             ).first()
             if found is None:
                 return None
-            task, goal_title, goal_done_when, goal_state, attached, run_status = found
+            task, goal_title, goal_done_when, goal_state, attached, run_status, net = found
+            if net == "off" and (task.relay or any("-svc__" in name for name in task.tools)):
+                raise team_task.TeamTaskError(sandbox.OFFLINE)
             tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools, settings)
             artifacts = tuple(
                 team_task.Artifact(item["path"], item["digest"], item["size"])

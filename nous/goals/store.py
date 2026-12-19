@@ -99,7 +99,7 @@ RESUMED_TEXT = "Resumed (it was paused: "
 MAX_DEADLINE_DAYS = 90
 ACTORS: frozenset[str] = frozenset({"owner", "host", "chain", "harness"})
 JOURNAL_KINDS: frozenset[str] = frozenset(
-    {"plan", "progress", "report", "question", "answer", "owner_note", "state", "done_claim"}
+    {"plan", "progress", "report", "question", "answer", "owner_note", "state", "done_claim", "extension"}
 )
 LIVE_STATES: tuple[str, ...] = ("draft", "active", "paused")
 # Who proposed a goal, and the actor its creation is journalled under.
@@ -128,6 +128,8 @@ SESSION_FIELDS: tuple[str, ...] = (
     "quiet_hours_ok",
     "stall_limit",
     "daily_at_minute",
+    "tasks_per_session",
+    "task_token_cap",
 )
 _SIZE_FIELDS = frozenset(SESSION_FIELDS[:4])
 _SHORT_ID_RE = re.compile(r"^(?:g-?)?0*(\d{1,12})$", re.IGNORECASE)
@@ -247,6 +249,8 @@ def _session_words(name: str, old: Any, new: Any, tz: Any) -> str:
         "sessions_per_day": ("sessions per day", ""),
         "min_interval_seconds": ("shortest gap between sessions", " seconds"),
         "jobs_per_day": ("job launches per day", ""),
+        "tasks_per_session": ("tasks per session", ""),
+        "task_token_cap": ("tokens per task", ""),
         "stall_limit": ("stall limit", ""),
     }[name]
     return f"{label} {old} -> {new}{unit}"
@@ -618,7 +622,8 @@ class GoalStore:
                 if team is None and commands is None and goal_team.formation_on(self._settings)
                 else None,
                 **({"team": True, **goal_team.starting(self._settings)} if team else {}),
-                **(sandbox.columns() if sandbox is not None else {}),
+                **{"sandbox_net": getattr(self._settings, "box_net_default", "open"),
+                   **(sandbox.columns() if sandbox is not None else {})},
             )
             s.add(goal)
             await s.flush()
@@ -1519,7 +1524,7 @@ class GoalStore:
         row's lock, and the session's close sets the wake."""
         _owner_only(actor, "change a goal's session settings")
         tz = pacing.zone(self._settings)
-        if tz is None:
+        if tz is None and not (changes and changes.keys() <= {"tasks_per_session", "task_token_cap"}):
             raise GoalRefused(pacing.CHANGE_OFF)
         unknown = sorted(str(name) for name in changes if name not in SESSION_FIELDS)
         if unknown:
@@ -1535,6 +1540,12 @@ class GoalStore:
                 )
             size = replace(_envelope_of(goal), **{name: changes[name] for name in _SIZE_FIELDS & set(changes)})
             found = problems(size)
+            for key, low, high in (("tasks_per_session", 1, 24), ("task_token_cap", 20_000, 500_000)):
+                if key in changes:
+                    if not goal.team:
+                        raise GoalRefused("only a goal with a team has task limits")
+                    if type(changes[key]) is not int or not low <= changes[key] <= high:
+                        found.append(f"{key} must be a whole number between {low} and {high}")
             if "stall_limit" in changes and (problem := stall_problem(changes["stall_limit"])):
                 found.append(problem)
             if problem := minute_problem(changes.get("daily_at_minute")):
@@ -1648,6 +1659,8 @@ class GoalStore:
                 raise GoalRefused("this session has ended")
             if (why := goal_sandbox.goal_refusal(self._settings, goal)) is not None:
                 raise GoalRefused(f"the team cannot use the sandbox: {why}")
+            if goal.sandbox_net == "off":
+                raise GoalRefused(goal_sandbox.OFFLINE)
             if not goal_sandbox.may_make(self._settings, goal):
                 raise GoalRefused("the owner does not let this goal's team make repositories")
             if len(made) >= goal_sandbox.MADE_MAX:

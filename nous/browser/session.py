@@ -216,7 +216,11 @@ def _kill_chromium(marker: str) -> None:
         if not entry.name.isdigit():
             continue
         try:
-            if needle not in (entry / "cmdline").read_bytes().split(b"\0"):
+            args = (entry / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            # Chromium can rewrite argv as one space-separated process title.
+            if len(args) == 1 and args[0].startswith(b"/"):
+                args = args[0].split()
+            if needle not in args:
                 continue
             pid = int(entry.name)
             # Playwright starts Chromium as the leader of its own process group; the renderers are in it.

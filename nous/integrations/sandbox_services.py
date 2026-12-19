@@ -102,7 +102,7 @@ class SandboxServices:
                 raise team_task.TeamTaskError("the credentialed service grant changed")
             await team_task.check_service_assignment(_box, _run_id, name, identity.token())
             access = await self.box.access(_box)
-            if access.left <= 0 or await self.store.get_current(descriptor.name) != descriptor:
+            if access.offline or access.left <= 0 or await self.store.get_current(descriptor.name) != descriptor:
                 raise team_task.TeamTaskError("the sandbox task or service changed")
 
         try:

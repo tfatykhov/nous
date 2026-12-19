@@ -26,7 +26,7 @@ from nous.storage.models import ProviderJob
 
 
 @pytest.mark.postgres_only
-@pytest.mark.parametrize("state", ["done", "failed", "cancelled", "paused"])
+@pytest.mark.parametrize("state", ["done", "failed", "cancelled", "paused", "offline"])
 async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_path, monkeypatch, state):  # noqa: F811
     w = await boxed(runner_env, tmp_path, [REPORT])
     master = tmp_path / "master"
@@ -67,7 +67,10 @@ async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_
         assert key_env == "GEMINI_API_KEY" and base_env == "GOOGLE_GEMINI_BASE_URL"
         replies.append((await forward("/api/generate", b"{}"))[0])
         replies.append((await forward("/api/jobs/42", None))[0])
-        await set_goal(w, state=state, pause_reason="owner" if state == "paused" else None)
+        if state == "offline":
+            await set_goal(w, sandbox_net="off")
+        else:
+            await set_goal(w, state=state, pause_reason="owner" if state == "paused" else None)
         replies.append((await forward("/api/jobs/42", None))[0])
         return ran()
 
