@@ -277,7 +277,10 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
     state.disputed = {}
     state.approval_withdrawn = withdrawn_approval
     state.approved_by_r = approves
-    state.to_audit = [*maintained, *raised] or ([] if state.upheld else [APPROVAL])
+    state.to_audit = [*maintained, *raised]
+    # A critic who upheld a note may have read only the cited lines. Audit the final approval too.
+    if not state.to_audit and not any(state.blocks(fid) for fid in state.upheld):
+        state.to_audit = [APPROVAL]
 
 
 def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]]) -> None:

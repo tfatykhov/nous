@@ -309,6 +309,8 @@ def test_a_note_cannot_resolve_a_disputed_blocker_but_survives_its_withdrawal():
     assert nxt == j.Next("run", "reviewer", 2)
     assert j.decide(state, [("critic", j.EXCHANGES)]).kind == "unresolved"
     state, nxt = run(
-        *turns, env("reviewer", 2, verdict="approve", responses=[{"id": "F1", "action": "withdraw", "why": "fair"}])
+        *turns,
+        env("reviewer", 2, verdict="approve", responses=[{"id": "F1", "action": "withdraw", "why": "fair"}]),
+        env("critic", 2, verdicts=[{"id": "approval", "verdict": "AGREE"}]),
     )
     assert nxt.kind == "pass" and state.upheld == ["F2"] and state.dropped == ["F1"]

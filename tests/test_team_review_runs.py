@@ -1787,3 +1787,25 @@ async def test_p3_agreement_still_requires_reading_the_work(runner_env, tmp_path
     agree = {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}
     assert await answer(w, agree, read=False) == "started the critic, exchange 1"
     assert await answer(w, agree) == "pass"
+
+
+@pytest.mark.parametrize("verdict", ["approve", "findings"])
+async def test_retained_note_lets_critic_finish_reading(runner_env, tmp_path, verdict):  # noqa: F811
+    w = await ready(runner_env, tmp_path, text=TEXT + "pot,3.00\n")
+    cite = {**BUG, "file": w.rel}
+    issues = [
+        {**cite, "id": "F1", "severity": "P2", "claim": "Wrong price"},
+        {"file": w.rel, "line": 1, "quote": "kettle,9.99", "id": "F2", "severity": "P3", "claim": "Typo"},
+    ]
+    assert await answer(w, {"verdict": "findings", "findings": issues}) == "started the critic, exchange 1"
+    await received(w, (await turns(w))[-1], {w.rel: [[0, len(TEXT)]]})
+    verdicts = [
+        {"id": "F1", "verdict": "DISAGREE_EVIDENCE", "why": "Price matches", "cite": cite},
+        {"id": "F2", "verdict": "AGREE"},
+    ]
+    assert await answer(w, {"verdicts": verdicts}, read=False) == "started the reviewer, exchange 2"
+    withdraw = {"id": "F1", "action": "withdraw", "why": "Agreed"}
+    assert await answer(w, {"verdict": verdict, "responses": [withdraw]}) == "started the critic, exchange 2"
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+    [row] = await reviews(w)
+    assert [item["id"] for item in row.verdict["upheld"]] == ["F2"]

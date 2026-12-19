@@ -2558,3 +2558,22 @@ def test_difficulty_words_describe_stakes():
     assert "Checking is not hard by itself." in text and "numerical methods" in text
     assert "high-stakes work" in worker_options.MODEL_NOTES[OPUS]
     assert "routine checks" in worker_options.MODEL_NOTES[SONNET]
+
+
+async def test_failed_retry_keeps_dependency_handoff(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (SONNET, OPUS)
+    t = tools(w)
+    assert not (await assign(w, member="Ann", on=t))[1]
+    assert not (await assign(w, member="Bo", after=[1], on=t))[1]
+    put(w, 1, "out/prices.md", "Kettle: 12")
+    await finish(w, (await runs(w))[0], result="See out/prices.md.")
+    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
+    await finish(w, (await runs(w))[1], status="failed", final_outcome="errored")
+    said, error = await assign(w, member="Bo", task=2, on=tools(w, arrival_n=3))
+    assert not error, said
+    _, original, retry = await rows(w)
+    assert retry.after == original.after == [1]
+    assert retry.model == OPUS and retry.continues_n == 2
+    copy = task_path(w, retry.n, "inputs/input-1").read_text()
+    assert "See out/prices.md." in copy and "Kettle: 12" in copy

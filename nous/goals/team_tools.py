@@ -1043,6 +1043,7 @@ class TeamTools:
                             raise _Refused(f"task {retry} is a {previous.purpose} task: a retry keeps its purpose")
                         if continues is not None and continues != retry:
                             raise _Refused("a failed task retry continues that same task")
+                        after = previous.after
                         continues, retry = retry, None
                         task = await self._replay(s, None)
         selection = {"type": type_named, "model": model_named, "difficulty": difficulty}

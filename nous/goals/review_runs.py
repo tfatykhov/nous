@@ -885,7 +885,8 @@ _ROLE_WORDS = {
         f"such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} "
         f"or of a text file under {review_flow.ATTACHMENTS_DIR}/ that shows it. A verdict on a finding needs only the "
         "lines it cites. OUT_OF_SCOPE never applies to a P1 in delivered code. Judge each P3 note by its id. "
-        'When R approved without findings, give one verdict with id "approval": AGREE, or a disagreement with your '
+        "When R approved without findings or withdrew the last blocker leaving only upheld notes, give one verdict "
+        'with id "approval": AGREE, or a disagreement with your '
         f"reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} Every citation you "
         f"give is checked against the files, whatever the verdict.{_SEVERITY}"
     ),
@@ -1153,8 +1154,8 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
                 raise review_judge.Malformed(owed_problem(what, *owe))
             review_judge.apply(state, parsed, frozen)
             nxt = review_judge.decide(state, [*done, (running.role, running.exchange)])
-            # Agreeing with a P3 can pass the work without an explicit approval verdict.
-            if nxt.kind == "pass" and (owe := owing(running.role))[1]:
+            # Agreeing with a P3 or withdrawing the last blocker can approve without an explicit approval verdict.
+            if (nxt.kind == "pass" or state.to_audit == [review_judge.APPROVAL]) and (owe := owing(running.role))[1]:
                 unread = True
                 state = review_judge.replay(_accepted(turns, row), frozen, forced)
                 raise review_judge.Malformed(owed_problem("passed the work with notes", *owe))
