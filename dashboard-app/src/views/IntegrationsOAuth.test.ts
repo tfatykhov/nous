@@ -102,6 +102,27 @@ describe('Integrations: OAuth sign-in for a new server', () => {
     expect(within(addCard()).queryByRole('link', { name: 'Continue to sign in' })).toBeNull();
   });
 
+  it('opts into localhost paste-back and submits the full return address for this flow', async () => {
+    const redirect = 'http://127.0.0.1:53211/callback';
+    handlers['POST /integrations/mcp/oauth/start'] = () => [200, START({ loopback_redirect: redirect })];
+    handlers['POST /integrations/mcp/oauth/complete'] = () => [200, { status: 'complete', reason: null, stored: false }];
+    await chooseSignIn();
+    const form = within(addCard());
+    const loopback = form.getByRole('checkbox', { name: 'Use localhost paste-back' });
+    expect((loopback as HTMLInputElement).checked).toBe(false);
+    await fireEvent.click(loopback);
+    await fireEvent.click(form.getByRole('button', { name: 'Sign in' }));
+    const field = await form.findByLabelText('Paste the full localhost address');
+    expect(posts()[0].body).toEqual({ name: 'alpha', url: 'https://alpha.example.com/mcp', loopback: true });
+    expect(form.getByText(redirect)).toBeTruthy();
+    expect(form.getByRole('status').textContent).toContain('connection error');
+    const callback = redirect + '?code=c&state=s&iss=https%3A%2F%2Fauth.example.com';
+    await fireEvent.input(field, { target: { value: callback } });
+    await fireEvent.click(form.getByRole('button', { name: 'Use this address' }));
+    expect(await form.findByText('Signed in.')).toBeTruthy();
+    expect(posts().at(-1)?.body).toEqual({ flow_id: 'flow-1', callback_url: callback });
+  });
+
   it('the pasted address completes the sign-in; a refused one says why', async () => {
     handlers['POST /integrations/mcp/oauth/start'] = () => [200, START()];
     handlers['GET /integrations/mcp/oauth/flows/flow-1'] = () => [200, { status: 'pending', reason: null, stored: false }];

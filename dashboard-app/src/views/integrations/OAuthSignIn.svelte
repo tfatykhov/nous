@@ -122,6 +122,13 @@
 
 <div class="oauth">
   {#if !pending && flowState?.status !== 'complete'}
+    <label class="loopback">
+      <input type="checkbox" bind:checked={advanced.loopback} disabled={disabled || starting} />
+      Use localhost paste-back
+    </label>
+    {#if advanced.loopback}
+      <p class="hint">Use this if the provider supports localhost callbacks. You’ll copy the return address from your browser into Nous.</p>
+    {/if}
     <details class="advanced">
       <summary>Advanced: your own OAuth app</summary>
       <p class="hint">Leave these empty and Nous registers itself with the provider. Fill them in when the provider asks you to register an app.</p>
@@ -159,12 +166,24 @@
       {/if}
       <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" onclick={() => void start()}>Start again</Button>
     </div>
-    <p class="hint" role="status">Waiting for you to finish in the other tab. This page notices on its own.</p>
+    {#if started.loopback_redirect}
+      <p class="hint" role="status">
+        After approval, a connection error is expected. Copy the full address from the other tab, including everything after the question mark.
+      </p>
+    {:else}
+      <p class="hint" role="status">Waiting for you to finish in the other tab. This page notices on its own.</p>
+    {/if}
     <div class="field paste">
-      <label for="{idPrefix}-paste">Paste the address instead</label>
+      <label for="{idPrefix}-paste">{started.loopback_redirect ? 'Paste the full localhost address' : 'Paste the address instead'}</label>
       <input id="{idPrefix}-paste" bind:value={pasted} autocomplete="off" spellcheck="false" disabled={pasting}
         aria-describedby="{idPrefix}-paste-hint" />
-      <p id="{idPrefix}-paste-hint" class="hint">If the provider's last page could not reach Nous, copy the whole address from that tab's address bar and paste it here.</p>
+      <p id="{idPrefix}-paste-hint" class="hint">
+        {#if started.loopback_redirect}
+          The address must start with <code>{started.loopback_redirect}</code>. It contains a one-time code. Paste it only here.
+        {:else}
+          If the provider's last page could not reach Nous, copy the whole address from that tab's address bar and paste it here.
+        {/if}
+      </p>
     </div>
     <div class="actions">
       <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={pasting || !pasted.trim()} onclick={() => void usePasted()}>
@@ -183,6 +202,8 @@
 
 <style>
   .oauth { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem; }
+  .loopback { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; cursor: pointer; }
+  .hint code { overflow-wrap: anywhere; }
   .advanced { font-size: 0.8125rem; }
   .advanced summary { cursor: pointer; color: var(--muted); padding: 0.125rem 0; border-radius: var(--radius-sm); }
   .advanced .field { margin-top: 0.5rem; }

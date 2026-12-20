@@ -91,6 +91,15 @@ class OAuthProblem(Exception):
         self.answered = answered
 
 
+_LOOPBACK_PREFIX = "http://127.0.0.1:"
+
+
+def loopback_redirect(port: int | None) -> str:
+    """Only the browser visits this address. No listener is opened on the Nous host."""
+    port = port or 49152 + secrets.randbelow(16384)
+    return f"{_LOOPBACK_PREFIX}{port}/callback"
+
+
 def redirect_uri(base: Any) -> str | None:
     """``<base>/integrations/mcp/oauth/callback`` for the public base URL (``NOUS_A2UI_PUBLIC_BASE_URL``), or None
     when it is not a non-empty https address with a host, or not text at all (then OAuth is unavailable; never an
@@ -499,6 +508,12 @@ async def register(discovery: Discovery, redirect: str, http: HttpFactory, allow
     provider offers none: the owner must register an app and give its client id (or, for a provider that takes a
     client ID metadata document, the host must name one)."""
     if discovery.registration_endpoint is None:
+        if redirect.startswith(_LOOPBACK_PREFIX):
+            raise OAuthProblem(
+                409,
+                "This provider cannot register Nous automatically. Enter a client ID that accepts "
+                "http://127.0.0.1 with a variable port and the path /callback, or use HTTPS sign-in.",
+            )
         needs = "this server needs a client id: "
         if takes_document(discovery):
             needs += (
@@ -564,6 +579,10 @@ class Flow:
     state_used: bool = False
     # Held while the record is renewed before a probe or a create: two at once make one token request.
     renewing: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+
+    @property
+    def loopback_port(self) -> int | None:
+        return urlsplit(self.redirect).port if self.redirect.startswith(_LOOPBACK_PREFIX) else None
 
     def authorization_url(self) -> str:
         """The address the owner's browser opens: the code flow with PKCE (S256), the resource and the scope."""
@@ -640,7 +659,8 @@ class OAuthFlows:
         for flow in self._flows.values():
             if flow.state and hmac.compare_digest(flow.state.encode("ascii"), given):
                 found = flow
-        return self._use(found)
+        # The automatic HTTPS callback must never consume a manual loopback sign-in.
+        return self._use(found) if found is not None and found.loopback_port is None else None
 
     def take(self, flow_id: Any, state: Any) -> Flow | None:
         """The pending flow ``flow_id`` when ``state`` is its state (constant time), marked used; else None."""
@@ -808,6 +828,7 @@ async def exchange_code(flow: Flow, params: Mapping[str, Any], http: HttpFactory
         expires_at=_expires_at(token),
         lifetime=_lifetime(token),
         client_document=client.document,
+        loopback_port=flow.loopback_port,
     )
 
 
