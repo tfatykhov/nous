@@ -19,6 +19,7 @@ from jsonschema import SchemaError
 from jsonschema.validators import Draft202012Validator
 
 from nous.api.tool_classes import MCP_TOOL_PREFIX
+from nous.config import Settings
 from nous.mcp_client.images import OutsideImage, prepare_image
 from nous.resource_link_privacy import remember_resource_links
 
@@ -26,7 +27,9 @@ TOOL_NAME_MAX_CHARS = 64  # the model API's limit on a tool name
 DESCRIPTION_MAX_CHARS = 1000
 SCHEMA_STRING_MAX_CHARS = 500  # one description, title or enum string inside an input schema
 SCHEMA_MAX_CHARS = 8000  # the registered input schema, serialized (serialize_schema)
-TOOLS_PER_SERVER = 60  # registered tools of one server; the rest are skipped
+# The default number of registered tools of one server (the rest are skipped); the running client reads the owner's
+# value, Settings.mcp_client_tools_per_server, at each plan.
+TOOLS_PER_SERVER: int = Settings.model_fields["mcp_client_tools_per_server"].default
 IMAGES_PER_RESULT = 4  # images taken from one result (when its server's are taken at all); the rest stay words
 WRAPPER_PREFIX = "[Result from the external MCP server"
 _TRUNCATION_PREFIX = "[truncated:"

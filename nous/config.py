@@ -1492,6 +1492,15 @@ class Settings(BaseSettings):
     mcp_client_enabled: bool = False
     # One MCP tool result, flattened to text, is cut to this many characters (with a note saying so).
     mcp_client_max_result_chars: int = Field(default=20000, ge=1)
+    mcp_client_tools_per_server: int = Field(
+        default=60,
+        ge=1,
+        le=200,
+        description=(
+            "Tools of one MCP server in use; the rest are skipped in name order. Each tool in use adds its definition "
+            "to every model call, so a higher number costs more per call."
+        ),
+    )
     # Comma list of host names the client's address guard lets reach a private, loopback or link-local address.
     # An http server address is taken only for a host in this list (to it nothing is encrypted).
     mcp_client_allow_private_hosts: str = ""

@@ -17,6 +17,7 @@
     blankHeaderRow, callLimit, ceilingLines, createPayload, createServer, filterTools, headersBody, headersProblem, isConflict, isHttp,
     isNoKey, keyLine, listGate, listServers, nameProblem, prettySchema, probeServer, problemText, refreshLines, refreshServer,
     removeServer, secondsWords, serverStatus, shortName, signOut, toolChange, toolCountText, toolStatus, updateServer, urlProblem,
+    capText, CAP_HINT,
     type HeaderRow, type McpServer, type McpServerList, type McpTool, type OAuthFlowState, type ProbeResult, type RefreshResult,
     type Tone,
   } from '../lib/integrations';
@@ -836,6 +837,7 @@
       {:else if pane.kind === 'server'}
         {@const s = pane.server}
         {@const st = serverStatus(s)}
+        {@const cap = s.enabled ? capText(s.tools, d.tools_per_server) : null}
         {@const inFlight = busy.get(s.name)}
         {@const asking = confirming.get(s.name)}
         {@const typedLimit = limitTyped.get(s.name) ?? String(s.call_timeout_seconds)}
@@ -1049,6 +1051,10 @@
                 </div>
               {/if}
             </div>
+            {#if cap}
+              <p class="limit">{cap}</p>
+              <p class="hint">{CAP_HINT}</p>
+            {/if}
             {#if s.tools.length === 0}
               <p class="hint">The server lists no tools.</p>
             {:else if listed.length === 0}

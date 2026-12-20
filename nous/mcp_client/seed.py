@@ -96,7 +96,8 @@ async def seed(args: argparse.Namespace, settings: Settings) -> int:
             if prepared.name in registered:
                 note = "skipped at startup: a tool of that name is already registered"
             elif len(registered) >= TOOLS_PER_SERVER:
-                note = f"skipped at startup: over the {TOOLS_PER_SERVER}-tool cap"
+                # The default cap: the owner may have set another on the dashboard.
+                note = f"skipped at startup: over the default {TOOLS_PER_SERVER}-tool cap"
             else:
                 registered.add(prepared.name)
                 pinned.append(tool.name)

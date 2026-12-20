@@ -3036,6 +3036,7 @@ SETTINGS: tuple[Setting, ...] = (
         TURNS,
         "Tools",
         Setting("stable_tool_set_enabled", "Same tools in every frame", applies="restart"),
+        Setting("mcp_client_tools_per_server", "Tools in use per MCP server", "tools", 1, 200),
         Setting(
             "programmatic_tools_max_concurrent",
             "Python runs at the same time",

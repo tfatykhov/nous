@@ -242,8 +242,8 @@ async def test_a_missing_or_wrong_header_is_403_and_the_right_one_is_200(make_en
     assert probe.status_code == 403 and env.remotes.connects == []
     ok = await _req(env, "GET", "/integrations/mcp/servers")
     assert ok.status_code == 200 and ok.json() == {
-        "ceilings": {"pinned_servers": False, "background_servers": False}, "secrets_available": False,
-        "oauth_available": False, "servers": [],
+        "ceilings": {"pinned_servers": False, "background_servers": False}, "tools_per_server": 60,
+        "secrets_available": False, "oauth_available": False, "servers": [],
     }
     created = await _add(env, tools={"search": "allow"})
     assert created.status_code == 201
@@ -570,6 +570,7 @@ async def test_the_pin_is_a_ceiling_the_listing_explains(make_env):
     assert tools["fetch"]["registered"] is False and tools["fetch"]["blocked_by_ceiling"] is True
     assert "pin" in tools["fetch"]["skip_reason"]
     assert tools["write"]["skip_reason"] == "its permission is deny" and tools["write"]["blocked_by_ceiling"] is True
+    assert (tools["write"]["skip_kind"], tools["search"]["skip_kind"]) == ("permission", None)
     assert tools["write"]["description"] == f"[alpha] write: {DESCRIPTION_MARK}"  # a denied tool still shows it
     assert beta["blocked_by_ceiling"] is True and "not pinned" in beta["skip_reason"]
     assert beta["tools"][0]["registered"] is False and beta["tools"][0]["blocked_by_ceiling"] is True

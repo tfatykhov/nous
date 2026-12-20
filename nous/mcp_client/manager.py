@@ -1,9 +1,10 @@
 """F112 MCP client: registers the approved tools of external MCP servers, and runs their calls.
 
 ``start`` registers, from the stored rows and in sorted ``(server, tool)`` order, every tool whose permission is
-``allow`` (at most ``TOOLS_PER_SERVER`` per server), and connects to no server: the tool array sits at the front of
-the prompt-cache prefix, so it must not depend on which server answered at boot, and a server that is down must not
-delay the boot. A tool stays registered while its server is down; its calls answer with an error. ``reload`` does the
+``allow`` (at most ``mcp_client_tools_per_server`` per server, the owner's setting: a change reloads), and connects to
+no server: the tool array sits at the front of the prompt-cache prefix, so it must not depend on which server
+answered at boot, and a server that is down must not delay the boot. A tool stays registered while its server is
+down; its calls answer with an error. ``reload`` does the
 same again without a restart (the owner's routes call it after every change): it unregisters every MCP tool and
 registers the current set, so the tool array is what a fresh start would build. ``plan`` is the one place that decides
 what registers; ``start``, ``reload`` and the routes' listing all read it.
@@ -85,7 +86,6 @@ from nous.events import Event, EventBus
 from nous.mcp_client.bridge import (
     IMAGES_PER_RESULT,
     TOOL_NAME_MAX_CHARS,
-    TOOLS_PER_SERVER,
     PreparedTool,
     ServerErrorReply,
     credential_needles,
@@ -670,6 +670,7 @@ class McpClientManager:
         self._registrar = registrar
         self._registry = registry
         self._bus = bus
+        self._settings = settings  # the shared one: the owner's tool cap is read at each plan
         self._agent_id = settings.agent_id
         self._max_chars = settings.mcp_client_max_result_chars
         self._allow = parse_host_list(settings.mcp_client_allow_private_hosts)
@@ -687,6 +688,7 @@ class McpClientManager:
         self._sources: dict[str, str] = {}  # tool name -> the server's own name of the tool its handler calls
         self._closed = False
         self._lock = asyncio.Lock()  # one start or reload at a time
+        self._cap_reloads: set[asyncio.Task[None]] = set()  # reloads the tool cap's hook started, held until done
         self._decoding = asyncio.Semaphore(DECODES_AT_ONCE)  # results whose images are being decoded
         # PR 2d: OAuth. The sign-ins in progress; the client every OAuth request goes through (its own, with no
         # credential: never a session's); one refresh lock per server name (a reload replaces _Server objects, not
@@ -769,10 +771,12 @@ class McpClientManager:
         A tool registers when its server is enabled and inside the pin (when one is set), its server's stored
         credential (when it has one) opens, ``prepare_tool`` accepts it, its permission is ``allow``, the pin (when
         set) lists it, no other tool holds its name (one registered by anything but this manager, or one before it in
-        sorted ``(server, tool)`` order), and its server has fewer than ``TOOLS_PER_SERVER`` tools before it. The
-        reasons are checked in that order; the first one that applies is the tool's ``reason``. ``prepare_tool`` runs
-        for every tool, so a denied tool also shows what the model would be offered."""
+        sorted ``(server, tool)`` order), and its server has fewer than ``mcp_client_tools_per_server`` (the owner's
+        setting, read at each call) tools before it. The reasons are checked in that order; the first one that applies
+        is the tool's ``reason``. ``prepare_tool`` runs for every tool, so a denied tool also shows what the model would
+        be offered."""
         secrets = secrets or {}
+        cap = self._settings.mcp_client_tools_per_server
         unusable = {
             config.name: problem
             for config, _tools in rows
@@ -810,8 +814,8 @@ class McpClientManager:
         for server, tool, name in sorted(candidates, key=lambda c: (c[0], c[1])):
             if name in taken or (self._registrar.is_registered(name) and name not in self._registered):
                 first[(server, tool)] = ("collision", "a tool of that name is already registered")
-            elif counts.get(server, 0) >= TOOLS_PER_SERVER:
-                first[(server, tool)] = ("cap", f"over the {TOOLS_PER_SERVER}-tool cap")
+            elif counts.get(server, 0) >= cap:
+                first[(server, tool)] = ("cap", f"over the {cap}-tool cap")
             else:
                 taken.add(name)
                 counts[server] = counts.get(server, 0) + 1
@@ -871,8 +875,8 @@ class McpClientManager:
                     why, kind = "the file operation name is too long", "schema"
                 elif alias in taken or (self._registrar.is_registered(alias) and alias not in self._registered):
                     why, kind = "a tool of that name is already registered", "collision"
-                elif counts.get(config.name, 0) >= TOOLS_PER_SERVER:
-                    why, kind = f"over the {TOOLS_PER_SERVER}-tool cap", "cap"
+                elif counts.get(config.name, 0) >= cap:
+                    why, kind = f"over the {cap}-tool cap", "cap"
                 else:
                     identity = _file_identity(config, operation, source_schemas[operation.tool])
                     counts[config.name] = counts.get(config.name, 0) + 1
@@ -920,6 +924,21 @@ class McpClientManager:
         Reloads run one at a time; nothing is done once the manager is closed. Ends with one ``mcp_client_reloaded``
         event and the same INFO line as ``start``."""
         await self._apply("reload", "mcp_client_reloaded")
+
+    def cap_changed(self, _settings: Settings, old: Any, new: Any) -> None:
+        """The settings store's hook for ``mcp_client_tools_per_server``: a changed value starts a ``reload``, so the
+        registered tools follow it at once; a load or read-back that sets the same value does nothing. A failed reload
+        is logged."""
+        if old == new:
+            return
+        task = asyncio.get_running_loop().create_task(self.reload())
+        self._cap_reloads.add(task)
+        task.add_done_callback(self._cap_reloaded)
+
+    def _cap_reloaded(self, task: asyncio.Task[None]) -> None:
+        self._cap_reloads.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("MCP client: reload after the tool cap changed failed (%s)", type(task.exception()).__name__)
 
     async def _apply(self, what: str, event_type: str) -> None:
         async with self._lock:
@@ -1049,7 +1068,7 @@ class McpClientManager:
                     "MCP client: skipped %d tool(s) of server %r: over the %d-tool cap",
                     over_cap,
                     name,
-                    TOOLS_PER_SERVER,
+                    self._settings.mcp_client_tools_per_server,
                 )
 
     async def probe(
