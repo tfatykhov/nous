@@ -37,6 +37,7 @@ from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.subtask_tools import (
     SubtaskReportCollector,
+    build_review_report_schema,
     build_submit_final_report_schema,
     make_submit_final_report_executor,
 )
@@ -209,11 +210,16 @@ async def execute_hardened(
         getattr(settings, "subtask_payload_schema_enabled", False)
         and getattr(subtask, "payload_schema", None) is not None
     )
+    run_context = ExecutionContext.for_subtask(subtask, session_id)
+    review_schema = (subtask.metadata_ or {}).get(team_task.REVIEW_SCHEMA_KEY) if run_context.review else None
+    typed_review = isinstance(review_schema, dict)
     extra_tools: dict[str, tuple[dict, Callable]] = {
         "submit_final_report": (
-            build_submit_final_report_schema(_payload_property_enabled),
+            build_review_report_schema(review_schema)
+            if typed_review
+            else build_submit_final_report_schema(_payload_property_enabled),
             make_submit_final_report_executor(
-                collector, _report_check(ExecutionContext.for_subtask(subtask, session_id))
+                collector, _report_check(run_context, typed=typed_review, min_summary_chars=min_summary)
             ),
         ),
     }
@@ -418,6 +424,7 @@ async def execute_hardened(
                 last_payload,
                 min_summary_chars=min_summary,
                 payload_accepted=_f062_payload_accepted,
+                review_accepted=typed_review,
             )
 
             # F062: post-structural-validation JSON Schema check on the
@@ -661,12 +668,27 @@ async def execute_hardened(
 
 
 
-def _report_check(context: ExecutionContext) -> Callable[[dict[str, Any]], Any] | None:
-    """A review role's run: its report's check before it is locked (``review_runs.report_problem``); None otherwise."""
+def _report_check(
+    context: ExecutionContext, *, typed: bool = False, min_summary_chars: int = 1
+) -> Callable[[dict[str, Any]], Any] | None:
+    """A review role's run: its report's check before it is locked (``review_runs.report_problem``); None otherwise.
+    ``typed``: its envelope is the ``review`` field, so nothing pads its summary, and the limits the strict tool does
+    not state are checked here too, while the role can still send the report again (its run has one attempt)."""
     task, hooks = context.team_task, team_task.review_hooks()
     if not context.review or hooks is None or task is None or not hasattr(task, "task_id"):
         return None
-    return functools.partial(hooks[1], task.task_id)
+    check = functools.partial(hooks[1], task.task_id)
+    if not typed:
+        return check
+
+    async def checked(report: dict[str, Any]) -> str | None:
+        if report.get("review") is None:
+            return "its `review` field is missing"
+        result = validate_report(report, min_summary_chars=min_summary_chars, review_accepted=True)
+        return result.reason if result.outcome == "validation_failed" else await check(report)
+
+    return checked
+
 
 def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]:
     """What ``run_turn`` is given for a run of the team task ``task``: its token cap, and whether its row says it was

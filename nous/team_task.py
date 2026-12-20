@@ -61,6 +61,9 @@ REVIEW_KEY = "team_review"
 # Of a review role's run whose review checks reading: True. False, or no stamp (a run queued before the stamp), and the
 # run is told the old reader.
 REVIEW_CHECKED_KEY = "team_review_checked"
+# Of a review role's run: the JSON schema of its report's ``review`` field (``review_judge.envelope_schema``). Without
+# it (a run queued before the field, a review under an older reader) the envelope is a block at its summary's end.
+REVIEW_SCHEMA_KEY = "team_review_schema"
 
 # What a review role's run keeps free of the model's context for its next request: the reply (``max_tokens``) and
 # this margin for what a request adds around its text (each message's and block's framing).

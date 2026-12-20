@@ -92,6 +92,10 @@ class SubtaskReport(BaseModel):
     # callers, not the primary enforcement boundary.
     payload: Any | None = None
 
+    # A team review role's envelope (``review_judge.envelope_schema``), checked by the review itself. Transport only, as
+    # ``payload``: ``validate_report`` refuses it from any other run.
+    review: Any | None = None
+
     @model_validator(mode="before")
     @classmethod
     def _derive_confidence_reported(cls, data: Any) -> Any:
@@ -155,6 +159,8 @@ class SubtaskReport(BaseModel):
         data = handler(self)
         if isinstance(data, dict) and not self.blocked_tool:
             data.pop("blocked_tool", None)
+        if isinstance(data, dict) and self.review is None:
+            data.pop("review", None)
         if isinstance(data, dict) and not self.confidence_reported:
             data.pop("confidence", None)
         return data

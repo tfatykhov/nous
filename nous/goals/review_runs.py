@@ -640,7 +640,11 @@ async def report_problem(db: Any, settings: Any, task_id: uuid.UUID, report: Map
                 return None
             try:
                 parsed = review_judge.parse(
-                    str(report.get("summary") or ""), role=turn.role, exchange=turn.exchange, digest=str(row.digest)
+                    str(report.get("summary") or ""),
+                    role=turn.role,
+                    exchange=turn.exchange,
+                    digest=str(row.digest),
+                    review=report.get("review"),
                 )
             except review_judge.Malformed:
                 return None
@@ -902,7 +906,7 @@ _ROLE_WORDS = {
         "missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file under COMMITS/ "
         "is the harness's check of a commit range the lead names: read the diff there as the work; a commit it did "
         "not find is already the harness's own finding. Approve when you find no P1 or P2. Include P3 notes in "
-        f"findings even when approving.{_SEVERITY}"
+        f"findings even when approving. Number every finding F1, F2, …, P3 notes too.{_SEVERITY}"
     ),
     ("reviewer", False): (
         f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
@@ -910,6 +914,7 @@ _ROLE_WORDS = {
         "withdrawal after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, "
         "approve again with a citation that grounds it, or withdraw it and raise the findings you now see. "
         "Add new cited findings with fresh IDs only when withdrawing approval or sent back to finish reading. "
+        "Number every finding F1, F2, …, P3 notes too; a new one takes the next free number. "
         "Approving again, or withdrawing your last finding, is an approval: "
         f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} When the critic proposes a higher severity, withdraw the P3 "
         'or maintain it with "severity": "P1" or "P2" in its response and a citation. '
@@ -1055,9 +1060,10 @@ async def turns_of(s: AsyncSession, review_id: uuid.UUID) -> list[GoalReviewTurn
     return sorted(rows, key=lambda t: (t.loop, t.exchange, order[t.role], t.attempt))
 
 
-def _report_text(run: Subtask) -> str:
+def _report_of(run: Subtask) -> tuple[str, Any]:
+    """A run's report as ``review_judge.parse`` takes it: its summary, and its ``review`` field or None."""
     report = run.report_jsonb if isinstance(run.report_jsonb, dict) else {}
-    return str(report.get("summary") or run.result or "")
+    return str(report.get("summary") or run.result or ""), report.get("review")
 
 
 def _accepted(turns: Sequence[GoalReviewTurn], row: GoalReview) -> list[review_judge.Turn]:
@@ -1215,8 +1221,9 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     )
     if ok and run is not None:
         try:
+            said, review = _report_of(run)
             parsed = review_judge.parse(
-                _report_text(run), role=running.role, exchange=running.exchange, digest=str(row.digest)
+                said, role=running.role, exchange=running.exchange, digest=str(row.digest), review=review
             )
             what = approves(parsed, notes_enabled=notes_enabled)
             if what is not None and (owe := owing(running.role))[1]:
@@ -1782,7 +1789,12 @@ async def _start_role(
     judge = review_judge.to_judge(step.state) if role == "critic" and step.state is not None else ()
     text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen, judge)
     title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
-    done_when = f"The summary you submit with submit_final_report ends with the {review_judge.MARKER} block."
+    typed = reader(row) == READER  # its report has the ``review`` field; an older review keeps the summary's block
+    done_when = (
+        "The report you submit with submit_final_report has your envelope in its `review` field."
+        if typed
+        else f"The summary you submit with submit_final_report ends with the {review_judge.MARKER} block."
+    )
     n = max((v.task.n for v in views), default=0) + 1
     digest = text_hash(
         goal_title=goal.title,
@@ -1845,6 +1857,11 @@ async def _start_role(
             **stamp,
             team_task.REVIEW_KEY: str(row.id),
             team_task.REVIEW_CHECKED_KEY: reading_checked(row),
+            **(
+                {team_task.REVIEW_SCHEMA_KEY: review_judge.envelope_schema(role, exchange, str(row.digest), judge)}
+                if typed
+                else {}
+            ),
             "max_attempts": 1,
         },
         intention=replace(spec, limits=None) if spec is not None else None,

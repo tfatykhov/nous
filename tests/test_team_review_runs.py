@@ -106,20 +106,23 @@ async def received(w, turn: GoalReviewTurn, read: dict) -> None:
 
 
 async def answer(
-    w, body: dict | None, *, status: str = "completed", outcome: str = "completed", read: bool = True
+    w,
+    body: dict | None,
+    *,
+    status: str = "completed",
+    outcome: str = "completed",
+    read: bool = True,
+    typed: bool = False,
 ) -> str | None:
-    """The running role's run ends with ``body`` as its envelope, having read every frozen file whole unless not
-    ``read``; then one step of the review."""
+    """The running role's run ends with ``body`` as its envelope (its report's ``review`` field when ``typed``, else the
+    block at the end of its summary), having read every frozen file whole unless not ``read``; then one step of the
+    review."""
     [row] = (await reviews(w))[-1:]
     running = next(t for t in await turns(w) if t.state == "running")
     if read:
         await read_whole(w, running)
-    text = "My review." + (
-        ""
-        if body is None
-        else f"\n{review_judge.MARKER}\n"
-        + json.dumps({"role": running.role, "exchange": running.exchange, "digest": row.digest, **body})
-    )
+    envelope = {"role": running.role, "exchange": running.exchange, "digest": row.digest, **(body or {})}
+    text = "My review." + ("" if body is None or typed else f"\n{review_judge.MARKER}\n" + json.dumps(envelope))
     async with w.db.session() as s:
         await s.execute(
             update(Subtask)
@@ -128,7 +131,7 @@ async def answer(
                 status=status,
                 final_outcome=outcome,
                 result=text,
-                report_jsonb={"summary": text},
+                report_jsonb={"summary": text, **({"review": envelope} if typed else {})},
                 completed_at=func.now(),
             )
         )
@@ -265,13 +268,48 @@ async def _brief_of_the_last(w) -> str:
         return (await s.get(TeamTask, (await turns(w))[-1].task_id)).brief
 
 
+async def test_a_review_by_typed_envelopes_passes_with_each_runs_schema(runner_env, tmp_path):  # noqa: F811
+    """G-0031's review with the ``review`` field: each run carries the schema of its own turn, the critic's with only
+    the ids put to it, a duplicate verdict is run again, and the summary holds no envelope."""
+    w = await ready(runner_env, tmp_path)
+
+    async def schema() -> dict:
+        async with w.db.session() as s:
+            run = await s.get(Subtask, (await turns(w))[-1].run_id)
+        assert "`review` field" in run.task and review_judge.MARKER not in run.task
+        return run.metadata_[team_task.REVIEW_SCHEMA_KEY]["properties"]
+
+    [row] = await reviews(w)
+    first = await schema()
+    assert (first["role"]["const"], first["exchange"]["const"], first["digest"]["const"]) == ("reviewer", 1, row.digest)
+    cite = {**BUG, "file": w.rel}
+    notes = [{"id": f"F{n}", "severity": "P3", "claim": f"note {n}", **cite} for n in (1, 2)]
+    body = {"verdict": "approve", "findings": notes, "responses": []}
+    assert await answer(w, body, typed=True) == "started the critic, exchange 1"
+    assert (await schema())["verdicts"]["items"]["properties"]["id"]["enum"] == ["F1", "F2"]
+    agree = [{"id": fid, "verdict": "AGREE", "why": ""} for fid in ("F1", "F2")]
+    assert await answer(w, {"verdicts": [*agree, agree[0]]}, typed=True) == "started the critic, exchange 1"
+    assert "F1 is judged twice" in await _brief_of_the_last(w)
+    assert await answer(w, {"verdicts": agree}, typed=True) == "pass"
+
+
+async def test_a_note_numbered_n1_is_run_again_with_what_was_wrong(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    note = {"id": "N1", "severity": "P3", "claim": "a note", **{**BUG, "file": w.rel}}
+    assert await answer(w, {"verdict": "approve", "findings": [note]}) == "started the reviewer, exchange 1"
+    assert "findings[0].id 'N1' must be F followed by a number (F1, F2, …)" in await _brief_of_the_last(w)
+    assert (
+        await answer(w, {"verdict": "approve", "findings": [note | {"id": "F1"}]}) == "started the critic, exchange 1"
+    )
+
+
 async def _critic_after_a_failed_reviewer(w) -> dict:
     """G-0031: the reviewer fails once, then approves with three notes. The critic's answer to them, its extra verdict
     on the approval included."""
     cite = {**BUG, "file": w.rel}
     notes = [{"id": f"F{n}", "severity": "P3", "claim": f"note {n}", **cite} for n in (1, 2, 3)]
     assert await answer(w, {"verdict": "approve", "note": "x"}) == "started the reviewer, exchange 1"
-    assert "not a valid reviewer envelope (ValidationError)" in (await turns(w))[0].block
+    assert "not a valid reviewer envelope: it has a field that is not allowed" in (await turns(w))[0].block
     assert await answer(w, {"verdict": "approve", "findings": notes}) == "started the critic, exchange 1"
     doubt = {"verdict": "DISAGREE_EVIDENCE", "severity": "P2", "why": "a wrong result", "cite": cite}
     verdicts = [{"id": "F1", "verdict": "AGREE"}, {"id": "F2", **doubt}, {"id": "F3", "verdict": "AGREE"}]
@@ -502,7 +540,7 @@ async def test_a_retry_is_told_why_its_last_try_was_rejected(runner_env, tmp_pat
     again = (await turns(w))[-1]
     async with w.db.session() as s:
         task = await s.get(TeamTask, again.task_id)
-    assert "Your last try at this turn was rejected" in task.brief and review_judge.MARKER in task.brief
+    assert "Your last try at this turn was rejected" in task.brief and "`review` field" in task.brief
 
 
 async def test_a_retry_of_a_run_that_sent_no_report_is_told_to_send_it_with_the_tool(runner_env, tmp_path):  # noqa: F811
@@ -959,7 +997,7 @@ async def test_two_hundred_binary_files_keep_the_brief_within_its_limit(runner_e
     async with w.db.session() as s:
         brief = (await s.get(TeamTask, r1.task_id)).brief
     assert len(brief) <= 20_000 and w.goal.done_when.splitlines()[0] in brief  # INTENT still shown
-    assert "You are R, the reviewer" in brief and review_judge.MARKER in brief and "more files: list them" in brief
+    assert "You are R, the reviewer" in brief and "`review` field" in brief and "more files: list them" in brief
     team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
     try:
         role = await _context(w, r1.run_id)

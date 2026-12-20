@@ -203,6 +203,10 @@ def test_the_critics_brief_names_the_verdicts_its_check_expects(turns, ids):
 
     with pytest.raises(j.Malformed, match=f"the critic must judge exactly {', '.join(ids)}$"):
         j.apply(state, answer(*ids, "F9" if "approval" in ids else "approval"), FROZEN)
+    with pytest.raises(j.Malformed, match=f"{', '.join(ids)}; {ids[0]} is judged twice$"):  # no schema can refuse it
+        j.apply(state, answer(*ids, ids[0]), FROZEN)
+    with pytest.raises(j.Malformed, match=f"{', '.join(ids)}$"):  # an id it was not given is not said back
+        j.apply(state, answer("MADE-UP", "MADE-UP"), FROZEN)
     j.apply(state, answer(*ids), FROZEN)
 
 
@@ -300,6 +304,51 @@ def test_an_approval_still_disputed_after_c3_is_unresolved():
 def test_parse_is_strict(text):
     with pytest.raises(j.Malformed):
         j.parse(text, role="reviewer", exchange=1, digest=DIGEST)
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        (
+            env("reviewer", 1, verdict="approve", findings=[finding("N1") | {"severity": "P3"}]),
+            "findings[0].id 'N1' must be F followed by a number (F1, F2, …)",
+        ),
+        (
+            env("reviewer", 1, verdict="findings", findings=[finding("SECRET words")]),
+            "findings[0].id must be F followed by a number (F1, F2, …)",
+        ),
+        (env("reviewer", 1, verdict="findings", findings=[BUG]), "findings[0].id: Field required; findings[0]."),
+        (env("reviewer", 1, verdict="approve", SECRET=1), "it has a field that is not allowed"),
+        (env("reviewer", 1, verdict="SECRET"), "verdict: Input should be 'approve' or 'findings'"),
+        (f'{j.MARKER}\n{{"role":\n SECRET}}', "it is not valid JSON at line 2, column 2"),
+        (f'{j.MARKER}\n{{"SECRET": 1, "SECRET": 2}}', "an object in it has the same field twice"),
+        (f"{j.MARKER}\n[1]", "it: Input should be"),
+    ],
+)
+def test_a_malformed_envelope_says_what_failed_and_none_of_its_text(text, why):
+    with pytest.raises(j.Malformed) as e:
+        j.parse(text, role="reviewer", exchange=1, digest=DIGEST)
+    assert str(e.value).startswith(f"the {j.MARKER} block is not a valid reviewer envelope: {why}")
+    assert "SECRET" not in str(e.value)
+
+
+def test_what_failed_in_an_envelope_is_capped():
+    notes = [finding(f"N{n}") | {"severity": "P3"} for n in range(1, j.FINDINGS_MAX + 1)]
+    with pytest.raises(j.Malformed) as e:
+        j.parse(env("reviewer", 1, verdict="approve", findings=notes), role="reviewer", exchange=1, digest=DIGEST)
+    said = str(e.value)
+    assert "findings[0].id 'N1'" in said and "; and " in said and said.endswith(" more")
+    assert len(said) < 500  # what a retry's brief shows of it
+
+
+@pytest.mark.parametrize("exchange", [1, 2])
+def test_the_reviewer_is_told_to_number_its_notes_too(exchange):
+    request = {"summary": "s", "intent": {"title": "T", "objective": "o", "done_when": "d"}}
+    row = GoalReview(request={**request, "reader": review_runs.READER}, digest=DIGEST)
+    line = "Number every finding F1, F2, …, P3 notes too"
+    assert review_runs.brief(row, [], "reviewer", exchange).count(line) == 2  # its words and the spec
+    assert line in j.envelope_spec("reviewer", exchange, DIGEST)
+    assert "Number every finding" not in review_runs.brief(row, [], "critic", exchange, judge=["F1"])
 
 
 @pytest.mark.parametrize(

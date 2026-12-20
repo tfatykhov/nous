@@ -22,14 +22,15 @@ upheld whatever R and C say: it makes FINDINGS where there would be a PASS or UN
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from nous.goals.review import strict_loads
+from nous.goals.review import DuplicateKeyError, strict_loads
 
 EXCHANGES = 3
 MARKER = "REVIEW_ENVELOPE"
@@ -38,6 +39,8 @@ ATTACHMENTS = "ATTACHMENTS/"  # the frozen copies of the files the owner attache
 APPROVAL = "approval"
 FINDINGS_MAX = 20
 _ID = r"^F[1-9][0-9]?$"
+_SHORT_ID = re.compile(r"[A-Za-z]{1,4}-?[0-9]{1,3}")  # an id as "N1": the only text of a role its rejection repeats
+REJECTION_CHARS = 400  # of what failed in an envelope: a retry's brief shows 500 of its whole reason
 _FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*)\n\s*```\s*$", re.DOTALL)
 _MARKER_LINE = re.compile(rf"^[ \t]*{MARKER}[ \t]*$", re.MULTILINE)
 
@@ -97,9 +100,55 @@ class CriticTurn(_Strict):
 Turn = ReviewerTurn | CriticTurn
 
 
+def envelope_schema(role: str, exchange: int, digest: str, judge: Sequence[str] = ()) -> dict[str, Any]:
+    """The JSON schema of the ``review`` field of one role run's report, for strict tool use: every object closed, no
+    reference, and none of the lengths and ranges it does not take, which ``parse`` checks. ``judge``: the only ids
+    the critic can name (``to_judge``)."""
+    text = {"type": "string"}
+
+    def one_of(*values: str) -> dict[str, Any]:
+        return {"type": "string", "enum": list(values)}
+
+    def closed(properties: dict[str, Any], optional: Sequence[str] = ()) -> dict[str, Any]:
+        required = [name for name in properties if name not in optional]
+        return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+    cite = {"file": text, "line": {"type": "integer"}, "quote": text}
+    may = {"severity": one_of("P1", "P2"), "cite": closed(cite)}  # left out where they do not apply
+    head = {
+        "role": {"type": "string", "const": role},
+        "exchange": {"type": "integer", "const": exchange},
+        "digest": {"type": "string", "const": digest},
+    }
+    if role == "critic":
+        kinds = one_of("AGREE", "DISAGREE_EVIDENCE", "DISAGREE_CONCERN", "OUT_OF_SCOPE")
+        verdict = closed({"id": one_of(*judge) if judge else text, "verdict": kinds, "why": text, **may}, tuple(may))
+        least = {"minItems": 1} if judge else {}
+        return closed({**head, "verdicts": {"type": "array", "items": verdict, **least}})
+    finding = closed(
+        {"id": {"type": "string", "pattern": _ID}, "severity": one_of("P1", "P2", "P3"), **cite, "claim": text}
+    )
+    answered = {"type": "string", "pattern": rf"^(F[1-9][0-9]?|{APPROVAL})$"}
+    response = closed({"id": answered, "action": one_of("maintain", "withdraw"), "why": text, **may}, tuple(may))
+    return closed(
+        {
+            **head,
+            "verdict": one_of("approve", "findings"),
+            "findings": {
+                "type": "array",
+                "items": finding,
+                "description": "Every finding, P3 notes too, goes here, numbered F1, F2, …",
+            },
+            "responses": {"type": "array", "items": response},
+        }
+    )
+
+
 def envelope_spec(role: str, exchange: int, digest: str, *, notes_enabled: bool = True) -> str:
-    """What the task text tells a role its report must end with."""
+    """What the task text tells a role its report must hold: the ``review`` field (``envelope_schema``), or, in a
+    review frozen before the notes, the block its summary ends with."""
     severity = '"severity": "P1" or "P2", ' if notes_enabled else ""
+    numbers = ""
     if role == "reviewer":
         body = (
             f'{{"role": "reviewer", "exchange": {exchange}, "digest": "{digest}", "verdict": "approve" or "findings", '
@@ -108,6 +157,7 @@ def envelope_spec(role: str, exchange: int, digest: str, *, notes_enabled: bool 
             f'"maintain" or "withdraw", {severity}'
             '"why": "<reason>", "cite": {"file": "...", "line": 3, "quote": "..."}}]}'
         )
+        numbers = ". Number every finding F1, F2, …" + (", P3 notes too" if notes_enabled else "")
     else:
         body = (
             f'{{"role": "critic", "exchange": {exchange}, "digest": "{digest}", "verdicts": [{{"id": "F1" or '
@@ -115,26 +165,63 @@ def envelope_spec(role: str, exchange: int, digest: str, *, notes_enabled: bool 
             f'{severity}"why": '
             '"<reason>", "cite": {"file": "...", "line": 3, "quote": "..."}}]}'
         )
+    if notes_enabled:
+        return (
+            f"Give your envelope in the `review` field of submit_final_report, as this object{numbers}:\n{body}\n"
+            "The summary says the same in two or three plain sentences, with no JSON."
+        )
     return (
         f"End the summary you submit with submit_final_report with a line that says only {MARKER}, followed by one "
-        f"JSON object, and nothing after it:\n{body}"
+        f"JSON object, and nothing after it{numbers}:\n{body}"
     )
 
 
-def parse(text: str | None, *, role: str, exchange: int, digest: str) -> Turn:
-    """The envelope at the end of a role's report. Raises Malformed."""
-    marks = list(_MARKER_LINE.finditer(text or ""))
-    if not marks:
-        raise Malformed(f"the report has no line that says only {MARKER}")
-    tail = (text or "")[marks[-1].end() :].strip()
-    fenced = _FENCE.match(tail)
-    if fenced:
-        tail = fenced[1]
+def _what_failed(error: ValueError) -> str:
+    """Which field of an envelope broke which rule, for the role's next try. It also reaches the journal and the hold,
+    so it repeats none of the role's text: an unknown field is not named, and an id only when it is as short as N1."""
+    if isinstance(error, DuplicateKeyError):  # a JSONDecodeError that knows no position
+        return "an object in it has the same field twice"
+    if isinstance(error, json.JSONDecodeError):
+        return f"it is not valid JSON at line {error.lineno}, column {error.colno}"
+    if not isinstance(error, ValidationError):  # a number longer than Python reads
+        return "it is not valid JSON"
+    said: dict[str, None] = {}  # in order, each once
+    for e in error.errors(include_url=False):
+        unknown = e["type"] == "extra_forbidden"
+        loc = e["loc"][:-1] if unknown else e["loc"]
+        path = "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in loc).lstrip(".") or "it"
+        if unknown:
+            said[f"{path} has a field that is not allowed"] = None
+        elif e["type"] == "string_pattern_mismatch" and loc[-1] == "id":
+            value = f" '{e['input']}'" if _SHORT_ID.fullmatch(e["input"]) else ""
+            said[f"{path}{value} must be F followed by a number (F1, F2, …)"] = None
+        else:
+            said[f"{path}: {e['msg']}"] = None
+    problems = list(said)
+    shown = len(problems)
+    while shown > 1 and len("; ".join(problems[:shown])) > REJECTION_CHARS - 20:
+        shown -= 1
+    more = f"; and {len(problems) - shown} more" if shown < len(problems) else ""
+    return "; ".join(problems[:shown])[: REJECTION_CHARS - 20] + more
+
+
+def parse(text: str | None, *, role: str, exchange: int, digest: str, review: Any = None) -> Turn:
+    """The envelope of a role's report: its ``review`` field, else (None) the block at the end of its summary ``text``.
+    Raises Malformed."""
+    where, tail = "review field", ""
+    if review is None:
+        marks = list(_MARKER_LINE.finditer(text or ""))
+        if not marks:
+            raise Malformed(f"the report has no line that says only {MARKER}")
+        where, tail = f"{MARKER} block", (text or "")[marks[-1].end() :].strip()
+        fenced = _FENCE.match(tail)
+        if fenced:
+            tail = fenced[1]
     try:
-        raw = strict_loads(tail)
+        raw = strict_loads(tail) if review is None else review
         turn: Turn = (ReviewerTurn if role == "reviewer" else CriticTurn).model_validate(raw)
     except (ValueError, ValidationError) as e:
-        raise Malformed(f"the {MARKER} block is not a valid {role} envelope ({type(e).__name__})") from None
+        raise Malformed(f"the {where} is not a valid {role} envelope: {_what_failed(e)}") from None
     if turn.exchange != exchange:
         raise Malformed(f"the envelope says exchange {turn.exchange}, this is exchange {exchange}")
     if turn.digest != digest:
@@ -326,7 +413,8 @@ def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]])
     got = [v.id for v in turn.verdicts]
     expected = to_judge(state)
     if sorted(got) != sorted(expected):
-        raise Malformed(f"the critic must judge exactly {', '.join(expected) or 'nothing'}")
+        twice = "".join(f"; {fid} is judged twice" for fid in expected if got.count(fid) > 1)
+        raise Malformed(f"the critic must judge exactly {', '.join(expected) or 'nothing'}{twice}")
     for v in turn.verdicts:
         if v.severity and (v.id == APPROVAL or state.blocks(v.id) or not v.verdict.startswith("DISAGREE_")):
             raise Malformed("only a disagreement on a P3 may propose a higher severity")

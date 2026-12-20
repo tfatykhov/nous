@@ -148,6 +148,24 @@ class SubtaskReportCollector:
         return self._submission_count
 
 
+def build_review_report_schema(review: dict[str, Any]) -> dict[str, Any]:
+    """The report tool of a team review role's run: strict, so the API holds its input to the schema, with a summary
+    and the ``review`` field, of the schema ``review``, and no other field: a finding put in the report's own lists
+    would be lost. Strict takes no lengths: ``validate_report`` still checks the summary's."""
+    from nous.api.runner import report_format
+
+    least = SUBMIT_FINAL_REPORT_SCHEMA["input_schema"]["properties"]["summary"]["minLength"]
+    said = (
+        f"Two or three plain sentences, at least {least} characters, on what `review` says. Only `review` counts: "
+        "nothing that is said here alone is acted on."
+    )
+    properties = {"summary": {"type": "string", "description": said}, "review": review}
+    shape = report_format({"type": "object", "properties": properties, "required": list(properties)})
+    if shape is None:
+        raise ValueError("the review schema cannot be a strict tool's")
+    return {**SUBMIT_FINAL_REPORT_SCHEMA, "strict": True, "input_schema": shape["schema"]}
+
+
 def build_submit_final_report_schema(payload_property_enabled: bool) -> dict[str, Any]:
     """Return a copy of SUBMIT_FINAL_REPORT_SCHEMA with the optional F062
     ``payload`` property conditionally injected.

@@ -222,9 +222,12 @@ TEXT_END_NOTE = (
 # What it is told when it ends with words a second time: its last request asks for the report as JSON, no tool runs.
 REPORT_AS_JSON_NOTE = "Your report was still not sent. Give it now as JSON; nothing else runs."
 TASK_CAP = "task_cap"
-# The keywords a structured-output schema keeps (as the SDK's transform_schema does); the rest, limits and defaults,
-# are dropped: the report's own checks still apply. A schema with any of _FORMAT_REFUSED is not expressed at all.
-_FORMAT_KEEPS = frozenset({"type", "description", "title", "properties", "required", "items", "anyOf", "allOf", "enum"})
+# The keywords a structured-output or strict tool schema keeps; the rest, limits and defaults, are dropped: the report's
+# own checks still apply. A schema with any of _FORMAT_REFUSED is not expressed at all. (minItems may be 0 or 1 only.)
+_FORMAT_KEEPS = frozenset(
+    {"type", "description", "title", "properties", "required", "items", "minItems"}
+    | {"anyOf", "allOf", "enum", "const", "pattern"}
+)
 _FORMAT_REFUSED = frozenset({"oneOf", "not", "$ref", "$defs", "definitions", "patternProperties", "if"})
 
 

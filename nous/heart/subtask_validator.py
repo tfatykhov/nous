@@ -91,6 +91,7 @@ def validate_report(
     *,
     min_summary_chars: int,
     payload_accepted: bool = False,
+    review_accepted: bool = False,
 ) -> ValidationResult:
     """Validate a submit_final_report payload structurally.
 
@@ -123,6 +124,11 @@ def validate_report(
             "validation_failed",
             "schema_invalid: `payload` field is not accepted unless the "
             "subtask was spawned with a payload_schema and F062 is enabled",
+        )
+
+    if not review_accepted and isinstance(payload, dict) and "review" in payload:
+        return ValidationResult.failed(
+            "validation_failed", "schema_invalid: `review` field is accepted only from a team review role's run"
         )
 
     try:
