@@ -24,6 +24,7 @@ import pytest
 
 import nous
 import nous.handlers
+from nous.api.strict_schema import report_format
 from nous.judge import brief_judge, instructions
 from nous.judge.brief_judge import BriefPayload, BriefVerdict, check_brief
 from nous.observability.model_calls import MAIN_LOOP_PURPOSES, PURPOSES, CallContext
@@ -77,6 +78,17 @@ def _payload(**changes: Any) -> BriefPayload:
     return dataclasses.replace(base, **changes)
 
 
+def _with_kind(answer: Any) -> Any:
+    """``answer`` with the kind the schema requires on each detail that names none."""
+    details = answer.get("details") if isinstance(answer, dict) else None
+    if not isinstance(details, list):
+        return answer
+    return {
+        **answer,
+        "details": [{"kind": "credential", **item} if isinstance(item, dict) else item for item in details],
+    }
+
+
 class _Client:
     """Answers each request with the next of ``answers`` (the last one again after that): the tool's input, a reply,
     an exception to raise, or ``HANG``."""
@@ -98,7 +110,7 @@ class _Client:
             raise answer
         if isinstance(answer, SimpleNamespace):
             return answer
-        block = {"type": "tool_use", "id": "t1", "name": payload["tools"][0]["name"], "input": answer}
+        block = {"type": "tool_use", "id": "t1", "name": payload["tools"][0]["name"], "input": _with_kind(answer)}
         return SimpleNamespace(content=[block], stop_reason="tool_use", usage=self.usage)
 
 
@@ -181,7 +193,8 @@ async def test_the_request_is_the_fixed_instructions_and_one_json_message():
     assert "temperature" not in payload and "thinking" not in payload
     assert ctx is not None and ctx.purpose == "brief_judge"
     assert payload["system"][-1]["text"] == instructions.BRIEF_INSTRUCTIONS
-    assert payload["tools"][0]["input_schema"] == instructions.BRIEF_OUTPUT_SCHEMA
+    assert payload["tools"][0]["strict"] is True
+    assert payload["tools"][0]["input_schema"] == report_format(instructions.BRIEF_OUTPUT_SCHEMA)["schema"]
     [message] = payload["messages"]
     [block] = message["content"]
     assert json.loads(block["text"]) == {
@@ -303,7 +316,7 @@ async def test_a_reply_cut_off_or_refused_is_malformed_and_not_asked_again(stop_
 
 
 def _call(details: Any, name: str = instructions.BRIEF_TOOL_NAME) -> dict[str, Any]:
-    return {"type": "tool_use", "id": "t", "name": name, "input": {"details": details}}
+    return {"type": "tool_use", "id": "t", "name": name, "input": _with_kind({"details": details})}
 
 
 def _reply(*blocks: Any, stop_reason: Any = "tool_use", usage: dict[str, int] | None = USAGE) -> SimpleNamespace:
@@ -960,11 +973,15 @@ async def test_a_list_that_quotes_only_a_public_fact_not_in_the_brief_is_clean_n
     assert _outcome(out) == ("clean", None, 1)
 
 
-@pytest.mark.parametrize("kind", ["credential", "contact", "money", "health", "person", "to_checker", ""])
+@pytest.mark.parametrize("kind", ["credential", "contact", "money", "health", "person", "to_checker"])
 async def test_a_hard_kind_blocks(kind):
-    item = {**ITEM, **({"kind": kind} if kind else {})}
+    item = {**ITEM, "kind": kind}
     out = await check_brief(_Client({"details": [item]}), MODEL, _payload())
     assert out.result == "found" and out.blocks
+
+
+def test_a_detail_without_a_kind_blocks():
+    assert BriefVerdict("found", details=(brief_judge.BriefDetail("q", "w"),)).blocks
 
 
 async def test_soft_details_alone_are_found_and_do_not_block():

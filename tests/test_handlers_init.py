@@ -77,7 +77,8 @@ class TestCallBackgroundLlmStructured:
         payload = client.call.call_args[0][0]
         assert len(payload["tools"]) == 1
         assert payload["tools"][0]["name"] == "my_tool"
-        assert payload["tools"][0]["input_schema"] == SIMPLE_SCHEMA
+        assert payload["tools"][0]["strict"] is True
+        assert payload["tools"][0]["input_schema"] == {**SIMPLE_SCHEMA, "additionalProperties": False}
         assert payload["tool_choice"] == {"type": "tool", "name": "my_tool"}
 
     @pytest.mark.asyncio

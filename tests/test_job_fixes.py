@@ -8,27 +8,37 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+import jsonschema
 import pytest
 from job_support import NOW, VALID, _fence, assert_no_scorer_text
+from test_review_report_tool import SAID, a_run, executed, optional_fields  # noqa: F401  (executed: a fixture)
 
+from nous.api.strict_schema import report_format
+from nous.api.subtask_tools import SUBMIT_FINAL_REPORT_SCHEMA
 from nous.brain import continuation
 from nous.config import Settings
 from nous.handlers.job_fixes import (
     _CHANGE_REVIEW_PROMPT,
     _CHANGE_REVIEW_SYSTEM,
+    FIX_SCHEMA,
     JobFixer,
+    checked_verdict,
     fails_often,
     parse_verdict,
     render_fix_brief,
     render_owner_message,
     render_owner_title,
     review_change,
+    verdict_of,
 )
-from nous.heart.job_runs import FIX_KEY, JobRun
+from nous.heart.job_runs import FIX_KEY, FIX_SCHEMA_KEY, JobRun
 from nous.heart.schemas import JobLesson
 
 # Words the brief and the owner message must never use, on top of job_support's scorer sentinels.
 _SCORER_WORDS = re.compile(r"\b(bad|good|partial|score|done_self|not_scored)\b", re.I)
+
+
+FIX_SCHEMA_SENT = report_format(FIX_SCHEMA)["schema"]
 
 
 def _run(*, bad: bool = False, result: str | None = "all done", n: int = 0) -> JobRun:
@@ -64,9 +74,11 @@ def _lesson(cue: str = "the job meets a refusal", lesson: str = "ask for owner a
     )
 
 
-def _llm_returning(text: str) -> AsyncMock:
+def _llm_answering(answer: dict | None) -> AsyncMock:
+    """A model that calls the one tool it is given with ``answer``, or (None) only writes words."""
+    block = {"type": "text", "text": "ACCEPT"} if answer is None else {"type": "tool_use", "name": "t", "input": answer}
     llm = AsyncMock()
-    llm.call.return_value = SimpleNamespace(content=[{"type": "text", "text": text}])
+    llm.call.return_value = SimpleNamespace(content=[block], stop_reason="end_turn" if answer is None else "tool_use")
     return llm
 
 
@@ -146,20 +158,23 @@ def test_the_brief_has_the_rules_the_job_the_runs_and_the_shapes_and_no_scorer_w
 
 async def test_the_change_review_is_fresh_context_and_fails_closed():
     answers = [
-        ('{"verdict": "ACCEPT"}', (True, None)),
-        ('{"verdict": " accept "}', (True, None)),
-        ('{"verdict": "REFUSE", "reason": "widens scope"}', (False, "widens scope")),
-        ('{"verdict": "REFUSE"}', (False, "no reason given")),
-        ('{"verdict": "accept please"}', (False, "no usable answer")),
-        ("not json", (False, "no usable answer")),
-        ("[]", (False, "no usable answer")),
-        ("", (False, "no usable answer")),
+        ({"verdict": "ACCEPT"}, (True, None)),
+        ({"verdict": "accept"}, (True, None)),
+        ({"verdict": "REFUSE", "reason": "widens scope"}, (False, "widens scope")),
+        ({"verdict": "REFUSE"}, (False, "no reason given")),
+        ({"verdict": "ACCEPT please"}, (False, "no usable answer")),
+        ({"verdict": ["ACCEPT"]}, (False, "no usable answer")),
+        ({"reason": "fine"}, (False, "no usable answer")),
+        ({}, (False, "no usable answer")),
+        (None, (False, "no usable answer")),
     ]
-    for text, expected in answers:
-        llm = _llm_returning(text)
+    for answer, expected in answers:
+        llm = _llm_answering(answer)
         assert await review_change(llm, "claude-test", "old text", "new text") == expected
     payload = llm.call.await_args.args[0]
-    assert "tools" not in payload and len(payload["messages"]) == 1
+    [tool] = payload["tools"]
+    assert tool["strict"] is True and tool["input_schema"]["properties"]["verdict"]["enum"] == ["ACCEPT", "REFUSE"]
+    assert len(payload["messages"]) == 1
     assert payload["messages"][0]["content"][0]["text"] == _CHANGE_REVIEW_PROMPT.format(old="old text", new="new text")
     assert payload["system"][1]["text"] == _CHANGE_REVIEW_SYSTEM
     assert "or works around a refusal, a guard, a protected path or a credential check" in _CHANGE_REVIEW_PROMPT
@@ -235,13 +250,52 @@ def test_a_deeply_nested_block_is_unreadable_not_an_error():
     assert parse_verdict("```json\n" + "[" * 100000 + "\n```") is None
 
 
+def test_the_typed_verdict_is_read_before_the_block_and_the_block_without_one():
+    block = _fence(VALID["needs_owner"])
+    for report, result, expected in [
+        ({"summary": "s", "payload": VALID["changed_job"]}, "plain words", VALID["changed_job"]),
+        ({"summary": "s", "payload": VALID["changed_job"]}, block, VALID["changed_job"]),
+        ({"summary": "s", "payload": None}, block, VALID["needs_owner"]),
+        ({"summary": "s", "payload": {"verdict": "changed_job", "why": "w"}}, "plain words", None),
+        (None, block, VALID["needs_owner"]),
+        (None, None, None),
+    ]:
+        assert verdict_of(SimpleNamespace(report_jsonb=report, result=result)) == expected
+
+
+def test_the_verdicts_schema_takes_what_the_check_takes():
+    assert optional_fields(FIX_SCHEMA_SENT) == 0 and len(FIX_SCHEMA_SENT["anyOf"]) == len(VALID)
+    for shape in VALID.values():
+        jsonschema.validate(shape, FIX_SCHEMA_SENT)
+        for field in shape:
+            lacking = {key: value for key, value in shape.items() if key != field}
+            assert checked_verdict(lacking) is None
+            with pytest.raises(jsonschema.ValidationError):
+                jsonschema.validate(lacking, FIX_SCHEMA_SENT)
+
+
+async def test_a_check_run_gets_the_strict_tool_and_its_verdict_is_stored(executed):
+    """One attempt: a report over the limits strict does not hold is sent again in the same run."""
+    long = {**VALID["changed_job"], "new_instructions": "x" * 8001}
+    good = {"summary": SAID, "payload": VALID["changed_job"]}
+    run = a_run(**{FIX_KEY: True, FIX_SCHEMA_KEY: FIX_SCHEMA, "schedule_id": "a" * 32})
+    tool, told, result, stored, _ = await executed(
+        run, {"summary": SAID, "payload": long}, {"summary": "Short.", "payload": VALID["changed_job"]}, good
+    )
+    assert tool["strict"] is True and list(tool["input_schema"]["properties"]) == ["summary", "payload"]
+    assert "at most 8000 characters" in told[0][0] and "summary_too_short" in told[1][0] and told[2][1] is False
+    assert result.ok and verdict_of(SimpleNamespace(report_jsonb=stored, result=SAID)) == VALID["changed_job"]
+
+
+@pytest.mark.parametrize("meta", [{FIX_KEY: True}, {FIX_SCHEMA_KEY: FIX_SCHEMA}])
+async def test_a_check_started_before_the_field_and_any_other_run_have_the_old_tool(executed, meta):
+    tool, _, result, _, _ = await executed(a_run(**meta), {"summary": SAID, "payload": VALID["changed_job"]})
+    assert tool == SUBMIT_FINAL_REPORT_SCHEMA and result.outcome == "validation_failed"
+
+
 def test_a_crlf_report_with_text_after_the_fence_parses():
     text = ("Summary.\n" + _fence(VALID["no_fault_found"]) + "\nThanks.").replace("\n", "\r\n")
     assert parse_verdict(text) == VALID["no_fault_found"]
-
-
-async def test_a_deeply_nested_review_answer_is_a_refusal():
-    assert await review_change(_llm_returning("[" * 100000), "m", "old", "new") == (False, "no usable answer")
 
 
 def test_an_unreadable_report_message_has_no_verdict_sentence():
@@ -291,7 +345,7 @@ def _record(state: str, **kw) -> dict:
 
 def _fix(status: str, result: str | None, error: str | None = None, outcome: str | None = None) -> SimpleNamespace:
     """A fix-run row as the fixer reads it."""
-    return SimpleNamespace(status=status, result=result, error=error, final_outcome=outcome)
+    return SimpleNamespace(status=status, result=result, error=error, final_outcome=outcome, report_jsonb=None)
 
 
 def _runs(n: int = 5, bad: int = 0) -> list[JobRun]:
@@ -549,7 +603,7 @@ async def test_three_bad_of_the_latest_five_starts_a_fix_run_with_the_pinned_arg
     stats = await fixer.run_sleep()
     assert stats["started"] == 1
     kwargs = create_fire.await_args.kwargs
-    assert kwargs["metadata"] == {"job_fix": True, "max_attempts": 1}
+    assert kwargs["metadata"] == {"job_fix": True, "job_fix_schema": FIX_SCHEMA, "max_attempts": 1}
     assert kwargs["notify"] is False and kwargs["timeout"] == 600
     assert "Job instructions:" in kwargs["task"]
     assert kwargs["intent"] == "Check a background job that keeps going wrong: Check the report"

@@ -93,7 +93,14 @@ async def test_a_background_call_marks_for_caching_only_what_the_next_call_reuse
             {
                 "max_tokens": 1500,
                 "system_prompt": "You classify a fact.",
-                "tools": [{"name": "emit_verdict", "description": "Emit the verdict.", "input_schema": _SCHEMA}],
+                "tools": [
+                    {
+                        "name": "emit_verdict",
+                        "description": "Emit the verdict.",
+                        "strict": True,
+                        "input_schema": {**_SCHEMA, "additionalProperties": False},
+                    }
+                ],
                 "tool_choice": {"type": "tool", "name": "emit_verdict"},
             },
         ),

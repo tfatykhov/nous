@@ -255,6 +255,7 @@ nous/
 │       ├── runner.py           # Agent runner (tool loop, streaming)
 │       ├── status_line.py      # The status line (NOUS_STATUS_LINE_ENABLED): the kinds of turn that get it, its text (round, tool calls, changes so far) and the helper that adds it to the outgoing request only
 │       ├── session_referent.py # F110 PR 4: ChannelLastReply, the in-process store of each channel's last interactive reply that the runner hands to a new session's first turn (NOUS_SESSION_REFERENT_ENABLED)
+│       ├── strict_schema.py    # report_format: a JSON schema cut to what a strict tool or output_config.format takes, or None. Used by the structured background calls (`nous/handlers/__init__.py`), the typed report tools and a team run's report as JSON
 │       ├── preamble.py         # CLAUDE_CODE_PREAMBLE: system block 0 of every Messages request (one definition)
 │       ├── model_caps.py       # What a model accepts, by version: legacy Haiku, Haiku 5+ thinking disabled by default
 │       ├── tools.py            # Tool dispatcher + registration; `get_procedure` renders the "Tool notes" procedure from `tool_note` and hides it while inactive or a flag is off

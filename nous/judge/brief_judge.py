@@ -128,17 +128,20 @@ class BriefVerdict:
 
 
 class _LastReply:
-    """The client, keeping the last reply: the shared call returns only the input of the first tool call in it."""
+    """The client, keeping the last reply: the shared call returns only the input of the first tool call in it.
+    ``as_json``: the last request asked for that input as JSON, so its reply holds no call."""
 
     def __init__(self, client: LLMClient) -> None:
         self._client = client
         self.reply: Any = None
+        self.as_json = False
 
     @property
     def supports_call_context(self) -> bool:
         return getattr(self._client, "supports_call_context", False) is True
 
     async def call(self, payload: dict[str, Any], **kwargs: Any) -> Any:
+        self.as_json = "output_config" in payload
         self.reply = await self._client.call(payload, **kwargs)
         return self.reply
 
@@ -387,7 +390,8 @@ async def check_brief(
             usage[key] = usage.get(key, 0) + count
         if kept.reply is not None:
             context = [payload.goal_title, payload.goal_done_when, *payload.public_facts]
-            details = _details(answer, texts, context, payload.public_facts) if _is_one_call(kept.reply) else None
+            whole = kept.as_json or _is_one_call(kept.reply)
+            details = _details(answer, texts, context, payload.public_facts) if whole else None
             if details is None:
                 logger.warning("Brief judge: the answer was not usable")
                 return verdict("unavailable", reason="malformed")

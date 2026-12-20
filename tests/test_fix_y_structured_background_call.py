@@ -52,7 +52,14 @@ def _todays_request(model: str) -> dict[str, Any]:
             {"type": "text", "text": "You classify a fact.", "cache_control": _CACHED},
         ],
         "messages": [{"role": "user", "content": [{"type": "text", "text": "this call's own input"}]}],
-        "tools": [{"name": "emit_verdict", "description": "Emit the verdict.", "input_schema": _SCHEMA}],
+        "tools": [
+            {
+                "name": "emit_verdict",
+                "description": "Emit the verdict.",
+                "strict": True,
+                "input_schema": {**_SCHEMA, "additionalProperties": False},
+            }
+        ],
         "tool_choice": {"type": "tool", "name": "emit_verdict"},
     }
 

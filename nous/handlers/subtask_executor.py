@@ -37,13 +37,14 @@ from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.subtask_tools import (
     SubtaskReportCollector,
-    build_review_report_schema,
     build_submit_final_report_schema,
+    build_typed_report_schema,
     make_submit_final_report_executor,
 )
 from nous.api.tools import build_subtask_prefix
 from nous.cognitive import finish_checks
 from nous.cognitive.claim_verifier import ClaimVerifier, runner_path
+from nous.heart.job_runs import FIX_KEY, FIX_SCHEMA_KEY
 from nous.heart.subtask_report import SubtaskReport
 from nous.heart.subtask_validator import ValidationResult, validate_report
 from nous.resource_link_privacy import links_in, resource_link_scope
@@ -211,19 +212,27 @@ async def execute_hardened(
         and getattr(subtask, "payload_schema", None) is not None
     )
     run_context = ExecutionContext.for_subtask(subtask, session_id)
-    review_schema = (subtask.metadata_ or {}).get(team_task.REVIEW_SCHEMA_KEY) if run_context.review else None
+    run_meta = getattr(subtask, "metadata_", None) or {}
+    review_schema = run_meta.get(team_task.REVIEW_SCHEMA_KEY) if run_context.review else None
     typed_review = isinstance(review_schema, dict)
+    fix_schema = run_meta.get(FIX_SCHEMA_KEY) if FIX_KEY in run_meta else None  # none on a run started before it was
+    typed_fix = isinstance(fix_schema, dict)
     extra_tools: dict[str, tuple[dict, Callable]] = {
         "submit_final_report": (
-            build_review_report_schema(review_schema)
+            build_typed_report_schema("review", review_schema)
             if typed_review
+            else build_typed_report_schema("payload", fix_schema)
+            if typed_fix
             else build_submit_final_report_schema(_payload_property_enabled),
             make_submit_final_report_executor(
-                collector, _report_check(run_context, typed=typed_review, min_summary_chars=min_summary)
+                collector,
+                _fix_check(min_summary)
+                if typed_fix
+                else _report_check(run_context, typed=typed_review, min_summary_chars=min_summary),
             ),
         ),
     }
-    output_format = subtask.output_format
+    output_format = subtask.output_format or (_FIX_OUTPUT_FORMAT if typed_fix else None)
     success_criteria = subtask.success_criteria
     # F062: pass caller-supplied payload_schema only when the flag is on.
     # The settings gate is enforced again at validation time; this gate keeps
@@ -423,7 +432,7 @@ async def execute_hardened(
             last_result = validate_report(
                 last_payload,
                 min_summary_chars=min_summary,
-                payload_accepted=_f062_payload_accepted,
+                payload_accepted=_f062_payload_accepted or typed_fix,
                 review_accepted=typed_review,
             )
 
@@ -686,6 +695,30 @@ def _report_check(
             return "its `review` field is missing"
         result = validate_report(report, min_summary_chars=min_summary_chars, review_accepted=True)
         return result.reason if result.outcome == "validation_failed" else await check(report)
+
+    return checked
+
+
+# In place of the frame's: its lists (``findings[]``) and ``incomplete`` are not fields of a check's report.
+_FIX_OUTPUT_FORMAT = (
+    "The verdict in `payload` and a short `summary`. The report has no other field: what keeps you from finishing is a "
+    "needs_owner verdict, not `incomplete`."
+)
+
+
+def _fix_check(min_summary_chars: int) -> Callable[[dict[str, Any]], Any]:
+    """A job check's run with a typed verdict: what the strict tool does not hold it to (the summary's and the
+    instructions' limits, an empty field), checked while the run can still send the report again."""
+    from nous.handlers.job_fixes import MAX_NEW_INSTRUCTIONS_CHARS, checked_verdict
+
+    async def checked(report: dict[str, Any]) -> str | None:
+        if checked_verdict(report.get("payload")) is None:
+            return (
+                "its `payload` is not one of the verdicts with every field filled in, and new_instructions of at most "
+                f"{MAX_NEW_INSTRUCTIONS_CHARS} characters"
+            )
+        result = validate_report(report, min_summary_chars=min_summary_chars, payload_accepted=True)
+        return result.reason if result.outcome == "validation_failed" else None
 
     return checked
 

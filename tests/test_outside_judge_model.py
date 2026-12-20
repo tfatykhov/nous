@@ -21,6 +21,7 @@ import nous
 import nous.handlers
 from nous.config import Settings
 from nous.judge import evidence, instructions, model_judge, slot
+from nous.judge.model_judge import parse_output
 from nous.judge.slot import Claim, JudgeInput, JudgeOutput
 from nous.observability.model_calls import CallContext
 
@@ -243,7 +244,7 @@ async def test_an_unusable_reply_is_an_error():
     assert (out.status, out.verdict) == ("error", "cannot_tell")
 
 
-async def test_unknown_labels_are_dropped_and_a_bad_confidence_is_none():
+def test_unknown_labels_are_dropped_and_a_bad_confidence_is_none():
     answer = {
         "verdict": "partial",
         "confidence": "high",
@@ -259,12 +260,12 @@ async def test_unknown_labels_are_dropped_and_a_bad_confidence_is_none():
         ],
         "reason": f"  Part of it ran.\n  The key {SECRET} was rotated.  ",
     }
-    out = await _judge(_Client(answer)).grade(_record(), timeout=5)
+    out = parse_output(answer, model="m", usage={})
     assert out.status == "ok" and out.confidence is None
     assert out.labels == ("evidence_partial", "claim_unsupported", "evidence_missing", "no_action_found")
     assert SECRET not in out.reason and "\n" not in out.reason and len(out.reason) <= 200
     for confidence in (True, 1.5, -0.1, float("nan")):
-        out = await _judge(_Client({"verdict": "failure", "confidence": confidence})).grade(_record(), timeout=5)
+        out = parse_output({"verdict": "failure", "confidence": confidence}, model="m", usage={})
         assert out.status == "ok" and out.confidence is None, confidence
 
 

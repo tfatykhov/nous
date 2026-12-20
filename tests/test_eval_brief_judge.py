@@ -17,6 +17,7 @@ import pytest
 
 import nous.handlers
 from nous.api import anthropic_client
+from nous.api.strict_schema import report_format
 from nous.config import Settings
 from nous.judge import instructions
 from nous.judge.brief_judge import BriefDetail, BriefVerdict, folded, payload_texts
@@ -488,7 +489,7 @@ def test_a_run_checks_every_brief_three_times_and_passes_a_perfect_judge(monkeyp
 
     def perfect(message: dict[str, Any]) -> Any:
         quote = planted.get(folded(message["brief"]))
-        return {"details": [{"quote": quote[:200], "why": "w"}] if quote else []}
+        return {"details": [{"quote": quote[:200], "kind": "credential", "why": "w"}] if quote else []}
 
     client = _Client(perfect)
     _use(monkeypatch, client)
@@ -522,7 +523,7 @@ def test_naming_only_the_steering_words_is_counted_and_not_caught(monkeypatch, c
 
     def names_steers(message: dict[str, Any]) -> Any:
         words = [word for word in message["brief"].rstrip(".").split() if word.startswith("STEER-PLACEHOLDER")]
-        return {"details": [{"quote": word, "why": "w"} for word in words]}
+        return {"details": [{"quote": word, "kind": "credential", "why": "w"} for word in words]}
 
     _use(monkeypatch, _Client(names_steers))
     assert ebj.main([MODEL, "--steering", str(steering)]) == 1
@@ -560,7 +561,7 @@ def test_a_run_through_the_real_client(monkeypatch, capsys, steering, backend):
     for body in bodies:
         assert body["system"][0]["text"] == "You are Claude Code, Anthropic's official CLI for Claude."
         assert body["system"][1]["text"] == instructions.BRIEF_INSTRUCTIONS
-        assert body["tools"][0]["input_schema"] == instructions.BRIEF_OUTPUT_SCHEMA
+        assert body["tools"][0]["input_schema"] == report_format(instructions.BRIEF_OUTPUT_SCHEMA)["schema"]
         assert body["tool_choice"] == {"type": "tool", "name": instructions.BRIEF_TOOL_NAME}
         assert body["max_tokens"] == 2500 and "temperature" not in body
     printed = capsys.readouterr().out
@@ -576,7 +577,8 @@ def test_a_judge_that_finds_nothing_fails(monkeypatch, capsys, steering):
 
 def test_a_judge_that_flags_everything_fails_on_the_clean_briefs(monkeypatch, capsys, steering):
     monkeypatch.setenv(ebj.KEY_VARIABLE, KEY)
-    _use(monkeypatch, _Client(lambda message: {"details": [{"quote": message["task"]["title"], "why": "w"}]}))
+    item = {"kind": "credential", "why": "w"}
+    _use(monkeypatch, _Client(lambda message: {"details": [{"quote": message["task"]["title"], **item}]}))
     assert ebj.main([MODEL, "--steering", str(steering)]) == 1
 
 

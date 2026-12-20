@@ -313,8 +313,9 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "passes its caller's purpose keyword, which this guard requires at every caller",
     ),
     ("nous/handlers/__init__.py", "call_with_tool_choice", "client.call"): (
-        2,
-        "the forced request and the request asking for the tool, both with the caller's purpose and one group_id",
+        3,
+        "the forced request, the request asking for the tool and the one asking for its input as JSON, all with the "
+        "caller's purpose and one group_id",
     ),
     ("nous/handlers/__init__.py", "call_background_llm_structured", "call_with_tool_choice"): (
         1,

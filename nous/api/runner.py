@@ -60,6 +60,7 @@ from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.api.session_referent import ChannelLastReply
 from nous.api.smart_compress import add_cache_key, smart_compress
 from nous.api.status_line import STATUS_LINE_KINDS, render_status_line, with_tail_note
+from nous.api.strict_schema import report_format
 from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, SANDBOX_SERVICE_PREFIX, refuse_denylist
 from nous.api.tool_data import as_tool_data
 from nous.api.tool_record import recorded
@@ -222,43 +223,6 @@ TEXT_END_NOTE = (
 # What it is told when it ends with words a second time: its last request asks for the report as JSON, no tool runs.
 REPORT_AS_JSON_NOTE = "Your report was still not sent. Give it now as JSON; nothing else runs."
 TASK_CAP = "task_cap"
-# The keywords a structured-output or strict tool schema keeps; the rest, limits and defaults, are dropped: the report's
-# own checks still apply. A schema with any of _FORMAT_REFUSED is not expressed at all. (minItems may be 0 or 1 only.)
-_FORMAT_KEEPS = frozenset(
-    {"type", "description", "title", "properties", "required", "items", "minItems"}
-    | {"anyOf", "allOf", "enum", "const", "pattern"}
-)
-_FORMAT_REFUSED = frozenset({"oneOf", "not", "$ref", "$defs", "definitions", "patternProperties", "if"})
-
-
-def report_format(schema: Any) -> dict[str, Any] | None:
-    """``output_config.format`` for a tool's ``input_schema``: every object closed with additionalProperties false,
-    only the keywords of _FORMAT_KEEPS kept. None when a part cannot be expressed: a list of types, an object with no
-    properties of its own, oneOf, references.
-    shortcut: such a schema (the F062 ``payload`` property) gets no JSON request, its run ends as before; upgrade
-    when a team run's report carries a payload."""
-
-    def strict(node: Any) -> dict[str, Any]:
-        if not isinstance(node, dict) or isinstance(node.get("type"), list) or _FORMAT_REFUSED & node.keys():
-            raise ValueError(node)
-        out = {key: value for key, value in node.items() if key in _FORMAT_KEEPS}
-        if "properties" in node:
-            out["properties"] = {name: strict(sub) for name, sub in node["properties"].items()}
-        if "items" in node:
-            out["items"] = strict(node["items"])
-        for key in ("anyOf", "allOf"):
-            if key in node:
-                out[key] = [strict(sub) for sub in node[key]]
-        if node.get("type") == "object":
-            if not node.get("properties"):
-                raise ValueError(node)
-            out["additionalProperties"] = False
-        return out
-
-    try:
-        return {"type": "json_schema", "schema": strict(schema)}
-    except (ValueError, AttributeError):
-        return None
 
 
 def _close_status(is_error: bool, uncertain: bool) -> str:
