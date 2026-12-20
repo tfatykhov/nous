@@ -75,7 +75,7 @@ assert not any(any(worker_options.reach(name)) for name in TOOLS)  # team_tools.
 SETTLE_PER_TICK = 50  # review intentions ``settle`` reads in one pass; the rest wait for the next tick
 ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them; a run that read on does not
 READING_RUNS_MAX = 40  # runs that read on (``plan``): no size limit on the work, only this guard against a loop
-RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
+RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per role of a review
 TASK_PURPOSE = "review"  # a role run's team task (brain.team_tasks.purpose, migration 152), not a model-call label
 SO_FAR = "the-review-so-far.json"  # read with read_goal_file, in parts: never one input of a worker's limit
 SO_FAR_WORDS = f"The file {SO_FAR} is the review so far: read all of it with read_goal_file first."
@@ -925,10 +925,9 @@ _ROLE_WORDS = {
         "lines it cites. OUT_OF_SCOPE never applies to a P1 in delivered code. Judge each P3 note by its id. "
         "Disagree when a P3 should be P1 or P2; say which and why. Include the proposed severity in that "
         'disagreement as "severity": "P1" or "P2". Omit severity otherwise. '
-        "When R approved without findings or withdrew the last blocker leaving only upheld notes, give one verdict "
-        'with id "approval": AGREE, or a disagreement with your '
-        f"reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} Every citation you "
-        f"give is checked against the files, whatever the verdict.{_SEVERITY}"
+        'Only when "approval" is among the ids to judge named below, give one verdict with that id: AGREE, or a '
+        f"disagreement with your reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} "
+        f"Every citation you give is checked against the files, whatever the verdict.{_SEVERITY}"
     ),
 }
 
@@ -942,8 +941,10 @@ def brief(
     notes: Sequence[str] = (),
     binary: Mapping[str, str] | None = None,
     frozen: Mapping[str, Sequence[str]] | None = None,
+    judge: Sequence[str] = (),
 ) -> str:
     """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with, within BRIEF_CHARS.
+    ``judge``: the ids the critic's verdicts must name (``review_judge.to_judge``).
     The files are listed, a binary one by what it is (``binary``), a text one by its lines and the read_goal_file calls
     that read it (``frozen``), up to NAMES_SHOWN of them and FILES_CHARS, the rest left to read_goal_file. INTENT and
     the summary are shown and are files to cite; when the text would be too long, they are only named."""
@@ -967,6 +968,10 @@ def brief(
         shown += "\n(none: the work is the summary)"
     words = {LEGACY: _LEGACY_WORDS, FULL_READ: _V2_WORDS, READER: _ROLE_WORDS}[reader(row)]
     turn = words[(role, exchange == 1)] if role == "reviewer" else words[("critic", True)]
+    if judge:
+        turn += f" Judge exactly these: {', '.join(judge)}."
+        if review_judge.APPROVAL not in judge:
+            turn += f" Give no verdict with id {review_judge.APPROVAL}."
     spec = review_judge.envelope_spec(role, exchange, str(row.digest), notes_enabled=reader(row) == READER)
     again = (
         "\n\nYour last run of this turn ended before its report; what it received counts."
@@ -1246,7 +1251,9 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     # runs it is a hold, the review's means, never a verdict; its reason names no file (it reaches the journal).
     why = f"{UNREAD}{why}" if unread else why
     tries = (CONTINUED, UNREAD)  # blocks of runs that are no failed try
-    failed = sum(1 for t in turns if t.state == "failed" and not (t.block or "").startswith(tries)) + (not unread)
+    failed = (not unread) + sum(
+        1 for t in turns if t.role == running.role and t.state == "failed" and not (t.block or "").startswith(tries)
+    )
     if unread and newly_credited(row, turns, running, bound):  # it read on: no role run
         if len(reads) >= READING_RUNS_MAX:
             return replace(step, turn=("failed", None, why[:2000]), held=read_on)
@@ -1254,7 +1261,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     if runs >= ROLE_RUNS_MAX and unread:
         return replace(step, turn=("failed", None, why[:2000]), held=unread_held)
     if failed > RETRIES:
-        held = Held("reviewer_unavailable", f"a second role run of this review failed, the {running.role}'s: {why}")
+        held = Held("reviewer_unavailable", f"the {running.role} failed twice in this review: {why}")
         return replace(step, turn=("failed", None, why[:2000]), held=held)
     if runs >= ROLE_RUNS_MAX:
         if reading:
@@ -1772,7 +1779,8 @@ async def _start_role(
             f"{max(0, min(numbers.left, numbers.goal_left)):,} tokens left, {goal.task_token_cap:,} needed",
         )
     rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
-    text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen)
+    judge = review_judge.to_judge(step.state) if role == "critic" and step.state is not None else ()
+    text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen, judge)
     title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
     done_when = f"The summary you submit with submit_final_report ends with the {review_judge.MARKER} block."
     n = max((v.task.n for v in views), default=0) + 1

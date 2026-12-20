@@ -315,11 +315,16 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         state.to_audit = [APPROVAL]
 
 
+def to_judge(state: State) -> list[str]:
+    """The ids C must judge now, each once and no other: its brief names them and ``_critic`` checks them."""
+    if not state.to_audit and state.notes_enabled and outcome(state).kind == "pass":
+        return [APPROVAL]  # completing missing reading after an otherwise settled review
+    return state.to_audit
+
+
 def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]]) -> None:
     got = [v.id for v in turn.verdicts]
-    expected = state.to_audit
-    if not expected and state.notes_enabled and outcome(state).kind == "pass":
-        expected = [APPROVAL]  # completing missing reading after an otherwise settled review
+    expected = to_judge(state)
     if sorted(got) != sorted(expected):
         raise Malformed(f"the critic must judge exactly {', '.join(expected) or 'nothing'}")
     for v in turn.verdicts:
