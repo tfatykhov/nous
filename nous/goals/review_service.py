@@ -60,10 +60,16 @@ def lead_text(text: str, limit: int) -> str:
     return clip(neutralize(redact_output(text)), limit)
 
 
-def _finding_texts(review: GoalReview | None) -> list[str]:
-    """The findings a cycle shows: the upheld and the unresolved of its latest decided review."""
+def _finding_texts(review: GoalReview | None, *, notes: bool = False) -> list[str]:
+    """Only blocking findings follow a restart. Older verdicts have no separate notes."""
     verdict = review.verdict if review is not None and isinstance(review.verdict, dict) else {}
-    found = [*verdict.get("upheld", []), *verdict.get("unresolved", [])]
+    found = verdict.get("notes", [])
+    if not notes:
+        note_ids = {item.get("id") for item in found if isinstance(item, dict)}
+        found = [
+            item for item in (*verdict.get("upheld", []), *verdict.get("unresolved", []))
+            if isinstance(item, dict) and item.get("id") not in note_ids
+        ]
     return [
         lead_text(f"{f.get('id')} ({f.get('severity')}) {f.get('file')}:{f.get('line')}: {f.get('claim')}", 600)
         for f in found
@@ -131,6 +137,7 @@ class GoalReviewService:
                 held_reason=held,  # type: ignore[typeddict-item]
                 held_why=lead_text(why, 2000) if isinstance(why, str) and why else None,
                 findings=[*carried, *_finding_texts(shown)],
+                notes=_finding_texts(latest if phase == "passed" else shown, notes=True),
                 checks=[],
                 can_restart=restart_refusal(goal, cycle, used) is None,
             ),

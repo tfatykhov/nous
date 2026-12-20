@@ -906,7 +906,9 @@ class TeamTask(Base):
         ),
         CheckConstraint("(run_id IS NULL) = (not_started IS NOT NULL)", name="chk_team_tasks_run"),
         CheckConstraint("difficulty IN ('simple', 'standard', 'hard')", name="team_tasks_difficulty_check"),
-        CheckConstraint("model_source IN ('explicit', 'type', 'difficulty')", name="team_tasks_model_source_check"),
+        CheckConstraint(
+            "model_source IN ('explicit', 'type', 'difficulty', 'escalated')", name="team_tasks_model_source_check"
+        ),
         {"schema": "brain"},
     )
 

@@ -24,7 +24,7 @@ from uuid import UUID
 
 from sqlalchemy import Text, cast, exists, or_, select
 
-from nous import cancel_provenance
+from nous import cancel_provenance, worker_options
 from nous.a2ui.intention_keys import ACTIVE_KEY, INTENTION_DEDUP_PREFIX, KIND_PROPOSAL, KIND_QUESTION, parse_key
 from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext
@@ -206,6 +206,7 @@ class ArrivalState:
     # What the arrival's model calls cost so far, added as each returns: every failure path charges it (2e).
     tokens_in: int = 0
     tokens_out: int = 0
+    coordination: str | None = None
 
     @property
     def has_proposals(self) -> bool:
@@ -1583,6 +1584,14 @@ class ContinuationRunner:
         # F114: a goal session's root sees its goal, and gets the goal tools (extra tools, below).
         goal_turn = await self._goal_turn(claim.root_id, observed) if self._goal_turns is not None else None
         team = goal_turn is not None and goal_turn.team
+        if team and limits.own is not None:
+            try:
+                skill = await worker_options.team_skill(self._heart, settings, "team-coordination")
+            except Exception as exc:
+                logger.warning("Arrival %s skipped team-coordination (%s)", arrival_id, type(exc).__name__)
+            else:
+                state.coordination = f"## How to coordinate\n{neutralize_delimiters(skill.body)}"
+                logger.info("Arrival %s used team-coordination %s version %s", arrival_id, skill.id, skill.version)
         prompt = build_arrival_prompt(
             claim,
             earlier,
@@ -1773,6 +1782,7 @@ class ContinuationRunner:
                 force_tool_on_penultimate=None,  # 5.5-generation models reject a forced tool_choice (spec 4.4)
                 context=context,
                 usage_out=spent,
+                system_prompt_prefix=state.coordination,
             )
         finally:
             state.tokens_in += spent["input_tokens"]

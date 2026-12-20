@@ -21,6 +21,7 @@ import re
 import shutil
 import stat
 import uuid
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -219,55 +220,207 @@ async def cycle_tasks(s: AsyncSession, cycle: GoalReviewCycle) -> list[tuple[int
     return [(n, TaskView(task, run)) for n, task, run in rows]
 
 
-def _replaced(tasks: Sequence[tuple[int, TaskView]]) -> set[tuple[int, int]]:
-    """The tasks (session n, task n) that ended without their work and are settled by a later replacement chain: a
-    task that continues them and is done, or is itself so settled. Only an edge to an earlier task counts (an older
-    row may hold another), so the chains have no cycles; ``seen`` guards anyway."""
-    by_key = {(n, v.task.n): v for n, v in tasks}
-    redone: dict[tuple[int, int], list[tuple[int, int]]] = {}
-    for n, v in tasks:
-        if v.task.continues_n is not None and v.task.continues_n < v.task.n and v.task.not_started != DROPPED:
-            redone.setdefault((n, v.task.continues_n), []).append((n, v.task.n))
+def finished_replacements(views: Sequence[TaskView]) -> dict[int, int]:
+    """Map each failed or blocked task in a session to its newest finished replacement.
 
-    def settled(key: tuple[int, int], seen: frozenset[tuple[int, int]]) -> bool:
-        view = by_key[key]
-        if view.state == DONE:
-            return True
-        if view.task.dropped_at is not None or not (view.state in ENDED_RUNS or view.task.not_started == BLOCKED):
-            return False  # active or retryable work is never settled by a replacement
-        return any(later not in seen and settled(later, seen | {later}) for later in redone.get(key, []))
-
-    return {key for key in by_key if by_key[key].state != DONE and settled(key, frozenset({key}))}
-
-
-def unready(tasks: Sequence[tuple[int, TaskView]], session_n: int) -> list[str]:
-    """Why the cycle's work is not ready for review, one line per task, [] when it is. Queued, working, waiting work
-    and work the check stopped always count, whatever replaced it. A task that ended without its work (failed,
-    cancelled, unfinished, never started) counts unless a later chain of tasks that continue it (of its session) ends
-    done, or the lead dropped it (``task_drop``). A task the harness dropped never counts."""
-    settled = _replaced(tasks)
-    problems = []
-    for n, view in tasks:
-        task = view.task
-        if task.not_started == DROPPED or task.dropped_at is not None or (n, task.n) in settled or view.state == DONE:
+    Follow only links to earlier tasks. Walking backwards lets a finished redo settle several failed
+    attempts, but never an open, retryable or dropped one.
+    """
+    eligible = {
+        v.task.n
+        for v in views
+        if v.task.dropped_at is None and (v.state in ENDED_RUNS or v.task.not_started == BLOCKED)
+    }
+    replacements: dict[int, int] = {}
+    for view in sorted(views, key=lambda v: v.task.n, reverse=True):
+        n, parent = view.task.n, view.task.continues_n
+        if parent is None or parent >= n or parent not in eligible or view.task.not_started == DROPPED:
             continue
-        here = n == session_n
-        name = f"task {task.n}" if here else f"task {task.n} of session {n}"
-        redo = (
-            f"redo it with continues, or drop it with task_drop(task={task.n}, why=...)"
-            if here
-            else f"drop it with task_drop(session={n}, task={task.n}, why=...) and give its work out again"
-        )
+        done = n if view.state == DONE else replacements.get(n)
+        if done is not None:
+            replacements[parent] = max(done, replacements.get(parent, 0))
+    return replacements
+
+
+AFTER_MAX = 4
+STOPPED = ("found", "found_twice")
+
+
+class InputProblem(ValueError):
+    def __init__(self, message: str, *, missing_redo: int | None = None):
+        super().__init__(message)
+        self.missing_redo = missing_redo
+
+
+def dropped(task: TeamTask) -> bool:
+    return task.dropped_at is not None or task.not_started == DROPPED
+
+
+def usable(view: TaskView) -> bool:
+    return not dropped(view.task) and (view.state == DONE or view.open or view.task.not_started == WAITING)
+
+
+def _listed_task(view: TaskView) -> str:
+    task = view.task
+    if dropped(task):
+        return f"task {task.n} was dropped"
+    if task.not_started in STOPPED or task.not_started == BLOCKED:
+        return f"task {task.n} was {'blocked' if task.not_started == BLOCKED else 'stopped'}"
+    return f"task {task.n} is {task.not_started or view.state}"
+
+
+class TaskHistory:
+    """One session, with only links to earlier tasks. A redo may split into several parts."""
+
+    def __init__(self, views: Sequence[TaskView]):
+        self.by_n = {v.task.n: v for v in sorted(views, key=lambda v: v.task.n)}
+        self.children: dict[int, list[TaskView]] = {}
+        for n, view in self.by_n.items():
+            parent = view.task.continues_n
+            if parent is not None and parent < n:
+                self.children.setdefault(parent, []).append(view)
+
+    def ancestors(self, n: int) -> Iterator[TaskView]:
+        while (parent := self.by_n[n].task.continues_n) is not None and parent < n and parent in self.by_n:
+            yield self.by_n[parent]
+            n = parent
+
+    def under(self, n: int) -> list[TaskView]:
+        found = {n}
+        below = []
+        for number, view in self.by_n.items():
+            parent = view.task.continues_n
+            if parent is not None and parent < number and parent in found:
+                found.add(number)
+                below.append(view)
+        return below
+
+    def newest_usable(self, n: int) -> TaskView | None:
+        return next((v for v in reversed(self.under(n)) if usable(v)), None)
+
+    def follow_up(self, task: TeamTask) -> bool:
+        return any(v.state != DONE and v.task.n in task.after for v in self.ancestors(task.n))
+
+    def inherited_after(self, task: TeamTask, online: bool) -> list[int]:
+        """Take the first usable result of each split, never a redo of the requesting task itself."""
+        skip = {task.n, *(v.task.n for v in self.under(task.n))}
+        own = f"continues={task.n} with your own after"
+
+        def children(n: int) -> list[TaskView]:
+            return [v for v in self.children.get(n, ()) if v.task.n not in skip]
+
+        def not_plain(n: int) -> InputProblem:
+            listing = ", ".join(_listed_task(v) for v in self.under(n))
+            return InputProblem(f"task {n}'s redo history is not a plain chain; give your own after ({own}): {listing}")
+
+        inherited: list[int] = []
+        for original in task.after:
+            pending = deque([original])
+            parts = []
+            missing = None
+            while pending:
+                n = pending.popleft()
+                view = self.by_n.get(n)
+                if view is None:
+                    raise InputProblem(f"task {n} is missing. Use continues with your own after")
+                if n != original and (view.task.not_started in STOPPED or self.follow_up(view.task)):
+                    raise not_plain(original)
+                if usable(view):
+                    parts.append(n)
+                elif view.state in ENDED_RUNS or view.task.not_started == BLOCKED:
+                    redos = children(n)
+                    if any(dropped(v.task) and children(v.task.n) for v in redos):
+                        raise not_plain(original)
+                    live = [v.task.n for v in redos if not dropped(v.task)]
+                    if not live and missing is None:
+                        missing = view  # another branch may still require the full listing
+                    pending.extend(live)
+                else:
+                    raise InputProblem(f"task {n} was stopped: revise it, or use continues with your own after")
+            if missing is not None:
+                reason = "was blocked" if missing.task.not_started == BLOCKED else missing.state
+                raise InputProblem(
+                    f"task {missing.task.n} {reason} and has no redo: redo it, or use continues with your own after",
+                    missing_redo=missing.task.n,
+                )
+            inherited.extend(sorted(parts))
+        inherited = list(dict.fromkeys(inherited))
+        if len(inherited) > AFTER_MAX:
+            raise InputProblem(
+                f"the split needs {len(inherited)} inputs. Use continues with your own after of at most {AFTER_MAX}"
+            )
+        for n in inherited:
+            if online and self.by_n[n].task.side != "out":
+                raise InputProblem(
+                    f"task {n} does not go online, and a task that goes online waits only on such tasks: "
+                    f"use {own}, of tasks that go online"
+                )
+        return inherited
+
+    def way_out(self, task: TeamTask, review_on: bool) -> str:
+        """A revision keeps its dead input. Tell the lead how a new task can get a usable input instead."""
+        if task.not_started != "found" or not self.dead_input(task):
+            return ""
+        drop = f", or drop it with task_drop(task={task.n})" if review_on else ""
+        try:
+            self.inherited_after(task, task.side == "out")
+        except InputProblem as exc:
+            if (first := exc.missing_redo) is not None:
+                return f": first redo task {first} with continues={first}, then this one with continues={task.n}{drop}"
+            return f": redo it with continues={task.n} and your own after{drop}"
+        return f": redo it with continues={task.n}{drop}"
+
+    def dead_input(self, task: TeamTask) -> bool:
+        return any(n in self.by_n and not usable(self.by_n[n]) for n in task.after)
+
+    def unready(
+        self, views: Sequence[TaskView], review_on: bool, *, earlier: int | None = None, omit: TaskView | None = None
+    ) -> list[str]:
+        settled = finished_replacements(views)
+        return [
+            self.unready_line(v, review_on, earlier)
+            for v in views
+            if v is not omit and not dropped(v.task) and v.task.n not in settled and v.state != DONE
+        ]
+
+    def unready_line(self, view: TaskView, review_on: bool, earlier: int | None = None) -> str:
+        """Explain one unsettled task, qualifying numbers of a previous session."""
+        task = view.task
+        suffix = "" if earlier is None else f" of session {earlier}"
+        name = f"task {task.n}{suffix}"
+        session = "" if earlier is None else f"session={earlier}, "
+        drop = f"task_drop({session}task={task.n}, why=...)"
         if task.not_started == WAITING:
-            problems.append(f"{name} is waiting for the tasks it comes after")
-        elif task.not_started == BLOCKED:
-            problems.append(f"{name} was never started, as a task it came after did not finish: {redo}")
-        elif task.not_started is not None:
-            problems.append(f"{name} was not started: the check stopped it")
+            return f"{name} is waiting for the tasks it comes after"
+        if task.not_started == BLOCKED:
+            start = f"{name} was never started, as a task it came after did not finish"
+        elif task.not_started in STOPPED:
+            start = f"{name} was not started: the check stopped it"
         elif view.state in ENDED_RUNS:
-            problems.append(f"{name} is {view.state}: {redo}")
+            start = f"{name} is {view.state}"
         else:
-            problems.append(f"{name} is {view.state}")
+            return f"{name} is {view.state}"
+        if redo := self.newest_usable(task.n):
+            line = f"{start}: its redo, task {redo.task.n}{suffix}, is {redo.task.not_started or redo.state}"
+            return line + (f"; drop this one with {drop}" if review_on and redo.state == DONE else "")
+        if earlier is not None:
+            return f"{start}: drop it with {drop} and give its work out again" if review_on else start
+        if task.not_started in STOPPED:
+            if task.not_started == "found_twice" and review_on and self.dead_input(task):
+                return f"{start}: drop it with {drop}"
+            return start + self.way_out(task, review_on)
+        return f"{start}: redo it with continues" + (f", or drop it with {drop}" if review_on else "")
+
+
+def unready(tasks: Sequence[tuple[int, TaskView]], session_n: int, *, review_on: bool = True) -> list[str]:
+    """One line per unsettled task. Only finished replacements settle failed or blocked work."""
+    by_session: dict[int, list[TaskView]] = {}
+    for n, view in tasks:
+        by_session.setdefault(n, []).append(view)
+    problems = []
+    for n, views in by_session.items():
+        earlier = None if n == session_n else n
+        problems.extend(TaskHistory(views).unready(views, review_on, earlier=earlier))
     return problems
 
 

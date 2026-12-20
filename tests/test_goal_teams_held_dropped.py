@@ -14,7 +14,7 @@ from test_goal_teams_assign import CLEAN, FOUND, OUT, Client, assign, finish, ro
 
 from nous.brain import continuation
 from nous.goals.team_tools import secret_found
-from nous.storage.models import TeamMessage
+from nous.storage.models import Intention, ResultInbox, TeamMessage
 
 pytestmark = pytest.mark.postgres_only
 
@@ -207,8 +207,6 @@ def test_the_label_is_written_in_its_listed_spelling(text, label):
 
 
 async def test_an_arrival_whose_withdrawn_request_was_never_settled_is_woken_by_the_sweep(runner_env, tmp_path):  # noqa: F811
-    from nous.storage.models import Intention
-
     w, _proposal = await asked(runner_env, tmp_path)
     on = tools(w, arrival_n=2, client=Client(CLEAN))
 
@@ -261,3 +259,63 @@ async def test_the_drop_takes_the_root_before_the_proposal_so_an_owner_action_ca
     text, is_error = await asyncio.wait_for(late, 60)
     assert not is_error and DROPPED_SAID in text
     assert [p.state for p in await proposals(w)] == ["cancelled"]
+
+
+async def test_lead_drop_withdraws_request_and_tells_waiting_intention(runner_env, tmp_path):  # noqa: F811
+    w, proposal = await asked(runner_env, tmp_path)
+    async with w.db.session() as s:
+        waiting = (
+            await s.scalars(
+                select(Intention.id).where(Intention.agent_id == w.agent, Intention.state == "awaiting_owner")
+            )
+        ).one()
+    turn = tools(w, arrival_n=2)
+    withdraw = turn._withdraw
+
+    async def check_lock(s, task):
+        # A concurrent decision cannot take the root before the proposal is withdrawn.
+        async with w.db.session() as other:
+            root = select(Intention.id).where(Intention.id == proposal.root_id)
+            assert await other.scalar(root.with_for_update(skip_locked=True)) is None
+        await withdraw(s, task)
+
+    turn._withdraw = check_lock
+    said, error = await turn.task_drop(task=1, why="We no longer need this.")
+    assert not error, said
+    [task] = await rows(w)
+    assert task.not_started == "dropped" and task.dropped_at and task.dropped_why == "We no longer need this."
+    assert [p.state for p in await proposals(w)] == ["cancelled"]
+    async with w.db.session() as s:
+        receipt = (
+            await s.scalars(
+                select(ResultInbox).where(ResultInbox.source_id == continuation._receipt_id(proposal.id, waiting))
+            )
+        ).one()
+        assert receipt.msg_type == "INFORM"
+    assert (await yes(w, proposal)).state == "cancelled"
+    said, started = await turn.start_asked(proposal.arguments)
+    assert not started and "you dropped it" in said and "member" not in said, said
+    said, error = await assign(w, OUT, task=1, on=turn)
+    assert error and "you dropped it" in said and "member" not in said, said
+    assert not await runs(w)
+
+
+async def test_lead_can_clear_a_stopped_task_after_its_input_fails(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    first = tools(w, client=Client(CLEAN, FOUND))
+    assert not (await assign(w, OUT, on=first, member="Ann"))[1]
+    await assign(w, OUT, on=first, after=[1])
+    assert (await rows(w))[1].not_started == "found"
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    turn = tools(w, arrival_n=2)
+    for verb in ("task", "continues"):
+        said, error = await assign(w, OUT, on=turn, **{verb: 2})
+        assert error and "first redo task 1 with continues=1, then this one with continues=2" in said, said
+    assert "first redo task 1 with continues=1" in await turn._team_status()
+    said, error = await turn.task_drop(task=2, why="No source.")
+    assert not error, said
+    said, error = await assign(w, OUT, task=2, on=turn)
+    assert error and "you dropped it" in said, said
+    assert (await rows(w))[1].not_started == "dropped"
+    status = await turn._team_status()
+    assert "you dropped it" in status and "member was given other work" not in status
