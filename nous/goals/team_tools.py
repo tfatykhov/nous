@@ -286,8 +286,9 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "continues": {
                 "type": "integer",
                 "description": "Optional. The number of the task this one redoes, in whole or in part. "
-                "It inherits that task's dependencies, using the latest finished redo of a failed input, "
-                "unless you supply after.",
+                "Unless you supply after, it inherits each input. For a failed input it takes the first done, "
+                "running or waiting task on every redo branch, skipping dropped redos. It waits for unfinished parts. "
+                "If a part has no usable redo, redo that part or supply after.",
             },
             "after": {
                 "type": "array",
@@ -551,14 +552,48 @@ def _highest_failure(attempts: Sequence[TaskView]) -> str | None:
     return next((model for model in reversed(worker_options.MODEL_TIERS) if model in failed), None)
 
 
+def _input_redos(views: Sequence[TaskView]) -> dict[int, list[int]]:
+    """Every live split of an input matters, even when one finished redo already settles it for review."""
+    redos: dict[int, list[int]] = {}
+    for view in views:
+        task = view.task
+        # Ignore dropped children, but still look up children of a dropped original input.
+        if task.continues_n is None or task.continues_n >= task.n or task.dropped_at or task.not_started == DROPPED:
+            continue
+        redos.setdefault(task.continues_n, []).append(task.n)
+    return redos
+
+
 def _inherited_after(views: Sequence[TaskView], after: list[int]) -> list[int]:
     if not after:
         return []
-    replacements = review_flow.finished_replacements(views)
-    inherited = list(dict.fromkeys(replacements.get(n, n) for n in after))
-    for view in views:
-        if view.task.n in inherited and (view.state in review_flow.ENDED_RUNS or view.task.not_started == BLOCKED):
-            raise _Refused(f"to inherit the inputs, redo task {view.task.n} first or use continues with your own after")
+    by_n = {v.task.n: v for v in views}
+    redos = _input_redos(views)
+    inherited: list[int] = []
+    for original in after:
+        pending = [original]
+        parts = []
+        while pending:
+            n = pending.pop()
+            view = by_n.get(n)
+            if view is None:
+                raise _Refused(f"task {n} is missing. Use continues with your own after")
+            if view.state == DONE or view.open or view.task.not_started == WAITING:
+                parts.append(n)
+            elif view.state in review_flow.ENDED_RUNS or view.task.not_started == BLOCKED:
+                if n not in redos:
+                    reason = "was blocked" if view.task.not_started == BLOCKED else view.state
+                    raise _Refused(f"task {n} {reason} and has no redo: redo it, or use continues with your own after")
+                pending.extend(redos[n])
+            else:
+                raise _Refused(f"task {n} was stopped: revise it, or use continues with your own after")
+        # Preserve the original input order, with each split in task-number order.
+        inherited.extend(sorted(parts))
+    inherited = list(dict.fromkeys(inherited))
+    if len(inherited) > AFTER_MAX:
+        raise _Refused(
+            f"the split needs {len(inherited)} inputs. Use continues with your own after of at most {AFTER_MAX}"
+        )
     return inherited
 
 

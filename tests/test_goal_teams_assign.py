@@ -2860,8 +2860,8 @@ async def test_revision_without_override_rechecks_failed_floor(runner_env, tmp_p
     assert (await runs(w))[-1].model == OPUS
 
 
-@pytest.mark.parametrize("depth", [0, 1, 2])
-async def test_blocked_continuation_inherits_finished_input(runner_env, tmp_path, depth):  # noqa: F811
+async def blocked_input_world(runner_env, tmp_path):  # noqa: F811
+    """Task 2 cannot start because its only input, task 1, failed."""
     w = await world(runner_env, tmp_path)
     turn = tools(w)
     assert not (await assign(w, member="Ann", on=turn))[1]
@@ -2869,8 +2869,14 @@ async def test_blocked_continuation_inherits_finished_input(runner_env, tmp_path
     await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
     await tools(w, arrival_n=2).start_ready()
     assert (await rows(w))[1].not_started == "blocked"
+    return w
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+async def test_blocked_continuation_inherits_finished_input(runner_env, tmp_path, depth):  # noqa: F811
+    w = await blocked_input_world(runner_env, tmp_path)
     if not depth:
-        said = await refused(w, "redo task 1 first", continues=2, on=tools(w, arrival_n=3))
+        said = await refused(w, "task 1 failed and has no redo", continues=2, on=tools(w, arrival_n=3))
         assert "after" in said
         assert not (await assign(w, continues=2, after=[], on=tools(w, arrival_n=3)))[1]
         assert (await rows(w))[-1].after == []
@@ -2907,3 +2913,89 @@ async def test_retry_skips_a_blocked_redo(runner_env, tmp_path):  # noqa: F811
     assert not error and "already given out" not in said, said
     redo = (await rows(w))[-1]
     assert (redo.n, redo.continues_n, redo.after) == (4, 1, []) and redo.run_id
+
+
+@pytest.mark.parametrize("case", ["done", "running", "failed", "nested", "dropped"])
+async def test_inherit_every_split_input(runner_env, tmp_path, case):  # noqa: F811
+    w = await blocked_input_world(runner_env, tmp_path)
+    turn = tools(w, arrival_n=3)
+    for member in ("Cy", "Di"):
+        assert not (await assign(w, member=member, continues=1, on=turn))[1]
+    _, three, four = await runs(w)
+    if case == "nested":
+        await finish(w, three, status="failed", final_outcome="errored")
+        assert not (await assign(w, member="Eve", continues=3, on=tools(w, arrival_n=4)))[1]
+        await finish(w, (await runs(w))[-1], result="Part 5.")
+    else:
+        await finish(w, three, result="Part 3.")
+    if case in ("failed", "dropped"):
+        await finish(w, four, status="failed", final_outcome="errored")
+        if case == "failed":
+            said = await refused(w, "task 4 failed and has no redo", continues=2, on=tools(w, arrival_n=5))
+            assert "use continues with your own after" in said
+            return
+        assert not (await turn.task_drop(task=4, why="Part 3 covers this."))[1]
+    elif case != "running":
+        await finish(w, four, result="Part 4.")
+
+    said, error = await assign(w, member="Bo", continues=2, on=tools(w, arrival_n=5))
+    assert not error, said
+    redo = (await rows(w))[-1]
+    expected = {"nested": [4, 5], "dropped": [3]}.get(case, [3, 4])
+    assert redo.after == expected
+    if case == "running":
+        assert redo.not_started == "waiting" and redo.run_id is None
+        await finish(w, four, result="Part 4.")
+        await tools(w, arrival_n=6).start_ready()
+        redo = (await rows(w))[-1]
+    assert redo.run_id and [item["from"] for item in redo.inputs] == expected
+    for i, n in enumerate(expected, 1):
+        assert f"Part {n}." in task_path(w, redo.n, f"inputs/input-{i}").read_text()
+
+
+@pytest.mark.parametrize("case", ["running", "waiting", "dropped_parent", "follow_up"])
+async def test_inherit_first_usable_redo(runner_env, tmp_path, case):  # noqa: F811
+    w = await blocked_input_world(runner_env, tmp_path)
+    turn = tools(w, arrival_n=3)
+    if case == "waiting":
+        assert not (await assign(w, member="Cy", on=turn))[1]
+        assert not (await assign(w, member="Di", continues=1, after=[3], on=turn))[1]
+    else:
+        assert not (await assign(w, member="Cy", continues=1, on=turn))[1]
+    if case in ("dropped_parent", "follow_up"):
+        await finish(w, (await runs(w))[-1], result="Original output.")
+        if case == "dropped_parent":
+            assert not (await turn.task_drop(task=1, why="Already redone."))[1]
+        else:
+            assert not (await assign(w, member="Di", on=turn))[1]
+            assert not (await assign(w, member="Eve", continues=3, on=turn))[1]
+            await finish(w, (await runs(w))[-1], result="Follow-up.")
+
+    said, error = await assign(w, member="Bo", continues=2, on=tools(w, arrival_n=4))
+    assert not error, said
+    redo = (await rows(w))[-1]
+    assert redo.after == ([4] if case == "waiting" else [3])
+    if case in ("running", "waiting"):
+        assert redo.not_started == "waiting" and redo.run_id is None
+    else:
+        assert redo.run_id and [item["from"] for item in redo.inputs] == [3]
+
+
+async def test_stopped_input_branch_names_the_missing_part(runner_env, tmp_path):  # noqa: F811
+    w = await blocked_input_world(runner_env, tmp_path)
+    turn = tools(w, arrival_n=3, client=Client(FOUND))
+    assert not (await assign(w, member="Cy", continues=1, on=turn))[1]
+    await finish(w, (await runs(w))[-1])
+    await assign(w, OUT, continues=1, on=turn)
+    assert (await rows(w))[-1].not_started == "found"
+    said = await refused(w, "task 4 was stopped", continues=2, on=tools(w, arrival_n=4))
+    assert "your own after" in said
+
+
+async def test_split_inputs_cannot_silently_exceed_after_limit(runner_env, tmp_path):  # noqa: F811
+    w = await blocked_input_world(runner_env, tmp_path)
+    for i in range(team_tools.AFTER_MAX + 1):
+        said, error = await assign(w, member="Cy", continues=1, on=tools(w, arrival_n=3 + i))
+        assert not error, said
+        await finish(w, (await runs(w))[-1])
+    await refused(w, "at most 4", continues=2, on=tools(w, arrival_n=10))
