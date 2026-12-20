@@ -921,7 +921,7 @@ class Judge(Client):
     async def call(self, payload, call_context=None):
         message = payload["messages"][0]["content"][0]["text"]
         self.sent.append(json.loads(message))
-        listed = [{"quote": word, "why": "The task does not need it."} for word in self.words if word in message]
+        listed = [{"quote": word, "kind": "money", "why": "Not needed."} for word in self.words if word in message]
         self.answers = [{"details": listed}]
         return await super().call(payload, call_context)
 
