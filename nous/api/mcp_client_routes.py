@@ -39,12 +39,13 @@ repeats a credential it was sent or the server's stored one, is 502 with a fixed
 
 OAuth sign-in (PR 2d, ``nous/mcp_client/oauth.py``): ``POST /oauth/start`` discovers the server's provider, registers
 a client (or takes the owner's client id, or reuses the stored one while the issuer is unchanged) and answers with the
-address the owner's browser opens and the authorization and token hosts. The provider sends the browser back to
+address the owner's browser opens and the authorization and token hosts. By default the browser returns to
 ``<NOUS_A2UI_PUBLIC_BASE_URL>/integrations/mcp/oauth/callback`` (a GET through the same proxy, so it carries the proxy
 secret too), which exchanges the code and answers with one of two fixed pages that reflect nothing of the request
 (``default-src 'none'``, no script); ``POST /oauth/complete`` takes the address pasted from the browser's address bar
-instead. ``GET /oauth/flows/{id}`` says how a sign-in stands. For a stored server at the same address the tokens are
-stored at once (a new credential row: the connection is dropped); for a new one the finished sign-in is held in memory
+instead. With ``loopback: true`` only paste-back can finish the sign-in. ``GET /oauth/flows/{id}`` reports status.
+For a stored server at the same address the tokens are stored at once (the connection is dropped).
+For a new one the finished sign-in is held in memory
 until ``POST /servers`` with its ``oauth_flow_id`` stores it with the server (``POST /probe`` takes it too). A sign-in
 is bound to its server name and address. ``POST /servers/{name}/sign-out`` deletes the stored tokens (the provider's
 grant is not revoked). No answer, log line or event carries a code, a state, a verifier or a token; the uvicorn access
@@ -113,6 +114,7 @@ from nous.mcp_client.oauth import (
     discover,
     exchange_code,
     host_of,
+    loopback_redirect,
     metadata_client,
     owner_client,
     owner_scope,
@@ -922,14 +924,12 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
         return _Refused(exc.status, str(exc))
 
     async def oauth_start(request: Request) -> JSONResponse:
-        """POST /integrations/mcp/oauth/start ``{name, url, client_id?, client_secret?, scope?}``: discover the
-        server's provider, choose a client (the owner's ``client_id``, else the stored one while the issuer is
-        unchanged, else Nous's client ID metadata document when the provider takes one and the host names it, else
-        dynamic registration) and start a sign-in: ``{flow_id, authorization_url, authorization_host, token_host,
-        registration, scope, expires_in}``. For a stored server the URL must be its stored one. A sign-in pending for
-        the same name and URL is replaced (its client reused while the issuer is unchanged). Nothing is stored."""
+        """Discover the provider and start a sign-in, replacing any pending one for this server. Reuse a client
+        only for the same issuer and callback mode. The optional loopback mode requires manual paste-back and
+        cannot use the metadata document, which advertises only the HTTPS callback."""
         body = await _body(request)
-        _only(body, {"name", "url", "client_id", "client_secret", "scope"})
+        _only(body, {"name", "url", "client_id", "client_secret", "scope", "loopback"})
+        loopback = _flag(body, "loopback") is True
         redirect = redirect_address()
         if redirect is None:
             raise _Refused(409, OAUTH_UNAVAILABLE_TEXT)
@@ -945,7 +945,9 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
         # "Start again": the pending sign-in is replaced and its client reused. Held now: a flow that ends meanwhile
         # drops its client's secret.
         pending = manager.flows.pending_for(config.name, config.url)
-        pending_client, pending_issuer = (pending.client, pending.discovery.issuer) if pending else (None, None)
+        if pending is not None and (pending.loopback_port is not None) != loopback:
+            pending = None
+        pending_client = pending.client if pending else None
         reuse = None
         if current is not None:
             if current[0].url != config.url:
@@ -959,8 +961,11 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             discovery = await discover(config.url, http, allow, scope)
             # The owner's client id again with no secret ("Start again" clears the typed secret): the pending or
             # stored client of that id keeps its secret, so a confidential client does not turn public.
-            known = [(pending_client, pending_issuer)]
-            if reuse is not None:
+            # Keep each client paired with the port it registered. HTTPS clients have no loopback port.
+            known: list[tuple[Client, int | None]] = []
+            if pending and pending_client and pending.discovery.issuer == discovery.issuer:
+                known.append((pending_client, pending.loopback_port))
+            if reuse and reuse.issuer == discovery.issuer and (reuse.loopback_port is not None) == loopback:
                 known.append(
                     (
                         Client(
@@ -970,31 +975,24 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
                             "provided",
                             reuse.client_document,
                         ),
-                        reuse.issuer,
+                        reuse.loopback_port,
                     )
                 )
             # The document in use at this provider: None when the provider takes none or the host names none. A
             # pending or stored client that was another document (the setting changed or was removed) is not used
             # again: its address may no longer serve one.
-            document = metadata_address() if takes_document(discovery) else None
-            reusable = next(
-                (
-                    c
-                    for c, issuer in known
-                    if c is not None and issuer == discovery.issuer and not another_document(c, document)
-                ),
-                None,
-            )
-            same = next(
-                (c for c, issuer in known if c is not None and c.client_id == client_id and issuer == discovery.issuer),
-                None,
-            )
-            if client_id is not None and client_secret is None and same is not None:
-                client = replace(same, registration="provided")  # the same client: still the document if it was
+            document = metadata_address() if not loopback and takes_document(discovery) else None
+            # The pending sign-in's registration takes precedence over the stored one.
+            if client_id is not None:
+                reusable, port = next(((c, p) for c, p in known if c.client_id == client_id), (None, None))
+            else:
+                reusable, port = next(((c, p) for c, p in known if not another_document(c, document)), (None, None))
+            if loopback:
+                redirect = loopback_redirect(port)
+            if reusable is not None and client_secret is None:
+                client = replace(reusable, registration="provided" if client_id else "reused")
             elif client_id is not None:
                 client = owner_client(discovery, client_id, client_secret)
-            elif reusable is not None:  # the pending sign-in's client before the stored one
-                client = replace(reusable, registration="reused")
             elif document is not None:
                 client = metadata_client(document)
             else:
@@ -1007,6 +1005,7 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             {
                 "flow_id": flow.flow_id,
                 "authorization_url": flow.authorization_url(),
+                **({"loopback_redirect": redirect} if loopback else {}),
                 "authorization_host": host_of(discovery.authorization_endpoint),
                 "token_host": host_of(discovery.token_endpoint),
                 "registration": client.registration,
@@ -1104,14 +1103,18 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
         the sign-in failed."""
         body = await _body(request)
         _only(body, {"flow_id", "callback_url", "code", "state", "iss"})
-        redirect = redirect_address()
-        if redirect is None:
+        if redirect_address() is None:
             raise _Refused(409, OAUTH_UNAVAILABLE_TEXT)
+        pending = manager.flows.get(body.get("flow_id"))
+        if pending is None:
+            raise _Refused(409, "that sign-in is not waiting for an answer: sign in again")
+        if pending.loopback_port is not None and "callback_url" not in body:
+            raise _Refused(400, "paste the full localhost return address")
         if "callback_url" in body:
             if "code" in body or "state" in body or "iss" in body:
                 raise _Refused(400, "give callback_url, or code and state (and iss)")
             try:
-                params = callback_params(body["callback_url"], redirect)
+                params = callback_params(body["callback_url"], pending.redirect)
             except OAuthProblem as exc:
                 raise oauth_problem(exc) from None
         else:

@@ -118,6 +118,7 @@ class OAuthRecord:
     expires_at: int | None
     lifetime: int | None = None
     client_document: bool = False
+    loopback_port: int | None = None  # the port registered for manual paste-back, absent for HTTPS
 
     def values(self) -> list[str]:
         """The record's secret values: what a result or a listing must not repeat."""
@@ -129,11 +130,12 @@ _OAUTH_OPTIONAL_TEXT = ("client_secret", "scope", "refresh_token")
 
 
 def oauth_plaintext(record: OAuthRecord) -> bytes:
-    """The canonical plaintext of a token record. ``client_document`` is written only when true, so a record with a
-    registered or typed client reads the same on a build from before the field existed."""
+    """Omit unused options so existing HTTPS records remain readable on older builds."""
     plain = {"v": 1, **asdict(record)}
     if not record.client_document:
         del plain["client_document"]
+    if record.loopback_port is None:
+        del plain["loopback_port"]
     return json.dumps(plain, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -146,7 +148,11 @@ def _oauth_of(plaintext: bytes) -> OAuthRecord:
     if isinstance(record, dict):
         record.setdefault("lifetime", None)  # a record sealed before the field existed
         record.setdefault("client_document", False)  # written only when true
+        record.setdefault("loopback_port", None)  # older clients used the dashboard callback
     if not isinstance(record, dict) or record.pop("v", None) != 1 or set(record) != names:
+        raise SecretUnavailable()
+    port = record["loopback_port"]
+    if port is not None and (type(port) is not int or not 49152 <= port <= 65535 or record["client_document"]):
         raise SecretUnavailable()
     if (
         not isinstance(record["client_document"], bool)

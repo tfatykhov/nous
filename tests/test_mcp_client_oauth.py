@@ -90,6 +90,7 @@ class World:
     checks PKCE (the verifier against the challenge the browser brought), the redirect address and the resource."""
 
     def __init__(self) -> None:
+        self.loopback = False
         self.www_auth = True  # the 401 names its resource metadata
         self.www_auth_url = "https://alpha.example.com/.well-known/oauth-protected-resource/mcp"
         self.authorization_servers = [ISSUER]
@@ -148,7 +149,13 @@ class World:
             return httpx.Response(404)
         if request.method == "POST" and where.endswith("/register"):
             body = json.loads(request.content)
-            assert body["redirect_uris"] == [REDIRECT] and body["token_endpoint_auth_method"] == "none"
+            assert body["token_endpoint_auth_method"] == "none"
+            if self.loopback:
+                [redirect] = body["redirect_uris"]
+                port = urlsplit(redirect).port
+                assert port and 49152 <= port <= 65535 and redirect == f"http://127.0.0.1:{port}/callback"
+            else:
+                assert body["redirect_uris"] == [REDIRECT]
             self.registrations.append(body)
             return httpx.Response(201, json={**body, "client_id": "test-client-dynamic-0001"})
         if request.method == "POST" and where.endswith("/token"):
@@ -692,6 +699,92 @@ async def test_the_callback_needs_the_proxy_secret(make_env):
 
 
 # --- the paste fallback -----------------------------------------------------------------------------------------------
+
+
+async def test_loopback_requires_the_exact_pasted_address_and_keeps_pkce_and_state(make_env):
+    env = await make_env()
+    env.world.loopback = True
+    env.world.as_meta["authorization_response_iss_parameter_supported"] = True
+    response = await _start(env, loopback=True)
+    assert response.status_code == 200, response.text
+    started = response.json()
+    redirect = started["loopback_redirect"]
+    assert env.world.registrations[0]["redirect_uris"] == [redirect]
+    assert parse_qs(urlsplit(started["authorization_url"]).query)["redirect_uri"] == [redirect]
+    params = env.world.authorize(started["authorization_url"])
+    path = "/integrations/mcp/oauth/complete"
+    flow_id = started["flow_id"]
+
+    async def paste(address, **over):
+        url = f"{address}?{urlencode({**params, **over})}"
+        return await _req(env, "POST", path, {"flow_id": flow_id, "callback_url": url})
+
+    assert (await _callback(env, params)).status_code == 400
+    assert (await _req(env, "POST", path, {"flow_id": flow_id, **params})).status_code == 400
+    for wrong in (
+        REDIRECT,
+        "http://127.0.0.1:1234/callback",
+        redirect + "/",
+        redirect.replace("127.0.0.1", "localhost"),
+    ):
+        assert (await paste(wrong)).status_code == 400
+    assert (await paste(redirect, state="wrong")).status_code == 409
+    assert not env.world.forms
+    assert (await paste(redirect)).json() == {"status": "complete", "reason": None, "stored": False}
+    assert env.world.forms[-1]["redirect_uri"] == redirect
+    assert (await paste(redirect)).status_code == 409
+    assert len(env.world.forms) == 1
+    assert (await _add(env, flow_id)).status_code == 201
+    env.world.valid.clear()  # force a token refresh before the next sign-in
+    assert (await env.dispatcher.dispatch("mcp__alpha__search", {"q": "x"}))[1] is False
+    assert env.world.refreshes == 1
+    again = (await _start(env, loopback=True)).json()
+    assert again["registration"] == "reused" and again["loopback_redirect"] == redirect
+    env.world.loopback = False
+    default = (await _start(env)).json()
+    assert default["registration"] == "dynamic" and "loopback_redirect" not in default
+    assert env.world.registrations[-1]["redirect_uris"] == [REDIRECT]
+
+
+async def test_loopback_does_not_reuse_an_https_document_or_skip_issuer_validation(make_env):
+    env = await make_env(document=f"{BASE}/integrations/mcp/oauth/client-metadata.json")
+    env.world.as_meta.update(
+        client_id_metadata_document_supported=True, authorization_response_iss_parameter_supported=True
+    )
+    assert (await _add(env, await _signed_in(env))).status_code == 201
+    env.world.loopback = True
+    started = (await _start(env, loopback=True)).json()
+    assert started["registration"] == "dynamic"
+    again = (await _start(env, loopback=True)).json()
+    assert again["registration"] == "reused" and again["loopback_redirect"] == started["loopback_redirect"]
+    params = env.world.authorize(again["authorization_url"], iss=None)
+    response = await _req(
+        env,
+        "POST",
+        "/integrations/mcp/oauth/complete",
+        {"flow_id": again["flow_id"], "callback_url": f"{again['loopback_redirect']}?{urlencode(params)}"},
+    )
+    assert response.status_code == 400 and "issuer" in response.json()["error"]
+    assert len(env.world.forms) == 1
+
+
+async def test_loopback_without_dynamic_registration_needs_a_client_that_accepts_variable_ports(make_env):
+    env = await make_env(document=f"{BASE}/integrations/mcp/oauth/client-metadata.json")
+    env.world.as_meta["client_id_metadata_document_supported"] = True
+    del env.world.as_meta["registration_endpoint"]
+    refused = await _start(env, loopback=True)
+    assert refused.status_code == 409 and "variable port" in refused.json()["error"]
+    assert "NOUS_MCP_CLIENT_ID_METADATA_URL" not in refused.json()["error"]
+    started = (await _start(env, loopback=True, client_id="test-client-owner-0001")).json()
+    assert started["registration"] == "provided"
+    assert parse_qs(urlsplit(started["authorization_url"]).query)["redirect_uri"] == [started["loopback_redirect"]]
+
+
+async def test_loopback_only_accepts_a_boolean_and_no_custom_address(make_env):
+    env = await make_env()
+    assert "must be true or false" in (await _start(env, loopback="true")).json()["error"]
+    assert (await _start(env, loopback=True, redirect_uri="http://example.com/")).status_code == 400
+    assert not env.world.hits
 
 
 async def test_the_pasted_return_address_completes_the_sign_in(make_env):

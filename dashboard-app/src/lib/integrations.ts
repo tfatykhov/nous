@@ -137,6 +137,7 @@ export const removeServer = (name: string) => apiRequest<{ deleted: string }>(se
 export interface OAuthStart {
   flow_id: string;
   authorization_url: string;
+  loopback_redirect?: string;
   authorization_host: string;
   token_host: string;
   registration: 'metadata' | 'dynamic' | 'provided' | 'reused';
@@ -152,10 +153,11 @@ export interface OAuthFlowState {
 }
 
 /** The owner's own client (optional, under "Advanced"): only the fields typed are sent. */
-export interface OAuthAdvanced { client_id: string; client_secret: string; scope: string }
+export interface OAuthAdvanced { client_id: string; client_secret: string; scope: string; loopback?: boolean }
 
 export function startSignIn(name: string, url: string, advanced?: OAuthAdvanced) {
-  const body: Record<string, string> = { name, url };
+  const body: Record<string, string | boolean> = { name, url };
+  if (advanced?.loopback) body.loopback = true;
   if (advanced?.client_id.trim()) body.client_id = advanced.client_id.trim();
   if (advanced?.client_id.trim() && advanced.client_secret) body.client_secret = advanced.client_secret;
   if (advanced?.scope.trim()) body.scope = advanced.scope.trim();
