@@ -219,25 +219,33 @@ async def cycle_tasks(s: AsyncSession, cycle: GoalReviewCycle) -> list[tuple[int
     return [(n, TaskView(task, run)) for n, task, run in rows]
 
 
+def finished_replacements(views: Sequence[TaskView]) -> dict[int, int]:
+    """Map each failed or blocked task in a session to its newest finished replacement.
+
+    Follow only links to earlier tasks. Walking backwards lets a finished redo settle several failed
+    attempts, but never an open, retryable or dropped one.
+    """
+    eligible = {
+        v.task.n
+        for v in views
+        if v.task.dropped_at is None and (v.state in ENDED_RUNS or v.task.not_started == BLOCKED)
+    }
+    replacements: dict[int, int] = {}
+    for view in sorted(views, key=lambda v: v.task.n, reverse=True):
+        n, parent = view.task.n, view.task.continues_n
+        if parent is None or parent >= n or parent not in eligible or view.task.not_started == DROPPED:
+            continue
+        done = n if view.state == DONE else replacements.get(n)
+        if done is not None:
+            replacements[parent] = max(done, replacements.get(parent, 0))
+    return replacements
+
+
 def _replaced(tasks: Sequence[tuple[int, TaskView]]) -> set[tuple[int, int]]:
-    """The tasks (session n, task n) that ended without their work and are settled by a later replacement chain: a
-    task that continues them and is done, or is itself so settled. Only an edge to an earlier task counts (an older
-    row may hold another), so the chains have no cycles; ``seen`` guards anyway."""
-    by_key = {(n, v.task.n): v for n, v in tasks}
-    redone: dict[tuple[int, int], list[tuple[int, int]]] = {}
-    for n, v in tasks:
-        if v.task.continues_n is not None and v.task.continues_n < v.task.n and v.task.not_started != DROPPED:
-            redone.setdefault((n, v.task.continues_n), []).append((n, v.task.n))
-
-    def settled(key: tuple[int, int], seen: frozenset[tuple[int, int]]) -> bool:
-        view = by_key[key]
-        if view.state == DONE:
-            return True
-        if view.task.dropped_at is not None or not (view.state in ENDED_RUNS or view.task.not_started == BLOCKED):
-            return False  # active or retryable work is never settled by a replacement
-        return any(later not in seen and settled(later, seen | {later}) for later in redone.get(key, []))
-
-    return {key for key in by_key if by_key[key].state != DONE and settled(key, frozenset({key}))}
+    by_session: dict[int, list[TaskView]] = {}
+    for n, view in tasks:
+        by_session.setdefault(n, []).append(view)
+    return {(n, task) for n, views in by_session.items() for task in finished_replacements(views)}
 
 
 def unready(tasks: Sequence[tuple[int, TaskView]], session_n: int) -> list[str]:

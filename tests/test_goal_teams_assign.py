@@ -2752,6 +2752,13 @@ async def test_split_continuations_cannot_settle_a_failed_sibling(runner_env, tm
     problems = review_flow.unready([(w.row.n, v) for v in work], w.row.n)
     assert len(problems) == 1 and "task 2" in problems[0]
     assert [v.task.continues_n for v in work] == [None, 1, 1]
+    said, error = await assign(w, task=1, on=tools(w, arrival_n=3))
+    assert not error and "task 2" in said and "failed" in said and "task 3" in said, said
+    assert len(await runs(w)) == 3
+    assert not (await assign(w, continues=2, on=tools(w, arrival_n=4)))[1]
+    await finish(w, (await runs(w))[-1])
+    said, error = await assign(w, task=1, on=tools(w, arrival_n=5))
+    assert not error and "already redone as task 4" in said and "failed" not in said, said
 
 
 @pytest.mark.parametrize(
@@ -2793,3 +2800,110 @@ async def test_waiting_redo_does_not_spawn_a_second_retry(runner_env, tmp_path):
     said, error = await assign(w, member="Ann", task=1, on=tools(w, arrival_n=3))
     assert not error and "Task 3" in said and "already given out" in said
     assert len(await rows(w)) == 3 and len(await runs(w)) == 2
+
+
+@pytest.mark.parametrize("later", [False, True])
+async def test_split_retries_keep_the_failed_parent_floor(runner_env, tmp_path, later):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    assert not (await assign(w, difficulty="simple"))[1]
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    turn = tools(w, arrival_n=2)
+    assert not (await assign(w, member="Ann", continues=1, difficulty="simple", on=turn))[1]
+    if later:
+        await finish(w, (await runs(w))[-1])
+        turn = tools(w, arrival_n=3)
+    assert not (await assign(w, member="Bo", continues=1, difficulty="simple", on=turn))[1]
+    assert [(t.continues_n, t.model, t.model_source) for t in (await rows(w))[1:]] == [
+        (1, SONNET, "escalated"),
+        (1, SONNET, "escalated"),
+    ]
+    assert [r.model for r in await runs(w)] == [HAIKU, SONNET, SONNET]
+
+
+@pytest.mark.parametrize("how", ["task", "continues"])
+async def test_retry_uses_highest_failure_across_descendants(runner_env, tmp_path, how):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    assert not (await assign(w, model=HAIKU))[1]
+    for n, model in enumerate((SONNET, HAIKU), 1):
+        await finish(w, (await runs(w))[-1], status="failed", final_outcome="errored")
+        assert not (await assign(w, continues=n, model=model, on=tools(w, arrival_n=n + 1)))[1]
+    await finish(w, (await runs(w))[-1], status="failed", final_outcome="errored")
+    said, error = await assign(w, difficulty="simple", on=tools(w, arrival_n=4), **{how: 1})
+    assert not error, said
+    redo = (await rows(w))[-1]
+    assert (redo.continues_n, redo.model, redo.model_source) == (3 if how == "task" else 1, OPUS, "escalated")
+
+
+@pytest.mark.parametrize("typed", [False, True])
+async def test_revision_without_override_rechecks_failed_floor(runner_env, tmp_path, typed):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    w.env.settings._worker_member_types = {
+        "finder": {"about": "Look up prices.", "tools": OUT["tools"], "model": HAIKU}
+    }
+    assert not (await assign(w, OUT, model=SONNET, on=tools(w, client=Client(CLEAN))))[1]
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    turn = tools(w, arrival_n=2, client=Client(FOUND, CLEAN))
+    options = dict(OUT, model=HAIKU)
+    if typed:
+        options = {k: v for k, v in OUT.items() if k != "tools"}
+        options["type"] = "finder"
+    await assign(w, options, task=1, on=turn)
+    stopped = (await rows(w))[-1]
+    assert stopped.model == HAIKU and stopped.run_id is None
+    said, error = await assign(w, OUT, task=2, on=turn, brief="Find what Tool A costs.", difficulty="standard")
+    assert not error, said
+    redo = (await rows(w))[-1]
+    assert (redo.continues_n, redo.model, redo.model_source) == (1, OPUS, "escalated")
+    assert (await runs(w))[-1].model == OPUS
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+async def test_blocked_continuation_inherits_finished_input(runner_env, tmp_path, depth):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    turn = tools(w)
+    assert not (await assign(w, member="Ann", on=turn))[1]
+    assert not (await assign(w, member="Bo", after=[1], on=turn))[1]
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    await tools(w, arrival_n=2).start_ready()
+    assert (await rows(w))[1].not_started == "blocked"
+    if not depth:
+        said = await refused(w, "redo task 1 first", continues=2, on=tools(w, arrival_n=3))
+        assert "after" in said
+        assert not (await assign(w, continues=2, after=[], on=tools(w, arrival_n=3)))[1]
+        assert (await rows(w))[-1].after == []
+        return
+    parent = 1
+    for n in range(depth):
+        assert not (await assign(w, member="Ann", continues=parent, on=tools(w, arrival_n=3 + n)))[1]
+        parent = (await rows(w))[-1].n
+        if n + 1 < depth:
+            await finish(w, (await runs(w))[-1], status="failed", final_outcome="errored")
+    put(w, parent, "out/prices.md", "Kettle: 12")
+    await finish(w, (await runs(w))[-1], result="Corrected price list.")
+    said, error = await assign(w, member="Bo", continues=2, on=tools(w, arrival_n=5))
+    assert not error, said
+    redo = (await rows(w))[-1]
+    assert (redo.continues_n, redo.after) == (2, [parent]) and redo.run_id
+    assert [item["from"] for item in redo.inputs] == [parent]
+    copy = task_path(w, redo.n, "inputs/input-1").read_text()
+    assert "Corrected price list." in copy and "Kettle: 12" in copy
+
+
+async def test_retry_skips_a_blocked_redo(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    turn = tools(w)
+    assert not (await assign(w, member="Ann", on=turn))[1]
+    assert not (await assign(w, member="Bo", on=turn))[1]
+    first, prerequisite = await runs(w)
+    await finish(w, first, status="failed", final_outcome="errored")
+    assert not (await assign(w, continues=1, after=[2], on=tools(w, arrival_n=2)))[1]
+    await finish(w, prerequisite, status="failed", final_outcome="errored")
+    await tools(w, arrival_n=3).start_ready()
+    assert (await rows(w))[-1].not_started == "blocked"
+    said, error = await assign(w, task=1, on=tools(w, arrival_n=4))
+    assert not error and "already given out" not in said, said
+    redo = (await rows(w))[-1]
+    assert (redo.n, redo.continues_n, redo.after) == (4, 1, []) and redo.run_id
