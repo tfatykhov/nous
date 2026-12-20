@@ -48,7 +48,8 @@ async def fix_env(fix_base):
     for hours, outcome in ((10, "failed"), (20, "failed"), (30, "failed"), (40, "done_self"), (50, "done_self")):
         await make_run(env, schedule, outcome=outcome, age_hours=hours)
     llm = AsyncMock()
-    llm.call = AsyncMock(return_value=SimpleNamespace(content=[{"type": "text", "text": '{"verdict": "ACCEPT"}'}]))
+    accept = {"type": "tool_use", "id": "t", "name": "review_change", "input": {"verdict": "ACCEPT"}}
+    llm.call = AsyncMock(return_value=SimpleNamespace(content=[accept]))
     fixer = JobFixer(env.heart, env.settings, llm, clock=lambda: NOW)
     return SimpleNamespace(env=env, schedule=schedule, fixer=fixer, llm=llm)
 

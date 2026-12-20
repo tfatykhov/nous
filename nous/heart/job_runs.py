@@ -32,6 +32,7 @@ BAD_OUTCOMES: tuple[str, ...] = ("failed", "partial")
 GOOD_OUTCOMES: tuple[str, ...] = tuple(o for o in OUTCOMES if o.startswith("done_"))
 LESSONS_KEY = "job_lessons"  # schedule metadata key: {"reviewed_until": iso, "retry": {"run": str, "n": int}}
 FIX_KEY = "job_fix"  # schedule metadata key written by check-and-fix; subtask metadata flag on fix runs
+FIX_SCHEMA_KEY = "job_fix_schema"  # on a fix run: the schema of the verdict its report carries as ``payload``
 
 _BAD_SQL = ", ".join(f"'{o}'" for o in BAD_OUTCOMES)
 _GOOD_SQL = ", ".join(f"'{o}'" for o in GOOD_OUTCOMES)

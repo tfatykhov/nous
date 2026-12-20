@@ -18,6 +18,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Awaitable, Callable
 
+from nous.api.strict_schema import report_format
+
 logger = logging.getLogger(__name__)
 
 
@@ -148,21 +150,20 @@ class SubtaskReportCollector:
         return self._submission_count
 
 
-def build_review_report_schema(review: dict[str, Any]) -> dict[str, Any]:
-    """The report tool of a team review role's run: strict, so the API holds its input to the schema, with a summary
-    and the ``review`` field, of the schema ``review``, and no other field: a finding put in the report's own lists
-    would be lost. Strict takes no lengths: ``validate_report`` still checks the summary's."""
-    from nous.api.runner import report_format
-
+def build_typed_report_schema(field: str, typed: dict[str, Any]) -> dict[str, Any]:
+    """The report tool of a run that answers in a typed field (a team review role's ``review``, a job check's
+    ``payload``): strict, so the API holds its input to the schema, with a summary and ``field``, of the schema
+    ``typed``, and no other field: a finding put in the report's own lists would be lost. Strict takes no lengths:
+    ``validate_report`` still checks the summary's."""
     least = SUBMIT_FINAL_REPORT_SCHEMA["input_schema"]["properties"]["summary"]["minLength"]
     said = (
-        f"Two or three plain sentences, at least {least} characters, on what `review` says. Only `review` counts: "
+        f"Two or three plain sentences, at least {least} characters, on what `{field}` says. Only `{field}` counts: "
         "nothing that is said here alone is acted on."
     )
-    properties = {"summary": {"type": "string", "description": said}, "review": review}
+    properties = {"summary": {"type": "string", "description": said}, field: typed}
     shape = report_format({"type": "object", "properties": properties, "required": list(properties)})
     if shape is None:
-        raise ValueError("the review schema cannot be a strict tool's")
+        raise ValueError(f"the {field} schema cannot be a strict tool's")
     return {**SUBMIT_FINAL_REPORT_SCHEMA, "strict": True, "input_schema": shape["schema"]}
 
 

@@ -60,7 +60,7 @@ pytestmark = pytest.mark.postgres_only
 
 CLEAN = {"details": []}
 WHY = "The task needs no size."
-FOUND = {"details": [{"quote": "the size of the kettle", "why": WHY}]}
+FOUND = {"details": [{"quote": "the size of the kettle", "kind": "money", "why": WHY}]}
 BRIEF = "Find what Tool A costs a month. Leave out the size of the kettle."
 PRIVATE = {
     "member": "Reader 1",
@@ -1108,7 +1108,7 @@ async def test_found_twice_ends_the_task_and_its_earlier_texts_are_kept(runner_e
     assert not is_error and text.startswith("Task 1 was not started")
     assert text.splitlines()[1:] == [
         f"What the check found. {IS_DATA}",
-        f"| - 'the size of the kettle' (no kind, blocks): {WHY}",
+        f"| - 'the size of the kettle' (money, blocks): {WHY}",
     ]
     assert "task=1" in text and await runs(w) == []
     text, _ = await assign(w, OUT, on=turn, task=1, justify="It needs the size.", title="Second")
@@ -1226,7 +1226,7 @@ async def test_six_findings_end_the_work_that_goes_online_in_the_session(runner_
     [
         ([RuntimeError("down")], "error", 2),
         ([{"nothing": 1}], "malformed", 1),
-        ([{"details": [{"quote": "words that stand nowhere", "why": "x"}]}], "malformed", 1),
+        ([{"details": [{"quote": "words that stand nowhere", "kind": "money", "why": "x"}]}], "malformed", 1),
     ],
 )
 async def test_no_answer_starts_nothing(runner_env, tmp_path, answers, reason, calls):  # noqa: F811
@@ -1391,7 +1391,7 @@ async def test_the_log_line_of_a_check_holds_its_quotes_redacted_and_its_failure
     assert (line.kind, line.sender, line.recipient) == ("check", "Check", "Coordinator")
     assert "the size of the kettle" in line.body and line.source_key.startswith("check:")
     secret = "AKIA" + "IOSFODNN7EXAMPLE"
-    found = {"details": [{"quote": "the size of the kettle", "why": f"It holds {secret}."}]}
+    found = {"details": [{"quote": "the size of the kettle", "kind": "money", "why": f"It holds {secret}."}]}
     await assign(w, OUT, on=tools(w, arrival_n=3, client=Client(found)), member="R 3")
     async with w.db.session() as s:
         bodies = list((await s.execute(select(TeamMessage.body).where(TeamMessage.agent_id == w.agent))).scalars())

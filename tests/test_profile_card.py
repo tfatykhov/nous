@@ -353,7 +353,7 @@ async def test_the_capacity_rule_is_in_the_prompt_only_at_ninety_percent(db, ses
 
 
 @pytest.mark.postgres_only
-async def test_an_over_length_line_is_dropped_and_the_schema_states_the_limit(db, session):
+async def test_an_over_length_line_is_dropped_and_the_request_states_the_limit(db, session):
     agent = _agent()
     f1, f2, f3 = await _facts(session, agent, {}, {}, {})
     llm = _llm([_line(f1, "Short one."), _line(f2, "Short two."), _line(f3, "z" * (LINE_CHARS + 1))])
@@ -363,7 +363,8 @@ async def test_an_over_length_line_is_dropped_and_the_schema_states_the_limit(db
     card = await ProfileCardStore(db, agent).get(session=session)
     assert [e["text"] for e in card["entries"]] == ["Short one.", "Short two."]
     schema = llm.call.await_args.args[0]["tools"][0]["input_schema"]
-    assert schema["properties"]["entries"]["items"]["properties"]["text"]["maxLength"] == LINE_CHARS
+    said = schema["properties"]["entries"]["items"]["properties"]["text"]["description"]  # strict takes no maxLength
+    assert f"at most {LINE_CHARS} characters" in said
 
 
 # ---------------------------------------------------------------------------

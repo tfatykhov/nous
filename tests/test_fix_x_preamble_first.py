@@ -211,9 +211,9 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "builds its own payload with the preamble at block 0",
     ),
     ("nous/handlers/__init__.py", "call_with_tool_choice", "client.call"): (
-        2,
+        3,
         "sends the payload of one of the reviewed call_with_tool_choice callers below, all of which put the "
-        "preamble at block 0; the request asking for the tool appends to that list, so block 0 stays",
+        "preamble at block 0; the requests asking for the tool or for JSON append to that list, so block 0 stays",
     ),
     ("nous/handlers/__init__.py", "call_background_llm_structured", "call_with_tool_choice"): (
         1,

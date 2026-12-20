@@ -810,7 +810,7 @@ class TestContradictionResolution:
 
     @pytest.mark.asyncio
     async def test_action_normalization(self):
-        """Action string should be normalized (uppercase, stripped)."""
+        """An action in another case is the one listed: the API does not guarantee an enum's case."""
         fact1_id, fact2_id = uuid4(), uuid4()
         # SUPERSEDE_A → loser=fact1, winner=fact2.
         heart, mock_session = self._heart_with_session(fact1_id, fact2_id, {
@@ -819,9 +819,8 @@ class TestContradictionResolution:
             "date1": "2026-03-01", "date2": "2026-03-15", "similarity": 0.85,
         })
 
-        # Lowercase action with whitespace
         llm_response = json.dumps({
-            "action": " supersede_a ",
+            "action": "supersede_a",
             "confidence": 0.9,
             "reason": "test",
         })

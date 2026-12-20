@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.postgres_only, pytest.mark.scoring_writer]
 
 
 class _CapturingLLM:
-    """Fake LLM client: records every payload and answers with a fixed JSON object."""
+    """Fake LLM client: records every payload and answers with a fixed JSON object, by the tool it is given if any."""
 
     def __init__(self, answer: dict) -> None:
         self.payloads: list[dict] = []
@@ -29,7 +29,10 @@ class _CapturingLLM:
 
     async def call(self, payload: dict) -> SimpleNamespace:
         self.payloads.append(payload)
-        return SimpleNamespace(content=[{"type": "text", "text": json.dumps(self._answer)}])
+        block = {"type": "text", "text": json.dumps(self._answer)}
+        if "tools" in payload:
+            block = {"type": "tool_use", "name": payload["tools"][0]["name"], "input": self._answer}
+        return SimpleNamespace(content=[block])
 
     def texts(self) -> list[str]:
         return [json.dumps(p, default=str) for p in self.payloads]

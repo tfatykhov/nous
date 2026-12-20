@@ -13,7 +13,10 @@ import re
 import uuid
 from typing import Any, Protocol, runtime_checkable
 
+import jsonschema
+
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
+from nous.api.strict_schema import report_format
 from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.observability.model_calls import CallContext, context_kwargs
@@ -125,12 +128,53 @@ def _asking_for_the_tool(payload: dict[str, Any]) -> dict[str, Any]:
     return asked
 
 
+def _asking_for_json(payload: dict[str, Any]) -> dict[str, Any]:
+    """``payload`` asking for its strict tool's input as the text of the reply, in JSON held to the same schema."""
+    (tool,) = payload["tools"]
+    instruction = f"The {tool['name']} tool cannot be called now. Answer with its input alone, as one JSON object."
+    return {
+        **payload,
+        "system": [*payload["system"], {"type": "text", "text": instruction}],
+        "tool_choice": {"type": "none"},
+        "output_config": {"format": {"type": "json_schema", "schema": tool["input_schema"]}},
+    }
+
+
 class UnusableToolReply(Exception):
-    """A reply that is no whole call of the requested tool: cut off, refused, without the call or a required key."""
+    """A reply that is no whole call of the requested tool: cut off, refused, without the call or a required key, or
+    (a strict tool's) with a value its schema does not allow."""
+
+
+class ToolNotCalled(UnusableToolReply):
+    """A reply that ended normally, with words only."""
 
 
 class RequestBoundReached(Exception):
     """The call would send more requests than its ``max_requests`` allows; that request is not sent."""
+
+
+def _as_listed(value: Any, schema: dict[str, Any]) -> Any:
+    """``value`` with each text that differs from a value of its ``enum`` only in case written as listed there: the API
+    does not guarantee the case of an enum's values."""
+    if isinstance(value, dict):
+        fields = schema.get("properties", {})
+        return {key: _as_listed(item, fields.get(key, {})) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_as_listed(item, schema.get("items", {})) for item in value]
+    if isinstance(value, str):
+        return next((known for known in schema.get("enum", []) if str(known).lower() == value.lower()), value)
+    return value
+
+
+def _strict_value(value: Any, schema: dict[str, Any]) -> dict[str, Any]:
+    """The input ``value`` of a strict tool checked against the schema sent: types, required fields, enums, no other
+    field. The limits strict takes no part in (lengths, ranges, list sizes) are its caller's to check. The error names
+    the field and the rule, never the value."""
+    value = _as_listed(value, schema)
+    error = next(jsonschema.Draft202012Validator(schema).iter_errors(value), None)
+    if error is not None:
+        raise UnusableToolReply(f"schema: {error.json_path} breaks {error.validator}")
+    return value
 
 
 def _tool_input(response: Any, payload: dict[str, Any]) -> dict[str, Any]:
@@ -138,18 +182,35 @@ def _tool_input(response: Any, payload: dict[str, Any]) -> dict[str, Any]:
     (tool,) = payload["tools"]
     stop_reason = getattr(response, "stop_reason", None)
     missing: list[str] = []
+    called = False
     # A tool call cut off at max_tokens lacks the fields not yet written; a refusal is no answer.
     if stop_reason not in ("max_tokens", "refusal"):
         # Extract the tool_use block; an unforced reply may open with text or thinking
         for block in response.content:
             if isinstance(block, dict) and block.get("type") == "tool_use":
-                # Nothing enforces the schema, so a reply without a required key is no answer either.
+                called = True
+                # A reply without a required key is no answer either: only a strict tool's schema is enforced.
                 missing = [key for key in tool["input_schema"].get("required", []) if key not in block["input"]]
                 if not missing:
-                    return block["input"]
+                    return _strict_value(block["input"], tool["input_schema"]) if tool.get("strict") else block["input"]
                 break
     blocks = [block.get("type") for block in response.content if isinstance(block, dict)]
-    raise UnusableToolReply(f"stop_reason={stop_reason}, blocks={blocks}, missing={missing}")
+    unusable = ToolNotCalled if stop_reason == "end_turn" and not called else UnusableToolReply
+    raise unusable(f"stop_reason={stop_reason}, blocks={blocks}, missing={missing}")
+
+
+def _json_input(response: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """The same input, from a reply to ``_asking_for_json``."""
+    (tool,) = payload["tools"]
+    stop_reason = getattr(response, "stop_reason", None)
+    if stop_reason != "end_turn":  # cut off or refused: the text need not match the schema
+        raise UnusableToolReply(f"as JSON: stop_reason={stop_reason}")
+    text = "".join(b.get("text", "") for b in response.content if isinstance(b, dict) and b.get("type") == "text")
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        raise UnusableToolReply("as JSON: the text is no JSON") from None
+    return _strict_value(value, tool["input_schema"])
 
 
 # The token counts of a reply that ``usage_out`` sums: uncached input, output, cache reads and cache writes.
@@ -203,6 +264,10 @@ async def call_with_tool_choice(
     (``USAGE_KEYS``) are added into it, before the reply is checked. With ``max_requests``,
     a request past that many is not sent: RequestBoundReached is raised instead (None:
     no bound, the request asking for the tool follows a rejected forced one).
+
+    A model of ``KNOWN_TO_REJECT_FORCED_TOOL_CHOICE`` that ends with words instead of calling a
+    strict tool is asked once more, for the same input as JSON (``_asking_for_json``), where
+    ``max_requests`` leaves room: no call sends more than two requests.
     """
     model = payload["model"]
     forced = CallContext(purpose=purpose, group_id=uuid.uuid4())
@@ -228,7 +293,17 @@ async def call_with_tool_choice(
     _count_request(usage_out)
     response = await client.call(_asking_for_the_tool(payload), **context_kwargs(client, asked))
     _add_usage(usage_out, response)
-    return _tool_input(response, payload)
+    try:
+        return _tool_input(response, payload)
+    except ToolNotCalled:
+        strict = payload["tools"][0].get("strict") and model in KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
+        if not strict or (max_requests is not None and sent + 1 >= max_requests):
+            raise
+    logger.info("Model %s answered without the tool; asking for its input as JSON", model)
+    _count_request(usage_out)
+    response = await client.call(_asking_for_json(payload), **context_kwargs(client, asked))
+    _add_usage(usage_out, response)
+    return _json_input(response, payload)
 
 
 async def call_background_llm_structured(
@@ -244,6 +319,7 @@ async def call_background_llm_structured(
     purpose: str = "unlabelled",
     usage_out: dict[str, int] | None = None,
     max_requests: int | None = None,
+    failure_out: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Call LLM using tool_use trick for structured JSON output.
 
@@ -255,9 +331,17 @@ async def call_background_llm_structured(
     into it, and ``max_requests`` bounds the requests sent (each passed on to
     call_with_tool_choice only when given).
 
+    The tool is strict, so the API holds the input to the schema, where strict can
+    express it (``report_format``); a schema it cannot is sent as it is. Strict takes no
+    lengths, ranges or list sizes: the caller checks those.
+
     Returns the structured dict, or None on failure: an error, or a reply cut off
-    at max_tokens, refused, without a tool call or without a required key.
+    at max_tokens, refused, without a tool call, without a required key or (strict)
+    with a value the schema does not allow. The reason is logged, and added to
+    ``failure_out`` when one is given.
     """
+    shape = report_format(output_schema)
+    takes = {"input_schema": output_schema} if shape is None else {"strict": True, "input_schema": shape["schema"]}
     payload: dict[str, Any] = {
         "model": model,
         "max_tokens": max_tokens,
@@ -289,7 +373,7 @@ async def call_background_llm_structured(
             {
                 "name": tool_name,
                 "description": tool_description,
-                "input_schema": output_schema,
+                **takes,
             }
         ],
         "tool_choice": {"type": "tool", "name": tool_name},
@@ -302,10 +386,13 @@ async def call_background_llm_structured(
         return await call_with_tool_choice(client, payload, purpose=purpose, **passed_on)
     except UnusableToolReply as e:
         logger.warning("Structured LLM call %s (model=%s) not used: %s", tool_name, model, e)
-        return None
+        failure = str(e)
     except Exception as e:
         logger.warning("Structured LLM call %s (model=%s) failed: %s", tool_name, model, e)
-        return None
+        failure = f"the call failed ({type(e).__name__})"
+    if failure_out is not None:
+        failure_out.append(failure)
+    return None
 
 
 def _extract_braces(text: str, opener: str, closer: str) -> str | None:

@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -755,14 +755,11 @@ class TestStructuredReflection:
                 {"subject": "s2", "content": "A genuine preference", "category": "preference"},
             ],
         }
-        response = MagicMock()
-        response.content = [
-            {"type": "tool_use", "id": "toolu_1", "name": "store_reflection", "input": reflection}
-        ]
-        llm_client.call = AsyncMock(return_value=response)
-
         sleep_stats = {"facts_created": 0, "procedures_created": 0, "censors_retired": 0}
-        assert await handler._phase_reflect(sleep_stats) is True
+        with patch(
+            "nous.handlers.sleep_handler.call_background_llm_structured", AsyncMock(return_value=reflection)
+        ):
+            assert await handler._phase_reflect(sleep_stats) is True
 
         stored = [c.args[0] for c in heart.learn.call_args_list]
         by_content = {f.content: f for f in stored}
@@ -1450,14 +1447,11 @@ class TestSleepLLMInputCaps:
                 {"subject": "UPDATES: old lesson", "content": "Updated lesson text", "category": "rule"},
             ],
         }
-        response = MagicMock()
-        response.content = [
-            {"type": "tool_use", "id": "toolu_1", "name": "store_reflection", "input": reflection}
-        ]
-        llm_client.call = AsyncMock(return_value=response)
-
         sleep_stats = {"facts_created": 0, "procedures_created": 0, "censors_retired": 0}
-        assert await handler._phase_reflect(sleep_stats) is True
+        with patch(
+            "nous.handlers.sleep_handler.call_background_llm_structured", AsyncMock(return_value=reflection)
+        ):
+            assert await handler._phase_reflect(sleep_stats) is True
 
         handler._handle_updates_prefix.assert_awaited_once()
         passed_fact = handler._handle_updates_prefix.await_args.args[1]

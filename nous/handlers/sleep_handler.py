@@ -258,6 +258,14 @@ _CONTRADICTION_RESOLUTION_SCHEMA: dict[str, Any] = {
 }
 
 
+def _in_unit_range(value: Any) -> bool:
+    """Whether a verdict's confidence is a number from 0 to 1: the API does not hold it to its limits."""
+    try:
+        return 0.0 <= float(value) <= 1.0
+    except (TypeError, ValueError):
+        return False
+
+
 # F027: Tool-use structured output schema for cluster consolidation
 _CLUSTER_MERGE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -1368,6 +1376,7 @@ class SleepHandler:
 
             sleep_stats["contradictions_found"] = len(candidates)
             sleep_stats["contradictions_resolved"] = 0
+            sleep_stats["contradictions_skipped"] = 0
 
             for pair in candidates:
                 if self._interrupted:
@@ -1388,6 +1397,7 @@ class SleepHandler:
                     content_b=pair["content2"][:sleep_contradiction_fact_chars],
                 ) + _merge_prompt_tail(self._settings)
 
+                failure: list[str] = []
                 resolution = await call_background_llm_structured(
                     client=self._llm,
                     model=self._settings.background_model,
@@ -1407,17 +1417,26 @@ class SleepHandler:
                     # ~400 tok: reason ~170 + merged_content ~205). Later 1000.
                     max_tokens=_SLEEP_VERDICT_MAX_TOKENS,
                     purpose="sleep_contradiction",
+                    failure_out=failure,
                 )
 
+                raw_action = str((resolution or {}).get("action", "")).upper().strip()
                 if not resolution:
+                    failure = failure or ["no answer"]
+                elif raw_action not in _CONTRADICTION_RESOLUTION_SCHEMA["properties"]["action"]["enum"]:
+                    failure = ["action: not one of the allowed"]
+                elif not _in_unit_range(resolution.get("confidence", 0.0)):
+                    failure = ["confidence: not from 0 to 1"]
+                if failure:
+                    sleep_stats["contradictions_skipped"] += 1
                     logger.warning(
-                        "F031 resolve: no usable verdict (purpose=sleep_contradiction) for %s/%s, pair skipped",
+                        "F031 resolve: no usable verdict (purpose=sleep_contradiction) for %s/%s, pair skipped: %s",
                         pair["fact1_id"],
                         pair["fact2_id"],
+                        failure[0],
                     )
                     continue
 
-                raw_action = str(resolution.get("action", "")).upper().strip()
                 action = raw_action
                 confidence = float(resolution.get("confidence", 0.0))
                 merged_content, _ = clean_model_text(
@@ -2045,9 +2064,11 @@ class SleepHandler:
             if not clusters:
                 logger.debug("F027 cluster consolidation: no clusters found")
                 sleep_stats["clusters_merged"] = 0
+                sleep_stats["cluster_merges_skipped"] = 0
                 return True
 
             merged_count = 0
+            sleep_stats["cluster_merges_skipped"] = 0
             for subject, _count, fingerprint_value in clusters:
                 if self._interrupted:
                     break
@@ -2103,6 +2124,7 @@ class SleepHandler:
 
                 facts_text = "\n".join(f"- [{f.category or 'unknown'}] {f.content}" for f in facts)
 
+                failure: list[str] = []
                 merge_result = await call_background_llm_structured(
                     client=self._llm,
                     model=self._settings.background_model,
@@ -2130,7 +2152,12 @@ class SleepHandler:
                     # and a multi-fact cluster merge can need a longer merged_content.
                     max_tokens=_SLEEP_VERDICT_MAX_TOKENS,
                     purpose="sleep_merge",
+                    failure_out=failure,
                 )
+                if not merge_result:
+                    failure = failure or ["no answer"]
+                elif not _in_unit_range(merge_result.get("confidence", 0.8)):
+                    failure, merge_result = ["confidence: not from 0 to 1"], None
 
                 # Per-action event for retrospective audit (sleep eval
                 # PR #3). Emitted on EVERY merge attempt — including
@@ -2167,8 +2194,18 @@ class SleepHandler:
                     merge_outcome = _LLM_REFUSED
                 elif not merge_result.get("merged_content"):
                     merge_outcome = "llm_malformed"
+                    failure = ["should_merge is true without merged_content"]
                 else:
                     merge_outcome = None  # proceed to merge
+
+                if failure:
+                    sleep_stats["cluster_merges_skipped"] += 1
+                    logger.warning(
+                        "F027 cluster merge: no usable answer (purpose=sleep_merge) for %d facts near %s, skipped: %s",
+                        len(facts),
+                        facts[0].id,
+                        failure[0],
+                    )
 
                 if merge_outcome is not None:
                     self._emit_action_event(

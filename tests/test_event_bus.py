@@ -1910,7 +1910,7 @@ class TestSleepHandler:
             "summary": "The agent primarily assists with Python development.",
             "facts": [
                 {"subject": "user_workflow", "content": "User primarily works with Python development", "category": "preference"},
-                {"subject": "testing_practice", "content": "Always write tests first", "category": "rule"},
+                {"subject": "testing_practice", "content": "Always write tests first", "category": "technical"},
             ],
         }
         llm_client.call = AsyncMock(return_value=MagicMock(

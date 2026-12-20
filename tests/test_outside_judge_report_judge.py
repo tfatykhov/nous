@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 import nous.handlers
+from nous.api.strict_schema import report_format
 from nous.config import Settings
 from nous.judge import evidence, instructions, model_judge
 from nous.judge import service as service_module
@@ -159,7 +160,8 @@ async def test_the_report_judge_sends_the_report_text_with_no_temperature_and_no
     assert ctx.purpose == "outside_judge"
     assert payload["system"][-1]["text"] == instructions.REPORT_INSTRUCTIONS
     tool = payload["tools"][0]
-    assert tool["input_schema"] == instructions.REPORT_OUTPUT_SCHEMA
+    assert tool["strict"] is True
+    assert tool["input_schema"] == report_format(instructions.REPORT_OUTPUT_SCHEMA)["schema"]
     message = json.loads(payload["messages"][0]["content"][0]["text"])
     assert message["subject_kind"] == "task_report"
 
@@ -178,10 +180,10 @@ async def test_the_decision_judge_still_sends_the_decision_text():
     assert (out.status, out.verdict) == ("ok", "success")
     [(payload, _ctx)] = client.calls
     assert payload["system"][-1]["text"] == instructions.DECISION_INSTRUCTIONS
-    assert payload["tools"][0]["input_schema"] == instructions.OUTPUT_SCHEMA
+    assert payload["tools"][0]["input_schema"] == report_format(instructions.OUTPUT_SCHEMA)["schema"]
 
 
-@pytest.mark.parametrize("verdict", ["success", "partial", "failure", "SUPPORTED", None, 3])
+@pytest.mark.parametrize("verdict", ["success", "partial", "failure", None, 3])
 async def test_a_verdict_outside_the_report_set_is_an_error(verdict):
     judge = model_judge.BackgroundModelReportJudge(_Client(answer={"verdict": verdict}), "claude-test")
     out = await judge.grade(_report_record(), timeout=5)
@@ -194,7 +196,7 @@ async def test_a_report_verdict_from_the_decision_judge_is_an_error():
     assert out.status == "error"
 
 
-async def test_unknown_and_decision_labels_are_dropped_and_at_most_four_report_labels_kept():
+def test_unknown_and_decision_labels_are_dropped_and_at_most_four_report_labels_kept():
     answer = {
         "verdict": "supported",
         "labels": [
@@ -209,8 +211,9 @@ async def test_unknown_and_decision_labels_are_dropped_and_at_most_four_report_l
         ],
         "reason": "  The   page was changed   and the deploy ran. ",
     }
-    judge = model_judge.BackgroundModelReportJudge(_Client(answer=answer), "claude-test")
-    out = await judge.grade(_report_record(), timeout=5)
+    out = model_judge.parse_output(
+        answer, model="m", usage={}, verdicts=instructions.REPORT_VERDICTS, labels=instructions.REPORT_LABELS
+    )
     assert out.labels == ("claim_backed", "scope_gap", "evidence_thin", "files_unverified")
     assert out.reason == "The page was changed and the deploy ran."
 

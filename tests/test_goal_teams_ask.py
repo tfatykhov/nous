@@ -117,7 +117,7 @@ async def test_a_task_stopped_twice_is_asked_about_and_waits(runner_env, tmp_pat
         "found": 1,
         "text_hash": task.text_hash,
     }
-    assert proposal.rationale == "'the size of the kettle': The task needs no size."
+    assert proposal.rationale == "[money] 'the size of the kettle': The task needs no size."
     [row] = [r for r in await inbox_rows(w.env) if r.msg_type == "PROPOSAL"]
     assert row.proposal_id == proposal.id and "Start a task the check stopped twice?" in row.body
     said = str(w.model.calls[2]["messages"][-1])
@@ -202,7 +202,7 @@ async def test_a_request_that_could_not_be_made_changes_no_answer_and_is_tried_a
 async def test_each_question_says_what_was_found_in_its_own_task(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     for n, quote in ((1, "the size of the kettle"), (2, "Tool A costs")):
-        on = tools(w, arrival_n=n, client=Client({"details": [{"quote": quote, "why": WHY}]}))
+        on = tools(w, arrival_n=n, client=Client({"details": [{"quote": quote, "kind": "money", "why": WHY}]}))
         await assign(w, OUT, on=on, title=f"Find {n}")
         await assign(w, OUT, on=on, title=f"Find {n}", task=n)
     why = []
@@ -212,7 +212,7 @@ async def test_each_question_says_what_was_found_in_its_own_task(runner_env, tmp
 
     on.ask_owner = ask_owner
     await on.team_status()
-    assert why == [f"'the size of the kettle': {WHY}", f"'Tool A costs': {WHY}"]
+    assert why == [f"[money] 'the size of the kettle': {WHY}", f"[money] 'Tool A costs': {WHY}"]
 
 
 async def test_what_was_found_is_cut_to_what_a_request_holds_and_said_when_it_is_gone(runner_env, tmp_path):  # noqa: F811
@@ -580,7 +580,8 @@ async def test_the_teams_log_says_what_was_asked_and_answered(runner_env, tmp_pa
         query = select(TeamMessage.source_key, TeamMessage.body).where(TeamMessage.agent_id == w.agent)
         lines = dict((await s.execute(query)).all())
     ask = lines[f"ask:{proposal.id}"]
-    assert ask.startswith("Start a task the check stopped twice?\n'the size of the kettle'") and "text_hash" not in ask
+    assert ask.startswith("Start a task the check stopped twice?\n[money] 'the size of the kettle'")
+    assert "text_hash" not in ask
     assert lines[f"answer:{proposal.id}:approved"] == "Start it: Yes, once."
 
 

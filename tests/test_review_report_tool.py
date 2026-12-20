@@ -16,8 +16,8 @@ from nous.api.anthropic_client import ApiResponse
 from nous.api.runner import AgentRunner, Conversation, Message, report_format
 from nous.api.subtask_tools import (
     SUBMIT_FINAL_REPORT_SCHEMA,
-    build_review_report_schema,
     build_submit_final_report_schema,
+    build_typed_report_schema,
 )
 from nous.config import Settings
 from nous.goals import review_judge as j
@@ -48,9 +48,9 @@ def verdicts(*ids: str) -> dict:
 
 
 TOOLS = {
-    "reviewer": build_review_report_schema(j.envelope_schema("reviewer", 1, DIGEST)),
-    "critic": build_review_report_schema(j.envelope_schema("critic", 1, DIGEST, IDS)),
-    "critic of the approval": build_review_report_schema(j.envelope_schema("critic", 1, DIGEST, [j.APPROVAL])),
+    "reviewer": build_typed_report_schema("review", j.envelope_schema("reviewer", 1, DIGEST)),
+    "critic": build_typed_report_schema("review", j.envelope_schema("critic", 1, DIGEST, IDS)),
+    "critic of the approval": build_typed_report_schema("review", j.envelope_schema("critic", 1, DIGEST, [j.APPROVAL])),
 }
 
 # What the API's strict mode takes (docs: structured outputs, schema rules).
@@ -69,6 +69,9 @@ TAKEN = {
 
 def optional_fields(node: dict) -> int:
     """Check ``node`` against the strict rules; how many optional fields it has."""
+    if "anyOf" in node:  # beside annotations only
+        assert set(node) <= {"anyOf", "description"}
+        return sum(map(optional_fields, node["anyOf"]))
     assert set(node) <= TAKEN, set(node) - TAKEN
     assert isinstance(node["type"], str)
     for value in [*node.get("enum", ["x"]), node.get("const", "x")]:

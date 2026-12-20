@@ -403,6 +403,8 @@ const HOUSEKEEPING_COUNTS: [string, string][] = [
   ['stale_examined', 'Facts examined for staleness'],
   ['contradictions_found', 'Contradictions found'],
   ['contradictions_resolved', 'Contradictions resolved'],
+  ['contradictions_skipped', 'Contradictions skipped: no usable answer'],
+  ['cluster_merges_skipped', 'Fact merges skipped: no usable answer'],
   ['key_conflicts_found', 'Key conflicts found'],
   ['key_supersessions_written', 'Key supersessions written'],
   ['episodes_recovered', 'Abandoned episodes recovered'],

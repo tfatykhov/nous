@@ -1030,7 +1030,7 @@ async def test_the_brief_of_such_a_task_is_checked_unless_the_owner_started_it_w
     w = await boxed(runner_env, tmp_path, mode="refuse")
     await refused(w, "are not started: the owner has not turned on the check", BOX)
     w.env.settings._brief_check_mode = "check"
-    client = Client({"details": [{"quote": "the size of the kettle", "why": "No."}]})
+    client = Client({"details": [{"quote": "the size of the kettle", "kind": "money", "why": "No."}]})
     text, _error = await assign(w, BOX, on=tools(w, client=client))
     assert "was not started" in text and len(client.payloads) == 1 and await runs(w) == []
     w.env.settings._brief_check_mode = "skip"
