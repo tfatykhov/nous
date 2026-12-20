@@ -54,7 +54,17 @@ TOOLS = {
 }
 
 # What the API's strict mode takes (docs: structured outputs, schema rules).
-TAKEN = {"type", "description", "properties", "required", "additionalProperties", "items", "enum", "const", "pattern"}
+TAKEN = {
+    "type",
+    "description",
+    "properties",
+    "required",
+    "additionalProperties",
+    "items",
+    "enum",
+    "const",
+    "pattern",
+} | {"minItems"}
 
 
 def optional_fields(node: dict) -> int:
@@ -65,6 +75,7 @@ def optional_fields(node: dict) -> int:
         assert isinstance(value, str | int)
     assert node.get("enum", ["x"])  # an empty one is refused
     assert not any(part in node.get("pattern", "") for part in ("(?", "\\b", "\\B", "\\1", "{"))
+    assert node.get("minItems", 0) in (0, 1)
     if node["type"] == "array":
         return optional_fields(node["items"])
     if node["type"] != "object":
@@ -77,7 +88,7 @@ def optional_fields(node: dict) -> int:
 def test_the_review_report_tool_keeps_to_the_strict_rules(role):
     tool = TOOLS[role]
     assert tool["strict"] is True and tool["name"] == SUBMIT_FINAL_REPORT_SCHEMA["name"]
-    assert tool["input_schema"]["required"] == ["summary", "review"]
+    assert tool["input_schema"]["required"] == list(tool["input_schema"]["properties"]) == ["summary", "review"]
     shape = report_format(tool["input_schema"])  # the request for the report as JSON carries the tools too
     assert shape["schema"] == tool["input_schema"]
     assert optional_fields(tool["input_schema"]) + optional_fields(shape["schema"]) <= 24
@@ -103,6 +114,7 @@ def test_only_a_review_tool_is_strict_and_the_others_are_unchanged():
         ("critic", verdicts(*IDS), True),
         ("critic", verdicts(*IDS, j.APPROVAL), False),
         ("critic", verdicts("F3"), False),
+        ("critic", verdicts(), False),
         ("critic of the approval", verdicts(j.APPROVAL), True),
     ],
 )
@@ -238,6 +250,20 @@ async def test_a_short_or_incomplete_report_is_sent_again_in_the_same_run(execut
     assert "summary_too_short" in told[0][0] and "`review` field is missing" in told[1][0]
     assert [error for _, error in told] == [True, True, False]
     assert result.ok and stored["review"] == approve() and asked.await_count == 1
+
+
+async def test_a_review_runs_prompt_never_sends_its_findings_to_the_summary():
+    """Every other worker is told that its reader sees the summary only: a review role's notes would be lost there."""
+    settings = Settings(_env_file=None, subtask_hardening_enabled=True)
+    settings._worker_options_mode = "on"
+    typed, older = [await worker_options.worker_block(None, settings, a_run(**meta)) for meta in (TYPED, REVIEW)]
+    assert "`review` field" in typed and "incomplete" not in typed and "findings, with their sources" not in typed
+    assert older == worker_options.render_block(None, ("read_goal_file",))
+    assert "sees `summary` only" in older and "incomplete=true" in older
+    assert (
+        "numbered F1, F2"
+        in TOOLS["reviewer"]["input_schema"]["properties"]["review"]["properties"]["findings"]["description"]
+    )
 
 
 @pytest.mark.parametrize("meta", [{}, REVIEW, {team_task.REVIEW_SCHEMA_KEY: TYPED[team_task.REVIEW_SCHEMA_KEY]}])

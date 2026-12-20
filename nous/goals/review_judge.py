@@ -123,7 +123,8 @@ def envelope_schema(role: str, exchange: int, digest: str, judge: Sequence[str] 
     if role == "critic":
         kinds = one_of("AGREE", "DISAGREE_EVIDENCE", "DISAGREE_CONCERN", "OUT_OF_SCOPE")
         verdict = closed({"id": one_of(*judge) if judge else text, "verdict": kinds, "why": text, **may}, tuple(may))
-        return closed({**head, "verdicts": {"type": "array", "items": verdict}})
+        least = {"minItems": 1} if judge else {}
+        return closed({**head, "verdicts": {"type": "array", "items": verdict, **least}})
     finding = closed(
         {"id": {"type": "string", "pattern": _ID}, "severity": one_of("P1", "P2", "P3"), **cite, "claim": text}
     )
@@ -133,7 +134,11 @@ def envelope_schema(role: str, exchange: int, digest: str, judge: Sequence[str] 
         {
             **head,
             "verdict": one_of("approve", "findings"),
-            "findings": {"type": "array", "items": finding},
+            "findings": {
+                "type": "array",
+                "items": finding,
+                "description": "Every finding, P3 notes too, goes here, numbered F1, F2, …",
+            },
             "responses": {"type": "array", "items": response},
         }
     )

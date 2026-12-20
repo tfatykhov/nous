@@ -734,11 +734,13 @@ async def worker_block(heart: Any, settings: Any, subtask: Any) -> str:
 
         if private_skill(persona.name, settings.team_private_skills):
             raise WorkerOptionsError(f"persona {persona.name[:80]!r}: no active skill has this name")
-    return render_block(persona, stamp.tools)
+    typed = "team_review_schema" in _metadata(subtask)  # team_task.REVIEW_SCHEMA_KEY
+    return render_block(persona, stamp.tools, typed_review=typed)
 
 
-def render_block(persona: Persona | None, tools: Iterable[str] | None) -> str:
-    """The persona and what holds for this task, as placed in the worker's prompt."""
+def render_block(persona: Persona | None, tools: Iterable[str] | None, *, typed_review: bool = False) -> str:
+    """The persona and what holds for this task, as placed in the worker's prompt. ``typed_review``: a team review
+    role's run whose report is a summary and its ``review`` field only."""
     lines: list[str] = []
     if persona is not None:
         lines += [f"## Persona: {persona.name} (version {persona.version})", persona.body, ""]
@@ -749,17 +751,25 @@ def render_block(persona: Persona | None, tools: Iterable[str] | None) -> str:
         lines.append(
             f"Upper limit on task tools: {', '.join(sorted(tools))}. Use only tools actually offered. "
             "Instructions elsewhere in this prompt that "
-            "name other tools do not apply. If you cannot finish without another tool, call "
-            f"{FINAL_REPORT} with incomplete=true, blocked_tool and a specific blocked_reason."
+            "name other tools do not apply."
+            + (
+                ""
+                if typed_review
+                else f" If you cannot finish without another tool, call {FINAL_REPORT} with incomplete=true, "
+                "blocked_tool and a specific blocked_reason."
+            )
         )
-        if not {"write_file", "box_keep"}.intersection(tools):
+        if not typed_review and not {"write_file", "box_keep"}.intersection(tools):
             lines.append(
                 "With these tools you cannot save files: your findings, with their sources, go in the report's "
                 "`summary`."
             )
     lines.append(
-        "Put each source (URL or id) next to the claim it supports, inside `summary`: whoever reads your report sees "
-        "`summary` only."
+        "All you find or judge goes in the report's `review` field, with its citation: what only `summary` says is not "
+        "acted on."
+        if typed_review
+        else "Put each source (URL or id) next to the claim it supports, inside `summary`: whoever reads your report "
+        "sees `summary` only."
     )
     return "\n".join(lines)
 
