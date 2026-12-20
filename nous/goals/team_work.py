@@ -997,7 +997,7 @@ async def _settle(database: Database, agent_id: str, run_id: UUID) -> bool | Non
                 select(TeamTask).where(TeamTask.agent_id == agent_id, TeamTask.run_id == run_id).with_for_update()
             )
         ).scalar_one_or_none()
-        # A review role's run is never run again here: the review counts its runs and owns its one retry.
+        # A review role's run is never run again here: the review counts its runs and owns their retry.
         again = (
             task is not None
             and task.purpose != "review"

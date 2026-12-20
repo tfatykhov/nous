@@ -7,6 +7,8 @@ import json
 import pytest
 
 from nous.goals import review_judge as j
+from nous.goals import review_runs
+from nous.storage.models import GoalReview
 
 DIGEST = "a" * 64
 FROZEN = {
@@ -160,6 +162,48 @@ def test_a_new_finding_in_a_response_and_a_wrong_id_are_malformed():
     critic_extra = env("critic", 1, verdicts=[{"id": "F2", "verdict": "AGREE"}])
     with pytest.raises(j.Malformed, match="exactly"):
         j.apply(j.State(to_audit=["F1"]), j.parse(critic_extra, role="critic", exchange=1, digest=DIGEST), FROZEN)
+
+
+@pytest.mark.parametrize(
+    ("turns", "ids"),
+    [
+        (
+            [
+                env(
+                    "reviewer",
+                    1,
+                    verdict="approve",
+                    findings=[finding(f"F{n}") | {"severity": "P3"} for n in (1, 2, 3)],
+                )
+            ],
+            ["F1", "F2", "F3"],
+        ),
+        ([env("reviewer", 1, verdict="approve")], ["approval"]),
+        # settled, and the critic is sent back to finish reading
+        (
+            [
+                env("reviewer", 1, verdict="approve"),
+                env("critic", 1, verdicts=[{"id": "approval", "verdict": "AGREE"}]),
+            ],
+            ["approval"],
+        ),
+    ],
+)
+def test_the_critics_brief_names_the_verdicts_its_check_expects(turns, ids):
+    state, _ = run(*turns)
+    intent = {"title": "T", "objective": "o", "done_when": "d"}
+    request = {"summary": "s", "intent": intent, "reader": review_runs.READER}
+    said = review_runs.brief(GoalReview(request=request, digest=DIGEST), [], "critic", 1, judge=j.to_judge(state))
+    assert f"Judge exactly these: {', '.join(ids)}." in said
+    assert ("Give no verdict with id approval." in said) == ("approval" not in ids)
+
+    def answer(*judged: str) -> j.Turn:
+        verdicts = [{"id": fid, "verdict": "AGREE"} for fid in judged]
+        return j.parse(env("critic", 1, verdicts=verdicts), role="critic", exchange=1, digest=DIGEST)
+
+    with pytest.raises(j.Malformed, match=f"the critic must judge exactly {', '.join(ids)}$"):
+        j.apply(state, answer(*ids, "F9" if "approval" in ids else "approval"), FROZEN)
+    j.apply(state, answer(*ids), FROZEN)
 
 
 def test_the_cap_at_exchange_three_is_unresolved():

@@ -260,6 +260,54 @@ async def test_a_malformed_turn_is_retried_once_then_the_review_is_held(runner_e
     assert row.state == "failed"
 
 
+async def _brief_of_the_last(w) -> str:
+    async with w.db.session() as s:
+        return (await s.get(TeamTask, (await turns(w))[-1].task_id)).brief
+
+
+async def _critic_after_a_failed_reviewer(w) -> dict:
+    """G-0031: the reviewer fails once, then approves with three notes. The critic's answer to them, its extra verdict
+    on the approval included."""
+    cite = {**BUG, "file": w.rel}
+    notes = [{"id": f"F{n}", "severity": "P3", "claim": f"note {n}", **cite} for n in (1, 2, 3)]
+    assert await answer(w, {"verdict": "approve", "note": "x"}) == "started the reviewer, exchange 1"
+    assert "not a valid reviewer envelope (ValidationError)" in (await turns(w))[0].block
+    assert await answer(w, {"verdict": "approve", "findings": notes}) == "started the critic, exchange 1"
+    doubt = {"verdict": "DISAGREE_EVIDENCE", "severity": "P2", "why": "a wrong result", "cite": cite}
+    verdicts = [{"id": "F1", "verdict": "AGREE"}, {"id": "F2", **doubt}, {"id": "F3", "verdict": "AGREE"}]
+    return {"verdicts": [*verdicts, {"id": "approval", **doubt}]}
+
+
+async def test_a_critic_that_judges_too_much_is_run_again_though_the_reviewer_failed_once(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    extra = await _critic_after_a_failed_reviewer(w)
+    only = "Judge exactly these: F1, F2, F3. Give no verdict with id approval."
+    assert only in await _brief_of_the_last(w)
+    assert await answer(w, extra) == "started the critic, exchange 1"
+    assert [(t.role, t.attempt, t.state) for t in await turns(w)] == [
+        ("reviewer", 1, "failed"),
+        ("reviewer", 2, "done"),
+        ("critic", 1, "failed"),
+        ("critic", 2, "running"),
+    ]
+    again = await _brief_of_the_last(w)
+    assert only in again and "was rejected: the critic must judge exactly F1, F2, F3." in again
+    assert await answer(w, {"verdicts": extra["verdicts"][:-1]}) == "started the reviewer, exchange 2"
+
+
+@pytest.mark.parametrize("role", ["critic", "reviewer"])
+async def test_a_second_failure_by_the_same_role_holds_the_review(runner_env, tmp_path, role):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    extra = await _critic_after_a_failed_reviewer(w)
+    if role == "critic":
+        assert await answer(w, extra) == "started the critic, exchange 1"
+    else:  # its second failure is in a later exchange
+        assert await answer(w, {"verdicts": extra["verdicts"][:-1]}) == "started the reviewer, exchange 2"
+    assert await answer(w, extra if role == "critic" else None) == "held: reviewer_unavailable"
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+    assert (await reviews(w))[-1].verdict["why"].startswith(f"the {role} failed twice in this review: ")
+
+
 async def test_a_wrong_citation_is_malformed_not_a_finding(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     wrong = {"id": "F1", "severity": "P2", "claim": "x", "file": w.rel, "line": 1, "quote": "teapot,19.50"}
