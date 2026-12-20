@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Text, and_, cast, func, or_, select, update
+from sqlalchemy import Text, cast, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
@@ -120,7 +120,7 @@ _WITH = " and ".join(sorted(CONNECTED_WITH))
 LATER_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 
 TITLE_MAX, BRIEF_MAX, DONE_WHEN_MAX, JUSTIFY_MAX = 120, 12_000, 500, 500
-AFTER_MAX = 4  # the tasks one task may wait on
+AFTER_MAX = review_flow.AFTER_MAX
 HANDED_FLOOR = 8_000  # characters handed on even when a task's own text uses its share of the cap: the reports
 COORDINATOR_SHARE = 0.10
 COORDINATOR_MIN = 60_000
@@ -163,7 +163,7 @@ BOX_HINT_REVIEW = (
 )
 # The stored proposal error keeps this prefix even at the minimum inbox clipping limit.
 CENSOR_FINAL = "Censor veto:"
-DROPPED_WORDS = "It was dropped: its member was given other work, and the owner's request for it is withdrawn."
+DROPPED_WORDS = "It was dropped: {who}, and the owner's request for it is withdrawn."
 START_FAILED = "Error: the start failed and nothing was started. The owner can be asked again."
 NOT_ASKED = "Task {n} is not put to the owner now: {why}. Call team_status again when that has changed."
 MAY_USE_SHOWN = 8  # the tools a request to the owner names
@@ -285,10 +285,9 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             },
             "continues": {
                 "type": "integer",
-                "description": "Optional. The number of the task this one redoes, in whole or in part. "
-                "Unless you supply after, it inherits each input. For a failed input it takes the first done, "
-                "running or waiting task on every redo branch, skipping dropped redos. It waits for unfinished parts. "
-                "If a part has no usable redo, redo that part or supply after.",
+                "description": "Redo or follow up task N. Omit after or use null to inherit its inputs. A failed "
+                "input supplies the first done, queued, working or waiting task on each redo branch. The reply "
+                "names the inputs or lists the tasks if you need to choose. Give after=[] to take no results.",
             },
             "after": {
                 "type": "array",
@@ -303,9 +302,10 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             },
             "task": {
                 "type": "integer",
-                "description": "Retry an unstarted task by number. A failed or token-capped task gets a new number "
-                "linked to the latest attempt and a stronger difficulty model when available. "
-                "Waiting redos start automatically. Blocked redos are skipped.",
+                "description": "Revise a brief stopped once, keeping its inputs, or retry a failed or token-capped "
+                "attempt under a new number. If the task or a redo is done or on its way, no new work starts. "
+                "Otherwise the latest attempt counts. The reply names skipped blocked tasks. Difficulty retries "
+                "use a stronger model when available.",
             },
             "purpose": {
                 "type": "string",
@@ -344,8 +344,8 @@ DROP_WHY_MAX = 500
 TASK_DROP_SCHEMA: dict[str, Any] = {
     "name": "task_drop",
     "description": (
-        "Drop a task of this goal that ended without its work (failed, was cancelled, could not finish, or was never "
-        "started), of this session or an earlier one, so it no longer keeps the work from being ready for review. Give "
+        "Drop a failed, cancelled, unfinished, blocked or check-stopped task of this session or an earlier one. "
+        "This withdraws any pending start request and clears the task for review. Give "
         "its work out again as a new task if it is still needed. The drop is in the goal's journal."
     ),
     "input_schema": {
@@ -453,7 +453,7 @@ class Asked:
     continues: int | None
     retry: int | None
     justify: str | None
-    redo_of: int | None = None  # number the lead named, stable even when the chain grows
+    redo_of: tuple[str, int] | None = None  # original verb and number, stable as the chain grows
     tokens: Mapping[str, str] = field(default_factory=dict)
     guidance: str = ""
     approved: bool = False  # the owner's yes to the task ``retry`` as it stands, whatever the check found in it
@@ -463,7 +463,7 @@ class Asked:
     artifacts: tuple[team_task.Artifact, ...] = ()
     after: tuple[int, ...] = ()  # of a new task: the tasks it waits on (a retry keeps its row's)
     waited: bool = False  # the waiting task ``retry`` as it stands, started now that its tasks are done
-    note: str = ""  # said after the answer: the tools the brief names that the member was not given
+    note: str = ""  # inherited inputs, skipped tasks and missing tools
     purpose: str = "build"  # or delivery: a task that hands on work whose review passed
     token_cap: int | None = None
     difficulty: str | None = None  # as the lead rated it; None only for a task of before migration 151 (``_stood``)
@@ -534,67 +534,71 @@ def _same_choice(task: TeamTask, selection: dict[str, Any]) -> bool:
     return selection == {key: recorded.get(key) for key in selection}
 
 
-def _attempts(views: Sequence[TaskView], original: int) -> list[TaskView]:
-    """The named task and all its descendants in session order, including split parts."""
-    chain: dict[int, TaskView] = {}
-    for view in views:
-        if view.task.n == original or view.task.continues_n in chain:
-            chain[view.task.n] = view
-    return list(chain.values())
-
-
-def _highest_failure(attempts: Sequence[TaskView]) -> str | None:
+def _highest_failure(history: review_flow.TaskHistory, continued: int) -> str | None:
+    """Include failed siblings, but never climb past completed work."""
+    top = history.by_n[continued]
+    if top.state != DONE:
+        for parent in history.ancestors(continued):
+            if parent.state == DONE:
+                break
+            top = parent
     failed = {
         v.run.model or v.task.model
-        for v in attempts
+        for v in (top, *history.under(top.task.n))
         if v.run is not None and (v.run.status == "failed" or v.partial_cap)
     }
     return next((model for model in reversed(worker_options.MODEL_TIERS) if model in failed), None)
 
 
-def _input_redos(views: Sequence[TaskView]) -> dict[int, list[int]]:
-    """Every live split of an input matters, even when one finished redo already settles it for review."""
-    redos: dict[int, list[int]] = {}
-    for view in views:
+def _pick_model(
+    settings: Any, difficulty: str, named: str | None, from_type: str | None, floor: str | None, stored: TeamTask | None
+) -> tuple[str, str]:
+    if named:
+        return named, "explicit"
+    if from_type:
+        return from_type, "type"
+    pick = worker_options.model_for(settings, difficulty)
+    if pick is None:
+        raise _Refused(_no_pick(settings))
+    model = worker_options.retry_model(settings, floor, pick)[0] if floor else pick
+    if stored is not None:
+        tiers = worker_options.MODEL_TIERS
+        if stored.model not in tiers or model not in tiers[tiers.index(stored.model) + 1 :]:
+            model = stored.model
+            if stored.model_source in ("explicit", "type"):
+                return model, stored.model_source
+    return model, "difficulty" if model == pick else "escalated"
+
+
+def _drop_reason(task: TeamTask) -> str:
+    return "you dropped it" if task.dropped_at is not None else "its member was given other work"
+
+
+def _task_names(numbers: Sequence[int]) -> str:
+    if len(numbers) == 1:
+        return f"task {numbers[0]}"
+    return f"tasks {', '.join(map(str, numbers[:-1]))} and {numbers[-1]}"
+
+
+def _input_note(previous: TeamTask, after: Sequence[int], inherit: bool) -> str:
+    if inherit:
+        return f"It takes the result{'s' if len(after) > 1 else ''} of {_task_names(after)}." if after else ""
+    if after:
+        return ""
+    if previous.after:
+        return f"It takes no results; task {previous.n} came after {_task_names(previous.after)}."
+    return "It takes no results."
+
+
+def _skipped(history: review_flow.TaskHistory, n: int, review_on: bool) -> str:
+    lines = []
+    for view in history.under(n):
         task = view.task
-        # Ignore dropped children, but still look up children of a dropped original input.
-        if task.continues_n is None or task.continues_n >= task.n or task.dropped_at or task.not_started == DROPPED:
-            continue
-        redos.setdefault(task.continues_n, []).append(task.n)
-    return redos
-
-
-def _inherited_after(views: Sequence[TaskView], after: list[int]) -> list[int]:
-    if not after:
-        return []
-    by_n = {v.task.n: v for v in views}
-    redos = _input_redos(views)
-    inherited: list[int] = []
-    for original in after:
-        pending = [original]
-        parts = []
-        while pending:
-            n = pending.pop()
-            view = by_n.get(n)
-            if view is None:
-                raise _Refused(f"task {n} is missing. Use continues with your own after")
-            if view.state == DONE or view.open or view.task.not_started == WAITING:
-                parts.append(n)
-            elif view.state in review_flow.ENDED_RUNS or view.task.not_started == BLOCKED:
-                if n not in redos:
-                    reason = "was blocked" if view.task.not_started == BLOCKED else view.state
-                    raise _Refused(f"task {n} {reason} and has no redo: redo it, or use continues with your own after")
-                pending.extend(redos[n])
-            else:
-                raise _Refused(f"task {n} was stopped: revise it, or use continues with your own after")
-        # Preserve the original input order, with each split in task-number order.
-        inherited.extend(sorted(parts))
-    inherited = list(dict.fromkeys(inherited))
-    if len(inherited) > AFTER_MAX:
-        raise _Refused(
-            f"the split needs {len(inherited)} inputs. Use continues with your own after of at most {AFTER_MAX}"
-        )
-    return inherited
+        if task.not_started == BLOCKED and not review_flow.dropped(task):
+            drop = f"; drop it with task_drop(task={task.n})" if review_on else ""
+            inputs = ", ".join(map(str, task.after))
+            lines.append(f"task {task.n} was blocked and skipped; its inputs ({inputs}) are not taken{drop}.")
+    return " ".join(lines)
 
 
 def _model_allowed(settings: Any, model: str) -> None:
@@ -1101,68 +1105,51 @@ class TeamTools:
             if team.private_skill(persona.name, settings.team_private_skills):
                 raise private
         selection = {"type": type_named, "model": model_named, "difficulty": difficulty}
-        redo_of = retry or continues
-        attempts: list[TaskView] = []
+        redo_of = ("task", retry) if retry else ("continues", continues) if continues else None
         preserved = None
+        floor = None
         async with self._db.session() as s:
-            # Check the original call before following newer runs, whose outcomes can change between replays.
+            # Replay the original call before following newer runs, whose outcomes can change between tries.
             task = await self._replay(s, None, redo_of)
-            replay = task is not None and _same_choice(task, selection)
-            if replay:
-                retry = None  # the original assignment took a position in this step
-            elif redo_of is not None:
-                views = await tasks_of(s, self._agent_id, self._ref.session_id)
-                attempts = _attempts(views, redo_of)
-                original = attempts[0].task if attempts else None
-                if retry is None:
-                    if original is not None and "after" not in kwargs:
-                        after = _inherited_after(views, original.after)
-                elif original is not None and original.run_id is None:
-                    # A stopped brief has no run of its own. Recompute the floor from its parent.
-                    if original.continues_n is not None:
-                        continues = original.continues_n
-                        preserved = original
-                        attempts = _attempts(views, continues)
-                    selection["revision_arrival"] = self._arrival_n
-                elif original is not None:
-                    # Waiting work starts by itself. Blocked and dropped attempts never will.
-                    last = next(v for v in reversed(attempts) if v.task.not_started not in (BLOCKED, DROPPED))
-                    previous, run = last.task, last.run
-                    if previous.n != retry and last.state == DONE and not last.partial_cap:
-                        session_n = self._ref.session_n
-                        problems = review_flow.unready([(session_n, v) for v in attempts], session_n)
-                        answer = f"Task {retry} was already redone as task {previous.n}. Nothing new was started."
-                        return "\n".join([answer, *problems])
-                    same_turn = (previous.selection or {}).get("revision_arrival") == self._arrival_n or (
-                        previous.assign_key.startswith(f"{self._arrival_n}:")
-                    )
-                    failed = run is not None and (run.status == "failed" or last.partial_cap)
-                    if same_turn or not failed:
-                        task, replay = previous, True
+            if task is not None and _same_choice(task, selection):
+                same = (task.member, task.title, task.done_when) == (member, title, done_when)
+                answer = self._say_repeated(task, None, same)
+                return f"{answer}\n{note}" if note else answer
+            if redo_of is not None:
+                review_on = review_flow.enabled(settings)
+                history = review_flow.TaskHistory(await tasks_of(s, self._agent_id, self._ref.session_id))
+                skipped = ""
+                if retry is not None and retry in history.by_n:
+                    previous = self._retry(history, retry, member, title, done_when)
+                    if isinstance(previous, str):
+                        return f"{previous}\n{note}" if note else previous
+                    if previous.run_id is None:
+                        if previous.continues_n is not None:
+                            continues = previous.continues_n
+                            preserved = previous
+                        selection["revision_arrival"] = self._arrival_n
                     else:
                         if purpose != previous.purpose:
                             raise _Refused(f"task {retry} is a {previous.purpose} task: a retry keeps its purpose")
                         if continues not in (None, retry):
                             raise _Refused("a failed task retry continues that same task")
-                        after = _inherited_after(views, previous.after)
+                        skipped = _skipped(history, retry, review_on)
                         continues, retry = previous.n, None
-        if difficulty is None and not replay:  # only the replay of a call of before migration 151 has none
+                if retry is None and continues is not None and continues in history.by_n:
+                    previous = history.by_n[continues].task
+                    inherit = kwargs.get("after") is None or redo_of[0] == "task"
+                    if inherit:
+                        try:
+                            after = history.inherited_after(previous, side == "out")
+                        except review_flow.InputProblem as exc:
+                            raise _Refused(f"{exc}{history.way_out(previous, review_on)}") from exc
+                    note = " ".join(filter(None, [_input_note(previous, after, inherit), skipped, note]))
+                continued = continues or retry
+                if continued is not None and continued in history.by_n:
+                    floor = _highest_failure(history, continued)
+        if difficulty is None:
             raise _Refused(DIFFICULTY_MISSING)
-        if replay:
-            same = (task.member, task.title, task.done_when) == (member, title, done_when)
-            answer = self._say_repeated(task, retry, same)
-            return f"{answer}\n{note}" if note else answer
-        source = "explicit" if model_named else "type" if model else "difficulty"
-        if model is None:
-            model = worker_options.model_for(settings, difficulty)
-            if model and (failed_model := _highest_failure(attempts)):
-                model, source = worker_options.retry_model(settings, failed_model, model)
-            if preserved is not None:
-                tiers = worker_options.MODEL_TIERS
-                if preserved.model not in tiers or model not in tiers[tiers.index(preserved.model) + 1:]:
-                    model, source = preserved.model, preserved.model_source
-            if model is None:
-                raise _Refused(_no_pick(settings))
+        model, source = _pick_model(settings, difficulty, model_named, model, floor, preserved)
         _model_allowed(settings, model)  # the model the member gets, however it was chosen
         return Asked(
             member=member,
@@ -1213,14 +1200,13 @@ class TeamTools:
     async def _next_member(self, label: str, retry: int | None, side: str, continues: int | None) -> str:
         """``<label> k`` for the first k whose member has no open or waiting task and has not worked the other side
         than ``side`` (the rule of ``_limits``); on a step or a task tried again, the member it was given."""
-        same = TeamTask.n == retry if retry is not None else TeamTask.assign_key == self._assignment_key(continues)
         async with self._db.session() as s:
-            query = select(TeamTask.member).where(
-                TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, same
-            )
-            given = (await s.execute(query)).scalar_one_or_none()
+            if retry is not None:
+                given = await self._task(s, retry)
+            else:
+                given = await self._replay(s, None, ("continues", continues) if continues else None)
             if given is not None:
-                return given
+                return given.member
             views = await tasks_of(s, self._agent_id, self._ref.session_id)
         other = {"out": "private", "private": "out"}.get(side)
         busy = {
@@ -1326,23 +1312,60 @@ class TeamTools:
         same = (task.member, task.title, task.done_when) == (asked.member, asked.title, asked.done_when)
         return self._say_repeated(task, asked.retry, same)
 
-    def _assignment_key(self, redo_of: int | None) -> str:
-        return self._key if redo_of is None else f"{self._key}:redo:{redo_of}"
+    def _assignment_key(self, redo_of: tuple[str, int] | None) -> str:
+        return self._key if redo_of is None else f"{self._key}:{redo_of[0]}:{redo_of[1]}"
 
-    async def _replay(self, s: AsyncSession, retry: int | None, redo_of: int | None) -> TeamTask | None:
-        """The task an earlier try of this step gave out already: by its key, and a retry's by the number of the task,
-        which has a run by then."""
-        if retry is None:
-            same = TeamTask.assign_key == self._assignment_key(redo_of)
-            if redo_of is not None:
-                # Older redos used just the step key. Match them only for the same predecessor.
-                same = or_(same, and_(TeamTask.assign_key == self._key, TeamTask.continues_n == redo_of))
-        else:
-            same = and_(TeamTask.n == retry, TeamTask.run_id.is_not(None))
-        query = select(TeamTask).where(
-            TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, same
+    async def _replay(self, s: AsyncSession, retry: int | None, redo_of: tuple[str, int] | None) -> TeamTask | None:
+        """A revision reuses its row. A new assignment takes its own position and verb."""
+        query = select(TeamTask).where(TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id)
+        if retry is not None:
+            return await s.scalar(query.where(TeamTask.n == retry, TeamTask.run_id.is_not(None)))
+        task = await s.scalar(query.where(TeamTask.assign_key == self._assignment_key(redo_of)))
+        if task is None and redo_of is not None and redo_of[0] == "continues":
+            # Before verb keys, only an unrevised continuation could have this bare key and parent.
+            task = await s.scalar(
+                query.where(TeamTask.assign_key == self._key, TeamTask.continues_n == redo_of[1], TeamTask.rounds == [])
+            )
+        return task
+
+    def _retry(
+        self, history: review_flow.TaskHistory, n: int, member: str, title: str, done_when: str
+    ) -> TeamTask | str:
+        """The row to revise or retry, or the repeat answer if no new assignment is needed."""
+        original = history.by_n[n]
+        task = original.task
+
+        def repeated(row: TeamTask) -> str:
+            same = (row.member, row.title, row.done_when) == (member, title, done_when)
+            return self._say_repeated(row, n, same)
+
+        revised = (task.selection or {}).get("revision_arrival") == self._arrival_n
+        if revised and task.not_started not in (*review_flow.STOPPED, DROPPED):
+            return repeated(task)
+        if task.run_id is None and task.not_started != "found":
+            return task  # _round explains why waiting, blocked, held and dropped tasks cannot be revised
+        if review_flow.usable(original):
+            return repeated(task)
+        below = history.under(n)
+        if redo := history.newest_usable(n):
+            if redo.state == DONE:
+                answer = f"Task {n} was already redone as task {redo.task.n}, which is done. Nothing new was started."
+            else:
+                answer = repeated(redo.task)
+            if task.run_id is None:
+                return answer
+            problems = history.unready(below, review_flow.enabled(self._settings), omit=redo)
+            return "\n".join([answer, *problems])
+        if task.run_id is None:
+            return task
+        last = next((v for v in reversed(below) if v.task.not_started not in (BLOCKED, DROPPED)), original)
+        previous = last.task
+        same_turn = (previous.selection or {}).get("revision_arrival") == self._arrival_n or (
+            previous.assign_key.startswith(f"{self._arrival_n}:")
         )
-        return (await s.execute(query)).scalar_one_or_none()
+        if same_turn or last.run is None or not (last.run.status == "failed" or last.partial_cap):
+            return repeated(previous)
+        return previous
 
     @property
     def _key(self) -> str:
@@ -1370,7 +1393,7 @@ class TeamTools:
         if task.not_started == "found":
             return f"Call again with task={task.n} and difficulty, and a brief without them or with justify, once."
         if task.not_started == DROPPED:
-            return DROPPED_WORDS
+            return DROPPED_WORDS.format(who=_drop_reason(task))
         return (
             "It will not be started unless the owner says so. Giving its member another task drops it and withdraws "
             "the request."
@@ -1421,7 +1444,7 @@ class TeamTools:
             )
         elif view.task.not_started == DROPPED:
             raise _Refused(
-                f"task {asked.retry} was dropped: its member was given other work, and the owner's request for it is "
+                f"task {asked.retry} was dropped: {_drop_reason(view.task)}, and the owner's request for it is "
                 "withdrawn. Give its work out as a new task"
             )
         elif view.task.not_started != ("found_twice" if asked.approved else "found"):
@@ -1475,11 +1498,14 @@ class TeamTools:
             if asked.out and known[d].side != "out":
                 raise _Refused(f"task {d} does not go online, and a task that goes online waits only on such tasks")
         after = asked.after
-        if asked.retry in known and (asked.waited or known[asked.retry].not_started not in (WAITING, BLOCKED)):
+        if asked.retry in known and (asked.waited or known[asked.retry].not_started not in (WAITING, BLOCKED, DROPPED)):
             after = known[asked.retry].after  # a retry of a waiting or blocked row is refused by ``_round``
         stopped, pending = waits_on(views, after)
         if stopped is not None:
-            raise _Refused(f"{stopped}, so no task can wait for it")
+            advice = ""
+            if source := known.get(asked.retry or asked.continues):
+                advice = review_flow.TaskHistory(views).way_out(source, review_flow.enabled(self._settings))
+            raise _Refused(f"{stopped}, so no task can wait for it{advice}")
         if pending and asked.waited:
             raise _Busy("the tasks it waits for are not done")
         working = next((v for v in theirs if v.open), None)
@@ -2120,6 +2146,8 @@ class TeamTools:
         except Exception as exc:
             logger.warning("review: task_drop failed: %s", _trace(exc))
             return FAILED.format(tool="task_drop").replace("started", "dropped"), True
+        finally:
+            await self._after_drop()
 
     async def _task_drop(self, kwargs: dict[str, Any]) -> str:
         """Under the session's, the goal's and the cycle's locks: a build task of the current review cycle that ended
@@ -2164,12 +2192,17 @@ class TeamTools:
             if found_task is None:
                 raise _Refused(f"{name} is not a build task of this goal's work under review")
             task, state = found_task[1].task, found_task[1].state
-            if task.dropped_at is not None or task.not_started == DROPPED:
+            if review_flow.dropped(task):
                 return f"{name.capitalize()} is dropped already."
-            if not (state in review_flow.ENDED_RUNS or task.not_started == BLOCKED):
+            stopped = task.not_started in review_flow.STOPPED
+            if not (state in review_flow.ENDED_RUNS or task.not_started == BLOCKED or stopped):
                 raise _Refused(f"{name} is {state}: only a task that ended without its work can be dropped")
             if not review_flow.enabled(self._settings):  # switched off while this call waited for the locks
                 raise _Refused("the owner has the review switched off: nothing waits on a task that failed")
+            if stopped:
+                await continuation._lock_root(s, self._agent_id, task.root_id)
+                task.not_started = DROPPED
+                await self._withdraw(s, task)
             task.dropped_at, task.dropped_why, task.updated_at = now, why.strip(), now
             if (cycle.n, cycle.rev) == before_key:  # else taking in the unbound builds just changed the work
                 await review_flow.bump_rev(s, cycle, now)
@@ -2450,7 +2483,7 @@ class TeamTools:
 
     async def _withdraw(self, s: AsyncSession, task: TeamTask) -> None:
         """End the owner's request for ``task`` (``TASK_START``, by its number and text hash) with one conditional
-        UPDATE per state, in the assignment's transaction, after ``_drop_held`` took the root (the order the owner's
+        UPDATE per state, after the caller took the task's root (the order the owner's
         decision, a cancel and the subtask's own start take: root, then the proposal's row). A
         decision racing with this one reads the row's state under its own lock after it: one of them wins. A staged
         request never reaches ``publish_staged``; a pending one is settled after the commit (``_after_drop``). An
@@ -2458,7 +2491,7 @@ class TeamTools:
         now = datetime.now(tz=UTC)
         mine = (
             IntentionProposal.agent_id == self._agent_id,
-            IntentionProposal.root_id == self._ref.root_id,
+            IntentionProposal.root_id == task.root_id,
             IntentionProposal.tool == continuation.TASK_START,
             IntentionProposal.arguments["task"].astext == str(task.n),
             IntentionProposal.arguments["text_hash"].astext == task.text_hash,
@@ -2479,10 +2512,12 @@ class TeamTools:
             self._withdrawing += [(pid, state == continuation.PROPOSAL_PENDING) for pid in moved.scalars()]
 
     async def _after_drop(self) -> None:
-        """After the assignment's commit: tell what the withdrawn requests were waiting on, outside its locks. A
+        """After the drop commits: tell what the withdrawn requests were waiting on, outside its locks. A
         pending one is settled as an ended root's is (the intention that asked is told, its arrival may wake), in the
         order the owner's decision takes: the root first. A staged one is only listed in ``withdrawn``. A row still
         not cancelled (the assignment did not commit) is left alone. Never raises: the sweep wakes the arrival."""
+        if not self._withdrawing:
+            return
         done, self._withdrawing = self._withdrawing, []
         try:
             async with self._db.session() as s:
@@ -2706,7 +2741,7 @@ class TeamTools:
             raise _Refused("the task is not the one that was asked about")
         if task.not_started == DROPPED:
             raise _Refused(
-                f"task {task.n} was dropped, so the owner's yes does not start it: its member was given other work, "
+                f"task {task.n} was dropped, so the owner's yes does not start it: {_drop_reason(task)}, "
                 "and the request is withdrawn. Give its work out as a new task"
             )
         if task.not_started != "found_twice":
@@ -2956,6 +2991,7 @@ class TeamTools:
             if waiting:
                 lines.append(f"Delivery step {step_id} is waiting for {', '.join(waiting)}.")
         names: list[str] = []
+        history = review_flow.TaskHistory(views)
         for view in views:
             task = view.task
             spent = "not known" if view.spent is None else f"{view.spent:,}"
@@ -2981,7 +3017,9 @@ class TeamTools:
                 line += ", dropped by you"
             if given := list(dict.fromkeys(str(item["from"]) for item in task.inputs if item.get("kind") == HANDED)):
                 line += f", handed what task{'s' if len(given) > 1 else ''} {', '.join(given)} wrote"
-            if task.not_started in ("found", "found_twice", DROPPED):
+            if task.not_started in review_flow.STOPPED and (history.dead_input(task) or history.newest_usable(task.n)):
+                line += f". {history.unready_line(view, review_flow.enabled(self._settings))}"
+            elif task.not_started in (*review_flow.STOPPED, DROPPED):
                 line += f". {self._next_round(task)}"
             if view.state == "cancelled":
                 line += ". No result comes for it"

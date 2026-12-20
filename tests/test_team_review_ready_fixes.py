@@ -228,13 +228,13 @@ def test_a_replacement_that_is_itself_open_settles_nothing():
 
     def view(n, status, outcome=None, continues=None):
         task = SimpleNamespace(
-            n=n, continues_n=continues, not_started=None, run_id=n, lost_runs=0, root_id="r", dropped_at=None
+            n=n, continues_n=continues, not_started=None, run_id=n, lost_runs=0, root_id="r", dropped_at=None, after=[]
         )
         return 1, TaskView(task, SimpleNamespace(status=status, final_outcome=outcome))  # type: ignore[arg-type]
 
     tasks = [view(1, "failed", "errored"), view(2, "running", None, 1)]
     assert review_flow.unready(tasks, 1) == [
-        "task 1 is failed: redo it with continues, or drop it with task_drop(task=1, why=...)",
+        "task 1 is failed: its redo, task 2, is working",
         "task 2 is working",
     ]
 

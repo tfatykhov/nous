@@ -2524,7 +2524,7 @@ async def test_coordination_skill_in_lead_turn(runner_env, tmp_path, caplog, mod
         (SONNET, "completed", {"continues": 1}, (SONNET, OPUS), SONNET, "difficulty"),
         (SONNET, "failed", {"task": 1, "model": HAIKU}, (HAIKU, SONNET, OPUS), HAIKU, "explicit"),
         (SONNET, "failed", {"task": 1, "type": "reader"}, (HAIKU, SONNET, OPUS), HAIKU, "type"),
-        (OPUS, "failed", {"task": 1, "difficulty": "simple"}, (SONNET, OPUS), OPUS, "difficulty"),
+        (OPUS, "failed", {"task": 1, "difficulty": "simple"}, (SONNET, OPUS), OPUS, "escalated"),
         (HAIKU, "failed", {"task": 1, "difficulty": "hard"}, (HAIKU, SONNET, OPUS), OPUS, "difficulty"),
         (HAIKU, "failed", {"continues": 1, "difficulty": "simple"}, (HAIKU, OPUS), OPUS, "escalated"),
         (SONNET, "failed", {"task": 1}, (HAIKU, SONNET), SONNET, "difficulty"),
@@ -2878,7 +2878,8 @@ async def test_blocked_continuation_inherits_finished_input(runner_env, tmp_path
     if not depth:
         said = await refused(w, "task 1 failed and has no redo", continues=2, on=tools(w, arrival_n=3))
         assert "after" in said
-        assert not (await assign(w, continues=2, after=[], on=tools(w, arrival_n=3)))[1]
+        said, error = await assign(w, continues=2, after=[], on=tools(w, arrival_n=3))
+        assert not error and "It takes no results; task 2 came after task 1." in said, said
         assert (await rows(w))[-1].after == []
         return
     parent = 1
@@ -2889,8 +2890,8 @@ async def test_blocked_continuation_inherits_finished_input(runner_env, tmp_path
             await finish(w, (await runs(w))[-1], status="failed", final_outcome="errored")
     put(w, parent, "out/prices.md", "Kettle: 12")
     await finish(w, (await runs(w))[-1], result="Corrected price list.")
-    said, error = await assign(w, member="Bo", continues=2, on=tools(w, arrival_n=5))
-    assert not error, said
+    said, error = await assign(w, member="Bo", continues=2, after=None, on=tools(w, arrival_n=5))
+    assert not error and f"It takes the result of task {parent}." in said, said
     redo = (await rows(w))[-1]
     assert (redo.continues_n, redo.after) == (2, [parent]) and redo.run_id
     assert [item["from"] for item in redo.inputs] == [parent]
@@ -2913,6 +2914,7 @@ async def test_retry_skips_a_blocked_redo(runner_env, tmp_path):  # noqa: F811
     assert not error and "already given out" not in said, said
     redo = (await rows(w))[-1]
     assert (redo.n, redo.continues_n, redo.after) == (4, 1, []) and redo.run_id
+    assert "task 3 was blocked and skipped; its inputs (2) are not taken; drop it with task_drop(task=3)." in said
 
 
 @pytest.mark.parametrize("case", ["done", "running", "failed", "nested", "dropped"])
@@ -2943,6 +2945,8 @@ async def test_inherit_every_split_input(runner_env, tmp_path, case):  # noqa: F
     redo = (await rows(w))[-1]
     expected = {"nested": [4, 5], "dropped": [3]}.get(case, [3, 4])
     assert redo.after == expected
+    if len(expected) == 2:
+        assert f"It takes the results of tasks {expected[0]} and {expected[1]}." in said
     if case == "running":
         assert redo.not_started == "waiting" and redo.run_id is None
         await finish(w, four, result="Part 4.")
@@ -2999,3 +3003,17 @@ async def test_split_inputs_cannot_silently_exceed_after_limit(runner_env, tmp_p
         assert not error, said
         await finish(w, (await runs(w))[-1])
     await refused(w, "at most 4", continues=2, on=tools(w, arrival_n=10))
+
+
+@pytest.mark.parametrize("crashes", [1, 2])
+async def test_retry_replay_keeps_the_position_of_a_continuation(runner_env, tmp_path, crashes):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w))[1]
+    await finish(w, (await runs(w))[0])
+    for attempt in range(crashes + 1):
+        turn = tools(w, arrival_n=2)
+        said, error = await assign(w, task=1, on=turn)
+        assert not error and "Task 1," in said and "already given out" in said, said
+        said, error = await assign(w, continues=1, on=turn)
+        assert not error and ("already given out" in said) == (attempt > 0), said
+    assert [task.assign_key for task in await rows(w)] == ["1:1", "2:1:continues:1"]

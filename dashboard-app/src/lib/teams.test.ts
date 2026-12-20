@@ -144,6 +144,7 @@ describe('words', () => {
     expect(notStartedText({ ...found, not_started: 'found_twice' }, false)).toContain('It starts only if you say so.');
     expect(notStartedText({ ...found, not_started: 'found_twice' }, true)).toContain('It was not started.');
     expect(waitsFor({ ...found, not_started: 'found_twice' }, false)).toBe('');
+    expect(notStartedText({ ...found, not_started: 'dropped' }, false)).toBe('It was dropped, so your request for it is withdrawn.');
     expect(notStartedText(teamTask(), false)).toBeNull();
     const waiting = { ...found, not_started: 'waiting' as const, after: [2, 3] };
     expect(waitsFor(waiting, false)).toBe('tasks 2, 3');
