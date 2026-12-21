@@ -320,6 +320,7 @@ async def call_background_llm_structured(
     usage_out: dict[str, int] | None = None,
     max_requests: int | None = None,
     failure_out: list[str] | None = None,
+    log_failure: bool = True,
 ) -> dict[str, Any] | None:
     """Call LLM using tool_use trick for structured JSON output.
 
@@ -337,7 +338,7 @@ async def call_background_llm_structured(
 
     Returns the structured dict, or None on failure: an error, or a reply cut off
     at max_tokens, refused, without a tool call, without a required key or (strict)
-    with a value the schema does not allow. The reason is logged, and added to
+    with a value the schema does not allow. The reason is logged unless the caller aggregates failures, and added to
     ``failure_out`` when one is given.
     """
     shape = report_format(output_schema)
@@ -385,10 +386,12 @@ async def call_background_llm_structured(
     try:
         return await call_with_tool_choice(client, payload, purpose=purpose, **passed_on)
     except UnusableToolReply as e:
-        logger.warning("Structured LLM call %s (model=%s) not used: %s", tool_name, model, e)
+        if log_failure:
+            logger.warning("Structured LLM call %s (model=%s) not used: %s", tool_name, model, e)
         failure = str(e)
     except Exception as e:
-        logger.warning("Structured LLM call %s (model=%s) failed: %s", tool_name, model, e)
+        if log_failure:
+            logger.warning("Structured LLM call %s (model=%s) failed: %s", tool_name, model, e)
         failure = f"the call failed ({type(e).__name__})"
     if failure_out is not None:
         failure_out.append(failure)

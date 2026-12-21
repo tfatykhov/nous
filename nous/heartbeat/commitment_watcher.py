@@ -321,22 +321,68 @@ class CommitmentWatcher:
         return True
 
     async def _unsuppressed(self, rows: list[Commitment], now: datetime) -> list[Commitment]:
-        """The rows no later same-session backing call covers; the covered ones are marked and stay open. With the
-        tool-call log off, or its query failing, every row is kept (pinged)."""
+        """Only a verified match suppresses a row. Defer rows beyond the run's judgement budget."""
         if not self._settings.tool_call_log_enabled:
             return rows
         try:
-            suppressors = await self._store.find_suppressors(rows)
+            calls = await self._store.find_suppressors(rows)
         except Exception:
-            logger.warning("F111 promise watcher: the suppression check failed; the rows are pinged", exc_info=True)
+            logger.warning("F111 promise watcher: could not read later calls, keeping reminders")
             return rows
-        for row_id, call_id in suppressors.items():
-            try:
-                await self._store.mark_suppressed(row_id, call_id, now)
-            except Exception:
-                # Still covered, so still not pinged; the mark is tried again next run.
-                logger.warning("F111 promise watcher: a suppression was not recorded", exc_info=True)
-        return [r for r in rows if r.id not in suppressors]
+        if not calls:
+            return rows
+        if not self._classifier_on:
+            logger.warning("F111 promise watcher: backing checks unavailable, keeping reminders")
+            return rows
+
+        budget = self._settings.promise_watcher_max_items * 5
+        failed = False
+        kept: list[Commitment] = []
+
+        async def check(row: Commitment) -> bool:
+            nonlocal budget, failed
+            if row.id not in calls:
+                return False
+            watch = dict((row.evidence or {}).get("watch") or {})
+            covered = False
+            for call_id, name, inputs in calls[row.id]:
+                budget -= 1
+                verdict = await self._classifier.check_backing(row, name, inputs)
+                if verdict is None:
+                    failed = True
+                elif verdict["verdict"] == "covers":
+                    watch.update(verdict, suppressed_by=call_id, at=now.isoformat())
+                    covered = True
+                    break
+                else:
+                    watch.setdefault("checked", []).append(call_id)
+            if watch:
+                try:
+                    await self._store.record_watch(row.id, watch)
+                except Exception:
+                    failed = True  # Retry next run. A verified match still covers this run.
+            return covered
+
+        # Reserve room for each row's whole candidate list. First matches free budget for the next batch.
+        index = 0
+        while index < len(rows) and budget:
+            batch = []
+            available = budget
+            while index < len(rows):
+                row = rows[index]
+                cost = len(calls.get(row.id, ()))
+                if not available or cost > available:
+                    break
+                batch.append(row)
+                available -= cost
+                index += 1
+            if not batch:
+                break
+            covered = await asyncio.gather(*(check(row) for row in batch))
+            kept.extend(row for row, matched in zip(batch, covered, strict=True) if not matched)
+        if failed:
+            logger.warning("F111 promise watcher: some backing checks failed, keeping unverified reminders")
+        return kept
 
     async def _pick(self, rows: list[Commitment]) -> tuple[list[Commitment], int]:
         """The first ``MAX_ITEMS`` rows to ping, in order, and how many eligible rows are left for later runs. A gate
