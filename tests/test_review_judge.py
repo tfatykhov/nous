@@ -458,3 +458,70 @@ def test_example_shows_optional_severity(role, field):
     assert '"severity"' in sample and '"P1"' in sample and '"P2"' in sample
     old = j.envelope_spec(role, 2, DIGEST, notes_enabled=False).split(f'"{field}":')[1]
     assert '"severity"' not in old
+
+
+def _stored_after(state: j.State, text: str, role: str, exchange: int) -> dict:
+    """``text`` applied as the review stores it: the parsed turn, dumped after ``apply`` (review_runs.advance)."""
+    turn = j.parse(text, role=role, exchange=exchange, digest=DIGEST)
+    j.apply(state, turn, FROZEN)
+    return turn.model_dump(exclude_unset=True)
+
+
+def test_a_severity_on_an_agree_is_dropped_and_a_replay_gives_the_same_state():
+    # mutant: refused as before, which held G-0031 twice / kept and stored, so a later step reads it
+    first = env("reviewer", 1, verdict="approve", findings=[{**finding(), "severity": "P3"}])
+    agree = env("critic", 1, verdicts=[{"id": "F1", "verdict": "AGREE", "severity": "P2", "why": "P3 holds"}])
+    state, _ = run(first)
+    stored = _stored_after(state, agree, "critic", 1)
+    assert stored["verdicts"] == [{"id": "F1", "verdict": "AGREE", "why": "P3 holds"}]
+    assert state.upheld == ["F1"] and state.findings["F1"].severity == "P3" and not state.disputed
+    replayed, nxt = run(first, f"Report text.\n{j.MARKER}\n" + json.dumps(stored))
+    assert replayed == state and nxt.kind == j.decide(state, [("reviewer", 1), ("critic", 1)]).kind
+
+
+def test_a_severity_on_the_approval_or_on_a_finding_that_already_blocks_is_dropped():
+    state, nxt = run(
+        env("reviewer", 1, verdict="approve"),
+        env("critic", 1, verdicts=[{"id": "approval", "verdict": "AGREE", "severity": "P1"}]),
+    )
+    assert nxt.kind == "pass" and state.approval_agreed
+    state, _ = run(env("reviewer", 1, verdict="findings", findings=[finding()]))  # a P1
+    stored = _stored_after(
+        state,
+        env("critic", 1, verdicts=[{"id": "F1", "verdict": "DISAGREE_CONCERN", "severity": "P2", "why": "x"}]),
+        "critic",
+        1,
+    )
+    assert "severity" not in stored["verdicts"][0] and state.disputed["F1"].severity is None
+
+
+def test_a_disagreement_on_a_p3_still_proposes_its_severity():
+    state, nxt = run(
+        env("reviewer", 1, verdict="approve", findings=[{**finding(), "severity": "P3"}]),
+        env(
+            "critic",
+            1,
+            verdicts=[{"id": "F1", "verdict": "DISAGREE_EVIDENCE", "severity": "P2", "why": "Wrong sum", "cite": BUG}],
+        ),
+    )
+    assert state.disputed["F1"].severity == "P2" and nxt == j.Next("run", "reviewer", 2)
+
+
+def test_a_severity_on_a_withdraw_is_dropped():
+    # mutant: "only a maintained P3 can be raised" refuses a copied example field
+    challenge = {"id": "F1", "verdict": "DISAGREE_CONCERN", "severity": "P1", "why": "Wrong result"}
+    state, _ = run(
+        env("reviewer", 1, verdict="approve", findings=[{**finding(), "severity": "P3"}]),
+        env("critic", 1, verdicts=[challenge]),
+    )
+    gone = {"id": "F1", "action": "withdraw", "why": "Refuted", "cite": BUG, "severity": "P2"}
+    stored = _stored_after(state, env("reviewer", 2, verdict="approve", responses=[gone]), "reviewer", 2)
+    assert stored["responses"] == [{"id": "F1", "action": "withdraw", "why": "Refuted", "cite": BUG}]
+    assert state.dropped == ["F1"]
+
+
+@pytest.mark.parametrize(
+    ("role", "when"), [("reviewer", "only to raise a P3 you maintain"), ("critic", "only on a DISAGREE_* of a P3")]
+)
+def test_the_example_says_when_a_severity_belongs(role, when):
+    assert f'"severity": "P1" or "P2" ({when}; otherwise leave it out)' in j.envelope_spec(role, 2, DIGEST)

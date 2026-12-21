@@ -451,8 +451,10 @@ async def _too_big_a_batch(runner_env, tmp_path, spare: int | None = None):  # n
     if spare is not None:
         async with w.db.session() as s:
             goal, task = await s.get(Goal, w.goal.id), await s.get(TeamTask, r1.task_id)
+        # mutant: the run still reserves the goal's own task cap
+        assert task.token_cap == review_runs.review_task_cap(goal, w.env.settings)
         left_after = await _goal_left(w) + task.token_cap - sum(BILLED)  # the run's hold released, its tokens spent
-        total = goal.total_budget + goal.task_token_cap + spare - left_after
+        total = goal.total_budget + review_runs.review_task_cap(goal, w.env.settings) + spare - left_after
         await set_goal(w, session_budget=5_000_000, total_budget=total, day_budget=total)
     lines, pages, after, at = SOURCE.splitlines(), [], "", (0, 0)
     while True:

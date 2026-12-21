@@ -90,8 +90,24 @@ HOLD_WORDS = {
     "two_failed_reviews": "the work failed its review twice",
     "unresolved": "the reviewer and the critic did not settle the review in three exchanges",
     "reviewer_unavailable": "the review could not be run",
-    "no_capacity": "the goal has no budget left for the review",
+    "no_capacity": "this session or the goal has too few tokens left for the next review run (a token budget, not a "
+    "daily limit)",
 }
+
+
+def review_task_cap(goal: Goal, settings: Any) -> int:
+    """The token cap of one review run, and what its start needs left: the goal's task cap, at most the owner's
+    ``team_review_task_cap``. A hard ceiling: a review role only reads, so ``CapEvidence`` never sees progress and its
+    run is never extended."""
+    return min(int(goal.task_token_cap), int(settings.team_review_task_cap))
+
+
+def no_capacity_why(left: int, goal_left: int, goal: Goal, cap: int) -> str:
+    """Why a review run cannot start, naming the budget that ran out: this session's (``left``) or the goal's
+    (``goal_left``)."""
+    if left <= goal_left:
+        return f"{max(0, left):,} of this session's {int(goal.session_budget):,} tokens left, {cap:,} needed"
+    return f"{max(0, goal_left):,} of the goal's {int(goal.total_budget):,} tokens left, {cap:,} needed"
 
 
 class SwitchedOff(Exception):
@@ -1780,11 +1796,9 @@ async def _start_role(
     numbers = await tools._numbers(s, session, goal, views)
     if not review_flow.enabled(settings):  # read after the budget: switched off, no role and no no_capacity hold
         raise SwitchedOff()
-    if min(numbers.left, numbers.goal_left) < int(goal.task_token_cap):
-        raise Held(
-            "no_capacity",
-            f"{max(0, min(numbers.left, numbers.goal_left)):,} tokens left, {goal.task_token_cap:,} needed",
-        )
+    cap = review_task_cap(goal, settings)
+    if min(numbers.left, numbers.goal_left) < cap:
+        raise Held("no_capacity", no_capacity_why(numbers.left, numbers.goal_left, goal, cap))
     rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
     judge = review_judge.to_judge(step.state) if role == "critic" and step.state is not None else ()
     text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen, judge)
@@ -1830,7 +1844,7 @@ async def _start_role(
         tools=list(TOOLS),
         inputs=[],
         after=[],
-        token_cap=int(goal.task_token_cap),
+        token_cap=cap,
         text_hash=digest,
         cycle_n=row.cycle_n,
     )

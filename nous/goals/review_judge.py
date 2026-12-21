@@ -147,7 +147,9 @@ def envelope_schema(role: str, exchange: int, digest: str, judge: Sequence[str] 
 def envelope_spec(role: str, exchange: int, digest: str, *, notes_enabled: bool = True) -> str:
     """What the task text tells a role its report must hold: the ``review`` field (``envelope_schema``), or, in a
     review frozen before the notes, the block its summary ends with."""
-    severity = '"severity": "P1" or "P2", ' if notes_enabled else ""
+    # A model copies the example: a severity shown unconditionally came back on every verdict (G-0031).
+    when = "only to raise a P3 you maintain" if role == "reviewer" else "only on a DISAGREE_* of a P3"
+    severity = f'"severity": "P1" or "P2" ({when}; otherwise leave it out), ' if notes_enabled else ""
     numbers = ""
     if role == "reviewer":
         body = (
@@ -296,6 +298,11 @@ class State:
         return [fid for fid in (*self.disputed, *self.maintained) if not self.pending_blocker(fid)]
 
 
+def _without_severity[S: _Strict](item: S) -> S:
+    """``item`` as if it had been sent without a severity, so the turn stored and replayed holds none."""
+    return type(item).model_validate(item.model_dump(exclude_unset=True, exclude={"severity"}))
+
+
 def _need_cite(cite: Citation | None, frozen: Mapping[str, Sequence[str]], what: str) -> None:
     if cite is None:
         raise Malformed(f"{what} needs a citation")
@@ -354,11 +361,16 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
     maintained: list[str] = []
     upgrades: dict[str, Finding] = {}
     withdrawn_approval = False
-    for r in turn.responses:
+    # A severity that can raise nothing (on the approval, a finding that already blocks, or a withdraw) is dropped.
+    responses = [
+        _without_severity(r)
+        if r.severity is not None and (r.id == APPROVAL or state.blocks(r.id) or r.action != "maintain")
+        else r
+        for r in turn.responses
+    ]
+    for r in responses:
         verdict = state.disputed[r.id]
         if r.severity is not None:
-            if r.id == APPROVAL or state.blocks(r.id) or r.action != "maintain":
-                raise Malformed("only a maintained P3 can be raised to P1 or P2")
             upgrades[r.id] = state.findings[r.id].model_copy(update={"severity": r.severity})
         elif verdict.severity and r.action == "maintain":
             raise Malformed(f"raise or withdraw {r.id}: the critic disputed its severity")
@@ -385,6 +397,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         raise Malformed("approve means no P1 or P2 is maintained, raised or upheld")
     if not approves and not (maintained or raised or state.upheld):
         raise Malformed("findings means at least one maintained, raised or upheld finding")
+    turn.responses = responses
     for r in turn.responses:
         if r.id != APPROVAL and r.action == "withdraw":
             state.dropped.append(r.id)
@@ -415,9 +428,15 @@ def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]])
     if sorted(got) != sorted(expected):
         twice = "".join(f"; {fid} is judged twice" for fid in expected if got.count(fid) > 1)
         raise Malformed(f"the critic must judge exactly {', '.join(expected) or 'nothing'}{twice}")
-    for v in turn.verdicts:
-        if v.severity and (v.id == APPROVAL or state.blocks(v.id) or not v.verdict.startswith("DISAGREE_")):
-            raise Malformed("only a disagreement on a P3 may propose a higher severity")
+    # Only a disagreement on a P3 can propose a higher severity; any other (on the approval, a finding that already
+    # blocks, or an AGREE or OUT_OF_SCOPE) means nothing and is dropped. AGREE keeps the finding as R wrote it.
+    verdicts = [
+        _without_severity(v)
+        if v.severity and (v.id == APPROVAL or state.blocks(v.id) or not v.verdict.startswith("DISAGREE_"))
+        else v
+        for v in turn.verdicts
+    ]
+    for v in verdicts:
         if v.id == APPROVAL and v.verdict == "OUT_OF_SCOPE":
             raise Malformed("an approval is not out of scope")
         if v.verdict != "AGREE" and not v.why.strip():
@@ -435,6 +454,7 @@ def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]])
             raise Malformed(f"DISAGREE_CONCERN on {v.id} has no citation: with one, it is DISAGREE_EVIDENCE")
         else:
             _check_cite(v.cite, frozen, f"{v.verdict} on {v.id}")
+    turn.verdicts = verdicts
     for v in turn.verdicts:
         if v.id == APPROVAL:
             state.approval_agreed = v.verdict == "AGREE"
