@@ -280,6 +280,17 @@ LIMITS: tuple[Limit, ...] = (
         _NEW_TEAMS,
     ),
     Limit(
+        "team_review_task_cap",
+        "Tokens of one review run",
+        "tokens",
+        100_000,
+        1_000_000,
+        "The most tokens one run of a team's review (the reviewer or the critic) may use, and what must be left to "
+        "start it; never more than the goal's own task cap. A hard ceiling: a review run gets no extension, so raise "
+        "it if reviews of larger work stop at it.",
+        "At the next review run.",
+    ),
+    Limit(
         "team_task_cap_ceiling_x", "Maximum task size", "times the goal's task cap", 1, 5,
         "How large a task can be at assignment or after extensions, up to two million tokens.",
         "At the next assignment or extension.",

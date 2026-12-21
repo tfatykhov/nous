@@ -2107,6 +2107,9 @@ class Settings(BaseSettings):
     team_rounds_default: int = Field(default=12, ge=2, le=40)
     team_session_budget_default: int = Field(default=2_000_000, ge=100_000, le=5_000_000)
     team_task_cap_default: int = Field(default=300_000, ge=20_000, le=500_000)
+    # The most tokens one review run (reviewer or critic) may use, and what its start needs left: never more than the
+    # goal's own task cap. A hard ceiling: a review role only reads, so its run is never extended.
+    team_review_task_cap: int = Field(default=200_000, ge=100_000, le=1_000_000)
 
     # F098 Phase C: result memory — a finished background subtask result
     # becomes an episode (+ document chunks), so recall_deep can find it.
