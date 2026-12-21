@@ -2139,7 +2139,7 @@ async def test_difficulty_picks_the_model_never_the_background_model_off_the_lis
     )
     chosen = [(t.model, t.difficulty, t.model_source, t.model_policy) for t in await rows(w)]
     policy = worker_options.DIFFICULTY_POLICY
-    assert policy == 2
+    assert policy == 3
     assert chosen == [
         (HAIKU, "standard", "difficulty", policy),
         (OPUS, "hard", "difficulty", policy),
