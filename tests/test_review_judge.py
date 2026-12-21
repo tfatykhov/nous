@@ -341,14 +341,20 @@ def test_what_failed_in_an_envelope_is_capped():
     assert len(said) < 500  # what a retry's brief shows of it
 
 
-@pytest.mark.parametrize("exchange", [1, 2])
-def test_the_reviewer_is_told_to_number_its_notes_too(exchange):
+def test_the_reviewer_is_told_to_number_its_notes_too():
     request = {"summary": "s", "intent": {"title": "T", "objective": "o", "done_when": "d"}}
     row = GoalReview(request={**request, "reader": review_runs.READER}, digest=DIGEST)
     line = "Number every finding F1, F2, …, P3 notes too"
-    assert review_runs.brief(row, [], "reviewer", exchange).count(line) == 2  # its words and the spec
-    assert line in j.envelope_spec("reviewer", exchange, DIGEST)
-    assert "Number every finding" not in review_runs.brief(row, [], "critic", exchange, judge=["F1"])
+    assert review_runs.brief(row, [], "reviewer", 1).count(line) == 2  # its words and the spec
+    assert line in j.envelope_spec("reviewer", 1, DIGEST)
+    # mutant: a later review told to number every finding, so it lists the earlier ones again (G-0031 cycle 5)
+    for adds in (True, False):
+        later = review_runs.brief(row, [], "reviewer", 2, new_findings=adds)
+        assert line not in later and "Never list an earlier finding again" in later
+        assert ('"findings": [' in later) is adds and ("has no findings field" in later) is not adds
+    owed = review_runs.brief(row, [], "reviewer", 2, judge=["F3"])
+    assert "Answer exactly these in responses: F3." in owed and "Judge exactly" not in owed
+    assert "Number every finding" not in review_runs.brief(row, [], "critic", 2, judge=["F1"])
 
 
 @pytest.mark.parametrize(
@@ -525,3 +531,44 @@ def test_a_severity_on_a_withdraw_is_dropped():
 )
 def test_the_example_says_when_a_severity_belongs(role, when):
     assert f'"severity": "P1" or "P2" ({when}; otherwise leave it out)' in j.envelope_spec(role, 2, DIGEST)
+
+
+def _raised_f3() -> tuple[list[str], j.State, dict]:
+    """G-0031 cycle 5: five findings, the critic raises the P3 F3 to P1 with evidence and agrees on the rest."""
+    notes = [{**finding(f"F{n}"), "severity": "P3", "claim": f"note {n}"} for n in range(1, 6)]
+    challenge = {"id": "F3", "verdict": "DISAGREE_EVIDENCE", "severity": "P1", "why": "Wrong sum", "cite": BUG}
+    agree = [{"id": f"F{n}", "verdict": "AGREE"} for n in (1, 2, 4, 5)]
+    turns = [env("reviewer", 1, verdict="approve", findings=notes), env("critic", 1, verdicts=[challenge, *agree])]
+    state, nxt = run(*turns)
+    assert nxt == j.Next("run", "reviewer", 2) and not j.new_findings_allowed(state)
+    return turns, state, {"id": "F3", "action": "maintain", "why": "Raised to P1", "cite": BUG, "severity": "P1"}
+
+
+def test_a_later_review_that_lists_earlier_findings_again_passes_and_stores_none():
+    # mutant: refused as "may add findings only after a disputed approval", which held G-0031 twice
+    turns, state, raise_f3 = _raised_f3()
+    again = [{**finding(f"F{n}"), "severity": "P1" if n == 3 else "P3", "claim": f"reworded {n}"} for n in range(1, 6)]
+    text = env("reviewer", 2, verdict="findings", findings=again, responses=[raise_f3])
+    stored = _stored_after(state, text, "reviewer", 2)
+    assert stored["findings"] == [] and stored["responses"] == [raise_f3]
+    assert state.findings["F3"].severity == "P1" and state.findings["F1"].claim == "note 1"
+    replayed, nxt = run(*turns, f"Report text.\n{j.MARKER}\n" + json.dumps(stored))
+    assert replayed == state and nxt == j.decide(state, [("reviewer", 1), ("critic", 1), ("reviewer", 2)])
+
+
+def test_a_restated_finding_is_no_answer_and_a_new_one_still_needs_a_disputed_approval():
+    _, state, raise_f3 = _raised_f3()
+    restated = {**finding("F3"), "severity": "P1", "claim": "now P1"}
+    with pytest.raises(j.Malformed, match="must answer exactly F3"):
+        j.apply(
+            state,
+            j.parse(
+                env("reviewer", 2, verdict="findings", findings=[restated]), role="reviewer", exchange=2, digest=DIGEST
+            ),
+            FROZEN,
+        )
+    new = {**finding("F6"), "claim": "another"}
+    text = env("reviewer", 2, verdict="findings", findings=[new], responses=[raise_f3])
+    with pytest.raises(j.Malformed, match="may add findings only after"):
+        j.apply(state, j.parse(text, role="reviewer", exchange=2, digest=DIGEST), FROZEN)
+    assert state.findings["F3"].severity == "P3" and "F6" not in state.findings  # refused: nothing changed
