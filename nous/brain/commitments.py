@@ -393,10 +393,9 @@ class CommitmentStore:
         """Store the stage-2 classifier's verdict in ``evidence.stage2`` (replacing an earlier one)."""
         return await self._merge_evidence(row_id, "stage2", verdict_doc)
 
-    async def mark_suppressed(self, row_id: UUID, tool_call_id: str, now: datetime) -> bool:
-        """``evidence.watch = {suppressed_by, at}``: a later backing call in the same session; the row stays open and
-        ``list_watchable`` no longer returns it."""
-        return await self._merge_evidence(row_id, "watch", {"suppressed_by": tool_call_id, "at": now.isoformat()})
+    async def record_watch(self, row_id: UUID, watch: dict[str, Any]) -> None:
+        """Remember rejected calls and the first verified match without replacing other evidence."""
+        await self._merge_evidence(row_id, "watch", watch)
 
     async def wakes_since(self, since: datetime) -> int:
         """How many rows of this agent were claimed for a wake-up at or after ``since`` (the daily cap's count)."""
@@ -469,34 +468,30 @@ class CommitmentStore:
             rows = result.all()
         return [_row(r) for r in rows]
 
-    async def find_suppressors(self, rows: list[Commitment]) -> dict[UUID, str]:
-        """For each row with a session, the first successful ``schedule_task``, ``spawn_task``, ``dag_create`` or
-        ``heartbeat_check_create`` call recorded in ``nous_system.tool_call_log`` in the same session, on a later
-        turn (another turn id, started after the row was written): ``{row id: tool_call_log id}``. Raises whatever
-        the database raises."""
-        rows = [r for r in rows if r.session_id]
-        if not rows:
-            return {}
-        found: dict[UUID, str] = {}
+    async def find_suppressors(self, rows: list[Commitment]) -> dict[UUID, list[tuple[str, str, str]]]:
+        """The first five unchecked later calls per promise. A candidate alone never suppresses a reminder."""
+        found: dict[UUID, list[tuple[str, str, str]]] = {}
+        ids = [row.id for row in rows if row.session_id]
+        if not ids:
+            return found
         async with self._db.session() as session:
-            for row in rows:
-                result = await session.execute(
-                    text(
-                        "SELECT id FROM nous_system.tool_call_log WHERE agent_id = :agent_id "
-                        "AND session_id = :session_id AND tool_name IN ('schedule_task', 'spawn_task', 'dag_create', "
-                        "'heartbeat_check_create') AND outcome = 'ran' AND NOT is_error AND started_at > :created_at "
-                        "AND (turn_id IS NULL OR CAST(turn_id AS TEXT) <> :turn_id) ORDER BY started_at, id LIMIT 1"
-                    ),
-                    {
-                        "agent_id": self._agent_id,
-                        "session_id": row.session_id,
-                        "created_at": row.created_at,
-                        "turn_id": row.turn_id or "",
-                    },
-                )
-                hit = result.first()
-                if hit is not None:
-                    found[row.id] = str(hit[0])
+            result = await session.execute(
+                text(
+                    "SELECT c.id, t.id, t.tool_name, t.input_text FROM brain.commitments c "
+                    "CROSS JOIN LATERAL ("
+                    "SELECT id, tool_name, input_text, started_at FROM nous_system.tool_call_log "
+                    "WHERE agent_id = c.agent_id AND session_id = c.session_id AND tool_name IN "
+                    "('schedule_task', 'spawn_task', 'dag_create', 'heartbeat_check_create') "
+                    "AND outcome = 'ran' AND NOT is_error AND started_at > c.created_at "
+                    "AND (turn_id IS NULL OR CAST(turn_id AS TEXT) <> coalesce(c.turn_id, '')) "
+                    "AND NOT coalesce(jsonb_exists(c.evidence -> 'watch' -> 'checked', CAST(id AS TEXT)), false) "
+                    "ORDER BY started_at, id LIMIT 5) t "
+                    "WHERE c.agent_id = :agent AND c.id = ANY(:ids) ORDER BY c.id, t.started_at, t.id"
+                ),
+                {"agent": self._agent_id, "ids": ids},
+            )
+            for row_id, call_id, name, inputs in result:
+                found.setdefault(row_id, []).append((str(call_id), name, inputs))
         return found
 
     async def claim_for_ping(self, row_ids: list[UUID], run_id: str, now: datetime) -> list[Commitment]:

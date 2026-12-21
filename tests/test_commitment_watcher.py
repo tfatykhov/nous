@@ -485,8 +485,9 @@ async def _call(db, store, *, session="s1", turn=None, tool="schedule_task", out
         await s.execute(
             text(
                 "INSERT INTO nous_system.tool_call_log (id, agent_id, session_id, turn_id, call_index, work_kind, "
-                "tool_name, tool_name_called, outcome, is_error, started_at) VALUES (:id, :a, :s, :t, 0, 'chat', "
-                ":tool, :tool, :outcome, :err, :at)"
+                "tool_name, tool_name_called, outcome, is_error, started_at, input_text) VALUES "
+                "(:id, :a, :s, :t, 0, 'chat', "
+                ":tool, :tool, :outcome, :err, :at, 'schedule the daily briefing')"
             ),
             {
                 "id": call_id,
@@ -503,19 +504,113 @@ async def _call(db, store, *, session="s1", turn=None, tool="schedule_task", out
     return call_id
 
 
+def _checking(store, t0, send, client, **over):
+    from nous.cognitive.promise_classifier import ClassifierScheduler
+
+    settings = _settings(
+        promise_gate_classifier_enabled=True,
+        promise_gate_classifier_max_concurrency=2,
+        promise_gate_classifier_timeout_seconds=0.2,
+        promise_gate_classifier_model="claude-haiku-5-5",
+    )
+    return _watcher(
+        store,
+        t0,
+        send,
+        classifier=ClassifierScheduler(store, settings, client),
+        promise_gate_classifier_enabled=client is not None,
+        **over,
+    )
+
+
 @pytest.mark.postgres_only
-async def test_a_later_backing_call_in_the_same_session_suppresses(store, t0, db):
-    row = await _row(store, t0, "sup")
-    call_id = await _call(db, store)
+@pytest.mark.parametrize("first_covers", [True, False])
+async def test_only_the_first_matching_call_suppresses(store, t0, db, first_covers):
+    from test_promise_classifier import StubClient
+
+    row = await _row(store, t0, "sup", detected_by="tool")
+    calls = [await _call(db, store, at=t0 + timedelta(seconds=n)) for n in (1, 2, 3)]
+
+    class Script(StubClient):
+        async def call(self, payload, **kwargs):
+            verdict = "covers" if first_covers or self.payloads else "does_not_cover"
+            self.answer = {"verdict": verdict, "reason": "same work"}
+            return await super().call(payload, **kwargs)
+
+    client = Script()
     send = Send()
-    w = _watcher(store, t0, send)
+    w = _checking(store, t0, send, client)
     await w.run_once(_past(t0))
-    assert send.messages == []
-    watch = (await _evidence(store, row.short_id))["watch"]
-    assert watch["suppressed_by"] == str(call_id)
-    assert (await store.get(row.short_id)).status == "open"
     await w.run_once(_past(t0, 400))
     assert send.messages == []
+    watch = (await _evidence(store, row.short_id))["watch"]
+    assert watch["suppressed_by"] == str(calls[0 if first_covers else 1])
+    assert watch["verdict"] == "covers" and watch["reason"] == "same work"
+    assert watch["model"] == "claude-haiku-5-5" and watch["at"] == _past(t0).isoformat()
+    assert len(client.payloads) == (1 if first_covers else 2)
+    assert client.payloads[0]["tools"][0]["strict"]
+    prompt = client.payloads[0]["messages"][0]["content"][0]["text"]
+    assert all(s in prompt for s in (row.promise_text, row.due_at.isoformat(), "schedule_task", "daily briefing"))
+
+
+@pytest.mark.postgres_only
+async def test_unrelated_schedule_is_remembered_across_retries(store, t0, db):
+    from test_promise_classifier import StubClient
+
+    row = await _row(store, t0, "unrelated", detected_by="tool")
+    first = await _call(db, store)
+    client = StubClient({"verdict": "does_not_cover", "reason": "different work"})
+    send = Send(SendResult.NOT_SENT, SendResult.NOT_SENT)
+    w = _checking(store, t0, send, client)
+    await w.run_once(_past(t0))
+    await w.run_once(_past(t0, 400))
+    assert len(send.messages) == 2 and len(client.payloads) == 1
+    assert (await _evidence(store, row.short_id))["watch"]["checked"] == [str(first)]
+    second = await _call(db, store)
+    client.answer = {"verdict": "covers", "reason": "exact match"}
+    await w.run_once(_past(t0, 800))
+    assert len(send.messages) == 2 and len(client.payloads) == 2
+    watch = (await _evidence(store, row.short_id))["watch"]
+    assert watch["suppressed_by"] == str(second) and watch["checked"] == [str(first)]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("case", ["off", "timeout", "error", "bad"])
+async def test_missing_backing_judgements_warn_once_and_remind(store, db, t0, case, caplog):
+    from test_promise_classifier import StubClient
+
+    rows = [await _row(store, t0, name, detected_by="tool") for name in ("orders", "accounts")]
+    await _call(db, store)
+    send = Send()
+    client = {
+        "off": None,
+        "timeout": StubClient(delay=1),
+        "error": StubClient(error=ValueError("private")),
+        "bad": StubClient({"verdict": "bad", "reason": "unusable"}),
+    }[case]
+    watcher = _checking(store, t0, send, client)
+    caplog.clear()
+    await watcher.run_once(_past(t0))
+    assert all(row.label in send.messages[0] for row in rows)
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    assert "private" not in caplog.text
+
+
+@pytest.mark.postgres_only
+async def test_backing_budget_defers_remaining_rows(store, db, t0):
+    from test_promise_classifier import StubClient
+
+    rows = [await _row(store, t0, str(n), due_in=10 + n, detected_by="tool") for n in range(3)]
+    for n in range(6):
+        await _call(db, store, at=t0 + timedelta(seconds=n + 1))
+    client = StubClient({"verdict": "does_not_cover", "reason": "unrelated"}, delay=0.01)
+    send = Send()
+    w = _checking(store, t0, send, client, promise_watcher_max_items=2)
+    await w.run_once(_past(t0))
+    assert len(client.payloads) == 10 and client.max_active == 2
+    assert rows[2].label not in send.messages[0] and "watch" not in await _evidence(store, rows[2].short_id)
+    await w.run_once(_past(t0, 400))
+    assert len(client.payloads) == 15 and rows[2].label in send.messages[1]
 
 
 @pytest.mark.postgres_only

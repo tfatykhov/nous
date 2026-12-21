@@ -32,7 +32,7 @@ OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
 # Every schema given to the helper in nous/, by the module that gives it.
 STRICT: dict[Any, list[dict[str, Any]]] = {
     epistemic: [epistemic._EPISTEMIC_TOOL["input_schema"]],
-    promise_classifier: [promise_classifier.OUTPUT_SCHEMA],
+    promise_classifier: [promise_classifier.OUTPUT_SCHEMA, promise_classifier.BACKING_SCHEMA],
     job_fixes: [job_fixes._CHANGE_REVIEW_SCHEMA],
     sleep_handler: [
         sleep_handler._REFLECTION_SCHEMA,
