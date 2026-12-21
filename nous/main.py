@@ -2442,6 +2442,8 @@ async def create_components(settings: Settings) -> dict:
         from nous.mcp_client.registry import McpRegistry
 
         mcp_client = McpClientManager(dispatcher, McpRegistry(database, settings.agent_id), settings, bus)
+        if autonomy is not None:  # the owner's tool cap, set on the dashboard, re-plans the tools at once
+            autonomy.on_apply("mcp_client_tools_per_server", mcp_client.cap_changed)
         try:
             await mcp_client.start()
         except Exception as exc:

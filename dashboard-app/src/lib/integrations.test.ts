@@ -3,7 +3,7 @@ import {
   CHANGED_TEXT, FORBIDDEN_TEXT, TOOL_FILTER_FROM, TOOL_SHOW, ceilingLines, createPayload, filterTools, headersBody,
   headersProblem, isConflict, isNoKey, keyLine, listGate, nameProblem, prettySchema, problemText, refreshLineText,
   refreshLines, serverPath, serverStatus, isHttp, shortName, signInHosts, signInHref, signInText, startSignIn, toolChange,
-  toolCountText, toolStatus, toolStatusText, urlProblem,
+  toolCountText, toolStatus, toolStatusText, urlProblem, capText,
   type McpAuth, type McpServer, type McpTool,
 } from './integrations';
 
@@ -245,6 +245,16 @@ describe("a server's tools in the list", () => {
     expect(toolCountText([denied, asked])).toBe('0 of 2 allowed');
     expect(toolCountText(all)).toBe('1 of 3 allowed');
     expect(toolCountText([allowed, { ...allowed, tool: 'other' }])).toBe('2 of 2 allowed');
+  });
+
+  it('says what the cap does from the fields, only when it skips a tool', () => {
+    const inUse = tool({ permission: 'allow', registered: true, skip_reason: null, skip_kind: null });
+    const over = tool({ permission: 'allow', registered: false, skip_reason: 'over the 3-tool cap', skip_kind: 'cap' });
+    expect(capText([inUse, inUse, inUse, over, over, denied], 3)).toBe('3 in use, 2 skipped: over the 3-tool cap');
+    expect(capText([inUse, denied], 3)).toBeNull();
+    expect(capText([inUse, over], undefined)).toBeNull(); // an older listing without the cap
+    // From the kind, never the text: a reason that only reads like the cap is not counted.
+    expect(capText([tool({ permission: 'allow', skip_reason: 'over the 3-tool cap', skip_kind: 'collision' })], 3)).toBeNull();
   });
 
   it('shows all, the allowed or the not allowed; an unknown choice shows all', () => {

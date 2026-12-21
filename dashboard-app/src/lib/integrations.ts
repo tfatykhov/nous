@@ -13,6 +13,8 @@ export interface McpTool {
   permission: string;
   registered: boolean;
   skip_reason: string | null;
+  /** Why it is skipped in one word (`cap`: over the tool cap), null when it is not skipped. */
+  skip_kind?: string | null;
   blocked_by_ceiling: boolean;
   description: string | null;
   schema: string | null;
@@ -59,6 +61,8 @@ export interface McpServer {
 
 export interface McpServerList {
   ceilings: { pinned_servers: boolean; background_servers: boolean };
+  /** The most tools of one server that can be in use (the owner's setting). */
+  tools_per_server?: number;
   /** Whether the host has a key, so a credential can be stored. */
   secrets_available: boolean;
   /** Whether OAuth sign-in can be used (the public https address of this Nous is set). */
@@ -345,6 +349,18 @@ export function toolCountText(tools: readonly Pick<McpTool, 'permission'>[]): st
   if (tools.length === 0) return 'no tools';
   return `${tools.filter((t) => t.permission === 'allow').length} of ${tools.length} allowed`;
 }
+
+/** What the tool cap does to a server, in words, from its tools' fields: "X in use, Y skipped: over the N-tool cap",
+ * or null when the cap skips none of them (or the listing does not say the cap). */
+export function capText(tools: readonly Pick<McpTool, 'registered' | 'skip_kind'>[], cap?: number): string | null {
+  const over = tools.filter((t) => t.skip_kind === 'cap').length;
+  if (over === 0 || !cap) return null;
+  return `${tools.filter((t) => t.registered).length} in use, ${over} skipped: over the ${cap}-tool cap`;
+}
+
+/** Said under `capText`: how a place under the cap is freed, and in what order tools take the places. */
+export const CAP_HINT = 'Not allowing a tool that is in use frees its place for a skipped one. Tools take the places in '
+  + 'name order. The cap is a setting under Models, turns and tools.';
 
 /** Which tools the list shows: `show` is `all`, `allowed` or `denied`. */
 export type ToolShow = 'all' | 'allowed' | 'denied';

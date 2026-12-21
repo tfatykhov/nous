@@ -125,7 +125,7 @@ async def test_the_seed_says_which_allowed_tools_pass_the_cap(listing, capsys):
     assert await seed.seed(_args("--allow", ",".join(names)), _settings()) == 0
     out = capsys.readouterr().out
     assert f"allow  mcp__alpha__{names[-2]}\n" in out
-    assert f"allow  mcp__alpha__{names[-1]}  (skipped at startup: over the {TOOLS_PER_SERVER}-tool cap)" in out
+    assert f"allow  mcp__alpha__{names[-1]}  (skipped at startup: over the default {TOOLS_PER_SERVER}-tool cap)" in out
 
 
 async def test_a_refused_url_is_reported_without_its_query_string(capsys):

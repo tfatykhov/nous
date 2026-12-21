@@ -1098,6 +1098,30 @@ async def test_a_server_registers_at_most_its_cap(caplog):
     await manager.close()
 
 
+async def test_the_cap_is_the_owners_setting_and_a_change_reloads_at_once(caplog):
+    # mutant: plan keeps the constant / the hook does not reload / a load that sets the same value reloads
+    tools = [_tool("alpha", f"t{i}") for i in range(5)]
+    with caplog.at_level(logging.WARNING, logger="nous.mcp_client.manager"):
+        manager, d, _fake = await _manager([_alpha(*tools)], mcp_client_tools_per_server=3)
+    assert [t["name"] for t in d.tool_definitions()] == ["mcp__alpha__t0", "mcp__alpha__t1", "mcp__alpha__t2"]
+    said = [r.getMessage() for r in caplog.records]
+    assert any("skipped 2 tool(s)" in m and "over the 3-tool cap" in m for m in said)
+    verdicts = {v.tool: v for v in manager.plan(await manager._registry.list_enabled(), {})[0].tools}
+    assert (verdicts["t3"].skip, verdicts["t3"].reason) == ("cap", "over the 3-tool cap")
+
+    # The settings store on the manager's own Settings, hooked as main hooks it: the value lands where plan reads it.
+    from nous.autonomy.store import AutonomyStore
+
+    store = AutonomyStore(None, manager._settings)
+    store.on_apply("mcp_client_tools_per_server", manager.cap_changed)
+    store._set("mcp_client_tools_per_server", 3)  # a load or read-back of the same value
+    assert manager._cap_reloads == set()
+    store._set("mcp_client_tools_per_server", 4)
+    await asyncio.gather(*manager._cap_reloads)
+    assert len(d.tool_definitions()) == 4 and manager._cap_reloads == set()
+    await manager.close()
+
+
 async def test_a_server_error_keeps_the_session_for_the_calls_sharing_it():
     manager, d, fake = await _manager([_alpha(_tool("alpha", "x"))])
     assert (await d.dispatch("mcp__alpha__x", {"q": "warm"}))[1] is False

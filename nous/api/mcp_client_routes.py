@@ -523,6 +523,7 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             "registered": prepared.name is not None
             and manager.registered_source(prepared.name) == (server, verdict.tool),
             "skip_reason": verdict.reason,
+            "skip_kind": verdict.skip,  # why in one word (ToolVerdict.skip), e.g. "cap", for the screen's counts
             "blocked_by_ceiling": verdict.ceiling,
             "description": prepared.schema["description"] if prepared.schema else None,
             "schema": serialize_schema(prepared.schema) if prepared.schema else None,
@@ -598,10 +599,12 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
 
     async def list_servers(request: Request) -> JSONResponse:
         """GET /integrations/mcp/servers: every stored server with its tools, what registers and why not, and
-        whether a credential can be stored on this host (``secrets_available``)."""
+        whether a credential can be stored on this host (``secrets_available``), and the owner's tool cap per server
+        (``tools_per_server``)."""
         return JSONResponse(
             {
                 "ceilings": manager.ceilings(),
+                "tools_per_server": settings.mcp_client_tools_per_server,
                 "secrets_available": manager.secrets_available(),
                 "oauth_available": redirect_address() is not None,
                 "servers": await views(),
