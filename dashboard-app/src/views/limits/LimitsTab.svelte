@@ -19,13 +19,15 @@
   // applies. While the saved settings could not be read the tab shows the server's sentence and no row.
   // With `team` it is the card of the Team tab instead: the numbers of teams alone, which the Limits tab leaves out,
   // without the header and the record of changes; it reads again when that tab has (`read`).
-  let { team = false, read = null }: { team?: boolean; read?: number | null } = $props();
+  let { team = false, read = null, commitments = false, onSaved }: {
+    team?: boolean; read?: number | null; commitments?: boolean; onSaved?: () => void;
+  } = $props();
 
   type Page = { limits: LimitsAnswer; log: LogAnswer | null };
   const store = usePoll(
     makePollStore<Page>(async (signal) => {
       const limits = await readLimits(signal);
-      const log = !team && limits.enabled && limits.loaded !== false ? await readLog('limits', signal) : null;
+      const log = !team && !commitments && limits.enabled && limits.loaded !== false ? await readLog('limits', signal) : null;
       return { limits, log };
     }, 0),
   );
@@ -51,7 +53,7 @@
   let rows = $derived(
     team
       ? TEAM_LIMIT_KEYS.flatMap((key) => known.filter((row) => row.key === key))
-      : known.filter((row) => !TEAM_LIMIT_KEYS.includes(row.key)),
+      : known.filter((row) => !TEAM_LIMIT_KEYS.includes(row.key) && (row.key === 'promise_wake_max_per_day') === commitments),
   );
   let changes = $derived($store.data?.log?.changes ?? []);
   let readLine = $derived(readStateText($store, 'limits'));
@@ -78,6 +80,7 @@
 
   async function settle(key: string, outcome: Note) {
     await store.refresh();
+    if (outcome.ok) onSaved?.();
     busy = null;
     note(key, outcome);
     await tick();
@@ -115,7 +118,7 @@
   }
 </script>
 
-{#if !team}
+{#if !team && !commitments}
 <header class="view-head">
   <p class="subtitle">{LIMITS_SUBTITLE}</p>
   <div class="head-right">
@@ -149,10 +152,10 @@
     </div>
   </section>
 {:else if answer}
-  <section class="card" aria-labelledby="lim-top">
-    <h2 id="lim-top">{team ? TEAM_LIMITS_TITLE : 'Limits of background work'}</h2>
-    {#if team}<p class="hint">{TEAM_LIMITS_HINT}</p>{:else if rows.length < known.length}<p class="hint">{TEAM_LIMITS_ELSEWHERE}</p>{/if}
-    {#if answer.ceilings_set === false}<p class="hint">{NO_CEILING_TEXT}</p>{/if}
+  <section class="card" class:daily={commitments} aria-labelledby="lim-top">
+    <h2 id="lim-top">{team ? TEAM_LIMITS_TITLE : commitments ? 'Daily limit' : 'Limits of background work'}</h2>
+    {#if team}<p class="hint">{TEAM_LIMITS_HINT}</p>{:else if !commitments && known.some((row) => TEAM_LIMIT_KEYS.includes(row.key))}<p class="hint">{TEAM_LIMITS_ELSEWHERE}</p>{/if}
+    {#if !commitments && answer.ceilings_set === false}<p class="hint">{NO_CEILING_TEXT}</p>{/if}
     <ul class="rows">
       {#each rows as row (row.key)}
         {@const said = notes[row.key]}
@@ -189,7 +192,7 @@
     </ul>
   </section>
 
-  {#if !team}
+  {#if !team && !commitments}
   <section class="card" aria-labelledby="lim-log">
     <h2 id="lim-log">{LOG_TITLE}</h2>
     {#if changes.length === 0}
@@ -254,6 +257,15 @@
   .log { list-style: none; margin: 0.25rem 0 0; padding: 0; font-size: 0.8125rem; }
   .log li { padding: 0.375rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
   .log li:first-child { border-top: 0; }
+  /* This card has a single limit and shares its space with the chat counts. */
+  .daily { container-type: inline-size; }
+  .daily .edit { grid-template-columns: 7rem 6rem auto; }
+  .daily .reset { grid-column: 1 / -1; justify-self: end; }
+  .daily .reset-slot { display: none; }
+  @container (max-width: 31rem) {
+    .daily .row { grid-template-columns: minmax(0, 1fr); }
+    .daily .edit { grid-template-columns: 7rem minmax(0, 1fr) auto; }
+  }
   @media (max-width: 768px) {
     .row { grid-template-columns: minmax(0, 1fr); }
     .edit { grid-template-columns: 7rem minmax(0, 1fr) auto; }

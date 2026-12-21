@@ -141,8 +141,6 @@ DEFERRED = (
     "dag_delivery_max_attempts",
     "dag_delivery_batch_size",
     "dag_node_timeout_grace_seconds",
-    "promise_watcher_interval_seconds",
-    "promise_watcher_max_items",
     "f099_quiet_hours_active_grace_minutes",
     "event_loop_watchdog_timeout_seconds",
     "fault_detector_sleep_max_gap_hours",

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { currentRoute, currentSub, routeHref } from '../lib/router';
   import SubNav from '../lib/ui/SubNav.svelte';
+  import Commitments from './limits/Commitments.svelte';
   import LimitsTab from './limits/LimitsTab.svelte';
   import Tools from './limits/Tools.svelte';
   import Team from './limits/Team.svelte';
@@ -16,13 +17,14 @@
     if ($currentRoute !== 'limits') return null;
     const sub = $currentSub.replace(/\/+$/, '');
     if (sub === '') return 'limits';
-    if (sub === 'tools' || sub === 'team' || sub === 'sandbox') return sub;
+    if (sub === 'commitments' || sub === 'tools' || sub === 'team' || sub === 'sandbox') return sub;
     return sub === 'loading' ? 'loading' : 'notfound';
   });
 
   const items = [
     { id: 'limits', label: 'Limits', href: routeHref('limits') },
     { id: 'tools', label: 'Tools', href: routeHref('limits', 'tools') },
+    { id: 'commitments', label: 'Commitments', href: routeHref('limits', 'commitments') },
     { id: 'team', label: 'Team', href: routeHref('limits', 'team') },
     { id: 'sandbox', label: 'Sandbox', href: routeHref('limits', 'sandbox') },
     { id: 'loading', label: 'Tool loading', href: routeHref('limits', 'loading') },
@@ -38,6 +40,8 @@
     <LimitsTab />
   {:else if tab === 'tools'}
     <Tools />
+  {:else if tab === 'commitments'}
+    <Commitments />
   {:else if tab === 'team'}
     <Team />
   {:else if tab === 'sandbox'}

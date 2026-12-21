@@ -581,6 +581,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
     assert guarded == (
         REST_ROUTE_SET
         | INTENTION_ROUTE_SET
+        | {("GET", "/commitments/status")}
         | GOAL_ROUTE_SET
         | AUTONOMY_ROUTE_SET
         | JUDGE_SECOND_ROUTE_SET

@@ -1142,6 +1142,7 @@ TURNS = "Models, turns and tools"
 BACKGROUND = "Background work and goals"
 HEARTBEAT = "Heartbeat, alerts and companion"
 RECORDS = "Records and server"
+COMMITMENTS = "Commitments"
 
 
 def _group(card: str, group: str, *rows: Setting) -> tuple[Setting, ...]:
@@ -3080,9 +3081,7 @@ SETTINGS: tuple[Setting, ...] = (
     #   subtask_force_tool_on_penultimate, and subtask_payload_schema_enabled, which works only with hardening on;
     # - attempt counts of autonomous work: subtask_max_attempts;
     # - sends: dag_delivery_agent_summary_enabled and its timeout (an extra agent turn that can send),
-    #   dag_delivery_max_attempts, dag_delivery_batch_size, promise_watcher_interval_seconds and
-    #   promise_watcher_max_items (lowering the interval mid-sleep also makes the dead man line report a watcher that
-    #   has not run), f099_quiet_hours_active_grace_minutes (widens sends in quiet hours);
+    #   dag_delivery_max_attempts, dag_delivery_batch_size and f099_quiet_hours_active_grace_minutes;
     # - watchdogs: dag_node_timeout_grace_seconds (works with the reaper and the token budget).
     # - a record of autonomous work: subtask_outcome_persistence_enabled (turning it off drops how each task ended;
     #   deferred as unsure, close to the audit trail family).
@@ -3343,6 +3342,19 @@ SETTINGS: tuple[Setting, ...] = (
             applies="restart",
             depends_on=("tool_call_log_enabled",),
         ),
+    ),
+    *_group(
+        COMMITMENTS,
+        "Timing and classification",
+        Setting("promise_watcher_interval_seconds", "Minutes between checks", "seconds", 60, 3600,
+                depends_on=("promise_watcher_enabled",)),
+        Setting("promise_watcher_max_items", "Promises per check", "promises", 1, 50,
+                depends_on=("promise_watcher_enabled",)),
+        Setting("promise_gate_classifier_model", "Model that judges promises",
+                depends_on=("promise_gate_classifier_enabled",)),
+        Setting("promise_gate_default_due_minutes", "Default time to keep a promise", "minutes", 5, 10080,
+                depends_on=("promise_gate_enabled",)),
+        Setting("promise_gate_grace_seconds", "Grace after the due time", "seconds", 0, 86400),
     ),
 )
 

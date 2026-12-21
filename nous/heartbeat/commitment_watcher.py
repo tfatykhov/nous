@@ -2,7 +2,7 @@
 
 Every ``NOUS_PROMISE_WATCHER_INTERVAL_SECONDS`` the heartbeat runner calls ``run_once``. It reads this agent's open
 rows past ``due_at + grace`` (created at or after ``NOUS_PROMISE_WATCHER_SINCE``), leaves out the ones a later backing
-call in the same session already covers, and pings the owner on Telegram once, in one message, about at most
+call in the same session already covers, and pings the owner on Telegram once, in batches of at most 15, about at most
 ``NOUS_PROMISE_WATCHER_MAX_ITEMS`` of them. Each row is pinged at most once.
 
 Exactly-once is built from conditional sets, never increments (``CommitmentStore.claim_for_ping`` and friends): a
@@ -36,6 +36,7 @@ from nous.heartbeat.send_result import SendResult
 logger = logging.getLogger(__name__)
 
 UNKNOWN_SEND_CAP = 3  # sends whose outcome was unknown, per row, before it is marked failed
+PING_BATCH = 15  # worst-case lines, including all suffixes, stay under the Telegram message limit
 TEXT_MAX = 120  # characters of the promise shown in the ping
 # Rows read per run. Rows stage 2 called not_promise are left out by the query, so the rest are pinged or suppressed
 # within a run or two and the overdue set stays small.
@@ -92,6 +93,9 @@ class CommitmentWatcher:
         self._since: datetime | None = None
         self.active = False  # passed its start-up checks: it runs, and a stall is reported
         self.last_tick_at = started_at or datetime.now(UTC)
+        self.has_ticked = False
+        self._interval_change = asyncio.Event()
+        self._stall_since = self.last_tick_at
         self._stall_shown_for: datetime | None = None  # the last_tick_at of the stall the line already reported
         # Per send outcome: when its "released" WARNING was last logged, and how many were left out since.
         self._release_warned_at: dict[SendResult, datetime] = {}
@@ -132,7 +136,29 @@ class CommitmentWatcher:
 
     def note_tick(self, now: datetime) -> None:
         """A run finished (quiet-hours runs and runs that pinged nothing included)."""
-        self.last_tick_at = now
+        self.last_tick_at = self._stall_since = now
+        self.has_ticked = True
+
+    def interval_changed(self, settings: Any, old: int, new: int) -> None:
+        """Reschedule the sleeping watcher without inventing a completed check or reporting a false stall."""
+        if new != old:
+            self._stall_since = datetime.now(UTC)
+            self._stall_shown_for = None
+            self._interval_change.set()
+
+    async def wait_until_due(self) -> None:
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        while True:
+            self._interval_change.clear()
+            remaining = self.interval_seconds - (loop.time() - start)
+            try:
+                await asyncio.wait_for(self._interval_change.wait(), timeout=remaining)
+            except TimeoutError:
+                return
+
+    def stalled(self, now: datetime) -> bool:
+        return now - self._stall_since > timedelta(seconds=DEAD_MAN_INTERVALS * self.interval_seconds)
 
     def dead_man_line(self, now: datetime | None = None) -> str | None:
         """The warning a live chat reply carries when the watcher is running but no run finished for 3 intervals;
@@ -140,7 +166,7 @@ class CommitmentWatcher:
         if not self.active:
             return None
         now = now or datetime.now(UTC)
-        if now - self.last_tick_at <= timedelta(seconds=DEAD_MAN_INTERVALS * self.interval_seconds):
+        if not self.stalled(now):
             return None
         if self._stall_shown_for == self.last_tick_at:
             return None
@@ -166,16 +192,24 @@ class CommitmentWatcher:
         self._dag_store = dag_store
         self._orchestrator = orchestrator
 
+    @property
+    def dag_wired(self) -> bool:
+        return self._dag_store is not None
+
+    @staticmethod
+    def wake_checks(settings: Any, dag_wired: bool) -> dict[str, bool]:
+        """The same requirements for starting work and explaining what prevents it on the dashboard."""
+        return {
+            "dag_wired": dag_wired,
+            "result_inbox": getattr(settings, "result_inbox_enabled", False) is True,
+            "intentions": intentions.enabled(settings),
+            "continuation": getattr(settings, "continuation_enabled", False) is True,
+            "wake_mode": getattr(settings, "promise_wake_mode", "off") == "on",
+            "wake_limit": getattr(settings, "promise_wake_max_per_day", 0) > 0,
+        }
+
     def _wake_on(self) -> bool:
-        """The owner's switch is on, a wake-up may be made today, and its work can run as internal_only: the DAG
-        store is wired and intentions and continuation are on (without an intention a DAG runs as the owner)."""
-        return (
-            getattr(self._settings, "promise_wake_mode", "off") == "on"
-            and self._settings.promise_wake_max_per_day > 0
-            and self._dag_store is not None
-            and intentions.enabled(self._settings)
-            and getattr(self._settings, "continuation_enabled", False) is True
-        )
+        return all(self.wake_checks(self._settings, self.dag_wired).values())
 
     async def _run(self, now: datetime) -> None:
         if self._since is None:
@@ -216,14 +250,16 @@ class CommitmentWatcher:
                 "0, intentions and continuation on are needed); overdue rows are pinged",
                 self._dag_store is not None,
             )
-        run_id = uuid.uuid4().hex
-        claimed = await self._store.claim_for_ping([r.id for r in picked], run_id, now)
-        if not claimed:
-            return  # another run or process claimed them
-        result = await self._deliver(self.render(claimed, remaining))
-        # The send is over: the bookkeeping below runs to its end even if the run is cancelled now, so a sent ping
-        # is not left as a claim.
-        await asyncio.shield(self._settle(claimed, run_id, result, now))
+        # Claim and settle each message separately so cancellation never strands an unsent batch.
+        for start in range(0, len(picked), PING_BATCH):
+            batch = picked[start : start + PING_BATCH]
+            run_id = uuid.uuid4().hex
+            claimed = await self._store.claim_for_ping([r.id for r in batch], run_id, now)
+            if not claimed:
+                continue
+            later = remaining + len(picked) - start - len(batch)
+            result = await self._deliver(self.render(claimed, later))
+            await asyncio.shield(self._settle(claimed, run_id, result, now))
 
     @staticmethod
     def _real_promise(row: Commitment) -> bool:

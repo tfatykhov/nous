@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import {
     ADDRESS_REFUSED_TEXT, ADD_ADDRESS_LABEL, ADD_IT_LABEL, ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, ENTRIES_TITLE, NO_ADDRESS_TEXT,
@@ -15,7 +15,9 @@
   // need none. Nothing is shown while the settings are off or could not be read: the tab below says why. Labels,
   // sentences and addresses the server sends are text nodes.
 
-  let { answer, error, refresh }: { answer: EntriesAnswer | null; error: unknown; refresh: () => Promise<void> } = $props();
+  let { answer, error, refresh, commitments = false, children }: {
+    answer: EntriesAnswer | null; error: unknown; refresh: () => Promise<void>; commitments?: boolean; children?: Snippet;
+  } = $props();
 
   type Note = { text: string; ok: boolean };
   /** A change the server asked to confirm. */
@@ -26,7 +28,7 @@
   let notes = $state<Record<string, Note>>({});
   let draft = $state('');
 
-  let rows = $derived(answer?.enabled && answer.loaded !== false ? (answer.entries ?? []) : []);
+  let rows = $derived(answer?.enabled && answer.loaded !== false ? (answer.entries ?? []).filter((row) => (row.key === 'promise_wake_mode') === commitments) : []);
 
   const list = (row: EntryRow) => (Array.isArray(row.value) ? row.value : []);
 
@@ -120,10 +122,10 @@
 {/snippet}
 
 {#if error}
-  <p class="read-error" role="alert">Could not read the settings for asking you: {problemText(error, 'see')}</p>
+  <p class="read-error" role="alert">Could not read {commitments ? 'automatic work settings' : 'the settings for asking you'}: {problemText(error, 'see')}</p>
 {:else if rows.length}
   <section class="card" aria-labelledby="ent-title">
-    <h2 id="ent-title">{ENTRIES_TITLE}</h2>
+    <h2 id="ent-title">{commitments ? 'Automatic work' : ENTRIES_TITLE}</h2>
     <ul class="rows">
       {#each rows as row (row.key)}
         <li class="row">
@@ -142,6 +144,7 @@
             </fieldset>
             <div class="more">
               {@render ask(row)}
+              {#if row.value === 'on'}{@render children?.()}{/if}
               <p class="description" id="ent-d.{row.key}">{row.description}</p>
               <p class="line">{changedText(row)}</p>
               {@render said(row)}

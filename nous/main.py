@@ -1576,7 +1576,7 @@ async def create_components(settings: Settings) -> dict:
     from nous.brain.commitments import CommitmentStore
 
     commitment_store = CommitmentStore(database, settings.agent_id)
-    register_commit_tool(dispatcher, commitment_store, grace_seconds=settings.promise_gate_grace_seconds)
+    register_commit_tool(dispatcher, commitment_store, settings=settings)
     register_builtin_tools(dispatcher, settings, api_client)  # api_client: read_file's question about a file
 
     # Web tools httpx client (separate from runner — no API auth headers)
@@ -2100,6 +2100,8 @@ async def create_components(settings: Settings) -> dict:
                 commitment_watcher = CommitmentWatcher(
                     commitment_store, settings, _watcher_send, classifier=promise_classifier
                 )
+                if autonomy is not None:
+                    autonomy.on_apply("promise_watcher_interval_seconds", commitment_watcher.interval_changed)
                 runner.set_commitment_watcher(commitment_watcher)  # the dead-man line on chat replies
 
             heartbeat_runner = HeartbeatRunner(

@@ -29,12 +29,23 @@
   // A setting that applies after a restart shows its saved value in the control and, while that differs from the
   // value running now, says both; its group and its card count the settings waiting.
 
+  let { commitments = false, read = null, onSaved }: {
+    commitments?: boolean; read?: number | null; onSaved?: () => void;
+  } = $props();
+
   /** Saves and resets answered so far. A read remembers the count it started at. */
   let answered = 0;
   const store = usePoll(makePollStore(async (signal) => {
     const at = answered;
     return { answer: await readSettings(signal), at };
   }, 0));
+
+  let lastRead = untrack(() => read);
+  $effect(() => {
+    if (read === lastRead) return;
+    lastRead = read;
+    untrack(() => void store.refresh());
+  });
 
   type Note = { text: string; ok: boolean };
   /** What was typed, by setting, until it is saved. */
@@ -57,7 +68,8 @@
 
   let gate = $derived(readGate($store.error));
   let answer = $derived($store.data?.answer ?? null);
-  let rows = $derived((answer?.settings ?? []).map((row) => fresh[row.key] ?? row));
+  let rows = $derived((answer?.settings ?? []).filter((row) => (row.card === 'Commitments') === commitments)
+    .map((row) => fresh[row.key] ?? row));
   let killed = $derived(answer?.kill_switch === true);
   let cards = $derived(cardsOf(rows));
   // The card the address names (`#/settings/<card>`), else the first one; an unknown name shows none.
@@ -65,12 +77,15 @@
   let card = $derived(wanted === '' ? cards[0] : cards.find((c) => c.id === wanted));
   /** Open groups and open advanced folds, by group id. */
   let open = $state<Record<string, boolean>>({});
+  const isOpen = (id: string) => open[id] ?? id === $currentSub.split('/').join('.');
   let advancedOpen = $state<Record<string, boolean>>({});
   const toggle = (map: Record<string, boolean>, id: string) => ({ ...map, [id]: !map[id] });
   let readLine = $derived(readStateText($store, 'settings'));
 
-  const shownValue = (row: SettingRow) => drafts[row.key] ?? String(row.value);
-  const edited = (row: SettingRow) => drafts[row.key] !== undefined && drafts[row.key].trim() !== String(row.value);
+  const interval = (row: SettingRow) => row.key === 'promise_watcher_interval_seconds';
+  const initial = (row: SettingRow) => interval(row) ? String(Number(row.value) / 60) : String(row.value);
+  const shownValue = (row: SettingRow) => drafts[row.key] ?? initial(row);
+  const edited = (row: SettingRow) => drafts[row.key] !== undefined && drafts[row.key].trim() !== initial(row);
 
   function without<T>(map: Record<string, T>, key: string): Record<string, T> {
     const next = { ...map };
@@ -87,6 +102,7 @@
       const done = await send();
       fresh = { ...fresh, [row.key]: done.setting };
       answered += 1;
+      onSaved?.();
       drafts = without(drafts, row.key);
       outcome = { text: words(done.setting, done.changed), ok: true };
     } catch (err) {
@@ -110,19 +126,24 @@
     }
   }
 
-  const save = (row: SettingRow) => change(row, () => saveSetting(row, typedNumber(shownValue(row))), savedText);
+  function save(row: SettingRow) {
+    const raw = shownValue(row).trim();
+    const value = row.type === 'str' ? raw : typedNumber(raw);
+    const stored = interval(row) && typeof value === 'number' ? Number((value * 60).toFixed(8)) : value;
+    return change(row, () => saveSetting(row, stored), savedText);
+  }
   const pick = (row: SettingRow, value: boolean | string) => change(row, () => saveSetting(row, value), savedText);
   const useServer = (row: SettingRow) => change(row, () => resetSetting(row), resetText);
 </script>
 
 {#snippet rowView(row: SettingRow, indent: number)}
   {@const said = notes[row.key]}
-  {@const range = settingRangeText(row)}
+  {@const range = interval(row) ? 'From 1 to 60 minutes' : settingRangeText(row)}
   {@const waiting = [...parentNotes(row, rows), restartNote(row)].filter(Boolean)}
   {@const described = `${waiting.length > 0 ? `set-p.${row.key} ` : ''}set-d.${row.key} set-f.${row.key}${appliesText(row) ? ` set-a.${row.key}` : ''}`}
   <li class="row indent-{indent}">
     <div class="what">
-      {#if row.type === 'int' || row.type === 'float'}
+      {#if row.type === 'int' || row.type === 'float' || row.type === 'str'}
         <label class="label" for="set-i.{row.key}">{row.label}</label>
       {:else}
         <span class="label" id="set-l.{row.key}">{row.label}</span>
@@ -154,18 +175,18 @@
           </label>
         {/each}
       </fieldset>
-    {:else if row.type === 'int' || row.type === 'float'}
-      <div class="edit">
-        <input id="set-i.{row.key}" class="value" type="text" inputmode={row.type === 'int' ? 'numeric' : 'decimal'}
+    {:else if row.type === 'int' || row.type === 'float' || row.type === 'str'}
+      <div class="edit" class:model={row.type === 'str'}>
+        <input id="set-i.{row.key}" class="value" type="text"
+          inputmode={row.type === 'str' ? 'text' : row.type === 'int' && !interval(row) ? 'numeric' : 'decimal'}
           autocomplete="off" spellcheck="false" value={shownValue(row)} oninput={(e) => { drafts = { ...drafts, [row.key]: e.currentTarget.value }; }}
           onkeydown={(e) => { if (e.key === 'Enter' && edited(row) && !killed) void save(row); }}
           aria-describedby={described} disabled={busy !== null || killed} />
-        <span class="unit">{row.unit}</span>
+        {#if row.type !== 'str'}<span class="unit">{interval(row) ? 'minutes' : row.unit}</span>{/if}
         <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || killed || !edited(row)}
           aria-label="Save {row.label}" onclick={() => void save(row)}>{busy === row.key ? 'Saving…' : 'Save'}</Button>
       </div>
     {:else}
-      <!-- shortcut: no setting is a free text yet, so one is shown, not edited; the batch that brings one adds its control. -->
       <span class="shown">{valueText(row.value)}</span>
     {/if}
     {#if waiting.length > 0}
@@ -188,6 +209,7 @@
 {/snippet}
 
 <div class="settings">
+  {#if !commitments}
   <h1 class="page-h1">Settings</h1>
   <header class="view-head">
     <p class="subtitle">{SUBTITLE}</p>
@@ -196,6 +218,7 @@
       <Button variant="outline" size="lg" class="px-4 max-md:min-h-11" onclick={() => void store.refresh()} disabled={$store.loading || busy !== null}>{$store.loading ? READING_TEXT : $store.error ? RETRY_LABEL : REFRESH_LABEL}</Button>
     </div>
   </header>
+  {/if}
 
   {#if gate === 'forbidden'}
     <p class="notice" role="status">{FORBIDDEN_TEXT}</p>
@@ -221,6 +244,16 @@
         <p>{KILL_SWITCH_TEXT}</p>
       </section>
     {/if}
+    {#if commitments}
+      <section class="card" aria-labelledby="commitment-timing">
+        <h2 id="commitment-timing">Timing and classification</h2>
+        <ul class="rows">
+          {#each rows as row (row.key)}
+            {@render rowView(row, 0)}
+          {/each}
+        </ul>
+      </section>
+    {:else}
     {#if cards.length > 1}
       <SubNav items={cards.map((c) => ({ id: c.id, label: c.label, href: routeHref('settings', c.id) }))}
         current={card?.id ?? ''} label="Settings cards" />
@@ -233,8 +266,8 @@
         {/if}
         {#each card.groups as group (group.id)}
           {@const folded = advancedCount(group.rows)}
-          <SettingsGroup id={group.id} title={group.label} summary={groupSummary(group.rows)} open={open[group.id] === true}
-            ontoggle={() => { open = toggle(open, group.id); }}>
+          <SettingsGroup id={group.id} title={group.label} summary={groupSummary(group.rows)} open={isOpen(group.id)}
+            ontoggle={() => { open = { ...open, [group.id]: !isOpen(group.id) }; }}>
             <ul class="rows">
               {#each shownRows(group.rows, advancedOpen[group.id] === true) as row (row.key)}
                 {@render rowView(row, indentOf(row, group.rows))}
@@ -253,6 +286,7 @@
       </section>
     {:else}
       <p class="hint" role="status">No settings card is named '{wanted}'. <a href={routeHref('settings')}>Back to the settings</a></p>
+    {/if}
     {/if}
   {:else if $store.error}
     <p class="read-error" role="alert">Could not load the settings: {problemText($store.error, 'see')}</p>
@@ -298,6 +332,8 @@
   .value { width: 7rem; height: 2rem; padding: 0 0.5rem; background: var(--surface); border: 1px solid var(--field-border);
     border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 0.875rem; text-align: right;
     font-variant-numeric: tabular-nums; }
+  .edit.model { grid-template-columns: minmax(0, 13.5rem) auto; }
+  .model .value { width: 100%; min-width: 0; }
   .value:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
   .value:disabled { opacity: 0.6; }
   .unit { font-size: 0.75rem; color: var(--muted); line-height: 1.2; }

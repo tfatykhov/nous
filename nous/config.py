@@ -2961,12 +2961,18 @@ class Settings(BaseSettings):
     # stored text). enforce is treated as warn until PR B adds the repair re-entry. Rollback: mode off.
     promise_gate_enabled: bool = True
     promise_gate_mode: Literal["off", "shadow", "warn", "enforce"] = "shadow"
-    promise_gate_default_due_minutes: int = Field(default=1440, ge=1)  # due_at when a promise names no time
-    promise_gate_grace_seconds: int = Field(default=900, ge=0)  # stored on each row; the PR B watcher reads it
+    promise_gate_default_due_minutes: int = Field(
+        default=1440, ge=1, description="How long to allow when a new promise gives no clear deadline."
+    )
+    promise_gate_grace_seconds: int = Field(
+        default=900, ge=0, description="How long to wait after a new promise is due before following up."
+    )
     promise_gate_classifier_enabled: bool = False  # stage 2 (nous/cognitive/promise_classifier.py), PR B1
     # F111 PR B1: stage 2 classifies each gate row's one stored sentence (Anthropic only, through
     # call_background_llm_structured). An empty value is the default model; a non-Claude model is refused at start.
-    promise_gate_classifier_model: str = "claude-haiku-5-5"
+    promise_gate_classifier_model: str = Field(
+        default="claude-haiku-5-5", description="Claude model that judges promises and whether later work covers them."
+    )
     promise_gate_classifier_timeout_seconds: int = Field(default=10, ge=1)  # asyncio.wait_for around each call
     promise_gate_classifier_max_concurrency: int = Field(default=2, ge=1)  # classifier calls in flight at once
     promise_gate_log_retention_days: int = Field(default=30, ge=1)  # nous_system.promise_gate_log rows kept
@@ -2974,11 +2980,13 @@ class Settings(BaseSettings):
     # about open rows past due + grace created at or after NOUS_PROMISE_WATCHER_SINCE (ISO 8601 with an offset;
     # required: unset, empty or unparsable, the watcher logs a WARNING and does not run). Off by default.
     promise_watcher_enabled: bool = False
-    promise_watcher_interval_seconds: int = Field(default=300, ge=60)
+    promise_watcher_interval_seconds: int = Field(
+        default=300, ge=60, description="How often Nous checks for overdue promises."
+    )
     promise_watcher_since: str | None = None
-    # Rows listed and claimed in one ping. At most 15: a row's line is under 200 characters, so the message stays under
-    # Telegram's limit (a longer one is refused on every run, and the rows would never go out).
-    promise_watcher_max_items: int = Field(default=10, ge=1, le=15)
+    promise_watcher_max_items: int = Field(
+        default=10, ge=1, le=50, description="How many promises to act on or report in each check."
+    )
     # F111: the most overdue promises a day (UTC) the watcher starts work on, while the owner's switch "Act on overdue
     # promises" (promise_wake_mode) is on. The host's value; the owner may change it on the Limits screen.
     promise_wake_max_per_day: int = Field(default=5, ge=0, le=20)

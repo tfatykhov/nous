@@ -3465,7 +3465,7 @@ _COMMIT_SCHEMA = {
 }
 
 
-def create_commit_tool(store: Any, *, grace_seconds: int = 900) -> Callable[..., Any]:
+def create_commit_tool(store: Any, *, settings: Any = None, grace_seconds: int = 900) -> Callable[..., Any]:
     """The ``commit`` handler over a ``CommitmentStore``. Idempotent within a turn (same ``what``, one row).
     ``grace_seconds`` is stored on each row (``NOUS_PROMISE_GATE_GRACE_SECONDS``, as the gate's rows)."""
     from nous.brain.commitments import LIVE_STATUSES, MAX_DUE_DAYS, CommitmentRefused
@@ -3521,7 +3521,7 @@ def create_commit_tool(store: Any, *, grace_seconds: int = 900) -> Callable[...,
             "session_id": _session_id,
             # Only a real true: the string "false" is truthy, and awaiting_user is a row the watcher never reports.
             "kind": "awaiting_user" if awaiting_owner is True else "action",
-            "grace_seconds": grace_seconds,
+            "grace_seconds": settings.promise_gate_grace_seconds if settings is not None else grace_seconds,
             "consent": consent,
             # F111: the turn's kind (only a row of an interactive turn may be woken) and its lineage root (a
             # lineage may close only its own rows)
@@ -3637,10 +3637,10 @@ def create_commitment_close_tool(store: Any) -> Callable[..., Any]:
     return commitment_close
 
 
-def register_commit_tool(dispatcher: ToolDispatcher, store: Any, *, grace_seconds: int = 900) -> None:
+def register_commit_tool(dispatcher: ToolDispatcher, store: Any, *, settings: Any = None) -> None:
     """F111: register ``commit`` and ``commitment_close`` (classified ``_WRITE`` in tool_classes, so every context
     may call them)."""
-    dispatcher.register("commit", create_commit_tool(store, grace_seconds=grace_seconds), _COMMIT_SCHEMA)
+    dispatcher.register("commit", create_commit_tool(store, settings=settings), _COMMIT_SCHEMA)
     dispatcher.register("commitment_close", create_commitment_close_tool(store), _COMMITMENT_CLOSE_SCHEMA)
 
 

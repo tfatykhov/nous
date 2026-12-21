@@ -369,7 +369,7 @@ class HeartbeatRunner:
         (``CommitmentWatcher.run_once`` never raises); this loop also survives one that does."""
         watcher = self._commitment_watcher
         while self._running and watcher is not None:
-            await asyncio.sleep(watcher.interval_seconds)
+            await watcher.wait_until_due()
             try:
                 await watcher.run_once()
             except asyncio.CancelledError:
@@ -1518,6 +1518,10 @@ class HeartbeatRunner:
     # ------------------------------------------------------------------
     # Public API (for REST endpoints)
     # ------------------------------------------------------------------
+
+    @property
+    def commitment_watcher(self) -> CommitmentWatcher | None:
+        return self._commitment_watcher
 
     @property
     def is_running(self) -> bool:

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Limits from './Limits.svelte';
 import { initRouter } from '../lib/router';
 import { markupOf, scriptBlocks } from '../lib/testing/css';
-import { NOT_LOADED_MESSAGE, TURNS, change, entriesAnswer, limitRow, limitsAnswer, toolRow, toolsAnswer } from '../lib/testing/autonomyFixtures';
+import { NOT_LOADED_MESSAGE, TURNS, change, entriesAnswer, switchRow, limitRow, limitsAnswer, toolRow, toolsAnswer } from '../lib/testing/autonomyFixtures';
 import type { LimitRow, ToolRow } from '../lib/autonomy_settings';
 
 // F115: the Limits and tools screen over the /autonomy routes. The fixtures have the shapes
@@ -435,14 +435,14 @@ describe('Limits and tools: the tools', () => {
     const nav = screen.getByRole('navigation', { name: 'Limits and tools views' });
     const links = within(nav).getAllByRole('link');
     expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Limits', '#/limits'], ['Tools', '#/limits/tools'], ['Team', '#/limits/team'], ['Sandbox', '#/limits/sandbox'], ['Tool loading', '#/limits/loading'],
+      ['Limits', '#/limits'], ['Tools', '#/limits/tools'], ['Commitments', '#/limits/commitments'], ['Team', '#/limits/team'], ['Sandbox', '#/limits/sandbox'], ['Tool loading', '#/limits/loading'],
     ]);
     expect(links[1].getAttribute('aria-current')).toBe('page');
   });
 });
 
 describe('Limits and tools: the source', () => {
-  const FILES = ['Limits.svelte', 'limits/LimitsTab.svelte', 'limits/Tools.svelte', 'limits/OwnerSends.svelte', 'limits/Team.svelte'];
+  const FILES = ['Limits.svelte', 'limits/Commitments.svelte', 'limits/LimitsTab.svelte', 'limits/Tools.svelte', 'limits/OwnerSends.svelte', 'limits/Team.svelte'];
   it.each(FILES)('%s: no raw HTML, no hand-written link, no colour literal, no raw fetch', (file) => {
     const src = readFileSync(join(__dirname, file), 'utf-8');
     expect(src).not.toMatch(/\{@html/);
@@ -465,5 +465,65 @@ describe('Limits and tools: the source', () => {
     const lib = readFileSync(join(__dirname, '../lib/autonomy_settings.ts'), 'utf-8');
     expect(lib).not.toMatch(/\bfetch\(/);
     expect(lib.match(/apiRequest</g)?.length).toBe(9);
+  });
+});
+
+describe('Commitments', () => {
+  const interval = {
+    key: 'promise_watcher_interval_seconds', label: 'Minutes between checks', card: 'Commitments',
+    type: 'int', low: 60, high: 3600, unit: 'seconds', value: 300, server_value: 300, default: 300,
+    applies: 'at_once', source: 'default', last_change: null, saved: null,
+  };
+  function open(ready: boolean) {
+    go('#/limits/commitments');
+    serve({ limits: [TURNS(), limitRow({ key: 'promise_wake_max_per_day', label: 'Promise wake-ups a day' })] });
+    const wake = switchRow({ key: 'promise_wake_mode', value: 'on', label: 'Act on overdue promises' });
+    handlers['GET /autonomy/entries'] = () => [200, entriesAnswer([switchRow(), wake])];
+    handlers['GET /autonomy/settings'] = () => [200, { enabled: true, loaded: true, settings: [interval] }];
+    handlers['GET /commitments/status'] = () => [200, {
+      checks: [{ key: 'heartbeat', label: ready ? 'Heartbeat is running' : 'Heartbeat is not running',
+        ok: ready, detail: '', fix: 'NOUS_HEARTBEAT_ENABLED (server setting, needs a restart)' }],
+      can_act: ready, last_check_at: '2026-12-21T15:00:00Z', next_check_at: '2026-12-21T15:05:00Z',
+      quiet_start: 23, quiet_end: 6, in_quiet_hours: false, wakes_today: 1, wakes_limit: 5,
+      counts: { waiting_on_you: 10, not_due: 3, overdue_unhandled: 2, covered: 1, woken_running: 0, woken_done: 2,
+        woken_failed: 0, reminded: 0, closed_30d: { owner_done: 4 }, background: 95 },
+    }];
+    render(Limits);
+  }
+
+  it('keeps the switch on and explains the missing dependency under it', async () => {
+    open(false);
+    const section = within(await screen.findByRole('region', { name: 'Automatic work' }));
+    expect(section.getByRole('radio', { name: 'On', checked: true })).toBeTruthy();
+    expect(section.getByText('Automatic work is on, but Nous cannot start it yet.')).toBeTruthy();
+    expect(section.getByText('Heartbeat is not running')).toBeTruthy();
+    expect(section.getByText(/NOUS_HEARTBEAT_ENABLED \(server setting, needs a restart\)/)).toBeTruthy();
+    expect(screen.queryByText(switchRow().label)).toBeNull();
+    expect(sent('PUT')).toEqual([]);
+  });
+
+  it('shows status, quiet hours, daily usage and separate chat and background counts', async () => {
+    open(true);
+    expect(await screen.findByText('Ready to act')).toBeTruthy();
+    expect(screen.getByText(/Last check .*15:00 UTC.*Next check .*15:05 UTC/)).toBeTruthy();
+    expect(screen.getByText(/1 of 5 promises allowed today/)).toBeTruthy();
+    expect(screen.getByText(/Quiet hours 23:00 to 06:00 UTC/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Heartbeat settings' }).getAttribute('href')).toBe('#/settings/heartbeat-alerts-and-companion/heartbeat');
+    expect(screen.getByText('Overdue and unhandled').nextElementSibling?.textContent).toBe('2');
+    expect(screen.getByText('You marked done').nextElementSibling?.textContent).toBe('4');
+    expect(screen.getByText('From background work (not watched)').nextElementSibling?.textContent).toBe('95');
+    expect(await screen.findByLabelText('Promise wake-ups a day')).toBeTruthy();
+    expect(screen.queryByLabelText(TURNS().label)).toBeNull();
+  });
+
+  it('edits the interval in minutes and saves seconds', async () => {
+    handlers['PUT /autonomy/settings/promise_watcher_interval_seconds'] = () =>
+      [200, { enabled: true, changed: true, setting: { ...interval, value: 450 } }];
+    open(true);
+    const input = await screen.findByLabelText(interval.label) as HTMLInputElement;
+    expect(input.value).toBe('5');
+    await fireEvent.input(input, { target: { value: '7.5' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Minutes between checks' }));
+    await waitFor(() => expect(sent('PUT')[0]?.body).toMatchObject({ value: 450 }));
   });
 });

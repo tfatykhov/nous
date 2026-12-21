@@ -15,6 +15,7 @@ import hmac
 import logging
 import os
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from starlette.requests import Request
@@ -22,6 +23,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from nous.brain.commitments import CommitmentStore, clean_text, format_short_id, parse_short_id
+from nous.heartbeat.commitment_watcher import CommitmentWatcher, parse_since
+from nous.heartbeat.quiet_hours import in_quiet_hours
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +46,9 @@ def owner_secret_matches(supplied: str | None, digest: str) -> bool:
     return hmac.compare_digest(hashlib.sha256(supplied.encode()).hexdigest(), digest)
 
 
-def build_commitment_routes(*, database: Any, settings: Any) -> list[Route]:
+def build_commitment_routes(
+    *, database: Any, settings: Any, heartbeat_runner: Any = None, guard: Any = None
+) -> list[Route]:
     """The owner's close routes, over a store for ``settings.agent_id``."""
     store = CommitmentStore(database, settings.agent_id)
     # The first field only: ``sha256sum`` prints the digest followed by "  -". A value that is not a str counts as
@@ -102,4 +107,125 @@ def build_commitment_routes(*, database: Any, settings: Any) -> list[Route]:
             return JSONResponse({"error": "no such commitment"}, status_code=404)
         return JSONResponse({"short_id": row.label, "status": row.status, "changed": changed})
 
-    return [Route("/commitments/{short_id}/{verb}", close, methods=["POST"])]
+    async def status(request: Request) -> JSONResponse:
+        now = datetime.now(UTC)
+        data = runtime_status(settings, heartbeat_runner, now)
+        data["wakes_today"] = await store.wakes_since(now.replace(hour=0, minute=0, second=0, microsecond=0))
+        data["counts"] = await store.status_counts(now, parse_since(settings.promise_watcher_since))
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    # The dashboard permits the owner's proxy. Telegram's close route still requires the owner secret.
+    if guard is None:
+        from nous.api.owner_guard import OwnerGuard
+
+        guard = OwnerGuard(settings)
+    return [
+        guard.route("/commitments/status", status, methods=["GET"]),
+        Route("/commitments/{short_id}/{verb}", close, methods=["POST"]),
+    ]
+
+
+def runtime_status(settings: Any, heartbeat: Any, now: datetime) -> dict[str, Any]:
+    """Read the process that does the work. The watcher start time is never shown as a finished run."""
+    watcher = heartbeat.commitment_watcher if heartbeat else None
+    running = bool(heartbeat and heartbeat.is_running)
+    configured = settings.promise_watcher_enabled and parse_since(settings.promise_watcher_since) is not None
+    telegram = bool(settings.telegram_bot_token and settings.telegram_chat_id)
+    active = bool(watcher and watcher.active)
+    stalled = active and watcher.stalled(now)
+    last = watcher.last_tick_at if watcher and watcher.has_ticked else None
+    next_check = last + timedelta(seconds=settings.promise_watcher_interval_seconds) if last and active else None
+    wake = CommitmentWatcher.wake_checks(settings, bool(watcher and watcher.dag_wired))
+    checks = []
+
+    def check(key: str, labels: tuple[str, str], ok: bool, fix: str, detail: str = "") -> None:
+        if fix.startswith("NOUS_"):
+            fix += " (server setting, needs a restart)"
+        checks.append({"key": key, "label": labels[0] if ok else labels[1], "ok": ok, "detail": detail, "fix": fix})
+
+    check(
+        "dashboard",
+        ("Dashboard settings available", "Dashboard settings are off"),
+        settings.autonomy_settings_enabled,
+        "NOUS_AUTONOMY_SETTINGS_ENABLED",
+    )
+    check("heartbeat", ("Heartbeat is running", "Heartbeat is not running"), running, "NOUS_HEARTBEAT_ENABLED")
+    missing = "The server did not start a promise watcher." if watcher is None else ""
+    check(
+        "watcher_enabled",
+        ("Watcher enabled with a valid start date", "The watcher needs a valid start date or must be enabled"),
+        watcher is not None and configured,
+        "NOUS_PROMISE_WATCHER_SINCE" if settings.promise_watcher_enabled else "NOUS_PROMISE_WATCHER_ENABLED",
+        missing or ("Use a date and time with a UTC offset." if not configured else ""),
+    )
+    check(
+        "telegram",
+        ("Telegram is configured", "The watcher cannot use Telegram"),
+        watcher is not None and telegram,
+        "NOUS_TELEGRAM_BOT_TOKEN and NOUS_TELEGRAM_CHAT_ID",
+        missing,
+    )
+    if stalled:
+        detail = "No check has finished for more than three intervals."
+    elif not active:
+        detail = missing or "The watcher did not pass its start checks."
+    else:
+        detail = f"Last check {last:%H:%M} UTC." if last else "Waiting for the first check."
+    check(
+        "watcher_running",
+        ("Promise watcher is running", "The promise watcher is not running normally"),
+        active and not stalled,
+        "NOUS_PROMISE_WATCHER_ENABLED",
+        detail,
+    )
+    mode = settings.promise_gate_mode if settings.promise_gate_enabled else "off"
+    check(
+        "detection",
+        ("Promise detection is on", "Promise detection is off"),
+        mode != "off",
+        "NOUS_PROMISE_GATE_MODE" if settings.promise_gate_enabled else "NOUS_PROMISE_GATE_ENABLED",
+        f"Detection mode is {mode}.",
+    )
+    classification = settings.promise_gate_classifier_enabled
+    check(
+        "classification",
+        ("AI classification is on", "AI classification is off"),
+        classification,
+        "NOUS_PROMISE_GATE_CLASSIFIER_ENABLED",
+        "" if classification else "A promise that was only said is pinged, never acted on.",
+    )
+    check(
+        "dag_wired",
+        ("Workflow system is connected", "The workflow system is disconnected"),
+        wake["dag_wired"],
+        "NOUS_DAG_ENABLED",
+    )
+    check(
+        "result_inbox", ("Result inbox is on", "Result inbox is off"), wake["result_inbox"], "NOUS_RESULT_INBOX_ENABLED"
+    )
+    check("intentions", ("Intentions are on", "Intentions are off"), wake["intentions"], "NOUS_INTENTIONS_ENABLED")
+    check(
+        "continuation", ("Continuation is on", "Continuation is off"), wake["continuation"], "NOUS_CONTINUATION_ENABLED"
+    )
+    check(
+        "wake_mode",
+        ("Act on overdue promises is on", "Act on overdue promises is off"),
+        wake["wake_mode"],
+        "promise_wake_mode",
+    )
+    check(
+        "wake_limit",
+        ("Daily limit is above zero", "The daily limit is zero"),
+        wake["wake_limit"],
+        "promise_wake_max_per_day",
+    )
+    return {
+        "checks": checks,
+        "can_act": running and configured and telegram and active and not stalled and all(wake.values()),
+        "last_check_at": last.isoformat() if last else None,
+        "next_check_at": next_check.isoformat() if next_check else None,
+        "in_quiet_hours": in_quiet_hours(settings, now),
+        "quiet_start": settings.heartbeat_quiet_start,
+        "quiet_end": settings.heartbeat_quiet_end,
+        "wakes_limit": settings.promise_wake_max_per_day,
+    }
