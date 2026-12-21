@@ -125,8 +125,14 @@ def test_on_defers_only_on_the_tested_client_and_models_and_when_something_is_le
     assert why_not(ON_ALL, tools, deferring_client=client, model=model) == why
 
 
-def test_the_tested_models_are_the_three_the_smoke_run_passed():
-    assert DEFERRING_MODELS == {"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"}
+def test_the_tested_models_are_the_five_the_smoke_run_passed():
+    assert DEFERRING_MODELS == {
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-fable-5-2",
+        "claude-sonnet-5-6",
+        "claude-opus-5-6",
+    }
     for model in DEFERRING_MODELS:
         assert why_not(ON_ALL, TOOLS, deferring_client=True, model=model) is None
 

@@ -44,7 +44,7 @@ def test_thinking_after_a_prefix_that_was_sent_goes_back_and_after_a_changed_one
     reply2 = {"role": "assistant", "content": [THINK, {**CALL, "id": "t2"}]}
     third = _payload([ask, reply, _result("x" * 5000), reply2, _result("y")])
     assert thinking_prefix.bind(third) is third
-    # mutant: sent as it was. Pruning shortened the first result, so reply2's prefix changed: a 400 on 5.6
+    # mutant: sent as it was. Pruning shortened the first result, so reply2's prefix changed: a documented 400 on 5.6
     pruned = _payload([ask, reply, _result("x…"), reply2, _result("y")])
     sent = thinking_prefix.bind(pruned)
     assert sent["messages"][1] == reply and sent["messages"][3]["content"] == [{**CALL, "id": "t2"}]

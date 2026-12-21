@@ -2083,7 +2083,7 @@ async def create_components(settings: Settings) -> dict:
                         _email_model,
                         "You are an email triage classifier.",
                         prompt,
-                        max_tokens=16,
+                        max_tokens=1024,  # room to think first: at 16, Sonnet 5.6 left some answers empty
                         purpose="email_classify",
                     )
                     return resp or ""

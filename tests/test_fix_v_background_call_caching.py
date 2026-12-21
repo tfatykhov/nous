@@ -108,7 +108,7 @@ async def test_a_background_call_marks_for_caching_only_what_the_next_call_reuse
             _admission,
             _TEXT,
             {
-                "max_tokens": 10,
+                "max_tokens": 1024,
                 "system_prompt": "You are scoring the utility of a candidate fact for an AI agent's long-term memory.",
             },
         ),

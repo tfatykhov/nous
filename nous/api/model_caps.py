@@ -22,12 +22,12 @@ _VERSION_FIRST = re.compile(r"claude-(\d+)(?:-\d+)?-haiku")
 _EFFORT_ABOVE_HIGH = frozenset({"xhigh", "max"})
 # Models whose API default effort is medium (Anthropic's effort page, read 2026-11-29), dated ids included.
 _MEDIUM_EFFORT_DEFAULT = re.compile(r"claude-(?:(?:opus|haiku)-5-5|(?:opus|sonnet)-5-6)(?!\d)")
-# Always a 400 on thinking sent back after a changed prefix (on the 5.5 models only a possible one).
+# Documented to answer 400 to thinking sent back after a changed prefix (the 5.5 models: a possible 400).
 _STRICT_THINKING_PREFIX = re.compile(r"claude-(?:opus|sonnet)-5-6(?!\d)")
 
 
 def checks_thinking_prefix(model: str) -> bool:
-    """True for Opus 5.6 and Sonnet 5.6: a request that sends thinking back after its prefix changed is refused."""
+    """True for Opus 5.6 and Sonnet 5.6, documented to refuse thinking sent back after its prefix changed."""
     return bool(_STRICT_THINKING_PREFIX.search(model.lower()))
 
 

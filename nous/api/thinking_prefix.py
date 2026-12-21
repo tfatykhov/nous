@@ -1,10 +1,11 @@
 """Thinking blocks sent back only after a prefix a request already sent (preserved thinking's prefix check).
 
 A thinking block is bound to its prefix: the ``system``, ``tools`` and messages of the request that produced it.
-Claude Opus 5.6 and Sonnet 5.6 refuse with a 400 ("bound to a different conversation") a request that sends a block
-back after that prefix changed; the 5.5 models may. Nous's tool loop changes earlier turns (tool-result pruning, a
-warning added to the system prompt, status lines), so before each request the thinking of an assistant message whose
-prefix no request sent is left out of it. The API allows leaving thinking out; only what is before it must not change.
+Anthropic's docs ("Prefix checks on thinking blocks", read 2026-12-21) give a 400 on Claude Opus 5.6 and Sonnet 5.6
+for a block sent back after that prefix changed, and a possible 400 on the 5.5 models; measured the same day, the API
+dropped the block instead. Nous's tool loop changes earlier turns (tool-result pruning, a warning added to the system
+prompt, status lines), so before each request the thinking of an assistant message whose prefix no request sent is left
+out of it, which is right in either case. The API allows leaving thinking out; only what is before it must not change.
 """
 
 from __future__ import annotations
@@ -53,8 +54,8 @@ def bind(payload: dict[str, Any]) -> dict[str, Any]:
                 content = [
                     b for b in message["content"] if not (isinstance(b, dict) and b.get("type") in THINKING_TYPES)
                 ]
-                # shortcut: a message of thinking only is kept (left empty it is refused), so it is still a 400 on
-                # 5.6; rare (a reply cut off while thinking). Upgrade if such 400s show in model_call_attempt.
+                # shortcut: a message of thinking only is kept (left empty it is refused), so it can still fail the
+                # check; rare (a reply cut off while thinking). Upgrade if such 400s show in model_call_attempt.
                 if content:
                     kept = kept if kept is not None else list(messages)
                     message = kept[index] = {**message, "content": content}

@@ -3361,8 +3361,8 @@ class AgentRunner:
             # No id minted (no estimate, or nothing records): one the input carried names another call's row.
             call_context = dataclasses.replace(call_context, call_id=None)
 
-        # Opus 5.6 and Sonnet 5.6 refuse thinking sent back after a changed prefix (pruning, a system warning). Older
-        # models keep theirs: some need the thinking of the turn they continue.
+        # Opus 5.6 and Sonnet 5.6 may refuse thinking sent back after a changed prefix (pruning, a system warning).
+        # Older models keep theirs: some need the thinking of the turn they continue.
         if checks_thinking_prefix(str(payload.get("model", ""))):
             payload = thinking_prefix.bind(payload)
         return payload, call_context
