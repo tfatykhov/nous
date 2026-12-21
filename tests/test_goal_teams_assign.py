@@ -1134,7 +1134,7 @@ async def test_a_second_round_that_is_clean_starts_the_same_task(runner_env, tmp
         "model": "claude-background",
         "difficulty": "standard",
         "model_source": "difficulty",
-        "model_policy": 2,
+        "model_policy": 3,
     }
     assert (task.difficulty, task.model_source) == ("simple", "difficulty")  # a revised brief is rated anew
     assert "Find what Tool A costs." in run.task and "kettle" not in run.task
@@ -2061,7 +2061,7 @@ async def test_team_status_lists_the_member_types(runner_env, tmp_path):  # noqa
     assert "- builder" not in text and "- researcher (" in text
 
 
-HAIKU, SONNET, OPUS = worker_options.MODEL_TIERS
+HAIKU, SONNET, OPUS = (worker_options.MODEL_TIERS[i] for i in (0, 2, 4))  # each newest: haiku 5.5, sonnet and opus 5.6
 
 
 async def test_team_status_lists_the_models_a_member_may_be_given_and_what_difficulty_picks(runner_env, tmp_path):  # noqa: F811
@@ -2139,7 +2139,7 @@ async def test_difficulty_picks_the_model_never_the_background_model_off_the_lis
     )
     chosen = [(t.model, t.difficulty, t.model_source, t.model_policy) for t in await rows(w)]
     policy = worker_options.DIFFICULTY_POLICY
-    assert policy == 2
+    assert policy == 3
     assert chosen == [
         (HAIKU, "standard", "difficulty", policy),
         (OPUS, "hard", "difficulty", policy),
@@ -2283,7 +2283,7 @@ async def test_a_waiting_task_keeps_its_choice_and_is_blocked_when_the_owner_tak
     _one, two, three, four = await rows(w)
     assert (two.not_started, two.run_id, two.model) == ("blocked", None, OPUS)  # never picked again
     assert (three.model, three.difficulty, three.run_id is not None) == (HAIKU, None, True), said
-    assert (four.model, four.difficulty, four.model_source, four.model_policy) == (SONNET, "standard", "difficulty", 2)
+    assert (four.model, four.difficulty, four.model_source, four.model_policy) == (SONNET, "standard", "difficulty", 3)
     assert [run.model for run in await runs(w)][1:] == [HAIKU, SONNET]
 
 
@@ -2342,7 +2342,7 @@ async def test_a_model_taken_off_while_the_parent_is_read_starts_nothing(runner_
     w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
     await revoke_after(monkeypatch, "_parent", w.env.settings, {OPUS})
     text, is_error = await assign(w, difficulty="hard")
-    assert is_error and "'claude-opus-5-5' is not on the owner's model list" in text, text
+    assert is_error and f"'{OPUS}' is not on the owner's model list" in text, text
     assert await runs(w) == [] and await rows(w) == []
 
 
@@ -2351,7 +2351,7 @@ async def test_a_model_taken_off_during_the_check_starts_nothing(runner_env, tmp
     w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
     await revoke_after(monkeypatch, "_checked", w.env.settings, {OPUS})
     text, is_error = await assign(w, OUT, difficulty="hard", on=tools(w, client=Client(CLEAN)))
-    assert is_error and "'claude-opus-5-5' is not on the owner's model list" in text, text
+    assert is_error and f"'{OPUS}' is not on the owner's model list" in text, text
     assert await runs(w) == [] and await rows(w) == []
 
 
@@ -2551,7 +2551,7 @@ async def test_model_on_redo(runner_env, tmp_path, previous, status, options, al
         assert not error, said
     original, redo = await rows(w)
     assert original.run_id == first.id and redo.continues_n == original.n
-    assert (redo.model, redo.model_source, redo.model_policy) == (expected, source, 2)
+    assert (redo.model, redo.model_source, redo.model_policy) == (expected, source, 3)
     assert [r.model for r in await runs(w)] == [previous, expected]
 
 

@@ -77,8 +77,8 @@ def _settings(*models: str) -> SimpleNamespace:
         worker_options_mode="on",
         subtask_hardening_enabled=True,
         worker_models=list(models),
-        background_model="claude-sonnet-5-5",
-        model="claude-opus-5-5",
+        background_model="claude-sonnet-5-6",
+        model="claude-opus-5-6",
     )
 
 
@@ -105,8 +105,17 @@ def test_the_model_rule(requirements, names, lines, large):
 def test_a_model_the_owner_does_not_allow_is_refused():
     with pytest.raises(ReviewRefused, match="not on the owner's model list"):
         review.review_model(_settings("claude-haiku-5-5"), requirements=1, names=["a.md"], lines=1)
-    with pytest.raises(ReviewRefused, match="'claude-opus-5-5' is not on the owner's model list"):
+    with pytest.raises(ReviewRefused, match="'claude-opus-5-6' is not on the owner's model list"):
         review.review_model(_settings("claude-sonnet-5-5"), requirements=8, names=["a.md"], lines=1)
+
+
+def test_an_owners_list_of_the_5_5_models_reviews_with_them():
+    # mutant: refused, so every review stops while the owner's list still names the 5.5 models
+    listed = _settings("claude-sonnet-5-5", "claude-opus-5-5")
+    assert review.review_model(listed, requirements=1, names=["a.md"], lines=1)[0] == "claude-sonnet-5-5"
+    assert review.review_model(listed, requirements=8, names=["a.md"], lines=1)[0] == "claude-opus-5-5"
+    both = _settings("claude-sonnet-5-5", "claude-sonnet-5-6")
+    assert review.review_model(both, requirements=1, names=["a.md"], lines=1)[0] == "claude-sonnet-5-6"
 
 
 # ---- the cases ---------------------------------------------------------------------------------------------------

@@ -26,7 +26,7 @@ from typing import Any, Literal, NamedTuple
 from uuid import UUID, uuid4
 
 from nous import team_task, worker_options
-from nous.api import attachment_store, tool_loading, tool_policy
+from nous.api import attachment_store, thinking_prefix, tool_loading, tool_policy
 from nous.api.anthropic_client import (
     AnthropicClient,
     StreamEvent,
@@ -49,7 +49,7 @@ from nous.api.compaction import ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext, is_background_session, resolve_context
 from nous.api.idempotency import idempotency_key
-from nous.api.model_caps import default_effort, is_legacy_haiku
+from nous.api.model_caps import checks_thinking_prefix, default_effort, is_legacy_haiku
 from nous.api.models import (  # noqa: F401 — re-exported for backward compat
     ApiResponse,
     Attachment,
@@ -126,6 +126,16 @@ from nous.tool_names import CHANGED_TOOLS, canonical_tool_names
 from nous.worker_options import FINAL_REPORT
 
 logger = logging.getLogger(__name__)
+# A strict tool call or JSON output that never matched its schema (models later than Claude 5.5).
+SCHEMA_ENFORCEMENT_FAILED = "schema_enforcement_failed"
+
+
+def _summed_usage(first: dict[str, Any] | None, second: dict[str, Any] | None) -> dict[str, Any]:
+    """The usage of two replies: counts added, anything else (``cache_creation``, ``service_tier``) the second's."""
+    first, second = first or {}, second or {}
+    counts = {k: v + (second.get(k) or 0) for k, v in first.items() if isinstance(v, int)}
+    return {**first, **second, **counts}
+
 
 # F120: a fault in the tool-loading record is logged once per process; the call goes on as it is.
 _tool_loading_fault_logged = False
@@ -3351,6 +3361,10 @@ class AgentRunner:
             # No id minted (no estimate, or nothing records): one the input carried names another call's row.
             call_context = dataclasses.replace(call_context, call_id=None)
 
+        # Opus 5.6 and Sonnet 5.6 may refuse thinking sent back after a changed prefix (pruning, a system warning).
+        # Older models keep theirs: some need the thinking of the turn they continue.
+        if checks_thinking_prefix(str(payload.get("model", ""))):
+            payload = thinking_prefix.bind(payload)
         return payload, call_context
 
     def _tool_loading_record(
@@ -3582,14 +3596,30 @@ class AgentRunner:
             tail_notes=tail_notes,
             output_format=output_format,
         )
-        if is_background:
-            if self._settings.api_background_streaming_enabled:
-                return await self._api.call_streaming_aggregated(payload, **context_kwargs(self._api, call_context))
+        if is_background and not self._settings.api_background_streaming_enabled:
             logger.warning(
                 "F048: is_background=True but NOUS_API_BACKGROUND_STREAMING_ENABLED=false; "
                 "falling back to non-streaming call() — idle-connection drops may recur"
             )
-        return await self._api.call(payload, **context_kwargs(self._api, call_context))
+
+        failed: ApiResponse | None = None
+        while True:
+            if is_background and self._settings.api_background_streaming_enabled:
+                response = await self._api.call_streaming_aggregated(payload, **context_kwargs(self._api, call_context))
+            else:
+                response = await self._api.call(payload, **context_kwargs(self._api, call_context))
+            if failed is not None:  # both replies are billed
+                response = dataclasses.replace(response, usage=_summed_usage(failed.usage, response.usage))
+            if response.stop_reason != SCHEMA_ENFORCEMENT_FAILED:
+                return response
+            # Models later than Claude 5.5: the output never matched a strict schema. The reply is discarded (nothing of
+            # it runs or is said) and the same request sent once more, as the API advises.
+            if failed is not None:
+                return dataclasses.replace(response, content=[])
+            logger.warning("strict output did not match its schema (model %s); sent again", payload.get("model"))
+            failed = response
+            if isinstance(call_context, CallContext):  # the id names the first request's row: the second gets its own
+                call_context = dataclasses.replace(call_context, call_id=None)
 
     async def _call_api_stream(
         self,

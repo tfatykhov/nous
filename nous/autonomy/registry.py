@@ -652,7 +652,7 @@ _REVIEW_MODEL_KEY, _REVIEW_AUTO = "goal_review_model", "auto"
 _REVIEW_MODEL_DEFAULT = _REVIEW_AUTO
 _REVIEW_LABEL = "Review a team's work before its goal is marked done"
 _REVIEW_MODEL_LABEL = "Model of the review"
-_REVIEW_AUTO_NOTE = "Picked for each review: Sonnet 5.5 for small work, Opus 5.5 for large work."
+_REVIEW_AUTO_NOTE = "Picked for each review: Sonnet 5.6 for small work, Opus 5.6 for large work."
 
 
 def _review_problem(value: Any) -> str | None:

@@ -5221,7 +5221,7 @@ class Settings(BaseSettings):
         description="F100: register the browser_task tool (isolated browser-use loop on headless Chromium).",
     )
     browser_task_model: str = Field(
-        default="claude-sonnet-5-5",
+        default="claude-sonnet-5-6",
         description=(
             "F100: the browser loop's own model, never the caller's. Must support browser_toolset_20260801 "
             "(nous/browser/loop.py SUPPORTED_MODELS); any other value makes every call fail with that message."

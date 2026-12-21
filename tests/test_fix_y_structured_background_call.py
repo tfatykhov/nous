@@ -225,4 +225,4 @@ async def test_a_model_known_to_reject_forcing_is_asked_from_the_first_request(b
 def test_a_process_starts_with_the_known_models():
     code = "import nous.handlers as h; print(sorted(h._REJECTS_FORCED_TOOL_CHOICE))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120)
-    assert out.stdout.strip() == "['claude-opus-5-5', 'claude-sonnet-5-5']"
+    assert out.stdout.strip() == "['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-6']"

@@ -170,7 +170,7 @@ class AdmissionLLMClient:
     def __init__(self, api_client=None):
         self._client = api_client
 
-    async def complete(self, model: str, prompt: str, max_tokens: int = 10) -> str:
+    async def complete(self, model: str, prompt: str, max_tokens: int = 1024) -> str:
         """Single-turn completion. Returns raw text response."""
         if not self._client:
             raise RuntimeError("No API client configured for admission LLM")
@@ -369,7 +369,7 @@ Respond with ONLY a number between 0.0 and 1.0."""
         response = await self.llm_client.complete(
             model=self.config.utility_llm_model,
             prompt=prompt,
-            max_tokens=10,
+            max_tokens=1024,  # room to think first: at 10, Sonnet 5.6 left some answers empty
         )
 
         try:

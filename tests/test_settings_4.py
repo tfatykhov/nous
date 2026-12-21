@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import text
 
 import tests.test_settings_read_spy as spy
+from nous.api.models import ApiResponse
 from nous.autonomy import registry
 from nous.config import Settings
 from tests import settings_reads
@@ -267,7 +268,7 @@ async def _readers(settings: Settings) -> None:
         async with _unarmed():
             await client.start()
         try:
-            client.call = AsyncMock(return_value=None)
+            client.call = AsyncMock(return_value=ApiResponse(content=[], stop_reason="end_turn"))
             if isinstance(client, SdkAnthropicClient):
                 client._client.messages.stream = MagicMock(side_effect=ConnectionError("no network in the spy"))
             else:
