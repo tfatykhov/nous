@@ -100,10 +100,13 @@ class CriticTurn(_Strict):
 Turn = ReviewerTurn | CriticTurn
 
 
-def envelope_schema(role: str, exchange: int, digest: str, judge: Sequence[str] = ()) -> dict[str, Any]:
+def envelope_schema(
+    role: str, exchange: int, digest: str, judge: Sequence[str] = (), *, new_findings: bool = True
+) -> dict[str, Any]:
     """The JSON schema of the ``review`` field of one role run's report, for strict tool use: every object closed, no
     reference, and none of the lengths and ranges it does not take, which ``parse`` checks. ``judge``: the only ids
-    the critic can name (``to_judge``)."""
+    the critic can name (``to_judge``). ``new_findings``: whether a later review may add findings
+    (``new_findings_allowed``); without, its schema has no ``findings``."""
     text = {"type": "string"}
 
     def one_of(*values: str) -> dict[str, Any]:
@@ -130,36 +133,56 @@ def envelope_schema(role: str, exchange: int, digest: str, judge: Sequence[str] 
     )
     answered = {"type": "string", "pattern": rf"^(F[1-9][0-9]?|{APPROVAL})$"}
     response = closed({"id": answered, "action": one_of("maintain", "withdraw"), "why": text, **may}, tuple(may))
+    # A later review that listed every finding again was refused (G-0031): it names only new ones, or has no field.
+    said = "Every finding, P3 notes too, goes here, numbered F1, F2, …" if exchange == 1 else LATER_FINDINGS
+    findings = {"findings": {"type": "array", "items": finding, "description": said}}
     return closed(
         {
             **head,
             "verdict": one_of("approve", "findings"),
-            "findings": {
-                "type": "array",
-                "items": finding,
-                "description": "Every finding, P3 notes too, goes here, numbered F1, F2, …",
-            },
+            **(findings if exchange == 1 or new_findings else {}),
             "responses": {"type": "array", "items": response},
         }
     )
 
 
-def envelope_spec(role: str, exchange: int, digest: str, *, notes_enabled: bool = True) -> str:
+LATER_FINDINGS = (
+    "Only findings new in this review, numbered after the highest id so far. Never list an earlier finding again: "
+    "answer only the ones the critic disputed, in responses, where a raise of a severity goes too"
+)
+
+
+def envelope_spec(
+    role: str, exchange: int, digest: str, *, notes_enabled: bool = True, new_findings: bool = True
+) -> str:
     """What the task text tells a role its report must hold: the ``review`` field (``envelope_schema``), or, in a
-    review frozen before the notes, the block its summary ends with."""
+    review frozen before the notes, the block its summary ends with. ``new_findings`` as for ``envelope_schema``."""
     # A model copies the example: a severity shown unconditionally came back on every verdict (G-0031).
     when = "only to raise a P3 you maintain" if role == "reviewer" else "only on a DISAGREE_* of a P3"
     severity = f'"severity": "P1" or "P2" ({when}; otherwise leave it out), ' if notes_enabled else ""
     numbers = ""
     if role == "reviewer":
+        adds = exchange == 1 or new_findings
+        listed = (
+            '"findings": [{"id": "F1", "severity": "P1", "file": "<path as listed>", "line": 12, "quote": "<the exact '
+            'text of that line or lines>", "claim": "<what is wrong>"}], '
+            if adds
+            else ""
+        )
         body = (
             f'{{"role": "reviewer", "exchange": {exchange}, "digest": "{digest}", "verdict": "approve" or "findings", '
-            '"findings": [{"id": "F1", "severity": "P1", "file": "<path as listed>", "line": 12, "quote": "<the exact '
-            'text of that line or lines>", "claim": "<what is wrong>"}], "responses": [{"id": "F1", "action": '
+            f'{listed}"responses": [{{"id": "F1", "action": '
             f'"maintain" or "withdraw", {severity}'
             '"why": "<reason>", "cite": {"file": "...", "line": 3, "quote": "..."}}]}'
         )
-        numbers = ". Number every finding F1, F2, …" + (", P3 notes too" if notes_enabled else "")
+        if exchange == 1:
+            numbers = ". Number every finding F1, F2, …" + (", P3 notes too" if notes_enabled else "")
+        elif adds:
+            numbers = f". findings: {LATER_FINDINGS[0].lower()}{LATER_FINDINGS[1:]}"
+        else:
+            numbers = (
+                ". This review adds no findings, so it has no findings field: answer the disputed ones in responses"
+            )
     else:
         body = (
             f'{{"role": "critic", "exchange": {exchange}, "digest": "{digest}", "verdicts": [{{"id": "F1" or '
@@ -324,8 +347,24 @@ def apply(state: State, turn: Turn, frozen: Mapping[str, Sequence[str]]) -> None
         _critic(state, turn, frozen)
 
 
+def _finishing_read(state: State) -> bool:
+    """A provisional pass sends R back to finish reading, with no disputes to answer."""
+    return state.notes_enabled and not state.disputed and outcome(state).kind == "pass"
+
+
+def new_findings_allowed(state: State) -> bool:
+    """Whether R's next (later) review may add findings: after a disputed approval or when finishing the read.
+    ``_reviewer`` checks it, and the run's schema and brief say it."""
+    return APPROVAL in state.disputed or _finishing_read(state)
+
+
 def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[str]]) -> None:
-    new_blocker = any(not state.notes_enabled or f.severity != "P3" for f in turn.findings)
+    findings = turn.findings
+    if turn.exchange > 1:
+        # An earlier finding listed again restates it (G-0031: the schema asked for every finding): dropped here and
+        # from the stored turn. A change to it goes through its response, which "must answer exactly" still asks for.
+        findings = [f for f in turn.findings if f.id not in state.findings]
+    new_blocker = any(not state.notes_enabled or f.severity != "P3" for f in findings)
     if turn.exchange == 1:
         if turn.responses:
             raise Malformed("the first review answers nothing")
@@ -342,17 +381,16 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         state.to_audit = [*ids] if ids else [APPROVAL]
         state.approved_by_r = turn.verdict == "approve"
         return
-    # A provisional pass may send R back to finish reading, with no disputes to answer.
-    finishing_read = state.notes_enabled and not state.disputed and outcome(state).kind == "pass"
-    raised = [f.id for f in turn.findings]
+    finishing_read = _finishing_read(state)
+    raised = [f.id for f in findings]
     if finishing_read and turn.verdict == "findings" and not raised:
         raise Malformed("findings means at least one new finding when finishing the read")
     if raised:
-        if not finishing_read and APPROVAL not in state.disputed:
+        if not new_findings_allowed(state):
             raise Malformed("a later review may add findings only after a disputed approval or when finishing the read")
-        if len(set(raised)) != len(raised) or set(raised) & set(state.findings):
+        if len(set(raised)) != len(raised):
             raise Malformed("a finding id is used twice")
-        for f in turn.findings:
+        for f in findings:
             _need_cite(f, frozen, f"finding {f.id}")
     owed = list(state.disputed)
     got = [r.id for r in turn.responses]
@@ -398,6 +436,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
     if not approves and not (maintained or raised or state.upheld):
         raise Malformed("findings means at least one maintained, raised or upheld finding")
     turn.responses = responses
+    turn.findings = findings
     for r in turn.responses:
         if r.id != APPROVAL and r.action == "withdraw":
             state.dropped.append(r.id)
