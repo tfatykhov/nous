@@ -51,6 +51,10 @@ TOOLS = {
     "reviewer": build_typed_report_schema("review", j.envelope_schema("reviewer", 1, DIGEST)),
     "critic": build_typed_report_schema("review", j.envelope_schema("critic", 1, DIGEST, IDS)),
     "critic of the approval": build_typed_report_schema("review", j.envelope_schema("critic", 1, DIGEST, [j.APPROVAL])),
+    "reviewer, later": build_typed_report_schema("review", j.envelope_schema("reviewer", 2, DIGEST)),
+    "reviewer, later, no new findings": build_typed_report_schema(
+        "review", j.envelope_schema("reviewer", 2, DIGEST, new_findings=False)
+    ),
 }
 
 # What the API's strict mode takes (docs: structured outputs, schema rules).
@@ -145,6 +149,22 @@ def test_the_critics_ids_are_those_its_check_expects():
     j.apply(state, j.parse("", role="reviewer", exchange=1, digest=DIGEST, review=approve("F1", "F2")), FROZEN)
     schema = j.envelope_schema("critic", 1, DIGEST, j.to_judge(state))
     assert schema["properties"]["verdicts"]["items"]["properties"]["id"]["enum"] == j.to_judge(state) == ["F1", "F2"]
+
+
+def test_a_later_review_names_only_new_findings_or_has_no_field():
+    # G-0031 cycle 5: exchange 2's schema said "every finding goes here", and R listed F1-F5 again
+    later = j.envelope_schema("reviewer", 2, DIGEST)["properties"]["findings"]["description"]
+    assert "Only findings new in this review" in later and "Never list an earlier finding again" in later
+    closed = j.envelope_schema("reviewer", 2, DIGEST, new_findings=False)
+    assert "findings" not in closed["properties"] and closed["additionalProperties"] is False
+    answered = {"id": "F3", "action": "maintain", "why": "w", "severity": "P1", "cite": CITE}
+    review = {**head("reviewer", 2), "verdict": "findings", "responses": [answered]}
+    jsonschema.validate(review, closed)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(review | {"findings": [finding("F3")]}, closed)
+    turn = j.parse(SAID, role="reviewer", exchange=2, digest=DIGEST, review=review)
+    assert turn.findings == [] and turn.model_dump(exclude_unset=True) == review
+    assert "findings" in j.envelope_schema("reviewer", 1, DIGEST, new_findings=False)["properties"]  # exchange 1 lists
 
 
 FROZEN = {"out/app.py": ["def add(a, b):", "    return a - b"]}

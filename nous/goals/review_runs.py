@@ -930,7 +930,8 @@ _ROLE_WORDS = {
         "withdrawal after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, "
         "approve again with a citation that grounds it, or withdraw it and raise the findings you now see. "
         "Add new cited findings with fresh IDs only when withdrawing approval or sent back to finish reading. "
-        "Number every finding F1, F2, …, P3 notes too; a new one takes the next free number. "
+        "Never list an earlier finding again: answer only the critic's disputes in responses. A new one takes the next "
+        "free number. "
         "Approving again, or withdrawing your last finding, is an approval: "
         f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} When the critic proposes a higher severity, withdraw the P3 "
         'or maintain it with "severity": "P1" or "P2" in its response and a citation. '
@@ -963,9 +964,13 @@ def brief(
     binary: Mapping[str, str] | None = None,
     frozen: Mapping[str, Sequence[str]] | None = None,
     judge: Sequence[str] = (),
+    *,
+    new_findings: bool = True,
 ) -> str:
     """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with, within BRIEF_CHARS.
-    ``judge``: the ids the critic's verdicts must name (``review_judge.to_judge``).
+    ``judge``: the ids the critic's verdicts must name (``review_judge.to_judge``), or R's responses (the disputed
+    ones); ``new_findings``: whether R's
+    later review may add findings (``review_judge.new_findings_allowed``).
     The files are listed, a binary one by what it is (``binary``), a text one by its lines and the read_goal_file calls
     that read it (``frozen``), up to NAMES_SHOWN of them and FILES_CHARS, the rest left to read_goal_file. INTENT and
     the summary are shown and are files to cite; when the text would be too long, they are only named."""
@@ -989,11 +994,15 @@ def brief(
         shown += "\n(none: the work is the summary)"
     words = {LEGACY: _LEGACY_WORDS, FULL_READ: _V2_WORDS, READER: _ROLE_WORDS}[reader(row)]
     turn = words[(role, exchange == 1)] if role == "reviewer" else words[("critic", True)]
-    if judge:
+    if judge and role == "reviewer":
+        turn += f" Answer exactly these in responses: {', '.join(judge)}."
+    elif judge:
         turn += f" Judge exactly these: {', '.join(judge)}."
         if review_judge.APPROVAL not in judge:
             turn += f" Give no verdict with id {review_judge.APPROVAL}."
-    spec = review_judge.envelope_spec(role, exchange, str(row.digest), notes_enabled=reader(row) == READER)
+    spec = review_judge.envelope_spec(
+        role, exchange, str(row.digest), notes_enabled=reader(row) == READER, new_findings=new_findings
+    )
     again = (
         "\n\nYour last run of this turn ended before its report; what it received counts."
         if rejected and rejected.startswith(CONTINUED)
@@ -1199,13 +1208,16 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
                     continue
                 exchange = 1 + max((t.exchange for t in turns if t.role == role), default=0)
                 if (
-                    not notes_enabled or runs >= ROLE_RUNS_MAX or len(reads) >= READING_RUNS_MAX
+                    not notes_enabled
+                    or runs >= ROLE_RUNS_MAX
+                    or len(reads) >= READING_RUNS_MAX
                     or exchange > review_judge.EXCHANGES
                 ):
                     return replace(step, turn=turn, held=unread_held)
                 nxt = review_judge.Next("run", role, exchange)
                 ask = (
-                    'judge "approval"' if role == "critic"
+                    'judge "approval"'
+                    if role == "critic"
                     else "approve or report new cited findings with fresh IDs. Send no responses"
                 )
                 extra = (f"Finish reading before you {ask}. {owed_words(files, missing)}.",)
@@ -1800,8 +1812,13 @@ async def _start_role(
     if min(numbers.left, numbers.goal_left) < cap:
         raise Held("no_capacity", no_capacity_why(numbers.left, numbers.goal_left, goal, cap))
     rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
-    judge = review_judge.to_judge(step.state) if role == "critic" and step.state is not None else ()
-    text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen, judge)
+    judge: Sequence[str] = ()
+    if step.state is not None:  # the ids the role's turn must name, as its check expects
+        judge = review_judge.to_judge(step.state) if role == "critic" else list(step.state.disputed)
+    adds = role != "reviewer" or step.state is None or review_judge.new_findings_allowed(step.state)
+    text = brief(
+        row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen, judge, new_findings=adds
+    )
     title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
     typed = reader(row) == READER  # its report has the ``review`` field; an older review keeps the summary's block
     done_when = (
@@ -1872,7 +1889,11 @@ async def _start_role(
             team_task.REVIEW_KEY: str(row.id),
             team_task.REVIEW_CHECKED_KEY: reading_checked(row),
             **(
-                {team_task.REVIEW_SCHEMA_KEY: review_judge.envelope_schema(role, exchange, str(row.digest), judge)}
+                {
+                    team_task.REVIEW_SCHEMA_KEY: review_judge.envelope_schema(
+                        role, exchange, str(row.digest), judge, new_findings=adds
+                    )
+                }
                 if typed
                 else {}
             ),
