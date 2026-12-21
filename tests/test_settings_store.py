@@ -87,6 +87,8 @@ def _other_value(setting: Setting, now):
     """A valid value of ``setting`` that differs from ``now``."""
     if isinstance(now, bool):
         return not now
+    if setting.key == "promise_gate_classifier_model":
+        return "claude-test-model"
     if isinstance(now, str):  # a choice: another of its words
         return next(c for c in setting.choices or get_args(Settings.model_fields[setting.key].annotation) if c != now)
     value = setting.high if now != setting.high else setting.low

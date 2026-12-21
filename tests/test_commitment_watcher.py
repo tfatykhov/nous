@@ -809,7 +809,8 @@ async def test_the_heartbeat_watcher_loop_survives_a_raising_run(monkeypatch):
     runs: list[int] = []
 
     class W:
-        interval_seconds = 0
+        async def wait_until_due(self):
+            await asyncio.sleep(0)
 
         async def run_once(self, now=None):
             runs.append(1)
@@ -956,7 +957,7 @@ def test_the_longest_message_fits_telegram():
     from nous.heartbeat.runner import _TELEGRAM_MAX_CHARS
 
     cap = Settings.model_fields["promise_watcher_max_items"].metadata
-    assert any(getattr(m, "le", None) == 15 for m in cap)
+    assert any(getattr(m, "le", None) == 50 for m in cap)
     t0 = datetime(2026, 11, 12, 9, 0, tzinfo=UTC)
     rows = [
         SimpleNamespace(
@@ -986,3 +987,19 @@ async def test_a_failing_release_is_logged_with_the_rows_and_does_not_raise(capl
         await w._settle([row], "run-x", SendResult.NOT_SENT, t0)
     messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("C-0077" in m and "not recorded" in m and "run-x" in m for m in messages)
+
+
+@pytest.mark.postgres_only
+async def test_large_checks_claim_and_settle_each_telegram_message_separately(store, t0, db):
+    from nous.heartbeat.runner import _TELEGRAM_MAX_CHARS
+
+    rows = [await _row(store, t0, f"row{i}", promise_text="x" * 500) for i in range(50)]
+    send = Send(SendResult.SENT, SendResult.NOT_SENT, SendResult.SENT, SendResult.SENT)
+    watcher = _watcher(store, t0, send, promise_watcher_max_items=50)
+    await watcher.run_once(_past(t0))
+    assert len(send.messages) == 4 and all(len(message) < _TELEGRAM_MAX_CHARS for message in send.messages)
+    for row in rows:
+        assert await _notify_count(db, row.id) == (0 if row.label in send.messages[1] else 1)
+    await watcher.run_once(_past(t0, 400))
+    assert len(send.messages) == 5
+    assert all((row.label in send.messages[-1]) == (row.label in send.messages[1]) for row in rows)

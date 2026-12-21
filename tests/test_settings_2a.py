@@ -120,6 +120,7 @@ def test_every_row_is_placed_in_a_card_and_a_group():
         registry.BACKGROUND,
         registry.HEARTBEAT,
         registry.RECORDS,
+        registry.COMMITMENTS,
     }
 
 
@@ -181,7 +182,9 @@ def test_a_str_choice_has_its_words_and_no_other_field_has_any():
     # mutant: a str field registered without choices (any word could be saved) or a bool or number with choices
     for row in registry.SETTINGS:
         kind = Settings.model_fields[row.key].annotation
-        if kind is str:
+        if row.key == "promise_gate_classifier_model":
+            assert not row.choices  # Validated Claude model IDs, including new releases.
+        elif kind is str:
             assert row.choices and Settings.model_fields[row.key].default in row.choices, row.key
         else:
             assert not row.choices, row.key

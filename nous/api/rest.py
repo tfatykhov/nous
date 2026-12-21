@@ -4710,7 +4710,11 @@ def create_app(
         build_tool_loading_routes(database=database, settings=settings, dispatcher=dispatcher, guard=owner_guard)
     )
     # F111: the owner's /drop and /done of a commitment.
-    routes.extend(build_commitment_routes(database=database, settings=settings))
+    routes.extend(
+        build_commitment_routes(
+            database=database, settings=settings, heartbeat_runner=heartbeat_runner, guard=owner_guard
+        )
+    )
     # Companion devices: pairing, the owner's list and revoke, and a device's unpair (nous/api/companion_devices.py).
     if settings.a2ui_enabled:
 

@@ -171,6 +171,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     # The team review: the owner's restart of a held cycle's fixing
     ("POST", "/goals/{ref}/review/restart"): OWNER,
     # F115 autonomy settings: the limits, the record of changes and the tools (reads included)
+    ("GET", "/commitments/status"): OWNER,
     ("GET", "/autonomy/limits"): OWNER,
     ("PUT", "/autonomy/limits/{key}"): OWNER,
     ("DELETE", "/autonomy/limits/{key}"): OWNER,

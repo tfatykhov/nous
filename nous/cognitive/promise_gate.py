@@ -613,7 +613,6 @@ class PromiseGate:
         self._settings = settings
         # F111 PR B1: stage 2 (a ``ClassifierScheduler``); each written row is handed to it after the write.
         self._classifier = classifier
-        self.detector = PromiseDetector(default_due_minutes=settings.promise_gate_default_due_minutes)
         self.resolver = BackingResolver()
 
     @property
@@ -640,7 +639,8 @@ class PromiseGate:
             return GateOutcome(outcome="off")
         now = now or datetime.now(UTC)
         started = time.perf_counter()
-        promises = self.detector.scan(turn_text(response_text, tool_results), now=now)
+        detector = PromiseDetector(default_due_minutes=self._settings.promise_gate_default_due_minutes)
+        promises = detector.scan(turn_text(response_text, tool_results), now=now)
         # The same sentence twice is one promise: the store would write one row for it (one dedupe key), and the log
         # and the footer must not count or name it twice.
         unique: dict[str, Promise] = {}
