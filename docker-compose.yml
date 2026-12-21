@@ -283,7 +283,7 @@ services:
       # F100: browser_task (off by default; acts on live websites). No empty defaults here: the bool and
       # numeric settings reject an empty string.
       - NOUS_BROWSER_TASK_ENABLED=${NOUS_BROWSER_TASK_ENABLED:-false}
-      - NOUS_BROWSER_TASK_MODEL=${NOUS_BROWSER_TASK_MODEL:-claude-sonnet-5-5}
+      - NOUS_BROWSER_TASK_MODEL=${NOUS_BROWSER_TASK_MODEL:-claude-sonnet-5-6}
       - NOUS_BROWSER_TASK_MAX_STEPS=${NOUS_BROWSER_TASK_MAX_STEPS:-30}
       - NOUS_BROWSER_TASK_TIMEOUT_SECONDS=${NOUS_BROWSER_TASK_TIMEOUT_SECONDS:-110}
       - NOUS_BROWSER_TASK_PROXY_PORT=${NOUS_BROWSER_TASK_PROXY_PORT:-18181}

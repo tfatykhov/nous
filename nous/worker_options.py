@@ -108,15 +108,18 @@ DEFAULT_SETS: dict[str, tuple[str, ...]] = {
 }
 # The models the owner can pick besides the two configured ones, and what each is for.
 MODEL_NOTES: dict[str, str] = {
-    "claude-opus-5-5": "Strongest: precise or high-stakes work, hard reasoning, audits of such work. Costliest.",
-    "claude-sonnet-5-5": "Clear-spec implementation, research, integration, routine checks.",
+    "claude-opus-5-6": "Strongest: precise or high-stakes work, hard reasoning, audits of such work. Costliest.",
+    "claude-opus-5-5": "Strong: precise or high-stakes work, hard reasoning. The generation before Opus 5.6.",
+    "claude-sonnet-5-6": "Clear-spec implementation, research, integration, routine checks.",
+    "claude-sonnet-5-5": "Clear-spec implementation, research, routine checks. The generation before Sonnet 5.6.",
     "claude-haiku-5-5": "Fastest and cheapest: lookups, extraction, simple summaries. Weaker on long reasoning.",
 }
 # A team build's difficulty, as its lead rates it, picks the member's model among these known tiers, cheapest first
-# (``model_for``). DIFFICULTY_POLICY is stored with each choice: raise it when the rule changes.
-MODEL_TIERS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
+# (``model_for``). DIFFICULTY_POLICY is stored with each choice: raise it when the rule changes. Each tier's older model
+# comes before its newer one, so an owner's list that still names the 5.5 models keeps working and a retry moves up.
+MODEL_TIERS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6")
 DIFFICULTIES = ("simple", "standard", "hard")
-DIFFICULTY_POLICY = 2
+DIFFICULTY_POLICY = 3
 # Tools a list may not name although a task may use them: they change Nous's own rules, schedules or records, run code
 # that can call any other tool, or store work that another turn takes up. A tool that starts other work and the
 # harness's per-turn tools are refused too.
@@ -191,7 +194,7 @@ def model_for(settings: Any, difficulty: str) -> str | None:
         return tiers[0]
     if difficulty == "hard":
         return tiers[-1]
-    return background or ("claude-sonnet-5-5" if "claude-sonnet-5-5" in tiers else tiers[0])
+    return background or next((model for model in reversed(tiers) if "-sonnet-" in model), tiers[0])
 
 
 def retry_model(settings: Any, previous: str, picked: str) -> tuple[str, str]:

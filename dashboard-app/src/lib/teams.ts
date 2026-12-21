@@ -330,7 +330,7 @@ export function tokensText(task: TeamTask): string {
   return `${formatNumber(task.tokens)} of ${cap}`;
 }
 
-/** "Sonnet 5.5" for claude-sonnet-5-5; any other model by its id. */
+/** "Sonnet 5.6" for claude-sonnet-5-6; any other model by its id. */
 export function modelText(id: string): string {
   const found = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
   if (!found) return id;

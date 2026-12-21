@@ -5,8 +5,8 @@ asked: a request with no ``thinking`` field got a plain answer. Claude Haiku 5.5
 thinks by default, so the same request spends much of a small ``max_tokens``
 on thinking. It also accepts ``thinking: {"type": "disabled"}``, adaptive
 thinking and the effort parameter, all of which Haiku 4.5 rejects with a 400.
-Sonnet 5.5 and Opus 5.5 reject ``{"type": "disabled"}``, so it is never sent to
-them.
+Sonnet 5.5, Opus 5.5 and their 5.6 successors reject ``{"type": "disabled"}``, so it
+is never sent to them.
 """
 
 from __future__ import annotations
@@ -21,7 +21,14 @@ _VERSION_FIRST = re.compile(r"claude-(\d+)(?:-\d+)?-haiku")
 # Effort levels Haiku 5.5 refuses with thinking disabled ("Use effort 'high' or below, or enable thinking").
 _EFFORT_ABOVE_HIGH = frozenset({"xhigh", "max"})
 # Models whose API default effort is medium (Anthropic's effort page, read 2026-11-29), dated ids included.
-_MEDIUM_EFFORT_DEFAULT = re.compile(r"claude-(?:opus|haiku)-5-5(?!\d)")
+_MEDIUM_EFFORT_DEFAULT = re.compile(r"claude-(?:(?:opus|haiku)-5-5|(?:opus|sonnet)-5-6)(?!\d)")
+# Always a 400 on thinking sent back after a changed prefix (on the 5.5 models only a possible one).
+_STRICT_THINKING_PREFIX = re.compile(r"claude-(?:opus|sonnet)-5-6(?!\d)")
+
+
+def checks_thinking_prefix(model: str) -> bool:
+    """True for Opus 5.6 and Sonnet 5.6: a request that sends thinking back after its prefix changed is refused."""
+    return bool(_STRICT_THINKING_PREFIX.search(model.lower()))
 
 
 def _haiku_major(model: str) -> int | None:
@@ -60,7 +67,8 @@ def disables_thinking_by_default(model: str) -> bool:
 
 
 def default_effort(model: str) -> str:
-    """The effort the API uses when a request names none: ``medium`` on Opus 5.5 and Haiku 5.5, else ``high``."""
+    """The effort the API uses when a request names none: ``medium`` on Opus 5.5, Haiku 5.5, Opus 5.6 and Sonnet
+    5.6, else ``high``."""
     return "medium" if _MEDIUM_EFFORT_DEFAULT.search(model.lower()) else "high"
 
 

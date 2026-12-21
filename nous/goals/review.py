@@ -24,8 +24,10 @@ from nous.storage.database import Database
 
 # The review model: ``auto`` picks by the size of the candidate. Thresholds are initial constants (owner, spec v4).
 REVIEW_MODEL_AUTO = "auto"
-SMALL_MODEL = "claude-sonnet-5-5"
-LARGE_MODEL = "claude-opus-5-5"
+SMALL_MODEL = "claude-sonnet-5-6"
+LARGE_MODEL = "claude-opus-5-6"
+# Each one's model of the generation before: taken while the owner's model list names it and not the newer one.
+EARLIER = {SMALL_MODEL: "claude-sonnet-5-5", LARGE_MODEL: "claude-opus-5-5"}
 LARGE_REQUIREMENTS = 8
 LARGE_FILES = 15  # kept files, ZIP entries included
 LARGE_LINES = 3000
@@ -106,6 +108,8 @@ def review_model(settings: Any, *, requirements: int, names: Sequence[str], line
     ]
     model = LARGE_MODEL if hits else SMALL_MODEL
     problem = worker_options.model_problem(settings, model)
+    if problem is not None and worker_options.model_problem(settings, EARLIER[model]) is None:
+        model, problem = EARLIER[model], None
     if problem is not None:
         raise ReviewRefused(problem)
     return model, ("large: " + ", ".join(hits)) if hits else "small: a short candidate"

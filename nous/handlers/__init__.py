@@ -99,7 +99,9 @@ async def call_background_llm(
 # Models that answer a forced tool_choice with "not supported for this model": the two known ones Nous runs on, so
 # that the first request after a start is not a refused one, and each other model that answers so, for the life of
 # the process.
-KNOWN_TO_REJECT_FORCED_TOOL_CHOICE = frozenset({"claude-opus-5-5", "claude-sonnet-5-5"})
+KNOWN_TO_REJECT_FORCED_TOOL_CHOICE = frozenset(
+    {"claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6"}
+)
 _REJECTS_FORCED_TOOL_CHOICE: set[str] = set(KNOWN_TO_REJECT_FORCED_TOOL_CHOICE)
 
 
@@ -183,8 +185,9 @@ def _tool_input(response: Any, payload: dict[str, Any]) -> dict[str, Any]:
     stop_reason = getattr(response, "stop_reason", None)
     missing: list[str] = []
     called = False
-    # A tool call cut off at max_tokens lacks the fields not yet written; a refusal is no answer.
-    if stop_reason not in ("max_tokens", "refusal"):
+    # A tool call cut off at max_tokens lacks the fields not yet written; a refusal is no answer, nor is a reply that
+    # never matched its strict schema (models later than Claude 5.5).
+    if stop_reason not in ("max_tokens", "refusal", "schema_enforcement_failed"):
         # Extract the tool_use block; an unforced reply may open with text or thinking
         for block in response.content:
             if isinstance(block, dict) and block.get("type") == "tool_use":

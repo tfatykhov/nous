@@ -215,8 +215,10 @@ class TestModelValidation:
             "claude-opus-4-8",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "claude-haiku-5-5",
         }
 
@@ -252,7 +254,7 @@ def test_settings_defaults_ship_off() -> None:
 
     s = Settings(_env_file=None)
     assert s.browser_task_enabled is False
-    assert s.browser_task_model == "claude-sonnet-5-5"
+    assert s.browser_task_model == "claude-sonnet-5-6"
     assert s.browser_task_max_steps == 30
     assert s.browser_task_timeout_seconds > 0
 
@@ -2132,7 +2134,7 @@ def test_compose_passes_the_four_browser_settings_with_real_defaults() -> None:
     text = (Path(__file__).resolve().parent.parent / "docker-compose.yml").read_text(encoding="utf-8")
     for name, default in {
         "NOUS_BROWSER_TASK_ENABLED": "false",
-        "NOUS_BROWSER_TASK_MODEL": "claude-sonnet-5-5",
+        "NOUS_BROWSER_TASK_MODEL": "claude-sonnet-5-6",
         "NOUS_BROWSER_TASK_MAX_STEPS": "30",
         "NOUS_BROWSER_TASK_TIMEOUT_SECONDS": "110",
     }.items():
