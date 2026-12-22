@@ -777,3 +777,72 @@ def test_a_fix_check_with_as_many_findings_as_it_carries_can_be_judged_whole():
     verdicts = [{"id": fid, "verdict": "AGREE"} for fid in j.to_judge(state)]
     j.apply(state, j.parse(env("critic", 1, verdicts=verdicts), role="critic", exchange=1, digest=DIGEST), FROZEN)
     assert j.decide(state, [("reviewer", 1), ("critic", 1)]).kind == "findings" and len(state.upheld) == 40
+
+
+def test_an_approval_the_reviewer_took_back_never_passes_the_work():
+    """C agreed with the approval and disputed the fix; R then says E1 is still there. C puts E1 out of scope: R must
+    approve again, and C audits that approval."""
+    doubt = [
+        {"id": "E1", "verdict": "DISAGREE_CONCERN", "why": "not sure"},
+        {"id": "approval", "verdict": "AGREE"},
+    ]
+    still = {"id": "E1", "action": "maintain", "why": "still", "cite": BUG}
+    out = {"id": "E1", "verdict": "OUT_OF_SCOPE", "why": "not asked", "cite": SCOPE}
+    turns = [
+        env("reviewer", 1, verdict="approve", responses=[FIXED]),
+        env("critic", 1, verdicts=doubt),
+        env("reviewer", 2, verdict="findings", responses=[still]),
+        env("critic", 2, verdicts=[out]),
+    ]
+    _, nxt = fix_check(*turns)
+    assert (nxt.kind, nxt.role, nxt.exchange) == ("run", "reviewer", 3)
+    state, nxt = fix_check(*turns, env("reviewer", 3, verdict="approve"))
+    assert (nxt.kind, nxt.role) == ("run", "critic") and state.to_audit == ["approval"]
+
+
+def test_every_earlier_finding_is_in_the_brief_however_many():
+    carried = tuple(
+        j.Finding.model_construct(id=f"E{n}", severity="P1", claim=f"claim {n} " + "x" * 400, **BUG)
+        for n in range(1, j.FINDINGS_MAX + 1)
+    )
+    basis = review_runs.FixBasis(1, carried, frozenset({"out/app.py"}), {})
+    for role in ("reviewer", "critic"):
+        said = review_runs.fix_words(basis, role, 1, {"out/app.py": ["x"]})
+        assert all(f"- E{n} (P1) out/app.py" in said and f"claim {n} " in said for n in range(1, j.FINDINGS_MAX + 1))
+
+
+def test_a_new_p2_blocks_in_a_file_either_role_did_not_read_whole_before():
+    work = {"a.py": ["one", "two"], "b.py": ["one", "two"], "c.py": ["one", "two"], "d.py": ["one", "two"]}
+    whole = [(0, review_runs.ends_of(["one", "two"])[-1])]
+    read = {
+        "reviewer": {"b.py": whole, "c.py": whole, "d.py": [(0, 2)]},  # d.py only in part
+        "critic": {"b.py": whole, "d.py": whole},  # c.py not at all
+    }
+    basis = review_runs.FixBasis(1, (), frozenset({"a.py"}), read)
+    assert review_runs.unread_before(work, basis) == {"c.py", "d.py"}
+    scope = review_runs.fix_scope(work, basis)
+    assert scope == {"a.py", "c.py", "d.py", "INTENT", "SUMMARY"}  # b.py: both read it whole
+    left_out = j.Finding(id="F1", severity="P2", claim="the report lacks the totals", **SCOPE)
+    assert j.replay([], FROZEN, carried=[EARLIER], scope=scope).would_block(left_out)  # nothing in the work to cite
+    assert "not read whole then by both roles: c.py, d.py" in review_runs.fix_words(basis, "critic", 1, work)
+    assert review_runs.fix_scope(work, review_runs.FixBasis(1, (), None, {})) is None  # every file
+
+
+@pytest.mark.parametrize("path", [40, 80, 150])
+def test_the_brief_of_the_largest_fix_check_fits_its_task(path):
+    """team_tasks.brief takes 20,000 characters: a longer one could not be written, and the review would never start."""
+    names = [f"out/{n:03}".ljust(path - 3, "x") + ".py" for n in range(200)]
+    work = {name: ["one", "two"] for name in names}
+    carried = tuple(
+        j.Finding.model_construct(id=f"E{n}", severity="P1", file=names[n], line=1, quote="one", claim="y" * 400)
+        for n in range(1, j.FINDINGS_MAX + 1)
+    )
+    basis = review_runs.FixBasis(1, carried, frozenset(names[:100]), {})
+    intent = {"title": "T", "objective": "o " * 1900, "done_when": "d " * 900}
+    request = {"summary": "s " * 900, "intent": intent, "reader": review_runs.READER}
+    row = GoalReview(request=request, digest=DIGEST)
+    for role, exchange in (("reviewer", 1), ("reviewer", 2), ("critic", 1)):
+        judge = [f.id for f in carried]
+        said = review_runs.brief(row, names, role, exchange, "r" * 600, frozen=work, judge=judge, fix=basis)
+        assert len(said) <= review_runs.BRIEF_CHARS, (role, exchange, len(said))
+        assert all(f"- E{n} (P1)" in said for n in range(1, j.FINDINGS_MAX + 1)) and " more files: list them" in said

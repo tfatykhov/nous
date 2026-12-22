@@ -522,7 +522,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
     state.findings.update(upgrades)
     state.maintained = maintained
     state.disputed = {}
-    if raised:
+    if raised or not approves:  # C agreed with an approval R no longer gives: R approves again, and C audits that
         state.approval_agreed = False
     state.approval_withdrawn = withdrawn_approval
     state.approved_by_r = approves

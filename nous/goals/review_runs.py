@@ -30,7 +30,7 @@ import logging
 import mimetypes
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -83,6 +83,7 @@ INTENT_FILE, SUMMARY_FILE = review_judge.INTENT, "SUMMARY"  # the owner's words 
 COMMITS_DIR = "COMMITS"  # the harness's check of each commit range, frozen beside the files (role "source")
 NAMES_SHOWN = 50  # of the frozen files, in a role's task text; read_goal_file with no path lists them all
 FILES_CHARS = 6_000  # of a role's task text, for its list of the files
+SHORT_CHARS = 500  # of a role's task text that would be too long, for each of its lists of files
 FINDING_CHARS = 600  # of one finding, as the lead and the owner are shown it
 BRIEF_CHARS = 19_000  # under team_tasks.brief's 20,000
 TERMINAL = ("completed", "failed", "cancelled")
@@ -616,7 +617,7 @@ def owed(files: Mapping[str, Sequence[str]], read: Mapping[str, Sequence[tuple[i
 # the files whose sha256 changed. A frozen text whose hash is that of the earlier review's, and that the same role was
 # shown whole there (``credited`` of that review, bound to its files), counts as read in this one.
 
-FIX_CHARS = 5_000  # of a brief, for the earlier findings and the changed files of a fix check
+FIX_NAMES_CHARS = 2_500  # of a brief, for each list of files of a fix check (the earlier findings are never cut)
 CARRIED_CHARS = 300  # of one earlier finding, in that section
 
 
@@ -630,13 +631,6 @@ class FixBasis:
     carried: tuple[review_judge.Finding, ...]
     changed: frozenset[str] | None
     read: Mapping[str, Mapping[str, list[tuple[int, int]]]]
-
-    @property
-    def scope(self) -> frozenset[str] | None:
-        """The files where a new P2 blocks: the changed ones and those the earlier findings cite."""
-        if self.changed is None:
-            return None
-        return self.changed | {f.file for f in self.carried}
 
 
 async def fix_check_at_freeze(
@@ -746,31 +740,61 @@ def read_before(
     }
 
 
+def unread_before(work: Mapping[str, Sequence[str]], basis: FixBasis) -> frozenset[str]:
+    """The unchanged files of ``work`` that the reviewer or the critic was not shown whole in the earlier review: it
+    could end with findings before they were read, so nobody has judged them yet."""
+    read = [read_before(work, basis, role) for role in ROLES]
+    return frozenset(n for n in work if n not in (basis.changed or ()) and not all(n in r for r in read))
+
+
+def fix_scope(work: Mapping[str, Sequence[str]], basis: FixBasis) -> frozenset[str] | None:
+    """Where a new P2 blocks in a fix check: the changed files, those the earlier findings cite, those not read whole
+    then (``unread_before``), and INTENT and SUMMARY, which a finding on something left out cites. None, everywhere,
+    when the earlier review cannot be read."""
+    if basis.changed is None:
+        return None
+    return basis.changed | {f.file for f in basis.carried} | unread_before(work, basis) | {INTENT_FILE, SUMMARY_FILE}
+
+
 def with_earlier(
     read: Mapping[str, list[tuple[int, int]]], earlier: Mapping[str, list[tuple[int, int]]]
 ) -> dict[str, list[tuple[int, int]]]:
     return {name: merged([*read.get(name, ()), *earlier.get(name, ())]) for name in {*read, *earlier}}
 
 
-def fix_words(basis: FixBasis, role: str, exchange: int, unchanged_read: int) -> str:
-    """The brief's section of a fix check: its scope, the earlier findings, the changed files and what blocks."""
+def _names(names: Iterable[str], most: int) -> str:
+    """The names within ``most`` characters, at least the first."""
+    said = ""
+    for n, name in enumerate(every := sorted(names)):
+        if said and len(said) + len(name) > most:
+            return f"{said}, and {len(every) - n} more"
+        said = f"{said}, {name}" if said else name
+    return said
+
+
+def fix_words(
+    basis: FixBasis, role: str, exchange: int, work: Mapping[str, Sequence[str]], most: int = FIX_NAMES_CHARS
+) -> str:
+    """The brief's section of a fix check of ``work``: its scope, the earlier findings, the changed files and what
+    blocks. Each earlier finding is there, however many: R and C judge them, and their text is nowhere else. ``most``:
+    the characters of each list of file names."""
+    unchanged_read = len(read_before(work, basis, role))
     lines = []
     for f in basis.carried:
         claim = " ".join(lead_text(f.claim, CARRIED_CHARS).split())
         lines.append(f"- {f.id} ({f.severity}) {f.file}:{f.line}: {claim}")
-    changed = sorted(basis.changed or ())
-    names = ", ".join(changed) if basis.changed is not None else "every file (the earlier review cannot be read)"
+    names = (
+        _names(basis.changed, most) if basis.changed is not None else "every file (the earlier review cannot be read)"
+    )
     listed = "\n".join(lines) or "(none: its blocking findings were the harness's own, checked again)"
-    if len(listed) > FIX_CHARS // 2:  # at most FINDINGS_MAX of CARRIED_CHARS: never in practice
-        listed = listed[: FIX_CHARS // 2].rsplit("\n", 1)[0] + "\n(and more)"
-    if len(names) > FIX_CHARS // 2:
-        names = names[: FIX_CHARS // 2].rsplit(", ", 1)[0] + ", and more"
     text = (
         f"\n\n## FIX CHECK\nThe review of candidate {basis.generation} of this cycle had findings. This review checks "
         "the fixes, not the whole work again: its scope is the earlier findings below, the files that changed since, "
         f"and any regression those changes cause.\nThe earlier findings, as upheld or still disputed then (their "
         f"lines may have moved):\n{listed}\nChanged or new since then: {names or 'none'}"
     )
+    if basis.changed is not None and (unread := unread_before(work, basis)):
+        text += f"\nUnchanged, but not read whole then by both roles: {_names(unread, most)}"
     text += (
         "\nEvery other frozen file has the same sha256 as then: it stays readable and citable for context, and "
         + (
@@ -780,8 +804,9 @@ def fix_words(basis: FixBasis, role: str, exchange: int, unchanged_read: int) ->
         )
         + "\nWhat blocks here: an earlier finding still there; a new P1 anywhere (a wrong result, a crash, data loss "
         "or a security hole is P1 wherever it is: never lower a severity for where a defect is); a new P2 only in a "
-        "changed file or a file of an earlier finding. A regression the change causes elsewhere cites the changed "
-        "line that causes it. Any other new P2 passes as a note."
+        "changed file, a file of an earlier finding or a file not read whole then by both roles, or one that cites "
+        "INTENT or SUMMARY for something left out or wrongly claimed. A regression the change causes elsewhere cites "
+        "the changed line that causes it. Any other new P2 passes as a note."
     )
     if role == "reviewer" and exchange == 1:
         text += (
@@ -1203,9 +1228,11 @@ def brief(
     *,
     new_findings: bool = True,
     fix: FixBasis | None = None,
+    short: bool = False,
 ) -> str:
     """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with, within BRIEF_CHARS.
-    ``fix``: a check of the fixes, whose section (``fix_words``) comes before the turn.
+    ``fix``: a check of the fixes, whose section (``fix_words``) comes before the turn. ``short``: the lists of files
+    are cut to SHORT_CHARS each, for a text that is too long with them.
     ``judge``: the ids the critic's verdicts must name (``review_judge.to_judge``), or R's responses (the disputed
     ones); ``new_findings``: whether R's
     later review may add findings (``review_judge.new_findings_allowed``).
@@ -1220,7 +1247,7 @@ def brief(
         if what is None and (lines := (frozen or {}).get(name)) is not None:
             what = read_size(lines)
         line = f"\n- {name}" + (f"\n  ({what})" if what else "")  # the path alone on its line, to read it by
-        if len(shown) + len(line) > FILES_CHARS:
+        if len(shown) + len(line) > (SHORT_CHARS if short else FILES_CHARS):
             break
         shown, listed = shown + line, listed + 1
     if listed < len(names):
@@ -1247,7 +1274,7 @@ def brief(
     checked = ""
     if fix is not None:
         work = {n: lines for n, lines in (frozen or {}).items() if n not in (INTENT_FILE, SUMMARY_FILE)}
-        checked = fix_words(fix, role, exchange, len(read_before(work, fix, role)))
+        checked = fix_words(fix, role, exchange, work, SHORT_CHARS if short else FIX_NAMES_CHARS)
     again = (
         "\n\nYour last run of this turn ended before its report; what it received counts."
         if rejected and rejected.startswith(CONTINUED)
@@ -1276,6 +1303,21 @@ def brief(
     text = head + body + head_files + done + summary + "\n" + tail
     if len(text) > BRIEF_CHARS:  # long words of the owner or the lead: read as files, line by line
         text = head + LONG.format(INTENT_FILE) + head_files + done + LONG.format(SUMMARY_FILE) + "\n" + tail
+    if len(text) > BRIEF_CHARS and not short:  # its task could not be written: the review would never start
+        return brief(
+            row,
+            names,
+            role,
+            exchange,
+            rejected,
+            notes,
+            binary,
+            frozen,
+            judge,
+            new_findings=new_findings,
+            fix=fix,
+            short=True,
+        )
     return text
 
 
@@ -1409,7 +1451,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     )
     accepted = _accepted(turns, row)
     notes_enabled = notes_on(row)
-    carried, scope = (basis.carried, basis.scope) if basis is not None else ((), None)
+    carried, scope = (basis.carried, fix_scope(work, basis)) if basis is not None else ((), None)
 
     def replayed() -> review_judge.State:
         return review_judge.replay(accepted, frozen, forced, notes_enabled=notes_enabled, carried=carried, scope=scope)

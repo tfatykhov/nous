@@ -338,3 +338,31 @@ async def test_more_findings_than_a_fix_check_carries_make_a_full_review(runner_
     assert "a check of the fixes" not in said  # none of the 21 dropped: the whole work is reviewed again
     [_, row] = await reviews(w)
     assert "fix_check" not in row.request
+
+
+@pytest.mark.parametrize("reader_read_it, outcome", [(False, "findings"), (True, "pass")])
+async def test_a_new_p2_in_a_file_the_first_review_never_finished_blocks(
+    runner_env,  # noqa: F811
+    tmp_path,
+    reader_read_it,
+    outcome,
+):
+    """The first review may end with findings before every file was read. A P2 found in such a file later is its first
+    judgement: it blocks as in a full review."""
+    w = await ready_one(runner_env, tmp_path)
+    notes = len(NOTES) if reader_read_it else 5
+    await received(w, await running(w), {w.rel: [[0, len(TEXT)]], w.notes: [[0, notes]]})
+    first = {"verdict": "findings", "findings": [{**P1, **BUG, "file": w.rel}]}
+    assert await answer(w, first, read=False) == "started the critic, exchange 1"
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
+    await fix(w)
+    brief = await brief_of(w, await running(w))
+    assert (f"not read whole then by both roles: {w.notes}" in brief) is not reader_read_it
+    new = {"id": "F1", "severity": "P2", "claim": "INTENT says euros", "file": w.notes, "line": 2}
+    body = {"findings": [{**new, "quote": "In dollars."}], "responses": [fixed_e1(w)]}
+    if not reader_read_it:  # R cannot wave it through with an approval
+        assert await answer(w, {"verdict": "approve", **body}) == "started the reviewer, exchange 1"
+        assert "approve means no P1 or P2" in (await turns(w))[-2].block
+    verdict = "approve" if reader_read_it else "findings"
+    assert await answer(w, {"verdict": verdict, **body}) == "started the critic, exchange 1"
+    assert await answer(w, {"verdicts": [{"id": fid, "verdict": "AGREE"} for fid in ("E1", "F1")]}) == outcome
