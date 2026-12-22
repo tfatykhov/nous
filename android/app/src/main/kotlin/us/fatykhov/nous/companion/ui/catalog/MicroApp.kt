@@ -29,6 +29,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
@@ -51,11 +54,13 @@ import us.fatykhov.nous.companion.ui.Render
 import us.fatykhov.nous.companion.ui.rememberShown
 import us.fatykhov.nous.companion.ui.str
 
-/** A clock that ticks fast only while something is being counted (web: 1 s working, 30 s idle). */
+/** A clock that ticks fast only while something is being counted (web: 1 s working, 30 s idle). Read again on every return to the app: the wait does not count the phone's sleep. */
 @Composable
 private fun rememberNow(fast: Boolean): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(fast) { while (true) { delay(if (fast) 1000 else 30_000); now = System.currentTimeMillis() } }
+    val life = LocalLifecycleOwner.current
+    LaunchedEffect(fast, life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        while (true) { now = System.currentTimeMillis(); delay(if (fast) 1000 else 30_000) } } }
     return now
 }
 
@@ -73,7 +78,7 @@ fun AppHeaderView(node: Node.Render) {
     val meta = metaOf(host)
     val pending = ActivityRules.pendingActionOf(meta)
     val activityNow = host.store.activity[host.surfaceId] != null || pending != null
-    val now = rememberNow(fast = activityNow)
+    val now = rememberNow(fast = activityNow || System.currentTimeMillis() - (host.store.doneAt[host.surfaceId] ?: 0L) < ActivityRules.DONE_FLASH_MS)
     val activity = activityOf(host, now)
     val flashing = activity == null && now - (host.store.doneAt[host.surfaceId] ?: 0L) < ActivityRules.DONE_FLASH_MS
     val pendingStale = pending != null && !ActivityRules.pendingIsFresh(pending, now)
