@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.security.NetworkSecurityPolicy
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,6 +35,8 @@ class AppGraph(
     val store: SurfaceStore = SurfaceStore().apply { onChange { storeChanges.intValue++ } }
         get() = field.also { storeChanges.intValue }
     val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** The cards with an answer on its way. Kept here because a card that is left and opened again starts with a new screen. */
+    val sending = mutableStateMapOf<String, Unit>()
     val http = OkHttpTransport(settings, credential, debuggable)
     /** Read like the store: each time the engine changes a value that a screen shows, it changes the store right after. */
     val engine: SyncEngine = SyncEngine(store, http, mainScope, tokenSent = ::tokenSent)

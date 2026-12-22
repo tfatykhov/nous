@@ -226,7 +226,8 @@ fun ButtonView(node: Node.Render) {
     // accepted by the server if the card was merely UPDATED rather than
     // resolved. The Inbox already hides itself on ERROR; this is the same
     // rule at the action itself (codex P1).
-    val enabled = !busy && failures.isEmpty() && host.store.connection == us.fatykhov.nous.companion.core.Connection.LIVE
+    // And one answer per card at a time, also when the card was left and opened again.
+    val enabled = host.surfaceId !in host.graph.sending && failures.isEmpty() && host.store.connection == us.fatykhov.nous.companion.core.Connection.LIVE
     val onClick: () -> Unit = {
         error = ""
         val action = node.props["action"] as? JsonObject
@@ -238,10 +239,15 @@ fun ButtonView(node: Node.Render) {
             val name = ev.str("name") ?: ""
             val ctxObj = buildJsonObject { ((ev["context"] as? JsonObject) ?: JsonObject(emptyMap())).forEach { (k, v) -> host.resolve(v, node.scope, pressed = true)?.let { put(k, it) } } }
             busy = true
+            host.graph.sending[host.surfaceId] = Unit
             scope.launch {
-                val r = host.engine.postAction(host.surfaceId, name, node.componentId, ctxObj)
-                if (!r.ok) { error = r.message; refusal = r.refusal }
-                busy = false
+                try {
+                    val r = host.engine.postAction(host.surfaceId, name, node.componentId, ctxObj)
+                    if (!r.ok) { error = r.message; refusal = r.refusal }
+                } finally {
+                    host.graph.sending.remove(host.surfaceId)
+                    busy = false
+                }
             }
         }
     }
