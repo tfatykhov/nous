@@ -17,7 +17,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        route = routeFor(intent)
+        // A rebuilt screen shows what was open. The intent is still the one that started the app and may name another card.
+        route = if (savedInstanceState == null) routeFor(intent) else routeOf(savedInstanceState.getString("route"))
         setContent { CompanionApp((application as NousApp).graph, route) { route = it } }
     }
 
@@ -31,6 +32,21 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         route = routeFor(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("route", when (val r = route) {
+            Route.Inbox -> "inbox"
+            Route.Settings -> "settings"
+            is Route.Surface -> "s:${r.id}"
+        })
+    }
+
+    private fun routeOf(saved: String?): Route = when {
+        saved == "settings" -> Route.Settings
+        saved != null && saved.startsWith("s:") -> Route.Surface(saved.removePrefix("s:"))
+        else -> Route.Inbox
     }
 
     /** A notification tap carries `nouscompanion://s/<id>` (only to make PendingIntents distinct). */
