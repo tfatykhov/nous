@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -147,8 +148,8 @@ fun fieldColors(): androidx.compose.material3.TextFieldColors {
 @Composable
 fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
     val t = LocalNousTheme.current
-    var url by remember { mutableStateOf(graph.settings.baseUrl.ifEmpty { "https://" }) }
-    var name by remember { mutableStateOf(graph.settings.deviceName) }
+    var url by rememberSaveable { mutableStateOf(graph.settings.baseUrl.ifEmpty { "https://" }) }
+    var name by rememberSaveable { mutableStateOf(graph.settings.deviceName) }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -432,7 +433,7 @@ private fun PairingSection(graph: AppGraph) {
     val t = LocalNousTheme.current
     val credVersion by rememberCredentialVersion(graph.credential)
     val paired = remember(credVersion) { graph.credential.pairedFor(graph.settings.baseUrl) }
-    var code by remember { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
     // The work runs on the app's scope (PairingActions), so it finishes if this screen goes away.
     val work = graph.pairing.state
     val busy = work.busy

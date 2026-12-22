@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,7 +125,7 @@ fun ChoicePickerView(node: Node.Render) {
     val multiple = node.props.str("variant") == "multipleSelection"
     val chips = node.props.str("displayStyle") == "chips"
     val filterable = (node.props["filterable"] as? JsonPrimitive)?.content == "true"
-    var filter by remember { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("") }
     val options = Inputs.options(node.props, host.functions, host.ctx(node.scope))
     val visible = Inputs.filtered(options, filter, filterable)
     val selected = Inputs.selected(Inputs.read(host.store, host.functions, host.surfaceId, node.props, node.scope))
@@ -237,7 +238,7 @@ fun TabsView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val tabs = Inputs.tabs(node.props, host.functions, host.ctx(node.scope))
     if (tabs.isEmpty()) return
-    var requested by remember { mutableIntStateOf(0) }
+    var requested by rememberSaveable { mutableIntStateOf(0) }
     val active = Inputs.activeTab(requested, tabs.size)
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(modifier = Modifier.fillMaxWidth().border(1.dp, t.border, RoundedCornerShape(8.dp)).padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
