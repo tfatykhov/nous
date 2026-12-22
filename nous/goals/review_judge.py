@@ -18,6 +18,12 @@ A critic challenging a P3's severity asks for P1 or P2. R must raise it or withd
 Every citation given is checked against the
 frozen work, wherever it stands. A finding the harness raised itself (``State.forced``: a commit it found missing) is
 upheld whatever R and C say: it makes FINDINGS where there would be a PASS or UNRESOLVED.
+
+A fix check (the review after one with findings in the same cycle, ``State.scope`` set) carries the earlier blocking
+findings in as ``E1``, ``E2``, … (``State.carried``). R1 answers each in its responses, with a citation: withdraw (the
+change fixed it) or maintain (it is still there, and C judges it as a finding). A fix R claims passes only once C has
+agreed with the approval. A new P1 blocks anywhere; a new P2 only in a file of ``scope`` (the files that changed, and
+those of the earlier findings), else it is a note.
 """
 
 from __future__ import annotations
@@ -101,12 +107,19 @@ Turn = ReviewerTurn | CriticTurn
 
 
 def envelope_schema(
-    role: str, exchange: int, digest: str, judge: Sequence[str] = (), *, new_findings: bool = True
+    role: str,
+    exchange: int,
+    digest: str,
+    judge: Sequence[str] = (),
+    *,
+    new_findings: bool = True,
+    carried: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The JSON schema of the ``review`` field of one role run's report, for strict tool use: every object closed, no
     reference, and none of the lengths and ranges it does not take, which ``parse`` checks. ``judge``: the only ids
     the critic can name (``to_judge``). ``new_findings``: whether a later review may add findings
-    (``new_findings_allowed``); without, its schema has no ``findings``."""
+    (``new_findings_allowed``); without, its schema has no ``findings``. ``carried``: a fix check's earlier findings
+    (``State.carried``), which R1 answers."""
     text = {"type": "string"}
 
     def one_of(*values: str) -> dict[str, Any]:
@@ -131,7 +144,11 @@ def envelope_schema(
     finding = closed(
         {"id": {"type": "string", "pattern": _ID}, "severity": one_of("P1", "P2", "P3"), **cite, "claim": text}
     )
-    answered = {"type": "string", "pattern": rf"^(F[1-9][0-9]?|{APPROVAL})$"}
+    answered: dict[str, Any] = {"type": "string", "pattern": rf"^(F[1-9][0-9]?|{APPROVAL})$"}
+    if carried:
+        answered = (
+            one_of(*carried) if exchange == 1 else {"type": "string", "pattern": rf"^([EF][1-9][0-9]?|{APPROVAL})$"}
+        )
     response = closed({"id": answered, "action": one_of("maintain", "withdraw"), "why": text, **may}, tuple(may))
     # A later review that listed every finding again was refused (G-0031): it names only new ones, or has no field.
     said = "Every finding, P3 notes too, goes here, numbered F1, F2, …" if exchange == 1 else LATER_FINDINGS
@@ -153,10 +170,17 @@ LATER_FINDINGS = (
 
 
 def envelope_spec(
-    role: str, exchange: int, digest: str, *, notes_enabled: bool = True, new_findings: bool = True
+    role: str,
+    exchange: int,
+    digest: str,
+    *,
+    notes_enabled: bool = True,
+    new_findings: bool = True,
+    carried: Sequence[str] = (),
 ) -> str:
     """What the task text tells a role its report must hold: the ``review`` field (``envelope_schema``), or, in a
-    review frozen before the notes, the block its summary ends with. ``new_findings`` as for ``envelope_schema``."""
+    review frozen before the notes, the block its summary ends with. ``new_findings`` and ``carried`` as for
+    ``envelope_schema``."""
     # A model copies the example: a severity shown unconditionally came back on every verdict (G-0031).
     when = "only to raise a P3 you maintain" if role == "reviewer" else "only on a DISAGREE_* of a P3"
     severity = f'"severity": "P1" or "P2" ({when}; otherwise leave it out), ' if notes_enabled else ""
@@ -177,6 +201,12 @@ def envelope_spec(
         )
         if exchange == 1:
             numbers = ". Number every finding F1, F2, …" + (", P3 notes too" if notes_enabled else "")
+            if carried:
+                numbers += (
+                    f". In responses, answer exactly the earlier findings {', '.join(carried)}, each with a cite: "
+                    '"withdraw" one the change fixed, citing the line that fixes it; "maintain" one still there, '
+                    "citing where"
+                )
         elif adds:
             numbers = f". findings: {LATER_FINDINGS[0].lower()}{LATER_FINDINGS[1:]}"
         else:
@@ -308,9 +338,25 @@ class State:
     approval_agreed: bool = False
     notes_enabled: bool = True  # fixed when the candidate is frozen
     maintained: list[str] = field(default_factory=list)  # disputed findings now back with the critic
+    scope: frozenset[str] | None = None  # a fix check: where a new P2 blocks; None, a full review
+    carried: list[str] = field(default_factory=list)  # a fix check's earlier blocking findings (in ``findings``)
+    fixed: list[str] = field(default_factory=list)  # those R1 withdrew as fixed: C audits the approval
+
+    def would_block(self, f: Finding) -> bool:
+        """Whether ``f``, upheld, blocks: P1 and P2 do, but in a fix check a new P2 only in a file of ``scope``."""
+        if not self.notes_enabled:
+            return True
+        if f.severity == "P3":
+            return False
+        return self.scope is None or f.severity == "P1" or f.id in self.carried or f.file in self.scope
 
     def blocks(self, fid: str) -> bool:
-        return not self.notes_enabled or fid in self.forced or self.findings[fid].severity in ("P1", "P2")
+        return fid in self.forced or self.would_block(self.findings[fid])
+
+    def raises(self, fid: str, severity: str) -> bool:
+        """Whether ``severity`` proposed for ``fid`` changes anything: a finding that does not block yet, made more
+        severe. In a full review that is a P3 made P1 or P2."""
+        return fid != APPROVAL and not self.blocks(fid) and severity < self.findings[fid].severity
 
     def pending_blocker(self, fid: str) -> bool:
         dispute = self.disputed.get(fid)
@@ -347,6 +393,23 @@ def apply(state: State, turn: Turn, frozen: Mapping[str, Sequence[str]]) -> None
         _critic(state, turn, frozen)
 
 
+def _first_of_fix_check(
+    state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[str]]
+) -> tuple[list[str], list[Response]]:
+    """R1 of a fix check: each carried finding answered with a citation, withdrawn (fixed) or maintained. Returns the
+    maintained ids and the responses as stored (no severity: a carried finding keeps its own)."""
+    got = sorted(r.id for r in turn.responses)
+    if got != sorted(state.carried):
+        raise Malformed(
+            f"the first review of a fix check answers exactly {', '.join(state.carried)}: withdraw each the change "
+            "fixed, maintain each still there"
+        )
+    responses = [_without_severity(r) if r.severity is not None else r for r in turn.responses]
+    for r in responses:
+        _need_cite(r.cite, frozen, f"{r.action} of {r.id}")
+    return [r.id for r in responses if r.action == "maintain"], responses
+
+
 def _finishing_read(state: State) -> bool:
     """A provisional pass sends R back to finish reading, with no disputes to answer."""
     return state.notes_enabled and not state.disputed and outcome(state).kind == "pass"
@@ -364,21 +427,30 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         # An earlier finding listed again restates it (G-0031: the schema asked for every finding): dropped here and
         # from the stored turn. A change to it goes through its response, which "must answer exactly" still asks for.
         findings = [f for f in turn.findings if f.id not in state.findings]
-    new_blocker = any(not state.notes_enabled or f.severity != "P3" for f in findings)
+    new_blocker = any(state.would_block(f) for f in findings)
     if turn.exchange == 1:
-        if turn.responses:
+        kept: list[str] = []
+        if state.carried:
+            kept, responses = _first_of_fix_check(state, turn, frozen)
+        elif turn.responses:
             raise Malformed("the first review answers nothing")
         ids = [f.id for f in turn.findings]
         if len(set(ids)) != len(ids):
             raise Malformed("a finding id is used twice")
-        if turn.verdict == "approve" and new_blocker:
-            raise Malformed("approve means no P1 or P2 findings")
-        if turn.verdict == "findings" and not ids:
+        if turn.verdict == "approve" and (new_blocker or kept):
+            raise Malformed("approve means no P1 or P2 findings" + (" and no earlier one still there" if kept else ""))
+        if turn.verdict == "findings" and not ids and not kept:
             raise Malformed("findings means at least one")
         for f in turn.findings:
             _need_cite(f, frozen, f"finding {f.id}")
         state.findings.update({f.id: f for f in turn.findings})
-        state.to_audit = [*ids] if ids else [APPROVAL]
+        state.to_audit = [*kept, *ids] if kept or ids else [APPROVAL]
+        if state.carried:
+            turn.responses = responses
+            state.fixed = [fid for fid in state.carried if fid not in kept]
+            state.dropped.extend(state.fixed)
+            if state.fixed and turn.verdict == "approve" and APPROVAL not in state.to_audit:
+                state.to_audit.append(APPROVAL)  # C audits each fix R claims with the approval
         state.approved_by_r = turn.verdict == "approve"
         return
     finishing_read = _finishing_read(state)
@@ -402,7 +474,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
     # A severity that can raise nothing (on the approval, a finding that already blocks, or a withdraw) is dropped.
     responses = [
         _without_severity(r)
-        if r.severity is not None and (r.id == APPROVAL or state.blocks(r.id) or r.action != "maintain")
+        if r.severity is not None and (not state.raises(r.id, r.severity) or r.action != "maintain")
         else r
         for r in turn.responses
     ]
@@ -471,7 +543,7 @@ def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]])
     # blocks, or an AGREE or OUT_OF_SCOPE) means nothing and is dropped. AGREE keeps the finding as R wrote it.
     verdicts = [
         _without_severity(v)
-        if v.severity and (v.id == APPROVAL or state.blocks(v.id) or not v.verdict.startswith("DISAGREE_"))
+        if v.severity and (not state.raises(v.id, v.severity) or not v.verdict.startswith("DISAGREE_"))
         else v
         for v in turn.verdicts
     ]
@@ -524,6 +596,8 @@ def outcome(state: State) -> Next:
         return Next("findings")
     if any(state.pending_blocker(fid) for fid in (*state.disputed, *state.to_audit)):
         return Next("unresolved")
+    if state.fixed and not state.approval_agreed:
+        return Next("unresolved")  # a fix R claimed never passes without C's audit of the approval
     return Next("pass" if state.upheld or state.approval_agreed or state.open_notes() else "unresolved")
 
 
@@ -534,7 +608,11 @@ def decide(state: State, done: Sequence[tuple[str, int]]) -> Next:
     role, exchange = done[-1]
     if role == "reviewer":
         return Next("run", "critic", exchange) if state.to_audit else outcome(state)
-    if exchange < EXCHANGES and (state.disputed or not (state.upheld or state.forced or state.approval_agreed)):
+    blocked = bool(state.forced) or any(state.blocks(fid) for fid in state.upheld)
+    unaudited = bool(state.fixed) and not state.approval_agreed and not blocked  # a fix R claimed: C audits it
+    if exchange < EXCHANGES and (
+        state.disputed or unaudited or not (state.upheld or state.forced or state.approval_agreed)
+    ):
         # Answer a dispute or explicitly approve after all findings were dropped.
         return Next("run", "reviewer", exchange + 1)
     return outcome(state)
@@ -546,10 +624,20 @@ def replay(
     forced: Sequence[Finding] = (),
     *,
     notes_enabled: bool = True,
+    carried: Sequence[Finding] = (),
+    scope: frozenset[str] | None = None,
 ) -> State:
     """``state`` after ``turns``, each checked again in order (they were accepted once; a changed frozen file makes one
-    Malformed). ``forced``: the harness's own findings, upheld from the start (ids not of R's ``F<n>`` form)."""
-    state = State(findings={f.id: f for f in forced}, forced=[f.id for f in forced], notes_enabled=notes_enabled)
+    Malformed). ``forced``: the harness's own findings, upheld from the start (ids not of R's ``F<n>`` form).
+    ``carried`` and ``scope``: a fix check's earlier blocking findings (``E<n>``, never checked against this work)
+    and the files where a new P2 blocks."""
+    state = State(
+        findings={f.id: f for f in (*forced, *carried)},
+        forced=[f.id for f in forced],
+        notes_enabled=notes_enabled,
+        scope=scope,
+        carried=[f.id for f in carried],
+    )
     for turn in turns:
         apply(state, turn, frozen)
     return state

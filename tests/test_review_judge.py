@@ -572,3 +572,90 @@ def test_a_restated_finding_is_no_answer_and_a_new_one_still_needs_a_disputed_ap
     with pytest.raises(j.Malformed, match="may add findings only after"):
         j.apply(state, j.parse(text, role="reviewer", exchange=2, digest=DIGEST), FROZEN)
     assert state.findings["F3"].severity == "P3" and "F6" not in state.findings  # refused: nothing changed
+
+
+# ---- a check of the fixes ----------------------------------------------------------------------------------------
+
+EARLIER = j.Finding.model_construct(id="E1", severity="P2", claim="subtracts", **BUG)
+
+
+def fix_check(*texts: str, scope=frozenset({"out/app.py"})) -> tuple[j.State, j.Next]:
+    """``run`` for a fix check carrying EARLIER, where a new P2 blocks only in ``scope``."""
+    state, done = j.replay([], FROZEN, carried=[EARLIER], scope=scope), []
+    for text in texts:
+        nxt = j.decide(state, done)
+        assert nxt.kind == "run", nxt
+        j.apply(state, j.parse(text, role=nxt.role, exchange=nxt.exchange, digest=DIGEST), FROZEN)
+        done.append((nxt.role, nxt.exchange))
+    return state, j.decide(state, done)
+
+
+FIXED = {"id": "E1", "action": "withdraw", "why": "fixed", "cite": GOOD}
+
+
+@pytest.mark.parametrize(
+    "responses, match",
+    [
+        ([], "answers exactly E1"),
+        ([{"id": "E1", "action": "withdraw", "why": "fixed"}], "withdraw of E1 needs a citation"),
+        ([{"id": "E1", "action": "maintain", "why": "still", "cite": MADE_UP}], "invalid citation"),
+    ],
+)
+def test_the_first_review_of_a_fix_check_answers_each_earlier_finding_with_a_citation(responses, match):
+    with pytest.raises(j.Malformed, match=match):
+        fix_check(env("reviewer", 1, verdict="approve", responses=responses))
+
+
+def test_a_fix_claimed_never_passes_on_the_reviewer_alone():
+    state, nxt = fix_check(env("reviewer", 1, verdict="approve", responses=[FIXED]))
+    assert (nxt.role, nxt.exchange) == ("critic", 1) and j.to_judge(state) == ["approval"]
+    _, nxt = fix_check(
+        env("reviewer", 1, verdict="approve", responses=[FIXED]),
+        env("critic", 1, verdicts=[{"id": "approval", "verdict": "AGREE"}]),
+    )
+    assert nxt.kind == "pass"
+
+
+def test_a_note_agreed_does_not_pass_a_fix_the_critic_has_not_audited():
+    note = {**finding("F1", **GOOD), "severity": "P3"}
+    state, nxt = fix_check(
+        env("reviewer", 1, verdict="findings", findings=[note], responses=[FIXED]),
+        env("critic", 1, verdicts=[{"id": "F1", "verdict": "AGREE"}]),
+    )
+    assert j.outcome(state).kind == "unresolved" and (nxt.role, nxt.exchange) == ("reviewer", 2)
+
+
+def test_an_earlier_finding_maintained_is_judged_and_blocks():
+    still = {"id": "E1", "action": "maintain", "why": "still", "cite": BUG}
+    state, nxt = fix_check(
+        env("reviewer", 1, verdict="findings", responses=[still]),
+        env("critic", 1, verdicts=[{"id": "E1", "verdict": "AGREE"}]),
+    )
+    assert nxt.kind == "findings" and state.upheld == ["E1"]
+
+
+@pytest.mark.parametrize(
+    "severity, cite, blocks",
+    [("P1", GOOD, True), ("P2", GOOD, False), ("P2", BUG, True), ("P3", BUG, False)],
+)
+def test_where_a_new_finding_blocks_in_a_fix_check(severity, cite, blocks):
+    state = j.replay([], FROZEN, carried=[EARLIER], scope=frozenset({"out/app.py"}))
+    f = j.Finding(id="F1", severity=severity, claim="x", **cite)
+    assert state.would_block(f) is blocks
+    assert j.State().would_block(f) is (severity != "P3")  # a full review: every P1 and P2 blocks
+
+
+def test_a_critic_may_raise_an_out_of_scope_p2_to_p1_and_nothing_else():
+    state = j.replay([], FROZEN, carried=[EARLIER], scope=frozenset({"out/app.py"}))
+    state.findings["F1"] = j.Finding(id="F1", severity="P2", claim="x", **GOOD)
+    assert state.raises("F1", "P1") and not state.raises("F1", "P2") and not state.raises("E1", "P1")
+    full = j.State(findings={"F1": j.Finding(id="F1", severity="P2", claim="x", **GOOD)})
+    assert not full.raises("F1", "P1")  # a full review: a P2 already blocks, as before
+
+
+def test_a_fix_checks_first_review_schema_answers_only_the_carried_ids():
+    schema = j.envelope_schema("reviewer", 1, DIGEST, carried=["E1", "E2"])
+    assert schema["properties"]["responses"]["items"]["properties"]["id"] == {"type": "string", "enum": ["E1", "E2"]}
+    plain = j.envelope_schema("reviewer", 1, DIGEST)
+    assert plain["properties"]["responses"]["items"]["properties"]["id"]["pattern"] == "^(F[1-9][0-9]?|approval)$"
+    assert "answer exactly the earlier findings E1, E2" in j.envelope_spec("reviewer", 1, DIGEST, carried=["E1", "E2"])

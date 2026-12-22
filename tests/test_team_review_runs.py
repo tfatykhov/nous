@@ -232,9 +232,10 @@ async def test_upheld_findings_go_back_to_the_lead_and_a_second_failure_holds(ru
         )
         await s.commit()
     w.said, error = await tools(w, arrival_n=3).ready_for_review(summary=SUMMARY, outputs=[w.rel])
-    assert not error, w.said
-    await answer(w, {"verdict": "findings", "findings": [finding]})
-    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
+    assert not error and "a check of the fixes to candidate 1" in w.said, w.said
+    still = {"id": "E1", "action": "maintain", "why": "Unchanged", "cite": {**BUG, "file": w.rel}}
+    await answer(w, {"verdict": "findings", "responses": [still]})  # a fix check: the earlier finding answered first
+    assert await answer(w, {"verdicts": [{"id": "E1", "verdict": "AGREE"}]}) == "findings"
     cycle = await cycle_now(w)
     assert (cycle.state, cycle.hold_reason, cycle.notice_sent) == ("held", "two_failed_reviews", True)  # told
     assert (await goal_now(w)).pause_reason == "waiting_for_owner"
