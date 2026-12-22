@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import or_, select
+
 
 def _parse_episode_uuid(episode_id: str | None) -> UUID | None:
     """Convert a fact_extractor episode_id to UUID, returning None on garbage.
@@ -31,6 +33,7 @@ def _parse_episode_uuid(episode_id: str | None) -> UUID | None:
         return None
 
 from nous.api.execution_context import is_background_session
+from nous.brain.graph_linker import GraphLinker
 from nous.cognitive.context import TIER1_FACT_CATEGORIES
 from nous.config import Settings
 from nous.events import Event, EventBus
@@ -58,6 +61,7 @@ from nous.heart.temporal import (
     is_span,
     name_different_periods,
 )
+from nous.storage.models import Fact
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +116,7 @@ class FactExtractor:
         bus: EventBus | None,  # F051.5: nullable for direct-invocation paths (ingest)
         llm_client: LLMClient | None = None,
         dedup_via_search: bool = True,
+        graph_linker: GraphLinker | None = None,
     ):
         """
         Args:
@@ -125,12 +130,15 @@ class FactExtractor:
                 per ingested row is still the right call for bulk loads).
                 Heart.learn's native cosine (Leg-2) dedup still runs
                 regardless.
+            graph_linker: links each episode's facts to it after they are
+                stored. None (direct ingest) links nothing.
         """
         self._heart = heart
         self._settings = settings
         self._bus = bus
         self._llm = llm_client
         self._dedup_via_search = dedup_via_search
+        self._graph_linker = graph_linker
         self._enumerative_extractor = None  # lazily initialized singleton (codex r6)
         if bus is not None:
             bus.on("episode_summarized", self.handle)
@@ -575,8 +583,7 @@ class FactExtractor:
             )
             # Store — P1-8 fix: pass category from LLM response.
             # F022 orphan-rate audit fix: tag the fact with its source
-            # episode so link_episode_deterministic can create the
-            # extracted_from edge in the next sleep/summary cycle.
+            # episode, which _link_to_episode reads.
             fact_input = FactInput(
                 subject=fact.get("subject", "unknown"),
                 content=content,
@@ -621,7 +628,7 @@ class FactExtractor:
             # F051.5: delegate to the directly-invocable core. Pass
             # event.data.candidate_facts explicitly because production paths
             # carry them at the event-data level, NOT inside summary.
-            # The UUIDs are read only by the outside-content shadow count below.
+            # The UUIDs are read by the episode links and the outside-content shadow count below.
             fact_ids = await self.extract_and_store(
                 summary=summary,
                 episode_id=event.data.get("episode_id", "?"),
@@ -632,6 +639,7 @@ class FactExtractor:
         except Exception:
             logger.exception("Fact extraction failed for episode %s", event.data.get("episode_id"))
             return
+        await self._link_to_episode(event.data.get("episode_id"), fact_ids)
         # Outside-content shadow: the count is the ids extraction returned (new facts, and existing
         # facts a candidate was deduplicated to; the exemplar leg returns none). Nothing stored changes.
         if event.data.get("outside_tools"):  # absent with the mode off: nothing else is read
@@ -639,6 +647,31 @@ class FactExtractor:
                 self._settings, self._bus, event,
                 extractor="fact_extractor", facts=len(fact_ids), episode_id=event.data.get("episode_id"),
             )
+
+    async def _link_to_episode(self, episode_id: str | None, fact_ids: list[UUID]) -> None:
+        """Link the episode's facts to it: those stored from it, and ``fact_ids``, which also name older facts it
+        stated again. The summarizer links before these facts exist, so without this they had no link."""
+        uid = _parse_episode_uuid(episode_id)
+        if self._graph_linker is None or uid is None:
+            return
+        try:
+            async with self._graph_linker.db.session() as session:
+                rows = await session.execute(
+                    select(Fact.id)
+                    .where(
+                        Fact.agent_id == self._graph_linker.agent_id,
+                        Fact.active.is_(True),
+                        Fact.source.is_distinct_from("exemplar_extractor"),
+                        or_(Fact.source_episode_id == uid, Fact.id.in_(fact_ids)),
+                    )
+                    .order_by(Fact.id)
+                )
+                await self._graph_linker.link_episode_deterministic(
+                    episode_id=uid, decision_ids=[], fact_ids=list(rows.scalars()), session=session
+                )
+                await session.commit()
+        except Exception:  # the facts are stored; the sleep phase F057 links what is missing
+            logger.warning("Could not link the facts of episode %s to it", episode_id, exc_info=True)
 
     async def _store_candidate_facts(
         self,

@@ -159,3 +159,94 @@ class TestFactExtractorPopulatesSourceEpisodeId:
             transcript=None,
         )
         assert captured[0].source_episode_id is None
+
+
+class TestFactsAreLinkedToTheirEpisode:
+    """The summarizer links an episode before its facts are extracted, so ``handle`` links them once they are stored."""
+
+    @staticmethod
+    def _extractor(graph_linker, extract):
+        from unittest.mock import AsyncMock, MagicMock
+
+        from nous.config import Settings
+        from nous.handlers.fact_extractor import FactExtractor
+
+        ext = FactExtractor(MagicMock(), Settings(_env_file=None), None, AsyncMock(), graph_linker=graph_linker)
+        ext.extract_and_store = extract
+        return ext
+
+    @staticmethod
+    def _event(episode_id):
+        from nous.events import Event
+
+        return Event(
+            type="episode_summarized", agent_id="a", data={"summary": {"title": "t"}, "episode_id": str(episode_id)}
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_failed_link_does_not_fail_the_extraction(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        linker = MagicMock()
+        linker.db.session.side_effect = RuntimeError("no database")
+        await self._extractor(linker, AsyncMock(return_value=[uuid4()])).handle(self._event(uuid4()))
+        linker.db.session.assert_called_once()
+
+    @pytest.mark.postgres_only
+    @pytest.mark.asyncio
+    async def test_new_and_restated_facts_are_linked_after_extraction(self, db, mock_embeddings):
+        from sqlalchemy import text
+
+        from nous.brain.graph_linker import GraphLinker
+        from nous.config import Settings
+
+        agent = f"fx-link-{uuid4().hex[:8]}"
+        earlier, now, new, restated, retired, other = (uuid4() for _ in range(6))
+
+        async def fact(session, fid, episode, active=True, source="episode_summarizer"):
+            await session.execute(
+                text(
+                    "INSERT INTO heart.facts (id, agent_id, content, source, source_episode_id, active) "
+                    "VALUES (:id, :a, :c, :src, :e, :on)"
+                ),
+                {"id": fid, "a": agent, "c": f"fact {fid}", "src": source, "e": episode, "on": active},
+            )
+
+        try:
+            async with db.session() as s:
+                await s.execute(text("INSERT INTO nous_system.agents (id, name) VALUES (:a, 'x')"), {"a": agent})
+                for eid in (earlier, now):
+                    await s.execute(
+                        text(
+                            "INSERT INTO heart.episodes (id, agent_id, summary, started_at, active, tags) "
+                            "VALUES (:id, :a, 'an episode', now(), true, '{}')"
+                        ),
+                        {"id": eid, "a": agent},
+                    )
+                await fact(s, restated, earlier)
+                await fact(s, other, earlier)
+                await s.commit()
+
+            async def extract(**_):
+                async with db.session() as s:
+                    await fact(s, new, now)
+                    await fact(s, retired, now, active=False)
+                    await fact(s, uuid4(), now, source="exemplar_extractor")
+                    await s.commit()
+                return [new, restated]
+
+            linker = GraphLinker(db, mock_embeddings, Settings(_env_file=None), agent)
+            await self._extractor(linker, extract).handle(self._event(now))
+
+            async with db.session() as s:
+                rows = await s.execute(
+                    text("SELECT source_id, target_id, relation FROM brain.graph_edges WHERE agent_id = :a"),
+                    {"a": agent},
+                )
+                assert {tuple(r) for r in rows} == {(new, now, "extracted_from"), (restated, now, "extracted_from")}
+        finally:
+            async with db.session() as s:
+                for table in ("brain.graph_edges", "heart.facts", "heart.episodes"):
+                    await s.execute(text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": agent})
+                await s.execute(text("DELETE FROM nous_system.agents WHERE id = :a"), {"a": agent})
+                await s.commit()

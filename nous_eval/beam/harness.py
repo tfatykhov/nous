@@ -235,7 +235,7 @@ async def open_stack(
             summarizer = EpisodeSummarizer(heart, brain, settings, bus, llm, graph_linker=graph_linker)
             summarizer._embedder = embeddings
         if settings.fact_extraction_enabled:
-            FactExtractor(heart, settings, bus, llm)
+            FactExtractor(heart, settings, bus, llm, graph_linker=graph_linker)
         if settings.rubric_outcome_detection_enabled:
             OutcomeDetector(db=db, settings=settings, bus=bus, llm_client=llm, agent_id=settings.agent_id)
         if settings.correction_extraction_enabled:

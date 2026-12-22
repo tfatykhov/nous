@@ -393,7 +393,7 @@ def make_embeddings(settings: Any) -> Any:
 
 
 def _hold_read_writes(heart: Any) -> None:
-    async def _no_track(ids: Any) -> None:
+    async def _no_track(ids: Any, *_: Any) -> None:
         return None
 
     heart.facts._fire_track_access = lambda ids: None

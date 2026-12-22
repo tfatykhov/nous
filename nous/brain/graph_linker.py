@@ -367,7 +367,7 @@ class GraphLinker:
         fact_ids: list[UUID],
         session: AsyncSession,
     ) -> list[GraphEdgeInfo]:
-        """Create deterministic edges from episode to decisions and facts."""
+        """Create deterministic edges from episode to decisions and facts. Returns the edges that were new."""
         edges = []
 
         for dec_id in decision_ids:
@@ -388,7 +388,8 @@ class GraphLinker:
                 )
                 .on_conflict_do_nothing(index_elements=["source_id", "target_id", "relation"])
             )
-            await session.execute(stmt)
+            if (await session.execute(stmt)).rowcount == 0:
+                continue
             edges.append(GraphEdgeInfo(
                 source_id=episode_id, target_id=dec_id,
                 source_type="episode", target_type="decision",
@@ -413,7 +414,8 @@ class GraphLinker:
                 )
                 .on_conflict_do_nothing(index_elements=["source_id", "target_id", "relation"])
             )
-            await session.execute(stmt)
+            if (await session.execute(stmt)).rowcount == 0:
+                continue
             edges.append(GraphEdgeInfo(
                 source_id=fact_id, target_id=episode_id,
                 source_type="fact", target_type="episode",

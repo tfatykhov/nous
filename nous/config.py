@@ -1104,14 +1104,14 @@ class Settings(BaseSettings):
     # never fired). Of the 99 orphans, 27 have facts referencing them via
     # source_episode_id — those should have linked; the rest need semantic
     # episode↔episode (handled separately by F040).
-    # The re-linker queries live (open, or closed but not deleted) orphan
-    # episodes older than min_age_hours, fetches their fact/decision anchors,
-    # and calls graph_linker.link_episode_deterministic; only the linker's
-    # outputs change.
+    # The re-linker queries live (open, or closed but not deleted) episodes
+    # older than min_age_hours that miss a link to one of their active facts,
+    # or have no edge at all and a decision to link, and calls
+    # graph_linker.link_episode_deterministic; only the linker's outputs change.
     episode_relink_enabled: bool = Field(
         default=True,
         description=(
-            "In each sleep cycle, link older conversations that were never linked to their facts and decisions."
+            "In each sleep cycle, link older conversations to the facts and decisions they were never linked to."
         ),
     )
     # skip recent — live linker handles
