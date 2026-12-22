@@ -43,7 +43,8 @@ data class ChatMessage(
 
 /** A part of a message. Its place in the message is its identity. */
 sealed interface ChatPart {
-    data class Text(val text: String) : ChatPart
+    /** [blocks] is [text] read as Markdown. What the owner wrote is shown as typed, so from [text]. */
+    data class Text(val text: String, val blocks: List<Block>) : ChatPart
     /** A card or app; [message] is the sentence to show in its place once [state] is `closed`. */
     data class Surface(val surfaceId: String, val title: String, val kind: String, val state: String, val message: String?) : ChatPart
     /** A part of a type this app does not know. */
@@ -83,7 +84,7 @@ class Chat(
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val hasDeviceToken: () -> Boolean,
 ) {
-    /** By rising id, and only what a read has brought. */
+    /** By rising id, and only what a read has brought. What a read leaves as it was stays the same object. */
     var messages: List<ChatMessage> = emptyList(); private set
     var state = ChatState.LOADING; private set
     /** The server's sentence to an answer that ended the reading, to be shown as it is; null when it gave none. */
@@ -91,8 +92,13 @@ class Chat(
     /** When the last read ended, with a page or without one. */
     var checkedAt = 0L; private set
 
+    /** The server has messages below the first one held. */
+    var hasOlder = false; private set
+    var loadingOlder = false; private set
+
     private var visible = false
     private var loop: Job? = null
+    private var older: Job? = null
     /** The `rev` up to which [messages] has every change above [seenAfter]. */
     private var seen: String? = null
     private var seenAfter = 0L
@@ -117,6 +123,23 @@ class Chat(
         if (visible) onScreen(true)
     }
 
+    /** Loads the page below the first message held, one at a time. A lost one is not asked for again by itself. */
+    fun loadOlder() {
+        if (!hasOlder || loadingOlder) return
+        loadingOlder = true
+        changed()
+        older = scope.launch {
+            val page = fetch("?before=${messages.first().id}")
+            loadingOlder = false
+            if (page != null) {
+                hasOlder = page.more
+                hold(page.messages)
+                if (page.messages.any { it.running }) restart()   // the waiting read does not reach down to it
+            }
+            changed()
+        }
+    }
+
     private suspend fun read() {
         var pause = FIRST_PAUSE_MS
         while (true) {
@@ -137,7 +160,7 @@ class Chat(
         var page = fetch("?after=$after$since") ?: return false
         val rev = page.rev
         while (!page.reset) {
-            messages = (messages + page.messages).associateBy { it.id }.values.sortedBy { it.id }
+            hold(page.messages)
             say(ChatState.LIVE)
             if (!page.more) { seen = rev; seenAfter = after; return true }
             page = fetch("?after=${page.messages.last().id}") ?: return false
@@ -146,8 +169,15 @@ class Chat(
         return true
     }
 
+    private fun hold(new: List<ChatMessage>) {
+        messages = (messages + new).associateBy { it.id }.values.sortedBy { it.id }
+    }
+
     /** Takes a first page, or the page of a reset, in place of all that is held. */
     private fun newest(page: Page) {
+        older?.cancel()   // it was asked for below a list that is gone
+        loadingOlder = false
+        hasOlder = page.more
         messages = page.messages
         seen = page.rev
         seenAfter = (messages.firstOrNull()?.id ?: 1) - 1
@@ -161,7 +191,8 @@ class Chat(
 
     private suspend fun fetch(query: String): Page? {
         val body = ask { http.get("/conversation/messages$query") } ?: return null
-        return withContext(parsing) { try { Page(body) } catch (_: Exception) { null } }
+        val held = messages
+        return withContext(parsing) { try { Page(body, held.associateBy { it.id }) } catch (_: Exception) { null } }
     }
 
     /**
@@ -196,31 +227,41 @@ private const val FIRST_PAUSE_MS = 1_000L
 private const val LAST_PAUSE_MS = 30_000L
 
 /** One answer to a read. Throws when anything in it cannot be read: a page counts as a whole or not at all. */
-private class Page(o: JsonObject) {
+private class Page(o: JsonObject, held: Map<Long, ChatMessage>) {
     val rev = o.text("rev")
     val reset = o.getValue("reset").jsonPrimitive.boolean
     val more = o.getValue("more").jsonPrimitive.boolean
-    val messages = o.getValue("messages").jsonArray.map { message(it.jsonObject) }
+    val messages = o.getValue("messages").jsonArray.map { message(it.jsonObject, held) }
     init { require(!more || messages.isNotEmpty()) { "more messages, but none to read on from" } }
 }
 
-private fun message(o: JsonObject) = ChatMessage(
-    id = o.getValue("id").jsonPrimitive.long,
-    role = o.text("role"),
-    origin = o.text("origin"),
-    status = o.text("status"),
-    replyTo = o["reply_to"]?.jsonPrimitive?.longOrNull,
-    clientId = o["client_id"]?.stringOrNull,
-    session = o["session"]?.stringOrNull,
-    at = o.text("at"),
-    activity = (o["activity"] as? JsonObject)?.get("state")?.stringOrNull,
-    parts = o.getValue("parts").jsonArray.map { part(it.jsonObject) },
-)
+private fun message(o: JsonObject, held: Map<Long, ChatMessage>): ChatMessage {
+    val id = o.getValue("id").jsonPrimitive.long
+    val old = held[id]
+    return ChatMessage(
+        id = id,
+        role = o.text("role"),
+        origin = o.text("origin"),
+        status = o.text("status"),
+        replyTo = o["reply_to"]?.jsonPrimitive?.longOrNull,
+        clientId = o["client_id"]?.stringOrNull,
+        session = o["session"]?.stringOrNull,
+        at = o.text("at"),
+        activity = (o["activity"] as? JsonObject)?.get("state")?.stringOrNull,
+        parts = o.getValue("parts").jsonArray.mapIndexed { i, part -> part(part.jsonObject, old?.parts?.getOrNull(i)) },
+    ).orHeld(old)
+}
 
-private fun part(o: JsonObject): ChatPart = when (val type = o.text("type")) {
-    "text" -> ChatPart.Text(o.text("text"))
+private fun part(o: JsonObject, old: ChatPart?): ChatPart = when (val type = o.text("type")) {
+    "text" -> {
+        val blocks = (old as? ChatPart.Text)?.blocks
+        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text")).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
+    }
     "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
     else -> ChatPart.Unknown(type)
-}
+}.orHeld(old)
+
+/** The object already held when the new one is equal: a screen that compares by identity then draws only what changed. */
+private fun <T : Any> T.orHeld(old: T?): T = old?.takeIf { it == this } ?: this
 
 private fun JsonObject.text(key: String): String = requireNotNull(getValue(key).stringOrNull) { key }

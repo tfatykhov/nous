@@ -15,10 +15,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 /**
  * Answers each request with its next scripted answer; null is a lost one. A request without an
@@ -47,6 +51,8 @@ private fun messagesOf(name: String): List<JsonElement> = Json.parseToJsonElemen
 private fun page(name: String) = res(200, sample(name))
 private fun page(messages: List<JsonElement>, rev: String, more: Boolean) =
     res(200, """{"rev":"$rev","reset":false,"more":$more,"messages":${JsonArray(messages)}}""")
+private fun reset(name: String) = res(200, sample(name).replace("\"reset\": false", "\"reset\": true"))
+private val JsonElement.id get() = jsonObject["id"]!!.jsonPrimitive.long
 
 private fun TestScope.chat(server: ChatServer, token: Boolean = true) =
     Chat(server.http, backgroundScope, StandardTestDispatcher(testScheduler), { currentTime }, { token })
@@ -85,11 +91,28 @@ class ChatTest {
         assertEquals(story.map { it.first } + "$LIST?after=229&seen=m2-4", server.log)
         assertEquals((101L..229L).toList(), chat.ids)
         // The server's list is the last state it sent of each message; read in one page it must be the same list.
-        val last = story.flatMap { (_, name) -> messagesOf(name) }.associateBy { it.jsonObject["id"].toString().toLong() }
+        val last = story.flatMap { (_, name) -> messagesOf(name) }.associateBy { it.id }
         val whole = chat(ChatServer(LIST to page(last.toSortedMap().values.toList(), "r", more = false)))
         whole.onScreen(true); runCurrent()
         assertEquals(whole.messages, chat.messages)
         assertEquals(ChatState.LIVE, chat.state)
+
+        // Opened anew in the middle of it, with the older pages loaded, it ends with the same list.
+        val rest = story.dropWhile { it.second != "new-chat-1-tapped" }
+        val reopened = ChatServer(LIST to page("reopened"), "$LIST?before=169" to page("older-1"), "$LIST?before=119" to page("older-2"))
+        val again = chat(reopened)
+        again.onScreen(true); runCurrent()
+        repeat(3) { again.loadOlder(); runCurrent() }
+        assertFalse(again.hasOlder)
+        for ((request, name) in rest) reopened.answer(request, page(name))
+        runCurrent()
+        assertEquals(
+            listOf(LIST, rest.first().first, "$LIST?before=169", "$LIST?before=119") + rest.drop(1).map { it.first } + "$LIST?after=229&seen=m2-4",
+            reopened.log,
+        )
+        assertEquals(chat.ids, again.ids)
+        // But for the card in 106: its state is as it was when the message was read, and it was closed since.
+        assertEquals(listOf(106L), chat.messages.zip(again.messages).filter { (first, second) -> first != second }.map { it.first.id })
     }
 
     @Test fun an_empty_chat_is_read_on_from_zero() = runTest {
@@ -122,13 +145,14 @@ class ChatTest {
         assertEquals(before + 1, server.log.size)
     }
 
-    @Test fun a_page_with_one_unreadable_message_is_not_taken() = runTest {
-        val broken = sample("growing-1").replace("\"id\": 104", "\"id\": null")
-        val server = ChatServer(LIST to page("first-page"), "$LIST?after=102&seen=k7-31" to res(200, broken))
-        val chat = chat(server)
-        chat.onScreen(true); runCurrent()
-        assertEquals(ChatState.NOT_CONNECTED, chat.state)
-        assertEquals(listOf(101L, 102L), chat.ids)
+    @Test fun a_page_that_cannot_be_read_as_a_whole_is_not_taken() = runTest {
+        val oneBroken = res(200, sample("growing-1").replace("\"id\": 104", "\"id\": null"))
+        for (broken in listOf(oneBroken, page(emptyList(), "k7-32", more = true))) {
+            val chat = chat(ChatServer(LIST to page("first-page"), "$LIST?after=102&seen=k7-31" to broken))
+            chat.onScreen(true); runCurrent()
+            assertEquals(ChatState.NOT_CONNECTED, chat.state)
+            assertEquals(listOf(101L, 102L), chat.ids)
+        }
     }
 
     @Test fun unknown_role_status_and_part_survive() = runTest {
@@ -138,15 +162,14 @@ class ChatTest {
              "parts":[{"type":"clip","url":"u"},{"type":"text","text":"Found."},{"type":"surface","surface_id":"s","title":"","kind":"poll"}]}]}"""))
         val chat = chat(server)
         chat.onScreen(true); runCurrent()
-        val parts = listOf(ChatPart.Unknown("clip"), ChatPart.Text("Found."), ChatPart.Surface("s", "", "poll", "open", null))
+        val parts = listOf(ChatPart.Unknown("clip"), ChatPart.Text("Found.", Markdown.parse("Found.")), ChatPart.Surface("s", "", "poll", "open", null))
         assertEquals(listOf(ChatMessage(9, "result", "watch", "paused", null, null, null, "2026-01-05T09:00:00+00:00", "dreaming", parts)), chat.messages)
         // An unknown status counts as finished, and `rev` is given back as it came.
         assertEquals("$LIST?after=9&seen=r%201%26x", server.log.last())
     }
 
     @Test fun reset_drops_what_is_held_and_takes_the_page() = runTest {
-        val newest = res(200, sample("reopened").replace("\"reset\": false", "\"reset\": true"))
-        val server = ChatServer(LIST to page("first-page"), "$LIST?after=102&seen=k7-31" to newest)
+        val server = ChatServer(LIST to page("first-page"), "$LIST?after=102&seen=k7-31" to reset("reopened"))
         val chat = chat(server)
         chat.onScreen(true); runCurrent()
         assertEquals((169L..218L).toList(), chat.ids)
@@ -263,5 +286,97 @@ class ChatTest {
 
         chat.onScreen(false); chat.restart(); chat.retry(); runCurrent()
         assertEquals(7, server.log.size, "nothing is read off screen")
+    }
+
+    /** A page with some of the messages 119 to 218. */
+    private fun part(ids: LongRange, rev: String, more: Boolean) =
+        page((messagesOf("older-1") + messagesOf("reopened")).filter { it.id in ids }, rev, more)
+    /** The same page with 130 still running, which has failed otherwise. */
+    private fun Http.Response.with130Running() = res(200, body.replace(Regex("\"status\": ?\"failed\""), "\"status\":\"running\""))
+
+    @Test fun an_older_page_with_a_running_reply_drops_seen() = runTest {
+        val requests = listOf(
+            "$LIST?before=169" to page("older-1").with130Running(),
+            "$LIST?after=129" to null,
+            "$LIST?after=129" to part(130L..179L, "k8-1", more = true),
+            "$LIST?after=179" to part(180L..218L, "k8-2", more = false),
+        )
+        val server = ChatServer(LIST to page("reopened"), *requests.toTypedArray())
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.loadOlder(); runCurrent()
+        assertTrue(chat.messages.single { it.id == 130L }.running)
+        advanceTimeBy(1000); runCurrent()
+        assertEquals(listOf(LIST, "$LIST?after=218&seen=k7-152") + requests.map { it.first } + "$LIST?after=218&seen=k8-1", server.log)
+        assertEquals((119L..218L).toList(), chat.ids)
+        assertEquals("failed", chat.messages.single { it.id == 130L }.status)
+    }
+
+    @Test fun a_reply_from_an_older_page_that_goes_on_running_is_waited_for() = runTest {
+        val server = ChatServer(
+            LIST to page("reopened"),
+            "$LIST?before=169" to page("older-1").with130Running(),
+            "$LIST?after=129" to part(130L..218L, "k8-1", more = false).with130Running(),
+        )
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.loadOlder(); runCurrent()
+        assertEquals("$LIST?after=129&seen=k8-1", server.log.last())
+    }
+
+    @Test fun older_pages_are_asked_for_one_at_a_time() = runTest {
+        val older = "$LIST?before=169"
+        val server = ChatServer(LIST to page("reopened"))
+        val chat = chat(server)
+        chat.loadOlder(); chat.onScreen(true); runCurrent()
+        assertTrue(chat.hasOlder)
+        chat.loadOlder(); chat.loadOlder(); runCurrent()
+        assertEquals(listOf(older), server.log.drop(2))
+        assertTrue(chat.loadingOlder)
+
+        // A lost page is asked for again only when it is wanted again.
+        server.answer(older, null); advanceTimeBy(60_000); runCurrent()
+        assertEquals(listOf(older), server.log.drop(2))
+        assertFalse(chat.loadingOlder)
+        assertEquals(ChatState.LIVE, chat.state)
+        chat.loadOlder(); runCurrent()
+        assertEquals(listOf(older, older), server.log.drop(2))
+    }
+
+    @Test fun an_older_page_asked_before_a_reset_is_thrown_away() = runTest {
+        val server = ChatServer(LIST to page("reopened"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.loadOlder(); runCurrent()
+        server.answer("$LIST?after=218&seen=k7-152", reset("first-page")); server.answer("$LIST?before=169", page("older-1")); runCurrent()
+        assertEquals(listOf(101L, 102L), chat.ids)
+        assertFalse(chat.loadingOlder)
+        assertFalse(chat.hasOlder)
+    }
+
+    @Test fun a_read_that_changes_one_reply_keeps_every_other_message_object() = runTest {
+        val server = ChatServer(LIST to page("new-chat-2-both-running"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        val before = chat.messages
+        server.answer("$LIST?after=219&seen=k7-158", page("new-chat-3-newer-done")); runCurrent()
+        assertEquals(before.map { it.id }, chat.ids)
+        assertEquals(listOf(223L), before.zip(chat.messages).filter { (old, new) -> old !== new }.map { it.first.id })
+    }
+
+    @Test fun a_growing_reply_keeps_the_objects_of_the_parts_and_blocks_that_stay() = runTest {
+        fun reply(text: String, rev: String) = res(200, """{"rev":"$rev","reset":false,"more":false,"messages":[
+            {"id":4,"role":"assistant","origin":"companion","status":"running","at":"2026-01-05T09:00:00+00:00","parts":[
+             {"type":"surface","surface_id":"s","title":"Week 2","kind":"micro_app","state":"open"},{"type":"text","text":"$text"}]}]}""")
+        val server = ChatServer(LIST to reply("""# Plan\n\nFirst.\n\nSec""", "r1"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        val old = chat.messages.single().parts
+        server.answer("$LIST?after=3&seen=r1", reply("""# Plan\n\nFirst.\n\nSecond.""", "r2")); runCurrent()
+        val new = chat.messages.single().parts
+        assertSame(old[0], new[0])
+        val (oldBlocks, newBlocks) = listOf(old, new).map { (it[1] as ChatPart.Text).blocks }
+        assertEquals(Markdown.parse("# Plan\n\nFirst.\n\nSecond."), newBlocks)
+        assertEquals(listOf(true, true, false), oldBlocks.zip(newBlocks) { a, b -> a === b })
     }
 }
