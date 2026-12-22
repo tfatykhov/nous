@@ -1128,6 +1128,14 @@ SEVERITY = (
     "result, that wrong result is the finding, cited where the work produces it.\n"
     "P3 findings are notes. Passing with notes requires both roles to read every frozen file in full."
 )
+# READER 4: no review role can run anything (TOOLS read only), and the brief and the outcome say so plainly.
+NOTHING_RUN = (
+    "Nothing is run in this review: you and the other role can only read the frozen files, never run code, a test or "
+    "a command, so judge by what the text shows."
+)
+NOTHING_RAN = (
+    "Nothing was run in this review: the reviewer and the critic only read the work, and ran no code, test or command."
+)
 # What a critic who asks to raise a P3 says, beside which severity and why (READER 4).
 RAISE_WORDS = ", naming the concrete input and the wrong outcome it gives: a missing or weak test is not enough"
 
@@ -1224,6 +1232,8 @@ def brief(
         shown += "\n(none: the work is the summary)"
     words = {LEGACY: _LEGACY_WORDS, FULL_READ: _V2_WORDS, NOTES_READER: _V3_WORDS, READER: _ROLE_WORDS}[reader(row)]
     turn = words[(role, exchange == 1)] if role == "reviewer" else words[("critic", True)]
+    if reader(row) == READER:
+        turn += f" {NOTHING_RUN}"
     if judge and role == "reviewer":
         turn += f" Answer exactly these in responses: {', '.join(judge)}."
     elif judge:
@@ -2306,6 +2316,10 @@ async def _outcome(
         body += "\nStill disputed when the review ended, so not settled and not taken as fixed:\n" + "\n".join(claimed)
     if notes and state:
         body += "\nNotes (non-blocking):\n" + "\n".join(_finding_lines(state, notes))
+    first = body.split("\n", 1)[0]
+    if reader(row) == READER:
+        body += f"\n{NOTHING_RAN}"
+        first = f"{first[: 499 - len(NOTHING_RAN)]} {NOTHING_RAN}"  # the journal line the owner reads says it too
     row.verdict, row.decided_at, row.updated_at = verdict, now, now
     cycle.version += 1
     cycle.updated_at = now
@@ -2316,7 +2330,7 @@ async def _outcome(
         s,
         goal.id,
         "state",
-        body.split("\n", 1)[0][:500],
+        first[:500],
         actor="chain",
         session_n=session.n,
         evidence=[f"review:{row.id}"],

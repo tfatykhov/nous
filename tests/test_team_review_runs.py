@@ -26,6 +26,7 @@ from nous.heart.result_reconciler import InboxSubtaskPass, repair_missing_result
 from nous.heart.schemas import ProcedureInput
 from nous.storage.models import (
     Goal,
+    GoalJournal,
     GoalReviewCycle,
     GoalReviewTurn,
     Intention,
@@ -618,7 +619,7 @@ async def test_a_review_whose_step_keeps_failing_is_held_and_the_lead_told(runne
     assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
     async with w.db.session() as s:  # the lead and the owner are told why
         [told] = (await s.scalars(select(ResultInbox).where(ResultInbox.correlation_id == str(row.id)))).all()
-    assert told.body.endswith("\nWhy: it broke"), told.body
+    assert told.body.endswith(f"\nWhy: it broke\n{review_runs.NOTHING_RAN}"), told.body
     view = await GoalReviewService(w.db, w.env.settings, w.store).view(w.agent, str(w.goal.id))
     assert review_field(view)["cycle"]["held_why"] == "it broke"
     assert (await intention_of(w, r1.run_id)).state == "result_ready"
@@ -2066,10 +2067,22 @@ async def test_a_missing_test_alone_is_a_note_and_the_wrong_result_it_hides_bloc
     assert await answer(w, {"verdict": verdict, "findings": [finding]}) == "started the critic, exchange 1"
     async with w.db.session() as s:
         brief = (await s.get(TeamTask, (await turns(w))[-1].task_id)).brief
-    assert review_runs.SEVERITY in brief
+    assert review_runs.SEVERITY in brief and review_runs.NOTHING_RUN in brief
     assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == outcome
     [row] = await reviews(w)
     assert row.state == outcome
+    said, journal = await outcome_told(w, row)
+    assert said.endswith(f"\n{review_runs.NOTHING_RAN}") and journal.endswith(review_runs.NOTHING_RAN)
+
+
+async def outcome_told(w, row) -> tuple[str, str]:
+    """The outcome of review ``row`` as the lead is told it, and the journal line the owner reads."""
+    async with w.db.session() as s:
+        [body] = await s.scalars(select(ResultInbox.body).where(ResultInbox.correlation_id == str(row.id)))
+        journal = await s.scalar(
+            select(GoalJournal.text).where(GoalJournal.goal_id == w.goal.id).order_by(GoalJournal.seq.desc()).limit(1)
+        )
+    return body, journal
 
 
 async def test_reader_three_keeps_its_severity_words_and_its_notes(runner_env, tmp_path):  # noqa: F811
@@ -2083,4 +2096,7 @@ async def test_reader_three_keeps_its_severity_words_and_its_notes(runner_env, t
     async with w.db.session() as s:
         brief = (await s.get(TeamTask, (await turns(w))[-1].task_id)).brief
     assert "an implied edge case with no test" in brief and review_runs.SEVERITY not in brief
+    assert review_runs.NOTHING_RUN not in brief  # reader 3's words are as they were
     assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "pass"
+    said, journal = await outcome_told(w, (await reviews(w))[-1])
+    assert "Nothing was run" not in said and "Nothing was run" not in journal
