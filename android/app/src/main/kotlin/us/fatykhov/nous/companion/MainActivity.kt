@@ -22,6 +22,13 @@ class MainActivity : ComponentActivity() {
         setContent { CompanionApp((application as NousApp).graph, route) { route = it } }
     }
 
+    /** Registers for push on every return. The permission dialog is an activity of its own, so its answer reaches Nous here. */
+    override fun onResume() {
+        super.onResume()
+        val g = (application as NousApp).graph
+        if (!g.pairing.state.busy) g.push.registerIfPossible()   // must not put back the row a running Disconnect deletes
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         route = routeFor(intent)

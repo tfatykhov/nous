@@ -146,9 +146,10 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // Granting notifications after the token Worker already ran would leave the
-    // server holding notifications_enabled=false for the rest of the session;
-    // re-register from the result (codex P2).
-    val askNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { graph.push.registerIfPossible() }
+    // server holding notifications_enabled=false for the rest of the session.
+    // `MainActivity.onResume` registers again when the dialog closes; a callback
+    // here may never run, because this screen can be gone by then.
+    val askNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // Android 16+ (API 36) gates private / link-local / CGNAT addresses behind a
     // runtime permission — and a Tailscale host IS one (100.64/10 or *.ts.net).
     // Ask before the probe, and continue the probe from the result either way:
