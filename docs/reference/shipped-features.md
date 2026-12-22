@@ -26,7 +26,7 @@ The [Feature Index](../features/INDEX.md) is the complete list of features and t
 | F012 | K-Line Procedure Learning (auto-create procedures from decision clusters, monitor reinforcement) | #134 |
 | F012.1 | Evidence-gated procedure learning (Harness² lesson gate: an auto procedure needs a cue, a lesson and evidence citing an input decision/episode ID or a monitor error→recovery pair ID `r-<hash>`, or the model answers `NO_ENTRY`; weak review may answer `confounded` and sees the stored lesson/evidence; cue goes in `goals`, lesson/evidence in `implementation_notes`, no migration) | #787 |
 | F011 | Skill Discovery v2 (learn_skill tool, SkillParser, bootstrap, auto-activation via RECALL) | — |
-| F022 | Graph-Augmented Recall (polymorphic edges, cross-type linking, contradiction bridge, spreading activation) | — |
+| F022 | Graph-Augmented Recall (polymorphic edges, cross-type linking, contradiction bridge, spreading activation). Every active fact is meant to have an `extracted_from` edge to its conversation: `FactExtractor` links the facts of a conversation after it stored them, older facts the conversation stated again included (the summarizer links before they exist), and the sleep phase F057 links per fact what is still missing | — |
 | F023 | Memory Admission Control (5-dimension scoring, shadow mode) | — |
 | F024 | Critic Agent Phase 0 (smart frame selector, LLM classification, diagnostic critics) | — |
 | F024-3b | Self-Modifying Rubrics (outcome signals, dimension proposals, rubric evolution) | #196 |

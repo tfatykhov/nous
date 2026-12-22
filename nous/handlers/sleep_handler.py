@@ -3061,7 +3061,8 @@ class SleepHandler:
         path; this phase backfills them.
 
         Approach: find live episodes (``episode_live_sql``: open, or closed
-        but not deleted) with no incident graph edges, started >=
+        but not deleted) with an active fact that is not linked to them, or
+        with no incident graph edges and a decision to link, started >=
         ``episode_relink_min_age_hours`` ago (skip recent — the live linker
         handles those). For each, look up linkable
         anchors (facts via source_episode_id, decisions via the shared
@@ -3112,12 +3113,11 @@ class SleepHandler:
                 # closed but not deleted (episode_live_sql, as F040 uses). F060
                 # closes a recovered episode without an episode_ended event, so
                 # this phase is its only deterministic relink path.
-                # An "orphan" here = no incident graph_edges row at all.
-                # Only surface episodes that have at least one linkable
-                # anchor (active fact via source_episode_id, or a decision
-                # from the same session). Legacy pre-F022 episodes have
-                # neither and would just be skipped inside the loop —
-                # filtering at SQL keeps the LIMIT meaningful.
+                # Two kinds qualify: an episode with an active fact that has no
+                # extracted_from link to it, whatever other edges the episode
+                # has, and an "orphan" (no incident graph_edges row at all)
+                # with a decision from the same session. Filtering at SQL keeps
+                # the LIMIT meaningful.
                 #
                 # Codex r4: the decision anchor is gated with the rest of the
                 # episode<->decision correlation. DeliberationProtocol.start
@@ -3125,15 +3125,30 @@ class SleepHandler:
                 # would surface (and then anchor) episodes on decision
                 # correlation while the flag still claimed it was dark.
                 _decision_anchor_clause = (
-                    f"""OR e.id IN (
-                          SELECT eb.id
-                          FROM ({episode_decision_bounds_sql()}) eb
-                          JOIN brain.decisions d
-                            ON {episode_decision_join_sql("eb.")}
-                        )"""
+                    f"""OR (NOT EXISTS (
+                            SELECT 1 FROM brain.graph_edges ge
+                            WHERE ge.agent_id = :agent_id
+                              AND ((ge.source_type='episode' AND ge.source_id=e.id)
+                                OR (ge.target_type='episode' AND ge.target_id=e.id))
+                          )
+                          AND e.id IN (
+                            SELECT eb.id
+                            FROM ({episode_decision_bounds_sql()}) eb
+                            JOIN brain.decisions d
+                              ON {episode_decision_join_sql("eb.")}
+                          ))"""
                     if getattr(self._settings, "decision_session_id_enabled", False)
                     else ""
                 )
+                _unlinked_fact = """f.agent_id = :agent_id
+                            AND f.active = true
+                            AND f.source IS DISTINCT FROM 'exemplar_extractor'
+                            AND NOT EXISTS (
+                              SELECT 1 FROM brain.graph_edges fe
+                              WHERE fe.source_id = f.id
+                                AND fe.target_id = f.source_episode_id
+                                AND fe.relation = 'extracted_from'
+                            )"""
                 rows = await session.execute(
                     sql_text(f"""
                     SELECT e.id
@@ -3141,18 +3156,11 @@ class SleepHandler:
                     WHERE e.agent_id = :agent_id
                       AND {episode_live_sql("e.")}
                       AND e.started_at < now() - make_interval(hours => :hours)
-                      AND NOT EXISTS (
-                        SELECT 1 FROM brain.graph_edges ge
-                        WHERE ge.agent_id = :agent_id
-                          AND ((ge.source_type='episode' AND ge.source_id=e.id)
-                            OR (ge.target_type='episode' AND ge.target_id=e.id))
-                      )
                       AND (
                         EXISTS (
                           SELECT 1 FROM heart.facts f
-                          WHERE f.agent_id = :agent_id
-                            AND f.source_episode_id = e.id
-                            AND f.active = true
+                          WHERE f.source_episode_id = e.id
+                            AND {_unlinked_fact}
                         )
                         -- Uncorrelated IN, not a correlated EXISTS: the
                         -- window function inside the bounds subquery makes a
@@ -3185,10 +3193,10 @@ class SleepHandler:
                             # Anchors: facts referencing this episode + decisions linked
                             f_rows = await session.execute(
                                 sql_text(
-                                    "SELECT id FROM heart.facts "
-                                    "WHERE agent_id=:aid AND source_episode_id=:eid AND active=true"
+                                    "SELECT f.id FROM heart.facts f "
+                                    f"WHERE f.source_episode_id = :eid AND {_unlinked_fact} ORDER BY f.id"
                                 ),
-                                {"aid": agent_id, "eid": ep_id},
+                                {"agent_id": agent_id, "eid": ep_id},
                             )
                             fact_ids = [r[0] for r in f_rows.all()]
                             # Codex r5: gating the candidate-selection clause above was

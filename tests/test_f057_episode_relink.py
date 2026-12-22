@@ -4,8 +4,8 @@ Mock-based unit tests for the phase's control flow + an integration
 test that exercises the production SQL against a real Postgres.
 
 The phase backfills F022 episode-graph edges that the live linker
-missed (most commonly: stuck-open sessions that never received
-``episode_ended``). It queries active orphan episodes older than
+missed (stuck-open sessions that never received ``episode_ended``, and
+facts stored without a link). It queries episodes older than
 ``episode_relink_min_age_hours`` that have at least one linkable
 anchor (active fact via ``source_episode_id`` or a decision recorded in
 the same session — ``heart.episode_decisions`` was dropped by migration
@@ -103,10 +103,10 @@ def _make_handler(
         # nest heart.episodes (the decision one joins the session_id window
         # from graph_constants), and the candidate query nests both anchors'
         # tables in EXISTS clauses — so only these three markers discriminate:
-        #   brain.graph_edges → candidate query only (its NOT EXISTS)
+        #   LIMIT :lim        → candidate query only
         #   heart.facts       → fact-anchor query (candidate already matched)
         #   brain.decisions   → decision-anchor query
-        if "brain.graph_edges" in sql_str:
+        if "LIMIT :lim" in sql_str:
             return make_result([(eid,) for eid in candidate_eps])
         if "FROM heart.facts" in sql_str:
             ep_id = (params or {}).get("eid")
@@ -388,3 +388,75 @@ class TestF057Integration:
         # the flag off it has no anchor at all and is skipped.
         assert sleep_stats["episodes_relinked"] == 1
         assert sleep_stats["episode_relink_edges"] == 2
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_links_the_missing_facts_of_an_episode_that_has_other_edges(db, mock_embeddings):
+    """An episode with any edge used to be skipped, so facts stored after its summary never got their link."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import text as sql_text
+
+    from nous.handlers.sleep_handler import SleepHandler
+    from nous.heart import Heart
+
+    agent_id = f"f057-it-{uuid4().hex[:8]}"
+    ep_id, linked, late, exemplar = (uuid4() for _ in range(4))
+    old = datetime.now(UTC) - timedelta(days=2)
+    try:
+        async with db.session() as s:
+            insert_agent = sql_text("INSERT INTO nous_system.agents (id, name) VALUES (:a, 'F057')")
+            await s.execute(insert_agent, {"a": agent_id})
+            await s.execute(
+                sql_text(
+                    "INSERT INTO heart.episodes (id, agent_id, summary, started_at, active, tags) "
+                    "VALUES (:id, :a, 'an episode', :t, true, '{}')"
+                ),
+                {"id": ep_id, "a": agent_id, "t": old},
+            )
+            sources = {linked: "reflection", late: "episode_summarizer", exemplar: "exemplar_extractor"}
+            for fid, source in sources.items():
+                await s.execute(
+                    sql_text(
+                        "INSERT INTO heart.facts (id, agent_id, content, source, source_episode_id, active) "
+                        "VALUES (:id, :a, :c, :src, :e, true)"
+                    ),
+                    {"id": fid, "a": agent_id, "c": f"fact {fid}", "src": source, "e": ep_id},
+                )
+            await s.execute(
+                sql_text(
+                    "INSERT INTO brain.graph_edges "
+                    "(source_id, target_id, source_type, target_type, agent_id, relation, weight, auto_linked) "
+                    "VALUES (:f, :e, 'fact', 'episode', :a, 'extracted_from', 1.0, true)"
+                ),
+                {"f": linked, "e": ep_id, "a": agent_id},
+            )
+            await s.commit()
+
+        settings = Settings(_env_file=None)
+        object.__setattr__(settings, "agent_id", agent_id)
+        heart = Heart(db, settings, embedding_provider=mock_embeddings)
+        handler = SleepHandler(AsyncMock(), heart, settings, MagicMock(spec=EventBus), AsyncMock())
+
+        first: dict = {}
+        assert await handler._phase_relink_open_episodes(first) is True
+        assert (first["episodes_relinked"], first["episode_relink_edges"]) == (1, 1)
+        async with db.session() as s:
+            rows = await s.execute(
+                sql_text(
+                    "SELECT source_id FROM brain.graph_edges WHERE agent_id = :a AND relation = 'extracted_from'"
+                ),
+                {"a": agent_id},
+            )
+            assert {r.source_id for r in rows} == {linked, late}
+        again: dict = {}
+        assert await handler._phase_relink_open_episodes(again) is True
+        assert again["episodes_relinked"] == 0  # done: the next cycles go on to other episodes
+        await heart.close()
+    finally:
+        async with db.session() as s:
+            for table in ("brain.graph_edges", "heart.facts", "heart.episodes"):
+                await s.execute(sql_text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": agent_id})
+            await s.execute(sql_text("DELETE FROM nous_system.agents WHERE id = :a"), {"a": agent_id})
+            await s.commit()

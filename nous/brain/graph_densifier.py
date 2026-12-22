@@ -359,6 +359,10 @@ class GraphDensifier:
                     -- backfill permanently skips it and leaves it graph-isolated.
                     -- Single source of truth: graph_constants.
                     AND {orphan_excl}
+                    -- Every fact has a link to its conversation: that one says where it comes
+                    -- from, not what it resembles, so neither end counts as linked by it.
+                    AND NOT (e.relation = 'extracted_from'
+                             AND e.extraction_method IS NOT DISTINCT FROM 'deterministic')
                     AND (
                         (e.source_id = t.id AND e.source_type = :type_name)
                         OR (e.target_id = t.id AND e.target_type = :type_name)

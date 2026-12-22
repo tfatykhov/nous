@@ -101,6 +101,11 @@ async def test_link_episode_deterministic(brain, session):
     assert "discussed_in" in relations
     assert "extracted_from" in relations
 
+    again = await linker.link_episode_deterministic(
+        episode_id=episode_id, decision_ids=[d1.id], fact_ids=[fact_id], session=session
+    )
+    assert again == []  # only new edges are returned
+
     # Verify in DB
     result = await session.execute(
         select(GraphEdge).where(GraphEdge.source_id == episode_id)

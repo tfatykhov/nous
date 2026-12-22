@@ -1233,7 +1233,7 @@ async def create_components(settings: Settings) -> dict:
             from nous.handlers.fact_extractor import FactExtractor
 
             if settings.fact_extraction_enabled:
-                FactExtractor(heart, settings, bus, api_client)
+                FactExtractor(heart, settings, bus, api_client, graph_linker=graph_linker)
         except ImportError:
             logger.debug("FactExtractor not available yet")
 
