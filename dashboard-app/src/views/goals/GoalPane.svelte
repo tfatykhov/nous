@@ -21,7 +21,7 @@
     stateWord, type Action, type GoalAttachment, type GoalDetail, type GoalOptions, type PlanStep, type GoalState,
     ONCE_A_DAY_SESSIONS_NOTE, dailyHint, howOftenText, sessionsBody, sessionsForm, sessionsNote, sessionsPerDayText,
     sessionsProblem, type SessionsBody, type SessionsForm,
-    BUDGET_UNCHANGED_TEXT, SESSIONS_UNCHANGED_TEXT, STALL_HINT, zoneWords, TEAM_PILL, teamNumbers,
+    BUDGET_UNCHANGED_TEXT, SESSIONS_UNCHANGED_TEXT, STALL_HINT, zoneWords, TEAM_FIELDS, TEAM_PILL, teamNumbers,
   } from '../../lib/goals';
   import { routeHref } from '../../lib/router';
   import { SANDBOX_TITLE, sandboxSummary } from '../../lib/sandbox_settings';
@@ -148,7 +148,7 @@
         noteResult = { text: ACTION_TEXT.note.done, ok: true };
         if (noteText === was.text) noteText = '';
       } else {
-        result = { text: doneText(was.action, goal), ok: true, expect: state };
+        result = { text: doneText(was.action, goal, was.sessions), ok: true, expect: state };
       }
     });
   });
@@ -210,7 +210,7 @@
     const ref = goal.ref;
     const opener = `goal-a.${ref}.${action}`;
     const before = beforeChange(goal);
-    const done = doneText(action, goal);
+    const done = doneText(action, goal, action === 'sessions' ? body as SessionsBody : undefined);
     const at = Date.now();
     busy = action;
     confirming = null;
@@ -609,14 +609,12 @@
             </div>
             {/if}
             {#if goal.team_limits}
-              <div class="field">
-                <label for="goal-tasks-{goal.ref}">Tasks per session</label>
-                <input id="goal-tasks-{goal.ref}" inputmode="numeric" bind:value={sessions.tasks_per_session} disabled={busy !== null} />
-              </div>
-              <div class="field">
-                <label for="goal-cap-{goal.ref}">Tokens per task</label>
-                <input id="goal-cap-{goal.ref}" inputmode="numeric" bind:value={sessions.task_token_cap} disabled={busy !== null} />
-              </div>
+              {#each TEAM_FIELDS as { key, label } (key)}
+                <div class="field">
+                  <label for="goal-{key}-{goal.ref}">{label}</label>
+                  <input id="goal-{key}-{goal.ref}" inputmode="numeric" autocomplete="off" bind:value={sessions[key]} disabled={busy !== null} />
+                </div>
+              {/each}
             {/if}
             {#if options.pacing && !sessions.daily}
               <div class="field">

@@ -391,6 +391,8 @@ class SessionsChange(_Body):
     quiet_hours_ok: StrictBool | None = None
     stall_limit: StrictInt | None = None
     tasks_per_session: StrictInt | None = None
+    planning_rounds: StrictInt | None = None
+    session_budget: StrictInt | None = None
     task_token_cap: StrictInt | None = None
     daily: StrictBool | None = None
     daily_at: Annotated[Text | None, AfterValidator(_time_of_day)] = Field(

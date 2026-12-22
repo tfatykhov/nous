@@ -129,9 +129,18 @@ SESSION_FIELDS: tuple[str, ...] = (
     "stall_limit",
     "daily_at_minute",
     "tasks_per_session",
+    "planning_rounds",
+    "session_budget",
     "task_token_cap",
 )
 _SIZE_FIELDS = frozenset(SESSION_FIELDS[:4])
+# Those only a goal with a team has, each with its range (``chk_goals_team``).
+_TEAM_RANGES: dict[str, tuple[int, int]] = {
+    "tasks_per_session": (1, 24),
+    "planning_rounds": (2, 40),
+    "session_budget": (100_000, 5_000_000),
+    "task_token_cap": (20_000, 500_000),
+}
 _SHORT_ID_RE = re.compile(r"^(?:g-?)?0*(\d{1,12})$", re.IGNORECASE)
 # The channel kinds an owner-facing row is delivered on: nous.handlers.continuation_publisher pushes rows whose
 # channel is LIKE 'telegram:%', to the chat id after the colon. A goal's questions and reports go to its channel.
@@ -250,6 +259,8 @@ def _session_words(name: str, old: Any, new: Any, tz: Any) -> str:
         "min_interval_seconds": ("shortest gap between sessions", " seconds"),
         "jobs_per_day": ("job launches per day", ""),
         "tasks_per_session": ("tasks per session", ""),
+        "planning_rounds": ("planning rounds per session", ""),
+        "session_budget": ("tokens per session", ""),
         "task_token_cap": ("tokens per task", ""),
         "stall_limit": ("stall limit", ""),
     }[name]
@@ -1521,10 +1532,12 @@ class GoalStore:
         session: to now, or to the end of the shortest gap after its newest session when that is later, so the driver
         decides again at its next tick (a goal that no longer waits for tomorrow's time is not left waiting for it). A
         session that is open runs on as it started; the driver reads the new values at the next start, under the goal
-        row's lock, and the session's close sets the wake."""
+        row's lock, and the session's close sets the wake. A team's limits (``_TEAM_RANGES``, also with pacing off)
+        are the exception: each is read when it is checked, so the open session is held to the new one from then on,
+        and a limit lowered below what it has used ends it as a spent one does."""
         _owner_only(actor, "change a goal's session settings")
         tz = pacing.zone(self._settings)
-        if tz is None and not (changes and changes.keys() <= {"tasks_per_session", "task_token_cap"}):
+        if tz is None and not (changes and changes.keys() <= _TEAM_RANGES.keys()):
             raise GoalRefused(pacing.CHANGE_OFF)
         unknown = sorted(str(name) for name in changes if name not in SESSION_FIELDS)
         if unknown:
@@ -1540,12 +1553,12 @@ class GoalStore:
                 )
             size = replace(_envelope_of(goal), **{name: changes[name] for name in _SIZE_FIELDS & set(changes)})
             found = problems(size)
-            for key, low, high in (("tasks_per_session", 1, 24), ("task_token_cap", 20_000, 500_000)):
+            for key, (low, high) in _TEAM_RANGES.items():
                 if key in changes:
                     if not goal.team:
-                        raise GoalRefused("only a goal with a team has task limits")
+                        raise GoalRefused("only a goal with a team has team limits")
                     if type(changes[key]) is not int or not low <= changes[key] <= high:
-                        found.append(f"{key} must be a whole number between {low} and {high}")
+                        found.append(f"{key} must be a whole number between {low:,} and {high:,}")
             if "stall_limit" in changes and (problem := stall_problem(changes["stall_limit"])):
                 found.append(problem)
             if problem := minute_problem(changes.get("daily_at_minute")):
