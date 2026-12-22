@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import anyio
@@ -117,6 +118,7 @@ def create_mcp_server(
     brain: Brain,
     heart: Heart,
     settings: Settings,
+    guest_session: Callable[[Any], Awaitable[Any]] | None = None,
 ) -> MCPTransportManager:
     """Create MCP server with Nous tools.
 
@@ -236,6 +238,8 @@ def create_mcp_server(
     async def _handle_chat(args: dict) -> list[TextContent]:
         message = args["message"]
         session_id = args.get("session_id", "mcp-session")
+        if guest_session is not None:
+            session_id = await guest_session(session_id)
         response_text, turn_context, _usage = await runner.run_turn(
             session_id, message,
             # Harness Phase 1a: an MCP caller is an agent waiting on the answer.

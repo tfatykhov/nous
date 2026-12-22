@@ -139,6 +139,9 @@ class SurfaceService:
         self._push = push
         self._subscribers: set[asyncio.Queue] = set()
         self._pending_tasks: set[asyncio.Task] = set()
+        # Called with (session_id, surface_id, title, kind) after each push. A dedup retry re-enters push_built, so
+        # one push can call a listener twice.
+        self.push_listeners: list[Callable[[str | None, str, str, str], None]] = []
         # Per-surface serialization shared by the ActionRouter AND the expiry
         # sweep (codex P1): an action could pass its live check and still be
         # mid-handler when the sweep claimed the surface, recording both a
@@ -347,6 +350,12 @@ class SurfaceService:
                 pre_broadcast_rollback=pre_broadcast_rollback,
                 _race_retries=_race_retries,
             )
+        # Before the cap: the card is there now, whatever happens to the others.
+        for listener in self.push_listeners:
+            try:
+                listener(session_id, surface_id, built.title, built.kind)
+            except Exception as exc:
+                logger.warning("a push listener failed (%s)", type(exc).__name__)
         if built.kind == "micro_app":
             # Cap enforcement is POST-insert reconciliation (codex round 9):
             # a pre-insert check is a TOCTOU — two concurrent pushes both

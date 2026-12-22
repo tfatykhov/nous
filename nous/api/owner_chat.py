@@ -1,0 +1,635 @@
+"""F127: the owner's one chat with Nous, shared by Telegram and the companion app.
+
+While ``companion_chat_enabled`` is on, the owner's private Telegram chat and the companion app are one conversation:
+the server picks the session both use, and every message is kept in ``heart.chat_messages`` (migration 160). Off, the
+chat routes behave as without it, no message is kept, and the ``/conversation`` routes answer 404.
+
+The session is not stored apart: it is that of the newest message since the last "new chat" whose reply is still
+running or that changed within the idle timeout. Turns of one session run one at a time, in the order they came, on
+the runner's own session lock.
+
+A turn started in the app is a task of the server: closing the page does not end it, the owner's Stop does. Only a
+caller with the owner's or the login proxy's secret takes part. Any other caller of the chat routes that names the
+owner's chat or one of its sessions gets a new session of its own.
+
+Parts are only added at the end of a message and keep their position, so a client can use the position as the part's
+identity (the last text part grows).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import re
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, NamedTuple
+from uuid import uuid4
+
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from nous.api.owner_guard import OWNER, OwnerGuard
+from nous.heart.result_inbox import derive_channel
+from nous.storage.models import A2uiSurface, ChatMessage
+from nous.tables_to_lists import tables_to_lists
+
+logger = logging.getLogger(__name__)
+
+TEXT_MAX_CHARS = 32_000
+WAITING_MAX = 4  # replies the app may have running or waiting
+PAGE_MAX = 100
+WAIT_SECONDS = 20.0  # how long a read waits for a change
+GATHER_SECONDS = 0.3  # how long it then gathers more, so a fast reply is a few reads a second
+GATHER_MAX_SECONDS = 2.0  # the longest it gathers, from GATHER_MAX_CHARS of running text: a long reply is read less
+GATHER_MAX_CHARS = 30_000
+SAVE_SECONDS = 5.0  # how often a running reply is saved
+SAVE_AGAIN_SECONDS = (1.0, 5.0)  # the pauses before the last save of a reply is tried again
+KEEP_DAYS = 365
+CLOSING_SECONDS = 60  # a session this close to its idle timeout is left to end
+CLOSE_SECONDS = 10.0  # how long a stopping server waits for the app's turns to be saved
+ID_MAX = 2**63 - 1
+
+# What the Telegram bot itself answers. In the app they would reach the model as if it could run them.
+_BOT_COMMAND = re.compile(
+    r"/(start|debug|identity|goal|approve|reject|answer|cancel_intention|drop|done)(@\w+)?(\s|$)", re.IGNORECASE
+)
+
+
+@dataclass
+class Turn:
+    """One reply being made. ``id`` is its row."""
+
+    id: int
+    origin: str
+    session_id: str
+    parts: list[dict[str, Any]] = field(default_factory=list)
+    activity: str = "waiting"
+    tool: str = ""
+    new_paragraph: bool = False
+    saved_at: float = field(default_factory=time.monotonic)
+    task: asyncio.Task[None] | None = None
+    cut: bool = False  # its task was cancelled
+    stopped: bool = False  # by the owner
+    finished: bool = False  # its end is being saved
+
+    def write(self, text: str) -> None:
+        if not text:
+            return
+        if self.parts and self.parts[-1]["type"] == "text":
+            self.parts[-1]["text"] += ("\n\n" if self.new_paragraph else "") + text
+        else:
+            self.parts.append({"type": "text", "text": text})
+        self.new_paragraph = False
+
+
+class Entry(NamedTuple):
+    """What a call of ``/chat`` or ``/chat/stream`` runs with. ``turn``: its reply in the owner's chat, else None."""
+
+    session_id: Any
+    channel: str | None
+    turn: Turn | None
+
+
+class NotSaved(Exception):
+    """The message could not be stored, so its turn was not started."""
+
+
+class Busy(Exception):
+    """The app has as many replies running or waiting as it may."""
+
+
+def _clean(text: str) -> str:
+    """``text`` without what neither Postgres nor an answer can hold: a NUL and half of a surrogate pair. Two halves
+    that arrived one after the other become their character."""
+    return text.replace("\x00", "").encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def _text(text: str) -> list[dict[str, Any]]:
+    return [{"type": "text", "text": _clean(text)}]
+
+
+class OwnerChat:
+    def __init__(
+        self, *, database: Any, settings: Any, runner: Any, guard: OwnerGuard, surfaces: Any | None = None
+    ) -> None:
+        self._db = database
+        self._settings = settings
+        self._runner = runner
+        self._guard = guard
+        self._surfaces = surfaces
+        self._listening = False
+        # Held while a message is stored and while a page is read: the session is picked once, a page never holds a
+        # running reply this process does not know, and ids become visible in rising order (a client asks only for
+        # ids above those it has). Every insert into the table must hold it.
+        self._accept = asyncio.Lock()
+        self._turns: dict[int, Turn] = {}
+        self._closing: set[asyncio.Task[Any]] = set()
+        self._tidied_at: float | None = None
+        self._epoch = uuid4().hex[:8]
+        self._count = 0
+        self._changed = asyncio.Event()
+
+    # ---- who and where ---------------------------------------------------------------------------------------------
+
+    @property
+    def enabled(self) -> bool:
+        return self._settings.companion_chat_enabled is True
+
+    @property
+    def _owner_id(self) -> str | None:
+        """The owner's private Telegram chat, whose id is the owner's user id. None for a group or no chat."""
+        value = str(self._settings.telegram_chat_id or "").strip()
+        return value if value.isdigit() else None
+
+    @property
+    def _channel(self) -> str | None:
+        return f"telegram:{self._owner_id}" if self._owner_id else None
+
+    async def admit(self, request: Request, body: dict[str, Any], message: str) -> Entry:
+        """The session, the channel and, for the owner's own Telegram message, the reply a chat call runs with."""
+        session_id = body.get("session_id") or str(uuid4())
+        channel = derive_channel(body, self._settings.telegram_chat_id)
+        if not self.enabled:
+            return Entry(session_id, channel, None)
+        ours = self._channel is not None and channel == self._channel
+        if not await self._guard.grants(request, OWNER):
+            return Entry(await self.guest_session(session_id), None if ours else channel, None)
+        if ours and body.get("platform") == "telegram":
+            try:
+                turn = await self._begin("telegram", message)
+            except NotSaved:
+                turn = None  # the message is still answered, without being kept
+            if isinstance(turn, Turn):
+                return Entry(turn.session_id, channel, turn)
+        return Entry(session_id, channel, None)
+
+    async def guest_session(self, session_id: Any) -> Any:
+        """``session_id`` for a caller that did not prove the owner: a fresh one if it is one of the owner's chat."""
+        return str(uuid4()) if self.enabled and await self._is_ours(session_id) else session_id
+
+    async def may_end(self, request: Request, session_id: str) -> bool:
+        """Whether this caller may end the session: one of the owner's chat only with the owner's proof."""
+        if not self.enabled or await self._guard.grants(request, OWNER):
+            return True
+        return not await self._is_ours(session_id)
+
+    async def _is_ours(self, session_id: Any) -> bool:
+        """Whether the owner's chat has used the session. Yes when that cannot be read."""
+        try:
+            async with self._db.session() as s:
+                found = await s.execute(
+                    select(ChatMessage.id).where(self._mine, ChatMessage.session_id == str(session_id)).limit(1)
+                )
+                return found.first() is not None
+        except Exception as exc:
+            logger.warning("the owner's chat could not be read (%s)", type(exc).__name__)
+            return True
+
+    @property
+    def _mine(self) -> Any:
+        return ChatMessage.agent_id == self._settings.agent_id
+
+    # ---- a turn ----------------------------------------------------------------------------------------------------
+
+    async def send(self, text: str, client_id: str | None, *, origin: str = "companion") -> int:
+        """Start a turn for a message written in the app. The id of its reply; a repeated ``client_id`` gives the
+        first one's."""
+        turn = await self._begin(origin, text, client_id)
+        if isinstance(turn, int):
+            return turn
+        turn.task = asyncio.create_task(self._drive(turn, text), name=f"owner-chat-{turn.id}")
+        await asyncio.sleep(0)  # a task cancelled before its first step would never end the reply
+        return turn.id
+
+    async def _begin(self, origin: str, text: str, client_id: str | None = None) -> Turn | int:
+        """Keep the message and open its reply. The id of the reply it already has when ``client_id`` is known."""
+        self._listen()
+        async with self._accept:
+            try:
+                await self._tidy()
+                async with self._db.session() as s:
+                    if client_id is not None:
+                        known = select(ChatMessage.id).where(self._mine, ChatMessage.client_key == client_id)
+                        if (asked_id := await s.scalar(known)) is not None:
+                            # Its reply is the next row, so the index on the id finds it at once.
+                            its_reply = select(ChatMessage.id).where(
+                                self._mine, ChatMessage.id > asked_id, ChatMessage.reply_to == asked_id
+                            )
+                            return await s.scalar(its_reply.order_by(ChatMessage.id).limit(1))
+                    if (
+                        origin != "telegram"
+                        and sum(t.origin != "telegram" for t in self._turns.values()) >= WAITING_MAX
+                    ):
+                        raise Busy
+                    session_id = await self._current_session(s) or str(uuid4())
+                    row = {"agent_id": self._settings.agent_id, "origin": origin, "session_id": session_id}
+                    asked = ChatMessage(role="user", parts=_text(text), client_key=client_id, **row)
+                    s.add(asked)
+                    await s.flush()
+                    reply = ChatMessage(role="assistant", status="running", reply_to=asked.id, **row)
+                    s.add(reply)
+                    await s.flush()
+                    turn = Turn(id=reply.id, origin=origin, session_id=session_id)
+                    await s.commit()
+            except Busy:
+                raise
+            except Exception as exc:
+                # The class only: a database error's text can carry the message.
+                logger.warning("a message of the owner's chat could not be saved (%s)", type(exc).__name__)
+                raise NotSaved from None
+            self._turns[turn.id] = turn
+        self._note_change()
+        return turn
+
+    async def _current_session(self, s: AsyncSession) -> str | None:
+        """The session the next message joins, or None to start one."""
+        idle = max(self._settings.session_idle_timeout - CLOSING_SECONDS, 0)
+        last_new = select(func.max(ChatMessage.id)).where(self._mine, ChatMessage.role == "new").scalar_subquery()
+        found = await s.execute(
+            select(ChatMessage.session_id)
+            .where(
+                self._mine,
+                ChatMessage.role.in_(("user", "assistant")),
+                ChatMessage.id > func.coalesce(last_new, 0),
+                or_(
+                    ChatMessage.id.in_(list(self._turns)),
+                    ChatMessage.updated_at > datetime.now(UTC) - timedelta(seconds=idle),
+                ),
+            )
+            .order_by(ChatMessage.id.desc())
+            .limit(1)
+        )
+        return found.scalar()
+
+    async def _drive(self, turn: Turn, text: str) -> None:
+        try:
+            stream = self._runner.stream_chat(
+                turn.session_id,
+                text,
+                platform="companion",
+                user_id=self._owner_id,
+                **({"channel": self._channel} if self._channel else {}),
+            )
+            async for _event in self.follow(turn, stream):
+                pass
+        except Exception as exc:
+            logger.error("a turn of the companion chat failed (%s)", type(exc).__name__)
+        finally:
+            await self.finish(turn, "failed")  # only for a stream that never ran: follow has ended any other
+
+    async def follow(self, turn: Turn, stream: AsyncGenerator[Any, None]) -> AsyncGenerator[Any, None]:
+        """The events of ``stream`` as they are, while the reply they make is kept."""
+        status, cancelled = "interrupted", False
+        try:
+            async for event in stream:
+                # stream_chat takes a cancel as its end and still yields "done", so the task is asked.
+                task = asyncio.current_task()
+                cancelled = cancelled or (task is not None and task.cancelling() > 0)
+                await self._take(turn, event)
+                if event.type == "done" and not cancelled:
+                    status = "done"
+                yield event
+            if not cancelled:
+                status = "done"
+        except Exception:
+            status = "failed"
+            raise
+        finally:
+            try:
+                await stream.aclose()
+            finally:
+                await asyncio.shield(self.finish(turn, status))
+
+    async def _take(self, turn: Turn, event: Any) -> None:
+        if event.type in ("text_delta", "text"):  # "text" is a censor's refusal
+            turn.write(event.text)
+            turn.activity = "writing"
+        elif event.type == "tool_start":
+            turn.activity, turn.tool, turn.new_paragraph = "tool", event.tool_name, True
+        elif event.type in ("thinking_start", "redacted_thinking") or turn.activity == "waiting":
+            turn.activity = "thinking"
+        else:
+            return
+        self._note_change()
+        if turn.parts and time.monotonic() - turn.saved_at > SAVE_SECONDS:
+            turn.saved_at = time.monotonic()
+            await self._save(turn, "running")
+
+    async def finish(self, turn: Turn, status: str, text: str = "") -> None:
+        """End the reply. A second call does nothing."""
+        if turn.finished:
+            return
+        turn.finished = True
+        turn.write(text)
+        if status == "interrupted" and turn.stopped:
+            status = "stopped"
+        try:
+            for pause in SAVE_AGAIN_SECONDS:
+                if await self._save(turn, status):
+                    break
+                await asyncio.sleep(pause)  # it still reads as running, with all its text
+            else:
+                await self._save(turn, status)
+        finally:  # also when the caller is cancelled here: no reply may stay open
+            self._turns.pop(turn.id, None)
+            self._note_change()
+
+    async def _save(self, turn: Turn, status: str) -> bool:
+        parts = [{**p, "text": _clean(p["text"])} if p["type"] == "text" else p for p in turn.parts]
+        try:
+            async with self._db.session() as s:
+                await s.execute(
+                    update(ChatMessage)
+                    .where(ChatMessage.id == turn.id)
+                    .values(parts=parts, status=status, updated_at=datetime.now(UTC))
+                )
+                await s.commit()
+            return True
+        except Exception as exc:
+            logger.warning("a reply of the owner's chat could not be saved (%s)", type(exc).__name__)
+            return False
+
+    def _listen(self) -> None:
+        """Hear of each card and app pushed, once the surface service is there."""
+        if not self._listening and self._surfaces:
+            self._surfaces.push_listeners.append(self._shown)
+            self._listening = True
+
+    def _shown(self, session_id: str | None, surface_id: str, title: str, kind: str) -> None:
+        """A card or app was pushed: it belongs to the reply its session is making (a session makes one at a time)."""
+        turn = next(
+            (
+                t
+                for t in self._turns.values()
+                if t.session_id == session_id and t.activity != "waiting" and not t.finished
+            ),
+            None,
+        )
+        if turn is not None and all(p.get("surface_id") != surface_id for p in turn.parts):
+            turn.parts.append({"type": "surface", "surface_id": surface_id, "title": title, "kind": kind})
+            self._note_change()
+
+    def stop(self, message_id: int) -> bool:
+        """End a reply the app asked for; one that is not running needs nothing. False for one that is being written
+        in Telegram: it ends with the bot's own request."""
+        turn = self._turns.get(message_id)
+        if turn is None:
+            return True
+        if turn.task is None:
+            return False
+        turn.stopped = self._cut(turn) or turn.stopped
+        return True
+
+    async def start_new(self, origin: str) -> None:
+        """The next message starts a new session. The one so far ends once its turns are done."""
+        async with self._accept:
+            try:
+                async with self._db.session() as s:
+                    last = await s.execute(
+                        select(ChatMessage.role).where(self._mine).order_by(ChatMessage.id.desc()).limit(1)
+                    )
+                    if last.scalar() in (None, "new"):
+                        return
+                    session_id = await self._current_session(s)
+                    s.add(ChatMessage(agent_id=self._settings.agent_id, role="new", origin=origin))
+                    await s.commit()
+            except Exception as exc:
+                logger.warning("a new chat could not be started (%s)", type(exc).__name__)
+                raise NotSaved from None
+        self._note_change()
+        if session_id is not None:
+            task = asyncio.create_task(self._end(session_id), name="owner-chat-end")
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
+
+    async def close(self) -> None:
+        """End the app's turns and wait until every reply is saved, while the database is still there."""
+        for turn in self._turns.values():
+            if turn.task is not None:
+                self._cut(turn)
+        for task in self._closing:
+            task.cancel()
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(CLOSE_SECONDS):
+                while self._turns or self._closing:
+                    await asyncio.sleep(0.05)
+
+    @staticmethod
+    def _cut(turn: Turn) -> bool:
+        """Cancel the turn, once, and not when it is ending already: that would cut off its last save."""
+        if turn.finished or turn.cut:
+            return False
+        turn.cut = True
+        return turn.task.cancel()
+
+    async def _end(self, session_id: str) -> None:
+        try:
+            await self._runner.end_conversation(session_id)
+        except Exception as exc:
+            logger.warning("a session of the owner's chat did not end cleanly (%s)", type(exc).__name__)
+
+    async def _tidy(self) -> None:
+        """Delete what is past its year, once a day."""
+        if self._tidied_at is not None and time.monotonic() - self._tidied_at < 86400:
+            return
+        async with self._db.session() as s:
+            await s.execute(
+                delete(ChatMessage).where(
+                    self._mine, ChatMessage.created_at < datetime.now(UTC) - timedelta(days=KEEP_DAYS)
+                )
+            )
+            await s.commit()
+        self._tidied_at = time.monotonic()
+
+    # ---- reading ---------------------------------------------------------------------------------------------------
+
+    @property
+    def _rev(self) -> str:
+        return f"{self._epoch}-{self._count}"
+
+    def _note_change(self) -> None:
+        self._count += 1
+        self._changed.set()
+        self._changed = asyncio.Event()
+
+    async def page(
+        self, *, before: int | None = None, after: int | None = None, seen: str | None = None, limit: int = 50
+    ) -> dict[str, Any]:
+        """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
+        ``rev`` as ``seen``, the answer waits for a change; without ``seen`` it never waits. A ``seen`` of an earlier
+        run of the server never matches, so nothing is waited for: ids survive a restart. ``reset`` is always false for
+        now; true would tell the client to drop what it holds and use this page."""
+        if after is not None and seen is not None:
+            if seen == self._rev:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._changed.wait(), WAIT_SECONDS)
+            if self._turns:
+                # Also when something had changed already: while a reply is written, something always has.
+                chars = sum(len(p["text"]) for t in self._turns.values() for p in t.parts if p["type"] == "text")
+                await asyncio.sleep(
+                    GATHER_SECONDS + (GATHER_MAX_SECONDS - GATHER_SECONDS) * min(chars / GATHER_MAX_CHARS, 1)
+                )
+        query = select(ChatMessage).where(self._mine).limit(limit + 1)
+        if after is not None:
+            query = query.where(ChatMessage.id > after).order_by(ChatMessage.id)
+        else:
+            query = query.order_by(ChatMessage.id.desc())
+            if before is not None:
+                query = query.where(ChatMessage.id < before)
+        async with self._accept:
+            rev, running = self._rev, dict(self._turns)  # before the read: what changes during it is the next answer
+            async with self._db.session() as s:
+                rows = list((await s.execute(query)).scalars())
+                # A running reply is read from memory: a card it has just made is not in its row yet.
+                parts = {row.id: list(running[row.id].parts if row.id in running else row.parts) for row in rows}
+                cards = {p["surface_id"] for shown in parts.values() for p in shown if p["type"] == "surface"}
+                states: dict[str, str] = {}
+                if cards:
+                    found = await s.execute(
+                        select(A2uiSurface.surface_id, A2uiSurface.status).where(
+                            A2uiSurface.agent_id == self._settings.agent_id, A2uiSurface.surface_id.in_(cards)
+                        )
+                    )
+                    states = {surface_id: status for surface_id, status in found}
+        more = len(rows) > limit
+        rows = rows[:limit] if after is not None else rows[:limit][::-1]
+        return {
+            "rev": rev,
+            "reset": False,
+            "more": more,
+            "messages": [_message(row, running.get(row.id), parts[row.id], states) for row in rows],
+        }
+
+
+def _surface(part: dict[str, Any], status: str | None) -> dict[str, Any]:
+    """A surface part with the state it has now. Only "resolved" is told apart: "expired" has several causes (expiry,
+    the limit on live apps, a withdrawn card, a restart), and a card that is gone was deleted after its retention."""
+    if status == "live":
+        return {**part, "state": "open"}
+    message = "This was answered or closed." if status == "resolved" else "This is no longer available."
+    return {**part, "state": "closed", "message": message}
+
+
+def _shown_part(role: str, part: dict[str, Any], states: dict[str, str]) -> dict[str, Any]:
+    if part["type"] == "surface":
+        return _surface(part, states.get(part["surface_id"]))
+    if part["type"] == "text" and role == "assistant":
+        return {**part, "text": tables_to_lists(_clean(part["text"]))}  # no client draws a table
+    return part
+
+
+def _message(
+    row: ChatMessage, turn: Turn | None, parts: list[dict[str, Any]], states: dict[str, str]
+) -> dict[str, Any]:
+    status, activity = row.status, None
+    if status == "running":
+        if turn is None:
+            status = "interrupted"
+        else:
+            activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
+    return {
+        "id": row.id,
+        "role": row.role,
+        "origin": row.origin,
+        "status": status,
+        "reply_to": row.reply_to,
+        "session": row.session_id,
+        "at": row.created_at.isoformat(),
+        "activity": activity,
+        "client_id": row.client_key if row.role == "user" else None,
+        "parts": [_shown_part(row.role, part, states) for part in parts],
+    }
+
+
+# ---- routes --------------------------------------------------------------------------------------------------------
+
+
+def _refuse(status: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+
+
+def _number(request: Request, name: str) -> int | None:
+    value = request.query_params.get(name)
+    if value is None:
+        return None
+    if abs(number := int(value)) > ID_MAX:
+        raise ValueError(name)
+    return number
+
+
+def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
+    def while_on(handler: Callable[[Request], Awaitable[JSONResponse]]) -> Callable[[Request], Awaitable[JSONResponse]]:
+        async def checked(request: Request) -> JSONResponse:
+            if not chat.enabled:
+                return _refuse(404, "CHAT_OFF", "Chat in the companion app is switched off.")
+            try:
+                return await handler(request)
+            except NotSaved:
+                return _refuse(503, "NOT_SAVED", "Nous could not save this, so nothing was sent. Try again.")
+
+        return checked
+
+    async def read(request: Request) -> JSONResponse:
+        """GET /conversation/messages"""
+        try:
+            before, after = _number(request, "before"), _number(request, "after")
+            limit = _number(request, "limit")
+        except ValueError:
+            return _refuse(400, "BAD_REQUEST", "before, after and limit must be whole numbers.")
+        limit = 50 if limit is None else min(max(limit, 1), PAGE_MAX)
+        return JSONResponse(
+            await chat.page(before=before, after=after, seen=request.query_params.get("seen"), limit=limit)
+        )
+
+    async def send(request: Request) -> JSONResponse:
+        """POST /conversation/messages"""
+        try:
+            body = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            body = None
+        text = body.get("text") if isinstance(body, dict) else None
+        client_id = body.get("client_id") if isinstance(body, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            return _refuse(400, "BAD_REQUEST", "Write a message first.")
+        if client_id is not None and (not isinstance(client_id, str) or not 0 < len(client_id) <= 64):
+            return _refuse(400, "BAD_REQUEST", "client_id must be a text of up to 64 characters.")
+        if len(text) > TEXT_MAX_CHARS:
+            return _refuse(413, "TOO_LONG", f"This message is too long. The limit is {TEXT_MAX_CHARS:,} characters.")
+        if text.strip().lower() == "/new":
+            await chat.start_new("companion")
+            return JSONResponse({"new": True}, status_code=202)
+        if _BOT_COMMAND.match(text.strip()):
+            return _refuse(422, "TELEGRAM_ONLY", "This command works in Telegram only.")
+        try:
+            return JSONResponse({"id": await chat.send(text.strip(), client_id)}, status_code=202)
+        except Busy:
+            return _refuse(429, "BUSY", "Nous still has your last messages to answer. Wait for a reply first.")
+
+    async def stop(request: Request) -> JSONResponse:
+        """POST /conversation/messages/{id}/stop"""
+        message_id = request.path_params["id"]
+        if message_id.isdecimal() and len(message_id) < 20 and not chat.stop(int(message_id)):
+            return _refuse(
+                409, "TELEGRAM_REPLY", "This reply is being written in Telegram, so it cannot be stopped here."
+            )
+        return JSONResponse({"ok": True})
+
+    async def new(request: Request) -> JSONResponse:
+        """POST /conversation/new"""
+        await chat.start_new("telegram" if guard.proof(request) == "owner" else "companion")
+        return JSONResponse({"ok": True}, status_code=202)
+
+    return [
+        guard.route("/conversation/messages", while_on(read), methods=["GET"]),
+        guard.route("/conversation/messages", while_on(send), methods=["POST"]),
+        guard.route("/conversation/messages/{id}/stop", while_on(stop), methods=["POST"]),
+        guard.route("/conversation/new", while_on(new), methods=["POST"]),
+    ]

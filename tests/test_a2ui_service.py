@@ -19,6 +19,7 @@ neutralize it; two pin the behavior itself.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -32,7 +33,10 @@ from nous.a2ui.actions import EXPIRED_UNANSWERED_ACTIONS, is_expired_unanswered
 from nous.a2ui.builders import approval_gate, heartbeat_findings
 from nous.a2ui.dsl import BuiltSurface
 from nous.a2ui.service import SurfaceService, _pointer_set
-from nous.storage.models import A2uiAction, A2uiOutbox, A2uiSurface
+from nous.api.anthropic_client import StreamEvent
+from nous.api.owner_chat import OwnerChat
+from nous.api.owner_guard import OwnerGuard
+from nous.storage.models import A2uiAction, A2uiOutbox, A2uiSurface, ChatMessage
 
 # ---------------------------------------------------------------------------
 # _pointer_set — pure, runs on every backend
@@ -380,6 +384,108 @@ class TestPush:
         assert seq > 0
         assert envelope["createSurface"]["surfaceId"] == surface_id
         service.unsubscribe(queue)
+
+
+@pytest.mark.postgres_only
+class TestPushListeners:
+    async def test_a_push_calls_its_listeners_once_and_the_row_is_readable_then(
+        self, service: SurfaceService, db, a2ui_agent_id: str
+    ) -> None:
+        calls: list[tuple] = []
+        reads: list[asyncio.Task] = []
+
+        def listener(*args: Any) -> None:
+            calls.append(args)
+            reads.append(asyncio.get_running_loop().create_task(_surfaces(db, a2ui_agent_id)))
+
+        service.push_listeners.append(listener)
+
+        surface_id = await service.push_built(approval_gate(APPROVAL_PARAMS), session_id="s1")
+
+        assert calls == [("s1", surface_id, APPROVAL_PARAMS["title"], "approval_gate")]
+        assert [row.surface_id for row in await reads[0]] == [surface_id]
+
+    async def test_a_listener_that_raises_does_not_fail_the_push_or_stop_the_next(
+        self, service: SurfaceService
+    ) -> None:
+        later: list[str] = []
+
+        def broken(*_args: Any) -> None:
+            raise RuntimeError("boom")
+
+        service.push_listeners += [broken, lambda _sid, surface_id, *_rest: later.append(surface_id)]
+
+        surface_id = await service.push_built(approval_gate(APPROVAL_PARAMS))
+
+        assert later == [surface_id]
+
+    async def test_a_push_that_replaces_a_live_card_calls_the_listeners_with_the_same_id(
+        self, service: SurfaceService
+    ) -> None:
+        seen: list[str] = []
+        service.push_listeners.append(lambda _sid, surface_id, *_rest: seen.append(surface_id))
+        built = heartbeat_findings({"findings": [{"fingerprint": "aaa111", "message": "one"}]})
+
+        first = await service.push_built(built, dedup_key="heartbeat:findings")
+        second = await service.push_built(built, dedup_key="heartbeat:findings")
+
+        assert second == first
+        assert seen == [first, first]
+
+    async def test_a_refused_push_calls_no_listener(self, service: SurfaceService) -> None:
+        called: list[tuple] = []
+        service.push_listeners.append(lambda *args: called.append(args))
+        service._blocked_push_sessions["closed"] = asyncio.get_running_loop().time() + 60
+
+        with pytest.raises(PermissionError):
+            await service.push_built(approval_gate(APPROVAL_PARAMS), session_id="closed")
+
+        assert called == []
+
+
+@pytest.mark.postgres_only
+async def test_a_card_pushed_in_the_middle_of_a_reply_is_shown_there_with_its_state(
+    service: SurfaceService, db, a2ui_settings, a2ui_agent_id: str
+) -> None:
+    class Runner:
+        async def stream_chat(self, session_id, _text, **_kwargs):
+            yield StreamEvent(type="text_delta", text="before")
+            await service.push_built(approval_gate(APPROVAL_PARAMS), session_id=session_id)
+            yield StreamEvent(type="text_delta", text="after")
+            yield StreamEvent(type="done")
+
+        async def end_conversation(self, _session_id) -> None:
+            pass
+
+    chat = OwnerChat(
+        database=db, settings=a2ui_settings, runner=Runner(), guard=OwnerGuard(a2ui_settings), surfaces=service
+    )
+    try:
+        reply = await chat.send("hi", None)
+        for _ in range(300):
+            if not chat._turns:
+                break
+            await asyncio.sleep(0.01)
+        assert not chat._turns, "the reply did not finish"
+
+        parts = next(m for m in (await chat.page())["messages"] if m["id"] == reply)["parts"]
+        assert [p["type"] for p in parts] == ["text", "surface", "text"]
+        assert parts[1]["state"] == "open"
+
+        await service.resolve(parts[1]["surface_id"])
+
+        parts = next(m for m in (await chat.page())["messages"] if m["id"] == reply)["parts"]
+        assert (parts[1]["state"], parts[1]["message"]) == ("closed", "This was answered or closed.")
+        async with db.session() as session:
+            stored = (await session.get(ChatMessage, reply)).parts
+        assert "state" not in stored[1]
+    finally:
+        for turn in list(chat._turns.values()):
+            if turn.task:
+                turn.task.cancel()
+        async with db.session() as session:
+            await session.execute(delete(ChatMessage).where(ChatMessage.agent_id == a2ui_agent_id))
+            await session.commit()
 
 
 # ---------------------------------------------------------------------------

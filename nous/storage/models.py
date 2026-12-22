@@ -1979,6 +1979,25 @@ class ChannelSession(Base):
     last_active: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class ChatMessage(Base):
+    """F127: one message of the owner's chat with Nous (migration 160 says what each column holds)."""
+
+    __tablename__ = "chat_messages"
+    __table_args__ = (UniqueConstraint("agent_id", "client_key"), {"schema": "heart"})
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    origin: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="done")
+    parts: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    session_id: Mapped[str | None] = mapped_column(Text)
+    reply_to: Mapped[int | None] = mapped_column(BigInteger)
+    client_key: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class ResultInboxState(Base):
     """F098: when the result inbox was first switched on for an agent.
 

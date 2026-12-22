@@ -129,6 +129,11 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("POST", "/intentions/questions/{id}/answer"): OWNER,
     ("POST", "/intentions/{root_id}/cancel"): OWNER,
     ("POST", "/commitments/{short_id}/{verb}"): OWNER_SECRET,
+    # F127: the owner's chat (always mounted; with the switch off they answer that it is off)
+    ("GET", "/conversation/messages"): OWNER,
+    ("POST", "/conversation/messages"): OWNER,
+    ("POST", "/conversation/messages/{id}/stop"): OWNER,
+    ("POST", "/conversation/new"): OWNER,
     # Goals (always mounted; with NOUS_GOALS_ENABLED off they answer that goals are off)
     ("GET", "/goals"): OWNER,
     ("GET", "/goals/options"): OWNER,

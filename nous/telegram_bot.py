@@ -811,6 +811,18 @@ class NousTelegramBot:
 
         # Handle /new - end current session properly, then start fresh
         if text == "/new":
+            headers = self._owner_headers()
+            # The server picks the owner's session while the shared chat is on, so the bot cannot end it itself.
+            if headers and chat_id == user_id and self._is_owner(chat_id, user_id):
+                status, _body = await self._owner_post("/conversation/new", {}, headers)
+                if 200 <= status < 300:
+                    self._sessions.pop(chat_id, None)
+                    self._session_last_active.pop(chat_id, None)
+                    await self._send(chat_id, "🔄 New session started.")
+                    return
+                if status not in (403, 404):
+                    await self._send(chat_id, "⚠️ Could not start a new session. Send /new again.")
+                    return
             old_session_id = self._sessions.pop(chat_id, None)
             self._session_last_active.pop(chat_id, None)
             if old_session_id:

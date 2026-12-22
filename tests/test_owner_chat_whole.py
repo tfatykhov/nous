@@ -1,0 +1,289 @@
+"""F127: the owner's Telegram chat and the companion app are one conversation, end to end.
+
+Real REST app (create_app), real AgentRunner and real chat table (the shared ``db`` fixture); only the model client and
+the cognitive layer are faked, as tests/test_session_lock.py and tests/test_streaming.py do.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+from test_entry_gate_routes import OWNER_DIGEST, OWNER_VALUE, _send
+
+from nous.api.rest import create_app
+from nous.api.runner import AgentRunner, StreamEvent
+from nous.cognitive.schemas import FrameSelection, TurnContext
+from nous.config import Settings
+from nous.storage.models import ChatMessage
+
+OWNER_CHAT = "4242"
+HEADERS = {"X-Nous-Owner-Secret": OWNER_VALUE, "content-type": "application/json"}
+
+
+def ev(kind: str, text: str = "", **kw: Any) -> StreamEvent:
+    return StreamEvent(type=kind, text=text, **kw)
+
+
+async def reply(model: Model, last: str) -> AsyncIterator[StreamEvent]:
+    """The model answers "re: <message>" in two halves; a message in ``model.held`` waits between them."""
+    words = f"re: {last}"
+    yield ev("text_delta", words[: len(words) // 2])
+    if last in model.held:
+        await model.release.wait()
+    await asyncio.sleep(0.02)
+    yield ev("text_delta", words[len(words) // 2 :])
+    yield ev("done", stop_reason="end_turn")
+
+
+class Model:
+    """The model client: records what each call was given and how many run at once."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[tuple[str, str]]] = []
+        self.running = self.peak = 0
+        self.held: set[str] = set()
+        self.release = asyncio.Event()
+        self.script = reply
+
+    async def stream(self, payload: dict[str, Any], **_kw: Any) -> AsyncIterator[StreamEvent]:
+        def text(content: Any) -> str:
+            return content if isinstance(content, str) else "".join(b.get("text", "") for b in content)
+
+        messages = copy.deepcopy(payload["messages"])
+        self.calls.append([(m["role"], text(m["content"])) for m in messages])
+        last = next(t for r, t in reversed(self.calls[-1]) if r == "user")
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        try:
+            async for event in self.script(self, last):
+                yield event
+        finally:
+            self.running -= 1
+
+    def seen(self, call: int) -> list[str]:
+        return [text for _, text in self.calls[call]]
+
+
+class World:
+    def __init__(self, db: Any, *, on: bool = True, censor: bool = False) -> None:
+        self.model = Model()
+        frame = FrameSelection(frame_id="conversation", frame_name="Conversation", confidence=0.9, match_method="x")
+        context = TurnContext(
+            system_prompt="base", frame=frame, censor_blocked=censor, censor_block_reason="refused" if censor else None
+        )
+        self.cognitive = AsyncMock()
+        self.cognitive.pre_turn.return_value = context
+        self.cognitive.session_writes_no_memory = MagicMock(return_value=False)
+        self.settings = Settings(
+            _env_file=None,
+            ANTHROPIC_API_KEY="test-key",
+            agent_id=f"whole-{uuid4().hex[:8]}",  # one agent per test: the chat table is shared
+            telegram_chat_id=OWNER_CHAT,
+            owner_route_secret_sha256=OWNER_DIGEST,
+            companion_chat_enabled=on,
+        )
+        heart = AsyncMock()
+        heart.load_conversation_state.return_value = None
+        self.runner = AgentRunner(self.cognitive, MagicMock(), heart, self.settings)
+        self.dispatcher = MagicMock()
+        self.dispatcher.available_tools.return_value = [{"name": "web_search", "description": "s", "input_schema": {}}]
+        self.dispatcher.dispatch = AsyncMock(return_value=("a result", False))
+        self.runner.set_dispatcher(self.dispatcher)
+        self.runner._api = self.model
+        self.db = db
+        self.begun: set[int] = set()
+        self.ended: set[int] = set()
+        self.app = create_app(
+            self.runner, SimpleNamespace(), heart, SimpleNamespace(), db, self.settings,
+            heartbeat_runner=SimpleNamespace(finding_store=None),
+        )  # fmt: skip
+        self.watch()
+
+    def watch(self) -> None:
+        """Note each reply begun and ended. A test waits on these, not on the table: the SQLite test engine has one
+        connection for all sessions, so a read closing in the middle of a save would undo it."""
+        chat = self.app.state.owner_chat
+        begin, finish = chat._begin, chat.finish
+
+        async def begun(*args: Any, **kw: Any) -> Any:
+            turn = await begin(*args, **kw)
+            self.begun.add(turn if isinstance(turn, int) else turn.id)
+            return turn
+
+        async def ended(turn: Any, *args: Any, **kw: Any) -> None:
+            await finish(turn, *args, **kw)
+            self.ended.add(turn.id)
+
+        chat._begin, chat.finish = begun, ended
+
+    def sessions(self) -> list[str]:
+        return [c.args[1] for c in self.cognitive.pre_turn.call_args_list]
+
+    async def telegram(self, text: str, session: str) -> str:
+        body = {"message": text, "platform": "telegram", "chat_id": int(OWNER_CHAT), "session_id": session}
+        response = await _send(self.app, "POST", "/chat/stream", headers=HEADERS, content=json.dumps(body))
+        assert response.status_code == 200, response.text
+        return response.text
+
+    async def say(self, text: str) -> int:
+        response = await _send(self.app, "POST", "/conversation/messages", headers=HEADERS, json={"text": text})
+        assert response.status_code == 202, response.text
+        return response.json()["id"]
+
+    async def post(self, path: str) -> None:
+        assert (await _send(self.app, "POST", path, headers=HEADERS)).status_code in (200, 202)
+
+    async def messages(self) -> list[dict[str, Any]]:
+        response = await _send(self.app, "GET", "/conversation/messages?limit=100", headers=HEADERS)
+        return response.json()["messages"]
+
+    async def settled(self) -> list[dict[str, Any]]:
+        """The chat once every reply is saved as ended."""
+        await until(lambda: self.begun <= self.ended)
+        return await self.messages()
+
+    async def rows(self) -> list[ChatMessage]:
+        async with self.db.session() as s:
+            found = await s.execute(select(ChatMessage).where(ChatMessage.agent_id == self.settings.agent_id))
+            return list(found.scalars())
+
+
+async def until(condition: Any) -> None:
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+def sse_text(stream: str) -> str:
+    """The text the stream says, from its data events."""
+    return "".join(json.loads(line[6:]).get("text") or "" for line in stream.splitlines() if line.startswith("data: "))
+
+
+@pytest.fixture
+def world(db: Any) -> World:
+    return World(db)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_telegram_message_then_app_message_reach_the_model_in_order(world: World) -> None:
+    await world.telegram("first", "bot-made-up-1")
+    await world.say("second")
+    await world.settled()
+    assert world.model.seen(1) == ["first", "re: first", "second"]
+    assert len(set(world.sessions())) == 1 and "bot-made-up-1" not in world.sessions()
+
+
+@pytest.mark.asyncio
+async def test_app_message_then_telegram_message_with_a_new_session_id_reach_the_model_in_order(world: World) -> None:
+    await world.say("first")
+    await world.settled()
+    await world.telegram("second", "bot-made-up-2")
+    assert world.model.seen(1) == ["first", "re: first", "second"]
+    assert len(set(world.sessions())) == 1 and "bot-made-up-2" not in world.sessions()
+
+
+@pytest.mark.asyncio
+async def test_messages_sent_at_the_same_moment_are_answered_one_after_the_other(world: World) -> None:
+    stream, _ = await asyncio.gather(world.telegram("from telegram", "bot-3"), world.say("from the app"))
+    chat = await world.settled()
+    assert world.model.peak == 1
+    assert sse_text(stream) == "re: from telegram"
+    users = {m["id"]: m["parts"][0]["text"] for m in chat if m["role"] == "user"}
+    answers = [m for m in chat if m["role"] == "assistant"]
+    assert sorted(users.values()) == ["from telegram", "from the app"]
+    assert [(m["status"], m["parts"][0]["text"]) for m in answers] == [
+        ("done", f"re: {users[m['reply_to']]}") for m in answers
+    ]
+    first, second = world.model.seen(0)[-1], world.model.seen(1)
+    assert second == [first, f"re: {first}", second[-1]]
+
+
+@pytest.mark.asyncio
+async def test_new_chat_during_a_reply_lets_it_finish_and_starts_the_next_message_empty(world: World) -> None:
+    world.model.held.add("running")
+    await world.say("running")
+    await until(lambda: world.model.running == 1)
+    await world.post("/conversation/new")
+    world.model.release.set()
+    chat = await world.settled()
+    assert [(m["status"], m["parts"][0]["text"]) for m in chat if m["role"] == "assistant"] == [("done", "re: running")]
+    await until(lambda: world.cognitive.end_session.await_count == 1)
+    await world.say("fresh")
+    await world.settled()
+    assert world.model.seen(1) == ["fresh"]
+    assert world.cognitive.end_session.await_count == 1
+    assert world.cognitive.end_session.await_args.args[1] == world.sessions()[0] != world.sessions()[1]
+
+
+@pytest.mark.asyncio
+async def test_stop_in_the_middle_of_an_answer_keeps_the_text_so_far_and_the_session_goes_on(world: World) -> None:
+    world.model.held.add("stop me")
+    reply_id = await world.say("stop me")
+    await until(lambda: world.app.state.owner_chat._turns[reply_id].parts)
+    await world.post(f"/conversation/messages/{reply_id}/stop")
+    [answer] = [m for m in await world.settled() if m["role"] == "assistant"]
+    assert (answer["status"], answer["parts"][0]["text"]) == ("stopped", "re: s")
+    await world.say("again")
+    last = [m for m in await world.settled() if m["role"] == "assistant"][-1]
+    assert (last["status"], last["parts"][0]["text"]) == ("done", "re: again")
+    assert len(set(world.sessions())) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["tool call", "model error", "refused"])
+async def test_telegram_stream_is_the_same_with_the_switch_on_and_off(db: Any, case: str) -> None:
+    async def tool(model: Model, last: str) -> AsyncIterator[StreamEvent]:
+        if len(model.calls) == 1:
+            yield ev("text_delta", "Let me look. ")
+            yield ev("tool_start", tool_name="web_search", tool_id="t1", block_index=1)
+            yield ev("tool_input_delta", '{"query": "x"}', block_index=1)
+            yield ev("block_stop", block_index=1)
+            yield ev("done", stop_reason="tool_use")
+        else:
+            async for event in reply(model, last):
+                yield event
+
+    async def broken(model: Model, last: str) -> AsyncIterator[StreamEvent]:
+        yield ev("text_delta", "partial ")
+        yield ev("error", "overloaded_error: Overloaded")
+
+    def data(stream: str) -> list[dict[str, Any]]:  # the events; ids and keepalive comments are no part of them
+        return [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: ")]
+
+    streams = []
+    for on in (True, False):
+        w = World(db, on=on, censor=case == "refused")
+        w.model.script = {"tool call": tool, "model error": broken}.get(case, reply)
+        streams.append(data(await w.telegram("hello", "bot-6")))
+        if case == "tool call":
+            assert w.dispatcher.dispatch.await_count == 1
+    assert streams[0] == streams[1] and streams[0]
+    assert streams[0][-1]["type"] == {"tool call": "done", "model error": "error", "refused": "done"}[case]
+
+
+@pytest.mark.asyncio
+async def test_switch_turned_off_during_an_app_reply_still_ends_and_saves_it(world: World) -> None:
+    world.model.held.add("running")
+    await world.say("running")
+    await until(lambda: world.model.running == 1)
+    world.settings.companion_chat_enabled = False
+    world.model.release.set()
+    await until(lambda: world.begun <= world.ended)
+    [asked, answer] = sorted(await world.rows(), key=lambda r: r.id)
+    assert (answer.status, answer.parts) == ("done", [{"type": "text", "text": "re: running"}])
+    await world.telegram("later", "bot-own-7")
+    assert world.sessions()[-1] == "bot-own-7"
+    assert world.model.seen(1) == ["later"]
+    assert len(await world.rows()) == 2  # nothing more is kept
