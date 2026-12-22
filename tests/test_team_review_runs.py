@@ -1645,7 +1645,7 @@ async def test_a_review_run_queued_before_the_stamp_is_told_the_old_reader(runne
     assert ("An approval counts only once" in block) is (stamp is True)
 
 
-@pytest.mark.parametrize("value", [4, "2", True, None])
+@pytest.mark.parametrize("value", [5, "2", True, None])
 async def test_a_review_frozen_under_an_unknown_reader_reads_nothing_and_holds(runner_env, tmp_path, value):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     [row] = await reviews(w)
@@ -1860,8 +1860,10 @@ async def test_review_severity_and_lead_notes(runner_env, tmp_path, severity, ve
 
 
 def test_review_severity_words_and_cap():
-    for words in review_runs._ROLE_WORDS.values():
+    for words in review_runs._V3_WORDS.values():  # READER 3, as it was
         assert "a wrong result" in words and "an implied edge case with no test" in words and "everything else" in words
+    for words in review_runs._ROLE_WORDS.values():  # one text of what blocks, in every role's words
+        assert review_runs.SEVERITY in words and "an implied edge case" not in words
     assert "OUT_OF_SCOPE never applies to a P1 in delivered code" in review_runs._ROLE_WORDS["critic", True]
     note = review_judge.Finding(id="F1", severity="P3", claim="typo", **{**BUG, "file": "notes.txt"})
     state = review_judge.State(findings={"F1": note}, upheld=["F1"])
@@ -2024,3 +2026,60 @@ async def test_disputed_severity_at_cap_holds_for_owner(runner_env, tmp_path):  
     [row] = await reviews(w)
     assert row.verdict["unresolved"] == [note] and not row.verdict["notes"]
     assert (await cycle_now(w)).hold_reason == "unresolved"
+
+
+def test_what_blocks_under_reader_four():
+    """G-0031: a missing test blocked as P2 while a silently incomplete result was filed as a note."""
+    rules = review_runs.SEVERITY
+    blocking, note = rules.split("P3, a note that never blocks")
+    assert "silently incomplete or mislabelled" in blocking and "a crash on valid input" in blocking
+    assert "impractical at a size the task states or clearly implies" in blocking
+    assert "A missing test, or a test that cannot fail, is P3 by itself" in note
+    assert "unless INTENT explicitly requires that test as a deliverable" in note
+    assert "that wrong result is the finding" in note
+    critic = review_runs._ROLE_WORDS["critic", True]
+    assert "naming the concrete input and the wrong outcome it gives" in critic
+    assert "naming the concrete input" not in review_runs._V3_WORDS["critic", True]
+    assert review_runs.READER == 4 and review_runs.NOTES_READER == 3
+
+
+@pytest.mark.parametrize(
+    "severity, claim, outcome",
+    [
+        ("P3", "No test for an empty grid", "pass"),  # a missing test alone: a note
+        ("P1", "On a grid that starts at x=0 only odd states are returned, numbered 0 and 1", "findings"),
+    ],
+)
+async def test_a_missing_test_alone_is_a_note_and_the_wrong_result_it_hides_blocks(
+    runner_env,  # noqa: F811
+    tmp_path,
+    severity,
+    claim,
+    outcome,
+):
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    assert row.request["reader"] == review_runs.READER
+    finding = {**BUG, "file": w.rel, "id": "F1", "severity": severity, "claim": claim}
+    verdict = "approve" if severity == "P3" else "findings"
+    assert await answer(w, {"verdict": verdict, "findings": [finding]}) == "started the critic, exchange 1"
+    async with w.db.session() as s:
+        brief = (await s.get(TeamTask, (await turns(w))[-1].task_id)).brief
+    assert review_runs.SEVERITY in brief
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == outcome
+    [row] = await reviews(w)
+    assert row.state == outcome
+
+
+async def test_reader_three_keeps_its_severity_words_and_its_notes(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    async with w.db.session() as s:
+        await s.execute(update(type(row)).where(type(row).id == row.id).values(request={**row.request, "reader": 3}))
+        await s.commit()
+    note = {**BUG, "file": w.rel, "id": "F1", "severity": "P3", "claim": "Typo"}
+    assert await answer(w, {"verdict": "approve", "findings": [note]}) == "started the critic, exchange 1"
+    async with w.db.session() as s:
+        brief = (await s.get(TeamTask, (await turns(w))[-1].task_id)).brief
+    assert "an implied edge case with no test" in brief and review_runs.SEVERITY not in brief
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "pass"

@@ -479,7 +479,8 @@ CONTINUED = "Continued: "  # a turn's block when its run ended before its report
 # Each run's record is bound to its review, role, run, candidate digest and the files' names and hashes; one that is
 # not, or is malformed, counts nothing.
 
-READER = 3  # goal_reviews.request["reader"]: severity rules and full reading
+READER = 4  # goal_reviews.request["reader"]: what blocks is ``SEVERITY``
+NOTES_READER = 3  # severity rules and full reading, P3 notes pass (``_V3_SEVERITY``)
 FULL_READ = 2  # full reading, every upheld finding blocks
 LEGACY = 1  # the reader of a review whose request names none: frozen before the check, it reads frozen files only
 COVERAGE = 1  # goal_review_turns.coverage["v"]
@@ -492,11 +493,16 @@ def reader(row: GoalReview) -> int | None:
     """The reader ``row`` was frozen under: LEGACY when its request names none, None for one this harness does not
     know (``plan`` holds such a review, and read_goal_file reads none of its files)."""
     value = row.request.get("reader", LEGACY)
-    return value if type(value) is int and value in (LEGACY, FULL_READ, READER) else None
+    return value if type(value) is int and value in (LEGACY, FULL_READ, NOTES_READER, READER) else None
 
 
 def reading_checked(row: GoalReview) -> bool:
-    return reader(row) in (FULL_READ, READER)
+    return reader(row) in (FULL_READ, NOTES_READER, READER)
+
+
+def notes_on(row: GoalReview) -> bool:
+    """Whether an upheld P3 of ``row`` is a note that does not block (a review frozen under the severity rules)."""
+    return reader(row) in (NOTES_READER, READER)
 
 
 def manifest(items: Sequence[tuple[str, str, str]], cited: Mapping[str, Sequence[str]]) -> dict[str, str]:
@@ -664,7 +670,7 @@ async def report_problem(db: Any, settings: Any, task_id: uuid.UUID, report: Map
                 )
             except review_judge.Malformed:
                 return None
-            if (what := approves(parsed, notes_enabled=reader(row) == READER)) is None:
+            if (what := approves(parsed, notes_enabled=notes_on(row))) is None:
                 return None
             items = await frozen_items(s, row)
             turns = await turns_of(s, row.id)
@@ -903,7 +909,7 @@ _V2_WORDS = {
     ),
 }
 
-_SEVERITY = (
+_V3_SEVERITY = (  # READER 3's rules: a review frozen under it keeps them
     "\nSeverity — what blocks\n"
     "P1: a wrong result; a crash; a NaN, infinity or division by zero reachable on valid input; a departure from a "
     "stated definition, formula, bound or signature; a missing required deliverable; data loss; a security hole.\n"
@@ -912,46 +918,72 @@ _SEVERITY = (
     "P3: everything else.\n"
     "P3 findings are notes. Passing with notes requires both roles to read every frozen file in full."
 )
-_ROLE_WORDS = {
-    ("reviewer", True): (
-        "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
-        "under COMMITS/ too, are the work and the only text you may cite; "
-        f"{TEAM_FILES}. Read them with read_goal_file, by the path listed. List each defect as a finding "
-        "citing file:line with the exact quoted text; prefer one root-cause finding over several symptoms. A finding "
-        f"needs only the lines it cites. {_FULL_READ} A text file you cannot read, or work INTENT asks for that is "
-        "missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file under COMMITS/ "
-        "is the harness's check of a commit range the lead names: read the diff there as the work; a commit it did "
-        "not find is already the harness's own finding. Approve when you find no P1 or P2. Include P3 notes in "
-        f"findings even when approving. Number every finding F1, F2, …, P3 notes too.{_SEVERITY}"
-    ),
-    ("reviewer", False): (
-        f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
-        "and not OUT_OF_SCOPE. Maintain the finding with code that survives the objection, or withdraw it. A "
-        "withdrawal after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, "
-        "approve again with a citation that grounds it, or withdraw it and raise the findings you now see. "
-        "Add new cited findings with fresh IDs only when withdrawing approval or sent back to finish reading. "
-        "Never list an earlier finding again: answer only the critic's disputes in responses. A new one takes the next "
-        "free number. "
-        "Approving again, or withdrawing your last finding, is an approval: "
-        f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} When the critic proposes a higher severity, withdraw the P3 "
-        'or maintain it with "severity": "P1" or "P2" in its response and a citation. '
-        f"Omit severity on other responses.{_SEVERITY}"
-    ),
-    ("critic", True): (
-        f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may be "
-        f"cited; {TEAM_FILES}. Audit R's claims, not the code in "
-        "isolation: for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the "
-        "file:line and quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no "
-        f"such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} "
-        f"or of a text file under {review_flow.ATTACHMENTS_DIR}/ that shows it. A verdict on a finding needs only the "
-        "lines it cites. OUT_OF_SCOPE never applies to a P1 in delivered code. Judge each P3 note by its id. "
-        "Disagree when a P3 should be P1 or P2; say which and why. Include the proposed severity in that "
-        'disagreement as "severity": "P1" or "P2". Omit severity otherwise. '
-        'Only when "approval" is among the ids to judge named below, give one verdict with that id: AGREE, or a '
-        f"disagreement with your reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} "
-        f"Every citation you give is checked against the files, whatever the verdict.{_SEVERITY}"
-    ),
-}
+# The one text of what blocks (READER 4), in every role's brief. G-0031: a result silently incomplete was filed as a
+# note while missing tests blocked, and the solution files were reviewed again unchanged.
+SEVERITY = (
+    "\nSeverity — what blocks\n"
+    "Only these block (P1 or P2). P1: a wrong result, a result that is silently incomplete or mislabelled among them "
+    "(cases left out, or numbered or named wrongly, with nothing said); a crash on valid input; a missing required "
+    "deliverable; data loss; a security hole. P2: slowness or resource use that is impractical at a size the task "
+    "states or clearly implies (name that size and the line of INTENT that states or implies it); a departure from a "
+    "stated definition, formula, bound or signature; required report content wrong in substance.\n"
+    "P3, a note that never blocks: everything else. A missing test, or a test that cannot fail, is P3 by itself, "
+    "unless INTENT explicitly requires that test as a deliverable. When the untested case actually gives a wrong "
+    "result, that wrong result is the finding, cited where the work produces it.\n"
+    "P3 findings are notes. Passing with notes requires both roles to read every frozen file in full."
+)
+# What a critic who asks to raise a P3 says, beside which severity and why (READER 4).
+RAISE_WORDS = ", naming the concrete input and the wrong outcome it gives: a missing or weak test is not enough"
+
+
+def _role_words(severity: str, raise_words: str = "") -> dict[tuple[str, bool], str]:
+    """The words of each role and turn of a review frozen under the severity rules (READER 3, and READER 4 with
+    ``SEVERITY`` and ``RAISE_WORDS``)."""
+    return {
+        ("reviewer", True): (
+            "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
+            "under COMMITS/ too, are the work and the only text you may cite; "
+            f"{TEAM_FILES}. Read them with read_goal_file, by the path listed. List each defect as a finding "
+            "citing file:line with the exact quoted text; prefer one root-cause finding over several symptoms. A "
+            f"finding needs only the lines it cites. {_FULL_READ} A text file you cannot read, or work INTENT asks for "
+            "that is missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file "
+            "under COMMITS/ is the harness's check of a commit range the lead names: read the diff there as the work; "
+            "a commit it did not find is already the harness's own finding. Approve when you find no P1 or P2. "
+            f"Include P3 notes in findings even when approving. Number every finding F1, F2, …, P3 notes too.{severity}"
+        ),
+        ("reviewer", False): (
+            f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
+            "and not OUT_OF_SCOPE. Maintain the finding with code that survives the objection, or withdraw it. A "
+            "withdrawal after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, "
+            "approve again with a citation that grounds it, or withdraw it and raise the findings you now see. "
+            "Add new cited findings with fresh IDs only when withdrawing approval or sent back to finish reading. "
+            "Never list an earlier finding again: answer only the critic's disputes in responses. A new one takes the "
+            "next free number. "
+            "Approving again, or withdrawing your last finding, is an approval: "
+            f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} When the critic proposes a higher severity, withdraw the P3 "
+            'or maintain it with "severity": "P1" or "P2" in its response and a citation. '
+            f"Omit severity on other responses.{severity}"
+        ),
+        ("critic", True): (
+            f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may "
+            f"be cited; {TEAM_FILES}. Audit R's claims, not the code in "
+            "isolation: for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the "
+            "file:line and quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have "
+            f"no such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of "
+            f"{INTENT_FILE} or of a text file under {review_flow.ATTACHMENTS_DIR}/ that shows it. A verdict on a "
+            "finding needs only the lines it cites. OUT_OF_SCOPE never applies to a P1 in delivered code. Judge each "
+            f"P3 note by its id. Disagree when a P3 should be P1 or P2; say which and why{raise_words}. Include the "
+            'proposed severity in that disagreement as "severity": "P1" or "P2". Omit severity otherwise. '
+            'Only when "approval" is among the ids to judge named below, give one verdict with that id: AGREE, or a '
+            "disagreement with your reason. AGREE on the approval is an approval: "
+            f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} "
+            f"Every citation you give is checked against the files, whatever the verdict.{severity}"
+        ),
+    }
+
+
+_V3_WORDS = _role_words(_V3_SEVERITY)
+_ROLE_WORDS = _role_words(SEVERITY, RAISE_WORDS)
 
 
 def brief(
@@ -992,7 +1024,7 @@ def brief(
         )
     elif not names:
         shown += "\n(none: the work is the summary)"
-    words = {LEGACY: _LEGACY_WORDS, FULL_READ: _V2_WORDS, READER: _ROLE_WORDS}[reader(row)]
+    words = {LEGACY: _LEGACY_WORDS, FULL_READ: _V2_WORDS, NOTES_READER: _V3_WORDS, READER: _ROLE_WORDS}[reader(row)]
     turn = words[(role, exchange == 1)] if role == "reviewer" else words[("critic", True)]
     if judge and role == "reviewer":
         turn += f" Answer exactly these in responses: {', '.join(judge)}."
@@ -1001,7 +1033,7 @@ def brief(
         if review_judge.APPROVAL not in judge:
             turn += f" Give no verdict with id {review_judge.APPROVAL}."
     spec = review_judge.envelope_spec(
-        role, exchange, str(row.digest), notes_enabled=reader(row) == READER, new_findings=new_findings
+        role, exchange, str(row.digest), notes_enabled=notes_on(row), new_findings=new_findings
     )
     again = (
         "\n\nYour last run of this turn ended before its report; what it received counts."
@@ -1153,7 +1185,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         step, persona=persona, model=model, frozen=frozen, names=names, notes=notes, binary=binary, bound=bound
     )
     accepted = _accepted(turns, row)
-    notes_enabled = reader(row) == READER
+    notes_enabled = notes_on(row)
     state = review_judge.replay(accepted, frozen, forced, notes_enabled=notes_enabled)
     done = [(t.role, t.exchange) for t in turns if t.state == "done"]
     runs = len(turns)
@@ -1820,7 +1852,7 @@ async def _start_role(
         row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen, judge, new_findings=adds
     )
     title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
-    typed = reader(row) == READER  # its report has the ``review`` field; an older review keeps the summary's block
+    typed = notes_on(row)  # its report has the ``review`` field; an older review keeps the summary's block
     done_when = (
         "The report you submit with submit_final_report has your envelope in its `review` field."
         if typed
