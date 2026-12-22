@@ -72,6 +72,11 @@ class InputsTest {
         assertEquals(Inputs.SliderSpec(0.0, 100.0, null), Inputs.sliderSpec(j("{}").jsonObject))
     }
 
+    @Test fun sliderMaxIsNeverBelowMin() {
+        assertEquals(Inputs.SliderSpec(10.0, 10.0, null), Inputs.sliderSpec(j("""{"min":10,"max":0}""").jsonObject))
+        assertEquals(Inputs.SliderSpec(200.0, 200.0, null), Inputs.sliderSpec(j("""{"min":200}""").jsonObject))
+    }
+
     @Test fun dateTimeNormalizesZonedInstantsToLocalWallClock() {
         val ny = ZoneId.of("America/New_York")
         assertEquals("2025-12-15T12:00", Inputs.normalizeForControl("2025-12-15T17:00:00Z", Inputs.DateKind.DATETIME, ny))

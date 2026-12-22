@@ -79,7 +79,7 @@ object Inputs {
     /** `steps` is a COUNT OF DIVISIONS: the step size is (max−min)/steps; absent = continuous. */
     fun sliderSpec(comp: JsonObject): SliderSpec {
         val min = (comp["min"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: 0.0
-        val max = (comp["max"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: 100.0
+        val max = maxOf(min, (comp["max"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: 100.0)   // Compose refuses a range that ends below its start
         val steps = (comp["steps"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
         return SliderSpec(min, max, if (steps != null && steps > 0) (max - min) / steps else null)
     }

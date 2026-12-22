@@ -95,4 +95,12 @@ class InputBindingTest {
         assertEquals(listOf("terrace"), Pointer.get(graph.store.surfaces["s"]!!.dataModel, "/where")!!.jsonArray.map { it.jsonPrimitive.content })
         rule.onNodeWithText("Ballroom").assertExists()
     }
+
+    @Test fun sliderWithItsMaxBelowItsMinIsDrawn() {
+        val graph = AppGraph(ApplicationProvider.getApplicationContext())
+        graph.store.apply(null, json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","components":[{"id":"root","component":"Slider","label":"N","min":10,"max":0}]}}""").jsonObject)
+        val host = SurfaceHost(graph, "s")
+        rule.setContent { NousThemed(Themes.nousDefault) { CompositionLocalProvider(LocalSurfaceHost provides host) { Render("root", null, 0, emptyList()) } } }
+        rule.onNodeWithText("N").assertExists()
+    }
 }
