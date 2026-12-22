@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -211,6 +212,24 @@ class OpenScreensTest {
             assertEquals(address, app.nextStartedActivity?.dataString)
             assertNull(app.nextStartedActivity)
         }
+    }
+
+    /** What uiautomator is told about the part with this tag. */
+    private fun resourceId(tag: String): String? {
+        val node = rule.onNodeWithTag(tag).fetchSemanticsNode()
+        return (node.root as ViewRootForTest).view.accessibilityNodeProvider.createAccessibilityNodeInfo(node.id)?.viewIdResourceName
+    }
+
+    @Test fun a_test_tag_is_the_resource_id_also_in_a_dialog() {
+        rule.runOnIdle {
+            receive("""{"updateComponents":{"surfaceId":"s","components":[
+                {"id":"note","component":"Modal","trigger":"more","content":"inside"},
+                {"id":"more","component":"Text","text":"More"},
+                {"id":"inside","component":"TextField","label":"Inside","value":{"path":"/name"}}]}}""")
+        }
+        assertEquals("textfield:name", resourceId("textfield:name"))
+        rule.onNodeWithTag("modal-trigger:note").performClick()
+        assertEquals("textfield:inside", resourceId("textfield:inside"))
     }
 
     @Test fun text_typed_key_by_key_stays_whole() {

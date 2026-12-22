@@ -49,6 +49,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -92,7 +94,8 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     LaunchedEffect(pairingWork) { if (configured && !graph.settings.configured) { configured = false; navigate(Route.Inbox) } }
     NousThemed(t) {
         CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }) {
-            Box(Modifier.fillMaxSize().background(t.bg).safeDrawingPadding()) {
+            // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
+            Box(Modifier.fillMaxSize().background(t.bg).safeDrawingPadding().semantics { testTagsAsResourceId = true }) {
                 if (!configured) ConnectScreen(graph) { configured = true; navigate(Route.Inbox) }
                 else when (route) {
                     Route.Inbox -> InboxScreen(graph, navigate)
