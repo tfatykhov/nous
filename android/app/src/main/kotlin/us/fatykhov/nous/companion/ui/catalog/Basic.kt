@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -217,7 +216,7 @@ fun IconView(node: Node.Render) {
 @Composable
 fun ButtonView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
-    val scope = rememberCoroutineScope()
+    val scope = host.graph.mainScope   // the screen's own scope would cancel the call when the card is left
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var refusal by remember { mutableStateOf<us.fatykhov.nous.companion.core.Refusal?>(null) }

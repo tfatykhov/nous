@@ -225,7 +225,6 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     var closeAllArmed by remember { mutableStateOf(false) }
     // Disarm on a timer; the getter alone never recomposed, so "sure?" could stay up indefinitely (codex P2).
     LaunchedEffect(closeAllArmed) { if (closeAllArmed) { delay(Shell.CLOSE_ALL_ARM_MS); closeAllArmed = false; closeAll.disarm() } }
-    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Nous", color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -250,7 +249,8 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
             if (micro.size >= 2) NousButton(onClick = {
                 val ids = closeAll.tap(micro.map { it.surfaceId })
                 closeAllArmed = ids == null
-                if (ids != null) scope.launch { for (id in ids) if (graph.store.surfaces.containsKey(id)) graph.engine.postAction(id, "app.close", "footer", JsonObject(emptyMap())) }
+                // One launch per app, on the app's scope: every request is made in this tap, and leaving the list stops none of them.
+                ids?.forEach { id -> if (graph.store.surfaces.containsKey(id)) graph.mainScope.launch { graph.engine.postAction(id, "app.close", "footer", JsonObject(emptyMap())) } }
             }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (closeAllArmed && closeAll.armed) "sure? close ${closeAll.armedIds.size} apps" else "close all apps (${micro.size})", color = t.accent)
             }
