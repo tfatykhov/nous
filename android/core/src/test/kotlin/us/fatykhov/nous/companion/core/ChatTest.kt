@@ -17,6 +17,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -54,12 +57,15 @@ private fun page(messages: List<JsonElement>, rev: String, more: Boolean) =
 private fun reset(name: String) = res(200, sample(name).replace("\"reset\": false", "\"reset\": true"))
 private val JsonElement.id get() = jsonObject["id"]!!.jsonPrimitive.long
 
-private fun TestScope.chat(server: ChatServer, token: Boolean = true) =
-    Chat(server.http, backgroundScope, StandardTestDispatcher(testScheduler), { currentTime }, { token })
-
 private val Chat.ids get() = messages.map { it.id }
 
 class ChatTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val file get() = File(folder.root, "chat.json")
+
+    private fun TestScope.chat(server: ChatServer, token: Boolean = true, file: File = this@ChatTest.file) =
+        Chat(server.http, file, backgroundScope, StandardTestDispatcher(testScheduler), { currentTime }, { token })
+
     /** One conversation: each request with the sample that answers it. */
     private val story = listOf(
         LIST to "first-page",
@@ -207,7 +213,7 @@ class ChatTest {
 
         for (answer in listOf(error(503, "NOT_READ"), res(503, login), res(500, ""), res(400, ""), res(200, "{}"))) {
             val (server, chat) = answered(answer, token = true)
-            assertEquals(ChatState.NOT_CONNECTED, chat.state, "${answer.status} ${answer.body}")
+            assertEquals(ChatState.NOT_CONNECTED to listOf(101L, 102L), chat.state to chat.ids, "${answer.status} ${answer.body}")
             advanceTimeBy(1000); runCurrent()
             assertEquals(listOf(LIST, read, read), server.log, "is asked again")
         }
@@ -229,6 +235,7 @@ class ChatTest {
             val case = "${answer.status} ${answer.body}, token $token"
             val (server, chat) = answered(answer, token)
             assertEquals(state, chat.state, case)
+            assertEquals(if (state == ChatState.NOT_ALLOWED) emptyList() else listOf(101L, 102L), chat.ids, case)
             assertEquals(Regex("Words for [A-Z_]+\\.").find(answer.body)?.value, chat.reason, case)
             chat.restart(); advanceTimeBy(3_600_000); runCurrent()
             assertEquals(listOf(LIST, read), server.log, "$case ends the reading")
@@ -378,5 +385,86 @@ class ChatTest {
         val (oldBlocks, newBlocks) = listOf(old, new).map { (it[1] as ChatPart.Text).blocks }
         assertEquals(Markdown.parse("# Plan\n\nFirst.\n\nSecond."), newBlocks)
         assertEquals(listOf(true, true, false), oldBlocks.zip(newBlocks) { a, b -> a === b })
+    }
+
+    @Test fun draft_and_entries_survive_a_new_Chat_object() = runTest {
+        val chat = chat(ChatServer())
+        chat.draft = " Yes,\n“do it” "; chat.send()
+        advanceTimeBy(5000); chat.draft = "No"; chat.send()
+        chat.draft = " and th"
+        assertEquals(listOf(" Yes,\n“do it” " to 0L, "No" to 5000L), chat.entries.map { it.text to it.at })
+        assertEquals(2, chat.entries.map { it.clientId }.toSet().size)
+
+        val next = chat(ChatServer())
+        assertEquals(chat.entries, next.entries)
+        assertEquals(" and th", next.draft)
+    }
+
+    @Test fun a_blank_draft_makes_no_entry() = runTest {
+        val chat = chat(ChatServer())
+        chat.draft = " \n"; chat.send()
+        assertEquals(emptyList(), chat.entries)
+        assertEquals(" \n", chat.draft)
+    }
+
+    @Test fun a_file_that_cannot_be_read_or_written_stops_nothing() = runTest {
+        file.writeText("""{"draft":"Ye""")
+        val chat = chat(ChatServer())
+        assertEquals("" to emptyList(), chat.draft to chat.entries)
+
+        val nowhere = chat(ChatServer(), file = File(folder.root, "missing/chat.json"))
+        nowhere.draft = "Yes"; nowhere.send()
+        assertEquals("Yes", nowhere.entries.single().text)
+    }
+
+    @Test fun the_entry_and_the_emptied_draft_are_one_write() = runTest {
+        // Every write moves a finished file onto this one.
+        val writes = mutableListOf<String>()
+        val watched = object : File(file.path) {
+            override fun toPath() = super.toPath().also { writes += File("$path.tmp").readText() }
+        }
+        val chat = chat(ChatServer(), file = watched)
+        chat.draft = "Yes"
+        writes.clear(); chat.send()
+        assertEquals(listOf("""{"draft":"","entries":[{"client_id":"${chat.entries.single().clientId}","text":"Yes","at":0,"reply_id":null,"refusal":null}]}"""), writes)
+        assertEquals("", chat.draft)
+    }
+
+    @Test fun forget_leaves_nothing_on_disk() = runTest {
+        val server = ChatServer(LIST to page("reopened"))
+        val chat = chat(server)
+        chat.draft = "Yes"; chat.send(); chat.draft = "And"
+        chat.onScreen(true); runCurrent()
+        chat.loadOlder(); runCurrent()
+        val asked = server.log.toList()
+        File("$file.tmp").writeText("left by a write that was cut off")
+        chat.forget()
+        server.answer("$LIST?after=218&seen=k7-152", page("new-chat-1-tapped")); server.answer("$LIST?before=169", page("older-1"))
+        runCurrent(); advanceTimeBy(3_600_000); runCurrent()
+        assertEquals(emptyList(), folder.root.list()!!.toList())
+        assertEquals("" to emptyList(), chat.draft to chat.entries)
+        assertEquals(emptyList(), chat.messages)
+        assertEquals(asked, server.log)
+        assertEquals(ChatState.NOT_PAIRED, chat.state)
+        assertFalse(chat.hasOlder || chat.loadingOlder)
+    }
+
+    @Test fun not_allowed_clears_the_conversation_and_keeps_draft_and_unsent() = runTest {
+        val unsent = """{"client_id":"b","text":"And this","at":2,"reply_id":null,"refusal":null}"""
+        file.writeText("""{"draft":"More","entries":[{"client_id":"a","text":"Yes","at":1,"reply_id":104,"refusal":null},$unsent]}""")
+        val server = ChatServer(LIST to page("first-page"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        assertEquals(listOf("a", "b"), chat.entries.map { it.clientId })
+        server.answer("$LIST?after=102&seen=k7-31", error(403, "DEVICE_CHAT_NOT_ALLOWED")); runCurrent()
+        assertEquals(ChatState.NOT_ALLOWED, chat.state)
+        assertEquals(emptyList(), chat.messages)
+        assertFalse(chat.hasOlder)
+        for (one in listOf(chat, chat(ChatServer()))) {
+            assertEquals("More", one.draft)
+            assertEquals(listOf("b"), one.entries.map { it.clientId })
+        }
+        chat.onScreen(false); chat.onScreen(true); runCurrent()
+        assertEquals(LIST, server.log.last(), "back on screen, a first read")
     }
 }

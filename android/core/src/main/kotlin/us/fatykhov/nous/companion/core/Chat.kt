@@ -11,12 +11,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 
 /**
  * One message of the owner's chat, as the server sent it (docs/reference/companion-chat.md).
@@ -51,6 +60,19 @@ sealed interface ChatPart {
     data class Unknown(val type: String) : ChatPart
 }
 
+/** A message or a New chat that was tapped here and that the list does not show yet. */
+data class ChatEntry(
+    val clientId: String,
+    /** As typed; null for a New chat. */
+    val text: String?,
+    /** When it was tapped, in ms since 1970. */
+    val at: Long,
+    /** The id of the reply, once the message is accepted. */
+    val replyId: Long? = null,
+    /** The server's sentence, once it has refused the message for good. */
+    val refusal: String? = null,
+)
+
 /** What the last answer said. All but the first three end the reading until the chat next comes on screen, or [Chat.retry]. */
 enum class ChatState {
     /** Nothing was read yet. */
@@ -71,7 +93,8 @@ enum class ChatState {
 }
 
 /**
- * The owner's chat: reads the server's messages while the chat is on screen, and holds them in memory.
+ * The owner's chat: reads the server's messages while the chat is on screen, and holds them in memory. The draft
+ * and what was tapped but is not in the list yet are kept in [file].
  *
  * Not thread-safe: the app confines it, and [scope], to the main dispatcher; only the answers are taken apart
  * on [parsing]. The reading loop keeps its place in the fields alone, so a wait is ended by cancelling the
@@ -79,6 +102,7 @@ enum class ChatState {
  */
 class Chat(
     private val http: Http,
+    private val file: File,
     private val scope: CoroutineScope,
     private val parsing: CoroutineDispatcher = Dispatchers.Default,
     private val nowMs: () -> Long = System::currentTimeMillis,
@@ -95,6 +119,17 @@ class Chat(
     /** The server has messages below the first one held. */
     var hasOlder = false; private set
     var loadingOlder = false; private set
+
+    /** What is in the text field, as typed. */
+    var draft: String
+        get() = kept.draft
+        set(v) { kept = kept.copy(draft = v) }
+    /** In the order of the taps, to be shown below [messages]. */
+    val entries: List<ChatEntry> get() = kept.entries
+
+    /** Every change of it is one write, so a new entry and the emptied draft never part. */
+    private var kept = try { Kept(Json.parseToJsonElement(file.readText()).jsonObject) } catch (_: Exception) { Kept() }
+        set(v) { field = v; write(); changed() }
 
     private var visible = false
     private var loop: Job? = null
@@ -140,6 +175,32 @@ class Chat(
         }
     }
 
+    /** Makes an entry of the draft. */
+    fun send() {
+        if (draft.isBlank()) return
+        kept = Kept("", entries + ChatEntry(UUID.randomUUID().toString(), draft, nowMs()))
+    }
+
+    /** The phone is no longer paired: ends every request and deletes messages, entries and draft. */
+    fun forget() {
+        loop?.cancel()
+        clear()
+        kept = Kept()
+        say(ChatState.NOT_PAIRED)
+    }
+
+    // shortcut: each typed character writes this small file on the caller's thread, hand it to a writer if typing ever stutters
+    private fun write() {
+        val next = File("$file.tmp")
+        try {
+            if (kept == Kept()) { next.delete(); file.delete(); return }
+            next.writeText(kept.toJson())
+            Files.move(next.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: IOException) {
+            // No room: it is still held in memory.
+        }
+    }
+
     private suspend fun read() {
         var pause = FIRST_PAUSE_MS
         while (true) {
@@ -173,10 +234,18 @@ class Chat(
         messages = (messages + new).associateBy { it.id }.values.sortedBy { it.id }
     }
 
+    /** Drops the conversation: the next read is a first one, and an older page still on its way is thrown away. */
+    private fun clear() {
+        older?.cancel()
+        loadingOlder = false
+        hasOlder = false
+        messages = emptyList()
+        seen = null
+    }
+
     /** Takes a first page, or the page of a reset, in place of all that is held. */
     private fun newest(page: Page) {
-        older?.cancel()   // it was asked for below a list that is gone
-        loadingOlder = false
+        clear()
         hasOlder = page.more
         messages = page.messages
         seen = page.rev
@@ -218,6 +287,10 @@ class Chat(
         }
         loop?.cancel()
         seen = null   // so the next read is answered at once, not when there is news
+        if (end == ChatState.NOT_ALLOWED) {
+            clear()
+            kept = kept.copy(entries = entries.filter { it.replyId == null })
+        }
         say(end, error?.get("message")?.stringOrNull)
         return null
     }
@@ -225,6 +298,22 @@ class Chat(
 
 private const val FIRST_PAUSE_MS = 1_000L
 private const val LAST_PAUSE_MS = 30_000L
+
+/** What the file holds. */
+private data class Kept(val draft: String = "", val entries: List<ChatEntry> = emptyList()) {
+    constructor(o: JsonObject) : this(o.text("draft"), o.getValue("entries").jsonArray.map { it.jsonObject }.map { e ->
+        ChatEntry(e.text("client_id"), e["text"]?.stringOrNull, e.getValue("at").jsonPrimitive.long, e["reply_id"]?.jsonPrimitive?.longOrNull, e["refusal"]?.stringOrNull)
+    })
+
+    fun toJson(): String = buildJsonObject {
+        put("draft", draft)
+        putJsonArray("entries") {
+            for (e in entries) addJsonObject {
+                put("client_id", e.clientId); put("text", e.text); put("at", e.at); put("reply_id", e.replyId); put("refusal", e.refusal)
+            }
+        }
+    }.toString()
+}
 
 /** One answer to a read. Throws when anything in it cannot be read: a page counts as a whole or not at all. */
 private class Page(o: JsonObject, held: Map<Long, ChatMessage>) {
