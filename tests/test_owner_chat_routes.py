@@ -45,7 +45,8 @@ def _app(tmp_path, on: bool, runner: _Runner | None = None):
 
     async def begin(origin: str, text: str, client_id: str | None = None) -> Turn:
         chat.kept.append(text)
-        return Turn(id=7, origin=origin, session_id=SHARED)
+        chat._turns[7] = Turn(id=7, origin=origin, session_id=SHARED)
+        return chat._turns[7]
 
     async def ours(session_id: object) -> bool:
         chat.lookups.append(session_id)
@@ -85,6 +86,19 @@ async def test_a_proven_telegram_call_joins_and_is_kept(tmp_path) -> None:
     assert chat.kept == [f"{MESSAGE}\nAttached: a.txt"]
     saved = chat._save.await_args.args
     assert saved[1] == "done" and saved[0].parts == [{"type": "text", "text": "hello"}]
+
+
+async def test_a_card_made_in_a_call_without_a_stream_is_part_of_its_reply(tmp_path) -> None:
+    app, chat, runner = _app(tmp_path, on=True)
+    answer = runner.run_turn.return_value
+
+    async def run_turn(session_id: str, *_args: object, **_kw: object) -> object:
+        chat._shown(session_id, "card", "Card", "app")
+        return answer
+
+    runner.run_turn.side_effect = run_turn
+    await _call(app, "POST", "/chat", "owner", OWNER_CHAT)
+    assert [part["type"] for part in chat._save.await_args.args[0].parts] == ["surface", "text"]
 
 
 async def test_a_failed_reply_is_kept_as_failed(tmp_path) -> None:

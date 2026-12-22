@@ -6413,7 +6413,7 @@ Rules:
         platform_instructions = {
             "telegram": self._TELEGRAM_FORMAT_INSTRUCTIONS,
             "companion": self._COMPANION_FORMAT_INSTRUCTIONS,
-        }.get(platform or "")
+        }.get(platform if isinstance(platform, str) else "")  # a caller's body can hold anything
 
         # F036: 3-tier split path
         if self._settings.cache_split_system_prompt and turn_context.sections_by_tier:

@@ -214,6 +214,19 @@ async def test_new_503_or_unreachable_says_so_and_keeps_the_session(status: int)
     assert all(m != "DELETE" for m, _p, _h in api.requests)
 
 
+async def test_new_does_not_wait_longer_for_the_route_than_the_delete_did() -> None:
+    limits = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        limits.append(request.extensions["timeout"]["read"])
+        return httpx.Response(202, json={})
+
+    bot = _bot(_Api())
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    await bot._handle_update(_message("/new"))
+    assert limits == [10]
+
+
 async def test_new_never_calls_the_route_for_others() -> None:
     api = _Api(OK_ANSWERS)
     # a group chat the owner id belongs to is not private: chat id differs from user id

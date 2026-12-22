@@ -4959,7 +4959,7 @@ class Settings(BaseSettings):
         False,
         description=(
             "Gives the companion app a chat that is one conversation with your private Telegram chat. "
-            "Its messages are kept for a year."
+            "What you write while it is off is not part of it. While it is on, messages older than a year are deleted."
         ),
     )
     # F092: max outbox rows replayed on SSE reconnect before the server gives up and sends a resync control event

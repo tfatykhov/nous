@@ -76,7 +76,8 @@ class Turn:
     new_paragraph: bool = False
     saved_at: float = field(default_factory=time.monotonic)
     task: asyncio.Task[None] | None = None
-    cut: bool = False  # its task was cancelled
+    begun: bool = False  # its task has made its first step
+    cut: bool = False  # it is to end now
     stopped: bool = False  # by the owner
     finished: bool = False  # its end is being saved
 
@@ -126,6 +127,7 @@ class OwnerChat:
         self._guard = guard
         self._surfaces = surfaces
         self._listening = False
+        self._no_secret_logged = False
         # Held while a message is stored and while a page is read: the session is picked once, a page never holds a
         # running reply this process does not know, and ids become visible in rising order (a client asks only for
         # ids above those it has). Every insert into the table must hold it.
@@ -161,6 +163,12 @@ class OwnerChat:
             return Entry(session_id, channel, None)
         ours = self._channel is not None and channel == self._channel
         if not await self._guard.grants(request, OWNER):
+            if ours and not self._no_secret_logged:
+                self._no_secret_logged = True
+                logger.warning(
+                    "a message of the owner's Telegram chat came without the owner's secret, so it is not part of the "
+                    "shared chat: set NOUS_OWNER_ROUTE_SECRET for the bot"
+                )
             return Entry(await self.guest_session(session_id), None if ours else channel, None)
         if ours and body.get("platform") == "telegram":
             try:
@@ -206,7 +214,6 @@ class OwnerChat:
         if isinstance(turn, int):
             return turn
         turn.task = asyncio.create_task(self._drive(turn, text), name=f"owner-chat-{turn.id}")
-        await asyncio.sleep(0)  # a task cancelled before its first step would never end the reply
         return turn.id
 
     async def _begin(self, origin: str, text: str, client_id: str | None = None) -> Turn | int:
@@ -270,6 +277,10 @@ class OwnerChat:
         return found.scalar()
 
     async def _drive(self, turn: Turn, text: str) -> None:
+        turn.begun = True
+        if turn.cut:
+            await self.finish(turn, "interrupted")
+            return
         try:
             stream = self._runner.stream_chat(
                 turn.session_id,
@@ -294,10 +305,12 @@ class OwnerChat:
                 task = asyncio.current_task()
                 cancelled = cancelled or (task is not None and task.cancelling() > 0)
                 await self._take(turn, event)
-                if event.type == "done" and not cancelled:
+                if event.type == "error":
+                    status = "failed"  # the model failed; the stream ends after it as if all were well
+                elif event.type == "done" and not cancelled:
                     status = "done"
                 yield event
-            if not cancelled:
+            if status == "interrupted" and not cancelled:
                 status = "done"
         except Exception:
             status = "failed"
@@ -309,6 +322,7 @@ class OwnerChat:
                 await asyncio.shield(self.finish(turn, status))
 
     async def _take(self, turn: Turn, event: Any) -> None:
+        changed = True
         if event.type in ("text_delta", "text"):  # "text" is a censor's refusal
             turn.write(event.text)
             turn.activity = "writing"
@@ -317,8 +331,10 @@ class OwnerChat:
         elif event.type in ("thinking_start", "redacted_thinking") or turn.activity == "waiting":
             turn.activity = "thinking"
         else:
-            return
-        self._note_change()
+            changed = False
+        if changed:
+            self._note_change()
+        # On every event, also a keepalive: a long tool call must not leave the text before it unsaved.
         if turn.parts and time.monotonic() - turn.saved_at > SAVE_SECONDS:
             turn.saved_at = time.monotonic()
             await self._save(turn, "running")
@@ -424,13 +440,17 @@ class OwnerChat:
 
     @staticmethod
     def _cut(turn: Turn) -> bool:
-        """Cancel the turn, once, and not when it is ending already: that would cut off its last save."""
+        """Cancel the turn, once, and not when it is ending already: that would cut off its last save. A task
+        cancelled before its first step would run none of its code, not even the end of the reply, so it ends itself."""
         if turn.finished or turn.cut:
             return False
         turn.cut = True
-        return turn.task.cancel()
+        return turn.task.cancel() if turn.begun else True
 
     async def _end(self, session_id: str) -> None:
+        # end_conversation looks back on the conversation before it waits for the session lock.
+        while any(turn.session_id == session_id for turn in self._turns.values()):
+            await self._changed.wait()
         try:
             await self._runner.end_conversation(session_id)
         except Exception as exc:
@@ -573,7 +593,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             try:
                 return await handler(request)
             except NotSaved:
-                return _refuse(503, "NOT_SAVED", "Nous could not save this, so nothing was sent. Try again.")
+                return _refuse(503, "NOT_SAVED", "Nous could not save this. Try again.")
 
         return checked
 
@@ -585,9 +605,12 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         except ValueError:
             return _refuse(400, "BAD_REQUEST", "before, after and limit must be whole numbers.")
         limit = 50 if limit is None else min(max(limit, 1), PAGE_MAX)
-        return JSONResponse(
-            await chat.page(before=before, after=after, seen=request.query_params.get("seen"), limit=limit)
-        )
+        try:
+            page = await chat.page(before=before, after=after, seen=request.query_params.get("seen"), limit=limit)
+        except Exception as exc:
+            logger.warning("the owner's chat could not be read (%s)", type(exc).__name__)
+            return _refuse(503, "NOT_READ", "Nous could not read the chat. Try again.")
+        return JSONResponse(page)
 
     async def send(request: Request) -> JSONResponse:
         """POST /conversation/messages"""
@@ -601,6 +624,8 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             return _refuse(400, "BAD_REQUEST", "Write a message first.")
         if client_id is not None and (not isinstance(client_id, str) or not 0 < len(client_id) <= 64):
             return _refuse(400, "BAD_REQUEST", "client_id must be a text of up to 64 characters.")
+        if client_id is not None and _clean(client_id) != client_id:
+            return _refuse(400, "BAD_REQUEST", "client_id has a character that cannot be stored.")
         if len(text) > TEXT_MAX_CHARS:
             return _refuse(413, "TOO_LONG", f"This message is too long. The limit is {TEXT_MAX_CHARS:,} characters.")
         if text.strip().lower() == "/new":
@@ -611,7 +636,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         try:
             return JSONResponse({"id": await chat.send(text.strip(), client_id)}, status_code=202)
         except Busy:
-            return _refuse(429, "BUSY", "Nous still has your last messages to answer. Wait for a reply first.")
+            return _refuse(429, "BUSY", "Nous is still answering your last messages. Try again in a moment.")
 
     async def stop(request: Request) -> JSONResponse:
         """POST /conversation/messages/{id}/stop"""

@@ -215,6 +215,8 @@ def create_app(
             message = settings.attachments_default_prompt
 
         session_id, channel, turn = await owner_chat.admit(request, body, kept)
+        if turn is not None:
+            turn.activity = "thinking"  # no event will say so, and a card goes only to a reply that has begun
 
         try:
             debug = body.get("debug", False)

@@ -7,8 +7,10 @@ The runner is a fake whose ``stream_chat`` is an async generator the test contro
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
+import json
 import time
 import weakref
 from contextlib import asynccontextmanager
@@ -261,7 +263,7 @@ async def test_second_message_joins_the_first_ones_session(env):
 async def test_message_after_the_idle_timeout_starts_another_session(env):
     await env.chat.send("one", None)
     await settled(env)
-    await age_all(env, IDLE)
+    await age_all(env, IDLE - 30)  # within the last minute it is left to end
     await env.chat.send("two", None)
     await settled(env)
     assert len(await sessions(env)) == 2
@@ -288,6 +290,23 @@ async def test_new_chat_starts_another_session_and_ends_the_old_one_once(env):
     await env.chat.send("two", None)
     await settled(env)
     assert len(await sessions(env)) == 2
+
+
+async def test_new_chat_ends_the_old_session_only_after_its_last_reply(env, gate):
+    left: list[int] = []
+
+    async def end_conversation(session_id):  # it looks back on the conversation before it takes the session lock
+        left.append(len(env.chat._turns))
+
+    env.runner.script, env.runner.end_conversation = blocked_on(gate), end_conversation
+    await env.chat.send("one", None)
+    await env.chat.send("two", None)
+    await until(lambda: env.runner.ran)
+    await env.chat.start_new("companion")
+    await asyncio.sleep(0.01)
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(*env.chat._closing), 3)
+    assert left == [0]
 
 
 async def test_new_chat_twice_makes_one_divider(env):
@@ -380,9 +399,8 @@ async def test_a_censors_refusal_is_kept(env):
     assert (await row(env, reply)).parts == [{"type": "text", "text": "I can't help with that."}]
 
 
-async def test_a_running_reply_is_saved_while_it_runs(env, gate, monkeypatch):
-    monkeypatch.setattr(owner_chat, "SAVE_SECONDS", -1.0)
-    env.runner.script = blocked_on(gate)
+def noting_saves(env: Env, monkeypatch) -> asyncio.Event:
+    """Set once a save is committed."""
     save, committed = env.chat._save, asyncio.Event()
 
     async def noted(*args):
@@ -391,6 +409,30 @@ async def test_a_running_reply_is_saved_while_it_runs(env, gate, monkeypatch):
         return saved
 
     monkeypatch.setattr(env.chat, "_save", noted)
+    return committed
+
+
+async def test_what_a_reply_has_is_saved_while_its_tool_runs(env, gate, monkeypatch):
+    async def script(sid, text):
+        yield ev("text_delta", "a")
+        yield ev("tool_start", tool="push_surface")
+        env.surfaces.push_listeners[0](sid, "card", "Card", "app")
+        monkeypatch.setattr(owner_chat, "SAVE_SECONDS", -1.0)  # the time has come, and only keepalives follow
+        yield ev("keepalive")
+        await gate.wait()
+        yield ev("done")
+
+    env.runner.script, committed = script, noting_saves(env, monkeypatch)
+    reply = await env.chat.send("go", None)
+    await asyncio.wait_for(committed.wait(), 3)
+    assert [p["type"] for p in (await row(env, reply)).parts] == ["text", "surface"]
+    gate.set()
+    await settled(env)
+
+
+async def test_a_running_reply_is_saved_while_it_runs(env, gate, monkeypatch):
+    monkeypatch.setattr(owner_chat, "SAVE_SECONDS", -1.0)
+    env.runner.script, committed = blocked_on(gate), noting_saves(env, monkeypatch)
     reply = await env.chat.send("go", None)
     await asyncio.wait_for(committed.wait(), 3)
     saved = await row(env, reply)
@@ -401,6 +443,23 @@ async def test_a_running_reply_is_saved_while_it_runs(env, gate, monkeypatch):
 
 
 # ---- endings -----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("gone", [False, True])
+async def test_an_error_of_the_model_fails_the_reply_and_keeps_the_text_so_far(env, gone):
+    async def script(sid, text):
+        yield ev("text_delta", "partial")
+        yield ev("error", "overloaded")  # stream_chat ends after it, without an exception
+
+    env.runner.script = script
+    entry = await telegram(env)
+    stream = env.chat.follow(entry.turn, env.runner.stream_chat(entry.session_id, "hi"))
+    async for event in stream:
+        if gone and event.type == "error":  # the bot hangs up as soon as it has the error
+            break
+    await stream.aclose()
+    kept = await row(env, entry.turn.id)
+    assert (kept.status, kept.parts) == ("failed", [{"type": "text", "text": "partial"}])
 
 
 async def test_an_exception_fails_the_reply_and_keeps_the_text_so_far(env):
@@ -437,6 +496,18 @@ async def test_stop_ends_the_reply_as_stopped(env, gate, swallow):
     await settled(env)
     assert env.chat.stop(reply) is True  # a second tap is no error
     assert await status_of(env, reply) == "stopped"
+
+
+@pytest.mark.parametrize("closing", [False, True])
+async def test_a_reply_that_is_ended_before_its_task_has_begun_does_not_stay_open(env, closing):
+    reply = await env.chat.send("go", None)  # it returns before the first step of the task
+    if closing:
+        await env.chat.close()
+    else:
+        env.chat.stop(reply)
+    await settled(env)
+    assert await status_of(env, reply) == ("interrupted" if closing else "stopped")
+    assert env.runner.calls == []
 
 
 async def test_stop_while_the_turn_waits_for_the_session_lock(env, gate):
@@ -776,12 +847,45 @@ async def test_a_second_tap_on_stop_does_not_cut_off_the_saving(env, gate):
     assert (await env.chat.page())["messages"][-1]["status"] == "stopped"
 
 
-async def test_a_turn_that_cannot_even_start_ends_as_failed(env):
+async def test_a_second_tap_on_stop_does_not_cut_off_what_the_turn_does_at_its_end(env, gate):
+    ending, go_on, ended = asyncio.Event(), asyncio.Event(), []
+
+    async def script(sid, text):
+        yield ev("text_delta", "a")
+        with contextlib.suppress(asyncio.CancelledError):
+            await gate.wait()
+        ending.set()
+        await go_on.wait()  # stream_chat keeps the turn in the memory here
+        ended.append(text)
+        yield ev("done")
+
+    env.runner.script = script
+    reply = await env.chat.send("go", None)
+    await until(lambda: env.chat._turns[reply].parts)
+    env.chat.stop(reply)
+    await asyncio.wait_for(ending.wait(), 3)
+    env.chat.stop(reply)
+    await asyncio.sleep(0.01)
+    go_on.set()
+    await settled(env)
+    assert (ended, await status_of(env, reply)) == (["go"], "stopped")
+
+
+@pytest.mark.parametrize("tapped", [False, True])
+async def test_a_turn_that_cannot_even_start_ends_as_failed(env, tapped):
+    saving, go_on = asyncio.Event(), asyncio.Event()
+
     def broken(*_args, **_kwargs):
+        env.db.pause = (saving, go_on)
         raise RuntimeError("no dispatcher")
 
     env.runner.stream_chat = broken
     reply = await env.chat.send("go", None)
+    await asyncio.wait_for(saving.wait(), 3)
+    if tapped:
+        env.chat.stop(reply)  # while its end is being saved
+        await asyncio.sleep(0.01)
+    go_on.set()
     await settled(env)
     assert await status_of(env, reply) == "failed"
 
@@ -976,6 +1080,16 @@ async def test_an_unproven_caller_gets_neither_the_channel_nor_a_session_of_the_
     assert await env.chat.may_end(request(OWNER_SECRET), "shared") is True
 
 
+async def test_a_bot_without_the_owners_secret_is_warned_about_once(env, caplog):
+    for _ in range(2):
+        await telegram(env, request_=request())
+    await telegram(env, request_=request(), chat_id=99)
+    assert [r.getMessage() for r in caplog.records if "NOUS_OWNER_ROUTE_SECRET" in r.getMessage()] == [
+        "a message of the owner's Telegram chat came without the owner's secret, so it is not part of the shared chat: "
+        "set NOUS_OWNER_ROUTE_SECRET for the bot"
+    ]
+
+
 async def test_an_unproven_caller_keeps_its_own_session_and_other_channels(env):
     entry = await env.chat.admit(request(), {"platform": "telegram", "chat_id": 99, "session_id": "theirs"}, "hi")
     assert (entry.session_id, entry.channel) == ("theirs", "telegram:99")
@@ -991,6 +1105,12 @@ async def test_a_session_that_cannot_be_looked_up_counts_as_the_owners(env):
 async def test_the_owner_outside_the_telegram_chat_gets_no_reply_of_the_shared_chat(env):
     entry = await env.chat.admit(request(OWNER_SECRET), {"platform": "telegram", "chat_id": 7}, "hi")
     assert (entry.channel, entry.turn) == ("telegram:7", None)
+    assert await rows(env) == []
+
+
+async def test_a_call_that_only_names_the_owners_channel_gets_no_reply_of_the_shared_chat(env):
+    entry = await env.chat.admit(request(OWNER_SECRET), {"channel": "telegram:42", "session_id": "ping"}, "hi")
+    assert (entry.session_id, entry.channel, entry.turn) == ("ping", "telegram:42", None)
     assert await rows(env) == []
 
 
@@ -1053,10 +1173,13 @@ async def test_the_routes_answer_404_while_the_setting_is_off(env, client):
         {"text": "hi", "client_id": 5},
         {"text": "hi", "client_id": ""},
         {"text": "hi", "client_id": "x" * 65},
+        {"text": "hi", "client_id": "a\x00b"},
+        {"text": "hi", "client_id": "a\ud83d"},
     ],
 )
 async def test_a_bad_message_is_a_400(client, body):
-    response = await client.post("/conversation/messages", json=body, headers=OWNER)
+    # json.dumps writes half of a surrogate pair as an escape, as a client can; httpx refuses to.
+    response = await client.post("/conversation/messages", content=json.dumps(body), headers=OWNER)
     assert (response.status_code, code(response)) == (400, "BAD_REQUEST")
 
 
@@ -1143,6 +1266,12 @@ async def test_a_message_that_cannot_be_saved_is_a_503(env, client):
     env.db.broken = True
     response = await client.post("/conversation/messages", json={"text": "x"}, headers=OWNER)
     assert (response.status_code, code(response)) == (503, "NOT_SAVED")
+
+
+async def test_a_read_that_fails_is_a_503(env, client):
+    env.db.broken = True
+    response = await client.get("/conversation/messages", headers=OWNER)
+    assert (response.status_code, code(response)) == (503, "NOT_READ")
 
 
 async def test_slash_new_starts_a_new_chat_and_is_not_a_message(env, client):

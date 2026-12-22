@@ -24,6 +24,7 @@ nous/
 │   ├── events.py               # Event bus (async pub/sub)
 │   ├── utils.py                # Shared utilities
 │   ├── tool_markup.py          # Strips tool-call markup a model leaked into a stored value (</content><parameter ...>), used by the memory write paths and scripts/ops/clean_tool_markup.py
+│   ├── tables_to_lists.py      # F127: turns the Markdown tables of a text into lists, for clients that draw no table (the companion chat)
 │   ├── loop_watchdog.py        # Event-loop stall watchdog (stack dump + exit)
 │   ├── log_redaction.py        # Logging setup for both entry points: keeps the bot token and the API key out of the logs
 │   ├── cancellation.py         # cancel_requested(): a task's own cancellation, as opposed to one that came out of something it awaited

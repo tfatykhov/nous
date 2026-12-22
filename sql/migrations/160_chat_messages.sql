@@ -10,8 +10,8 @@
 -- nous_system.a2ui_surfaces. The role result and the status deleted are allowed and not written yet.
 --
 -- Written only while companion_chat_enabled is on, and only for the owner's own private chat (nous/api/owner_chat.py).
--- Rows are deleted after 365 days. No grant: the agent's db_query reader cannot read it. Every statement is IF NOT
--- EXISTS, so the file applies twice.
+-- Rows older than 365 days are deleted when a message is sent, so not while it is off. No grant: the agent's db_query
+-- reader cannot read it. Every statement is IF NOT EXISTS, so the file applies twice.
 --
 -- Rollback: roll back the application (an older one never reads the table), then DROP TABLE heart.chat_messages and
 -- delete version 160 from schema_migrations.

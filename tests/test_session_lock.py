@@ -359,11 +359,12 @@ def _prompt_text(split: bool, platform: str | None) -> str:
         ("telegram", TELEGRAM, COMPANION),
         (None, None, None),
         ("web", None, None),
+        (["telegram"], None, None),  # a caller's body can hold anything
     ],
 )
 def test_platform_formatting_instructions(split, platform, present, absent):
     text = _prompt_text(split, platform)
-    if platform is None or platform == "web":
+    if present is None:
         assert COMPANION not in text and TELEGRAM not in text
     else:
         assert present in text

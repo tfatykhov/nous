@@ -269,6 +269,9 @@ async def test_telegram_stream_is_the_same_with_the_switch_on_and_off(db: Any, c
         streams.append(data(await w.telegram("hello", "bot-6")))
         if case == "tool call":
             assert w.dispatcher.dispatch.await_count == 1
+        if on:
+            [kept] = [m["status"] for m in await w.settled() if m["role"] == "assistant"]
+            assert kept == {"tool call": "done", "model error": "failed", "refused": "done"}[case]
     assert streams[0] == streams[1] and streams[0]
     assert streams[0][-1]["type"] == {"tool call": "done", "model error": "error", "refused": "done"}[case]
 
