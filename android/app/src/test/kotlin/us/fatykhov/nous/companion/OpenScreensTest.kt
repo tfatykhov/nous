@@ -238,6 +238,19 @@ class OpenScreensTest {
         assertEquals(JsonPrimitive("Ada"), Pointer.get(graph.store.surfaces["s"]!!.dataModel, "/name"))
     }
 
+    /** An app that is only a footer. All apps give their footer the same id. */
+    private fun receiveApp(id: String) = receive("""{"createSurface":{"surfaceId":"$id","catalogId":"c","components":[
+        {"id":"root","component":"Column","children":["footer"]},{"id":"footer","component":"AppFooter"}]}}""")
+
+    @Test fun a_question_stays_with_the_card_it_was_asked_on() {
+        rule.runOnIdle { receiveApp("a"); receiveApp("b"); route = Route.Surface("a") }
+        rule.onNodeWithText("close").performClick()
+        rule.onNodeWithText("sure? close").assertExists()
+        rule.runOnIdle { route = Route.Surface("b") }
+        rule.onNodeWithText("close").assertExists()
+        rule.onNodeWithText("sure? close").assertDoesNotExist()
+    }
+
     @Test fun a_button_pauses_when_the_connection_is_lost() {
         rule.onNodeWithText("Go").assertIsEnabled()
         rule.runOnIdle { graph.store.connection = Connection.ERROR }
