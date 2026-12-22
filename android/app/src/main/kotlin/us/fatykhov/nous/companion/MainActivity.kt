@@ -8,7 +8,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 
@@ -39,7 +38,6 @@ class MainActivity : ComponentActivity() {
         val data = intent?.data ?: return route
         if (data.scheme == "nouscompanion" && data.host == "s") {
             val id = data.pathSegments.firstOrNull() ?: return Route.Inbox
-            Notifications.cancel(this, id)
             return Route.Surface(id)
         }
         return route

@@ -58,7 +58,6 @@ import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.SurfaceState
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.DeviceCredential
-import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.TokenState
 
 /** Android 16+ runtime permission for private / link-local / CGNAT addresses; a string so older compile targets need no constant. */
@@ -326,9 +325,10 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
             }
             val refused = graph.engine.refused
             if (refused != null) {
-                // Refused for the device proof: no stale card, and not "no longer live" either
-                // (that branch would also clear the card's notification).
+                // Refused for the device proof: no stale card, and not "no longer live" either.
                 NotPaired(refused, LocalOpenSettings.current)
+            } else if (s == null && graph.store.connection == Connection.ERROR) {
+                NotConnected(graph, LocalOpenSettings.current)
             } else if (s == null || graph.store.connection == Connection.RESYNCING) {
                 // R16/R17: absent after hydration → not-found; resyncing → nothing presented as current.
                 Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -336,8 +336,7 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
                     if (graph.store.connection == Connection.RESYNCING || graph.store.connection == Connection.CONNECTING) Text("Connecting…", color = t.muted)
                     else {
                         Text("This card is no longer live", color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        Text("Surface not found — it may have resolved or expired. Its notification has been cleared.", color = t.soft, fontSize = 15.sp)
-                        LaunchedEffect(id) { Notifications.cancel(graph.appContext, id) }
+                        Text("Surface not found — it may have resolved or expired.", color = t.soft, fontSize = 15.sp)
                     }
                 }
             } else {

@@ -1,5 +1,7 @@
 package us.fatykhov.nous.companion
 
+import android.app.Notification
+import android.app.NotificationManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -34,6 +36,7 @@ import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Pointer
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 
@@ -220,6 +223,19 @@ class OpenScreensTest {
         rule.onNodeWithText("Go").assertIsEnabled()
         rule.runOnIdle { graph.store.connection = Connection.ERROR }
         rule.onNodeWithText("Go").assertIsNotEnabled()
+    }
+
+    @Test fun a_card_that_is_not_here_is_gone_only_with_a_connection_and_keeps_its_notification() {
+        val app = ApplicationProvider.getApplicationContext<TestApp>()
+        val nm = app.getSystemService(NotificationManager::class.java)
+        nm.notify("nope", PushManager.NOTIF_ID, Notification.Builder(app, PushManager.CHANNEL_APPROVALS).setContentTitle("t").build())
+        rule.runOnIdle { route = Route.Surface("nope"); graph.store.connection = Connection.ERROR }
+        rule.onNodeWithText("Can't reach Nous").assertExists()
+        rule.onNodeWithText("This card is no longer live").assertDoesNotExist()
+        assertEquals(1, shadowOf(nm).size())
+        rule.runOnIdle { graph.store.connection = Connection.LIVE }
+        rule.onNodeWithText("This card is no longer live").assertExists()
+        assertEquals(1, shadowOf(nm).size())
     }
 
     @Test fun settings_show_a_lost_connection() {

@@ -18,8 +18,8 @@ import us.fatykhov.nous.companion.R
  * Spec §6.6. Data-only messages: `surface` (post, unless tombstoned, or the
  * app is in front and the priority is below 2), `dismiss` (cancel by tag +
  * tombstone), `test`.
- * The SSE `deleteSurface` event NEVER cancels a notification; only a
- * dismiss or opening the surface does.
+ * The SSE `deleteSurface` event NEVER cancels a notification. A dismiss, the
+ * reconcile, its timeout or a Disconnect does; below priority 2 a tap does too.
  */
 class NousMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) { (application as NousApp).graph.push.registerIfPossible() }
@@ -37,21 +37,26 @@ class NousMessagingService : FirebaseMessagingService() {
                 if (Tombstones.contains(this, id)) return
                 val priority = d["priority"]?.toIntOrNull() ?: 0
                 if (!announces(priority, ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))) return
-                post(this, id, d["title"] ?: "Nous", d["body"] ?: "", priority, d["expires_at"])
+                Notifications.post(this, id, d["title"] ?: "Nous", d["body"] ?: "", priority, d["expires_at"])
             }
             "dismiss" -> {
                 val id = d["surface_id"] ?: return
                 Notifications.cancel(this, id)
                 Tombstones.add(this, id)
             }
-            "test" -> post(this, "test", d["title"] ?: "Nous", d["body"] ?: "Test notification", 1, null)
+            "test" -> Notifications.post(this, "test", d["title"] ?: "Nous", d["body"] ?: "Test notification", 1, null)
         }
         graph.push.registerIfPossible()
     }
 
     override fun onDeletedMessages() { ReconcileFlag.pending = true }
+}
 
-    private fun post(ctx: Context, surfaceId: String, title: String, body: String, priority: Int, expiresAt: String?) {
+/** An approval (priority 2) always gets a notification: an app in front may have no connection, or have just been left. */
+internal fun announces(priority: Int, inFront: Boolean) = priority >= 2 || !inFront
+
+object Notifications {
+    fun post(ctx: Context, surfaceId: String, title: String, body: String, priority: Int, expiresAt: String?) {
         val remaining = expiresAt?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() - System.currentTimeMillis() }.getOrNull() }
         // A delayed push for a card that has already expired: posting it would
         // show stale content with NO timeout, until a dismiss or hydration
@@ -67,17 +72,12 @@ class NousMessagingService : FirebaseMessagingService() {
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title).setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
-            .setContentIntent(pi).setAutoCancel(true)
+            // A tap leaves an approval's notification: opening the card does not answer it.
+            .setContentIntent(pi).setAutoCancel(priority < 2)
             .apply { remaining?.let { setTimeoutAfter(it) } }
             .build()
         (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(surfaceId, PushManager.NOTIF_ID, n)
     }
-}
-
-/** An approval (priority 2) always gets a notification: an app in front may have no connection, or have just been left. */
-internal fun announces(priority: Int, inFront: Boolean) = priority >= 2 || !inFront
-
-object Notifications {
     fun cancel(ctx: Context, surfaceId: String) {
         (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(surfaceId, PushManager.NOTIF_ID)
     }

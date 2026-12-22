@@ -234,7 +234,7 @@ Telegram and FCM both fire, and there is no setting. Duplicate alerts are the ac
   - `MainActivity` is `singleTop` and handles `onNewIntent`.
 - **`dismiss`:** `cancel(surface_id, 1)`, then add a tombstone (persisted, 48 h, at most 500 ids).
 - **Reconcile** on every R1 hydration: cancel every active notification whose tag is not in the live index and that was posted before that reload began. Also on the next foreground after `onDeletedMessages()`.
-- **Tapping a surface that is no longer live** shows R16's "not found" state and cancels the notification.
+- **Tapping a surface that is no longer live** shows R16's "not found" state; with no connection, the not-connected page. The screen never cancels a notification: a dismiss, the reconcile or the timeout does, and below priority 2 the tap itself.
 - The SSE `deleteSurface` event **never** cancels a notification (replacement arrives as delete + create).
 - **Token Worker:** `enqueueUniqueWork("push-token", REPLACE)`.
   - It reads `FirebaseMessaging.token` itself, is a no-op without valid cached options, and sends `notifications_enabled` (`areNotificationsEnabled()` and the target channel not `IMPORTANCE_NONE`).

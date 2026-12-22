@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.os.SystemClock
@@ -25,7 +26,7 @@ import us.fatykhov.nous.companion.push.announces
 class NotificationsTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    private val n = android.app.Notification.Builder(ctx, PushManager.CHANNEL_UPDATES).setContentTitle("t").build()
+    private val n = Notification.Builder(ctx, PushManager.CHANNEL_UPDATES).setContentTitle("t").build()
 
     @Test fun channelMapping() {
         assertEquals(PushManager.CHANNEL_APPROVALS, PushManager.channelFor(2))
@@ -37,6 +38,14 @@ class NotificationsTest {
         assertTrue(announces(2, inFront = true))
         assertFalse(announces(1, inFront = true))
         assertTrue(announces(1, inFront = false))
+    }
+
+    @Test fun aTapLeavesAnApprovalsNotification() {
+        Notifications.post(ctx, "approval", "t", "b", priority = 2, expiresAt = null)
+        Notifications.post(ctx, "update", "t", "b", priority = 1, expiresAt = null)
+        fun goesOnTap(id: String) = (shadowOf(nm).getNotification(id, PushManager.NOTIF_ID).flags and Notification.FLAG_AUTO_CANCEL) != 0
+        assertFalse(goesOnTap("approval"))
+        assertTrue(goesOnTap("update"))
     }
 
     @Test fun cancelByTagAndReconcile() {
