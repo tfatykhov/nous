@@ -178,6 +178,43 @@ async def test_the_planning_rounds_end_the_chain_with_a_report(runner_env):  # n
     assert row.gate_reason == "budget_turns" and w.model.calls == []
 
 
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("spent", "low", "high", "reason"),
+    [
+        ([(90_000, 60_000)], {"session_budget": 100_000}, {"session_budget": 4_000_000}, "budget_tokens"),
+        ([(0, 0)] * 3, {"planning_rounds": 2}, {"planning_rounds": 20}, "budget_turns"),
+    ],
+)
+async def test_the_owners_change_of_a_limit_reaches_the_open_session(runner_env, spent, low, high, reason):  # noqa: F811
+    """Lowered below what the session has used, the next arrival is stopped without a model call; raised again before
+    one comes, the session goes on."""
+    w = await team_world(runner_env)
+    goal, root, row = await team_session(w)
+    await put_arrivals(w.env, root, [{"progress": True, "tokens": tokens} for tokens in spent])
+    assert (await _both(w, root.id)).escalate is None
+    await w.store.change_sessions(goal.id, changes=low, actor="owner")
+    assert (await _both(w, root.id)).escalate == reason
+    await w.store.change_sessions(goal.id, changes=high, actor="owner")
+    limits = await _both(w, root.id)
+    assert limits.escalate is None
+    assert limits.own == ChainLimits(**{"turns": 12, "tokens": 2_000_000} | _own(high))
+    await w.store.change_sessions(goal.id, changes=low, actor="owner")
+    await first_result(w, root)
+    done = await w.cont.run_arrival(root.id)
+    await w.driver.tick()  # closes a session whose chain has ended
+    async with w.db.session() as s:
+        arrival = await s.get(IntentionArrival, done.arrival_id)
+        session = await s.get(GoalSession, row.id)
+    assert arrival.gate_reason == reason and w.model.calls == []
+    assert session.ended_at is not None
+
+
+def _own(changes: dict) -> dict:
+    names = {"planning_rounds": "turns", "session_budget": "tokens"}
+    return {names[key]: value for key, value in changes.items()}
+
+
 # ---- the words ---------------------------------------------------------------------------------------------------
 
 

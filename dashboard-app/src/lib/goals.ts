@@ -700,8 +700,10 @@ export const ACTION_TEXT: Record<Action, { label: string; spends: boolean; ends:
 export const asksFirst = (action: Action) => ACTION_TEXT[action].spends || ACTION_TEXT[action].ends;
 
 /** What the page says once an action worked: a pause also ends what the goal's team runs in the sandbox, and a
- * goal that runs every day is told its day is closed, not the goal (the next session's time is in the header). */
-export const doneText = (action: Action, goal: Pick<GoalDetail, 'sandbox' | 'recurring'>) => {
+ * goal that runs every day is told its day is closed, not the goal (the next session's time is in the header). A change
+ * of a team's limits (`sessions`) does not wait for the next session. */
+export const doneText = (action: Action, goal: Pick<GoalDetail, 'sandbox' | 'recurring'>, sessions?: SessionsBody) => {
+  if (action === 'sessions' && TEAM_FIELDS.some(({ key }) => sessions?.[key] !== undefined)) return 'Changed.';
   if (action === 'confirm-done' && goal.recurring) return "Today's run is confirmed. The goal keeps running once a day.";
   return ACTION_TEXT[action].done + (action === 'pause' && goal.sandbox?.allowed ? ' A command in the sandbox ends.' : '');
 };
@@ -1160,8 +1162,9 @@ function sessionsHeld(asked: SessionsBody | undefined, goal: GoalDetail): boolea
   for (const field of ['sessions_per_day', 'min_interval_seconds', 'jobs_per_day', 'quiet_hours_ok', 'stall_limit'] as const) {
     if (asked[field] !== undefined) held.push(goal[field] === asked[field]);
   }
-  if (asked.task_token_cap !== undefined) held.push(goal.team_limits?.task_tokens === asked.task_token_cap);
-  if (asked.tasks_per_session !== undefined) held.push(goal.team_limits?.tasks === asked.tasks_per_session);
+  for (const { key, limit } of TEAM_FIELDS) {
+    if (asked[key] !== undefined) held.push(goal.team_limits?.[limit] === asked[key]);
+  }
   if (asked.daily !== undefined) held.push(asked.daily ? goal.daily_at === asked.daily_at : !goal.daily_at);
   return held.length > 0 && held.every(Boolean);
 }
@@ -1193,9 +1196,20 @@ export function howOftenText(goal: Pick<GoalDetail, 'daily_at'>, options: GoalOp
   return `Once a day, from ${goal.daily_at}${zone ? ` (${zone})` : ''}`;
 }
 
+/** The limits of a goal's team the owner may change, in the order the form shows them: the name the route takes, the
+ * goal's own number (`team_limits`), the label and the server's range. */
+export const TEAM_FIELDS = [
+  { key: 'tasks_per_session', limit: 'tasks', label: 'Tasks per session', min: 1, max: 24 },
+  { key: 'planning_rounds', limit: 'rounds', label: 'Planning rounds per session', min: 2, max: 40 },
+  { key: 'session_budget', limit: 'session_tokens', label: 'Tokens per session', min: 100_000, max: 5_000_000 },
+  { key: 'task_token_cap', limit: 'task_tokens', label: 'Tokens per task', min: 20_000, max: 500_000 },
+] as const;
+
 /** The session settings form, as typed. The gap is in minutes. */
 export interface SessionsForm {
   tasks_per_session?: string;
+  planning_rounds?: string;
+  session_budget?: string;
   task_token_cap?: string;
   sessions_per_day: string;
   gap_minutes: string;
@@ -1209,6 +1223,8 @@ export interface SessionsForm {
 /** The body of POST /goals/{ref}/sessions. */
 export interface SessionsBody {
   tasks_per_session?: number;
+  planning_rounds?: number;
+  session_budget?: number;
   task_token_cap?: number;
   sessions_per_day?: number;
   min_interval_seconds?: number;
@@ -1225,9 +1241,7 @@ export function sessionsForm(
   options: GoalOptions,
 ): SessionsForm {
   return {
-    ...(goal.team_limits && {
-      tasks_per_session: String(goal.team_limits.tasks), task_token_cap: String(goal.team_limits.task_tokens),
-    }),
+    ...Object.fromEntries(TEAM_FIELDS.flatMap(({ key, limit }) => goal.team_limits ? [[key, String(goal.team_limits[limit])]] : [])),
     sessions_per_day: String(goal.sessions_per_day),
     gap_minutes: String(goal.min_interval_seconds / 60),
     jobs_per_day: String(goal.jobs_per_day),
@@ -1250,7 +1264,7 @@ function numberChanged(form: SessionsForm, start: SessionsForm, field: SessionsN
 /** Only what changed, as the route takes it. */
 export function sessionsBody(form: SessionsForm, start: SessionsForm): SessionsBody {
   const body: SessionsBody = {};
-  for (const key of ['tasks_per_session', 'task_token_cap'] as const) {
+  for (const { key } of TEAM_FIELDS) {
     if (start[key] !== undefined && typedNumber(form[key] ?? '') !== typedNumber(start[key])) {
       body[key] = typedNumber(form[key] ?? '');
     }
@@ -1287,9 +1301,8 @@ export function sessionsProblem(form: SessionsForm, start: SessionsForm, options
     if (!inRange(value, low, high)) return capital(`${words} must be at least ${formatNumber(low)} and at most ${formatNumber(high)}${unit}`);
   }
   const body = sessionsBody(form, start);
-  for (const [value, label, min, max] of [
-    [body.tasks_per_session, 'Tasks per session', 1, 24], [body.task_token_cap, 'Tokens per task', 20000, 500000],
-  ] as const) {
+  for (const { key, label, min, max } of TEAM_FIELDS) {
+    const value = body[key];
     if (value !== undefined && (!Number.isInteger(value) || value < min || value > max))
       return `${label} must be a whole number between ${formatNumber(min)} and ${formatNumber(max)}.`;
   }
@@ -1302,11 +1315,21 @@ export function sessionsProblem(form: SessionsForm, start: SessionsForm, options
  * a session now (`runNow`); and when the stall limit is lowered, that a goal whose newest sessions already reach it is
  * paused (the server's next check pauses it; the change never does). */
 export function sessionsNote(form: SessionsForm, start: SessionsForm, runNow: boolean): string {
-  const { task_token_cap, tasks_per_session, ...pacing } = sessionsBody(form, start);
-  const taskNote = task_token_cap !== undefined || tasks_per_session !== undefined
-    ? 'Task limits apply to new assignments, including in the current session.' : '';
-  if (taskNote && !Object.keys(pacing).length) return taskNote;
-  const note = [taskNote, runNow ? `${SESSIONS_NOTE} ${RUN_NOW_NOTE}` : SESSIONS_NOTE].filter(Boolean).join(' ');
+  const { task_token_cap, tasks_per_session, planning_rounds, session_budget, ...pacing } = sessionsBody(form, start);
+  const team: string[] = [];
+  if (task_token_cap !== undefined || tasks_per_session !== undefined) {
+    team.push('Task limits apply to new assignments, including in the current session.');
+  }
+  if (planning_rounds !== undefined || session_budget !== undefined) {
+    team.push('Session limits also apply to a session that is running now.');
+    if ((planning_rounds ?? Infinity) < typedNumber(start.planning_rounds ?? '')
+      || (session_budget ?? Infinity) < typedNumber(start.session_budget ?? '')) {
+      team.push('If it has already reached a lowered limit, it ends without new work.');
+    }
+  }
+  if (team.length && !Object.keys(pacing).length) return team.join(' ');
+  const rest = team.length ? 'The other changes apply from the next session.' : SESSIONS_NOTE;
+  const note = [...team, rest, ...(runNow ? [RUN_NOW_NOTE] : [])].join(' ');
   const stall = typedNumber(form.stall_limit);
   if (!numberChanged(form, start, 'stall_limit') || !(stall < typedNumber(start.stall_limit))) return note;
   const newest = stall === 1 ? 'its last session' : `its last ${stall} sessions in a row`;

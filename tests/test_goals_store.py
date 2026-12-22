@@ -756,6 +756,63 @@ async def test_each_session_setting_is_held_to_its_range_in_words(db, field, bad
         assert getattr(await store.change_sessions(goal.id, changes={field: value}, actor="owner"), field) == value
 
 
+TEAM = {
+    "team": True,
+    "team_formation": "formed",
+    "team_size": 3,
+    "tasks_per_session": 12,
+    "planning_rounds": 12,
+    "session_budget": 2_000_000,
+    "task_token_cap": 300_000,
+}
+
+
+@pytest.mark.parametrize(
+    ("field", "bad", "good", "words"),
+    [
+        ("tasks_per_session", (0, 25, True), (1, 24), "must be a whole number between 1 and 24"),
+        ("planning_rounds", (1, 41, True, 12.0, "20"), (2, 40), "must be a whole number between 2 and 40"),
+        (
+            "session_budget",
+            (99_999, 5_000_001, True, "4000000"),
+            (100_000, 5_000_000),
+            "must be a whole number between 100,000 and 5,000,000",
+        ),
+        ("task_token_cap", (19_999, 500_001), (20_000, 500_000), "must be a whole number between 20,000 and 500,000"),
+    ],
+)
+async def test_each_limit_of_a_team_is_held_to_its_range_with_pacing_off(db, field, bad, good, words):
+    store = _store(db)
+    goal = await _draft(store)
+    with pytest.raises(GoalRefused, match="only a goal with a team has team limits"):
+        await store.change_sessions(goal.id, changes={field: good[0]}, actor="owner")
+    async with db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == goal.id).values(**TEAM))
+        await s.commit()
+    for value in bad:
+        with pytest.raises(GoalRefused, match=f"{field} {words}"):
+            await store.change_sessions(goal.id, changes={field: value}, actor="owner")
+    assert len(await _journal(store, goal)) == 1
+    for value in good:
+        changed = await store.change_sessions(goal.id, changes={field: value}, actor="owner")
+        assert (getattr(changed, field), changed.preset) == (value, goal.preset)
+
+
+async def test_the_limits_of_a_teams_session_are_journaled_old_to_new(db):
+    store = _store(db)
+    goal = await _draft(store)
+    async with db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == goal.id).values(**TEAM))
+        await s.commit()
+    changes = {"session_budget": 4_000_000, "planning_rounds": 20}
+    await store.change_sessions(goal.id, changes=changes, actor="owner")
+    row = (await _journal(store, goal))[-1]
+    assert (row.kind, row.actor) == ("state", "owner")
+    assert row.text == (
+        "Session settings: planning rounds per session 12 -> 20; tokens per session 2000000 -> 4000000."
+    )
+
+
 async def test_nothing_given_an_unknown_setting_or_nothing_changed_is_refused(db):
     store = _store(db, **PACED)
     goal = await _draft(store)

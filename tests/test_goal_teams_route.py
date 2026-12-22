@@ -187,7 +187,14 @@ async def test_a_goal_says_whether_it_has_a_team_and_what_holds_its_start(runner
 async def test_owner_edits_team_limits_even_without_daily_pacing(runner_env):  # noqa: F811
     w = await world(runner_env)
     app, path = app_of(w), f"/goals/{w.goal.id}/sessions"
-    for invalid in ({"tasks_per_session": 25}, {"task_token_cap": 19_999}, {"task_token_cap": True}):
+    for invalid in (
+        {"tasks_per_session": 25},
+        {"task_token_cap": 19_999},
+        {"task_token_cap": True},
+        {"planning_rounds": 41},
+        {"session_budget": 5_000_001},
+        {"session_budget": "4000000"},
+    ):
         response = await send(app, "POST", path, headers=OWNER, json=invalid)
         assert response.status_code in (400, 409)
     response = await send(app, "POST", path, headers=OWNER, json={"tasks_per_session": 15, "task_token_cap": 123_456})
@@ -195,3 +202,8 @@ async def test_owner_edits_team_limits_even_without_daily_pacing(runner_env):  #
     detail = response.json()
     assert detail["team_limits"]["tasks"] == 15 and detail["team_limits"]["task_tokens"] == 123_456
     assert "tokens per task" in detail["journal"][0]["text"]
+    response = await send(app, "POST", path, headers=OWNER, json={"planning_rounds": 20, "session_budget": 4_000_000})
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["team_limits"]["rounds"] == 20 and detail["team_limits"]["session_tokens"] == 4_000_000
+    assert "tokens per session 2000000 -> 4000000" in detail["journal"][0]["text"]

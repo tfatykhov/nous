@@ -492,6 +492,46 @@ describe('goal pacing: how often a goal works, and changing its session settings
     expect(goals.sessionsProblem({ ...initial, task_token_cap: '19999' }, initial, options)).toContain('Tokens per task');
   });
 
+  describe('the limits of one session of a team', () => {
+    const initial = goals.sessionsForm({ ...goal, team_limits: {
+      members: 3, tasks: 12, rounds: 12, session_tokens: 2000000, task_tokens: 300000,
+    } }, options);
+    const NOW = 'Session limits also apply to a session that is running now.';
+    const ENDS = 'If it has already reached a lowered limit, it ends without new work.';
+
+    it('start from the goal, and only a changed one is sent', () => {
+      expect(initial).toMatchObject({ planning_rounds: '12', session_budget: '2000000' });
+      expect(goals.sessionsBody({ ...initial, session_budget: '4000000', planning_rounds: '20' }, initial))
+        .toEqual({ session_budget: 4000000, planning_rounds: 20 });
+      expect(start()).not.toHaveProperty('session_budget');
+    });
+
+    it('are held to the server\'s ranges', () => {
+      const problem = (over: Partial<goals.SessionsForm>) => goals.sessionsProblem({ ...initial, ...over }, initial, options);
+      for (const value of ['99999', '5000001', 'x', '']) {
+        expect(problem({ session_budget: value })).toBe('Tokens per session must be a whole number between 100,000 and 5,000,000.');
+      }
+      for (const value of ['1', '41', '2.5']) {
+        expect(problem({ planning_rounds: value })).toBe('Planning rounds per session must be a whole number between 2 and 40.');
+      }
+      for (const over of [{ session_budget: '100000' }, { session_budget: '5000000' }, { planning_rounds: '2' }, { planning_rounds: '40' }]) {
+        expect(problem(over)).toBeNull();
+      }
+    });
+
+    it('say that they hold for the running session, and that a lowered one can end it', () => {
+      const note = (over: Partial<goals.SessionsForm>, runNow = false) => goals.sessionsNote({ ...initial, ...over }, initial, runNow);
+      expect(note({ session_budget: '4000000' })).toBe(NOW);
+      expect(note({ session_budget: '1000000' })).toBe(`${NOW} ${ENDS}`);
+      expect(note({ session_budget: '4000000', planning_rounds: '5' })).toBe(`${NOW} ${ENDS}`);
+      // Never "a session that is running now is not changed" beside it.
+      expect(note({ planning_rounds: '20', jobs_per_day: '1' }, true))
+        .toBe(`${NOW} The other changes apply from the next session. ${goals.RUN_NOW_NOTE}`);
+      expect(goals.doneText('sessions', goal, { session_budget: 4000000 })).toBe('Changed.');
+      expect(goals.doneText('sessions', goal, { jobs_per_day: 1 })).toBe('Changed. It applies from the next session.');
+    });
+  });
+
   it('a gap that is not whole minutes is kept unless it is changed', () => {
     const odd = goals.sessionsForm({ ...goal, min_interval_seconds: 90 }, options);
     expect(odd.gap_minutes).toBe('1.5');

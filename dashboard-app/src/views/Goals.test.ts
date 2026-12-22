@@ -1031,6 +1031,25 @@ describe('Goals: how often a goal works (goal pacing)', () => {
     expect(posts().map((c) => [c.url, c.body])).toEqual([['/goals/G-0001/sessions', { jobs_per_day: 1, daily: true, daily_at: '07:30' }]]);
   });
 
+  it('a team\'s limits of one session are changed with pacing off', async () => {
+    const team_limits = { members: 3, tasks: 12, rounds: 12, session_tokens: 2_000_000, task_tokens: 300_000 };
+    details['G-0001'] = { ...A, team: true, team_limits, actions: ['pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel'] };
+    handlers['POST /goals/G-0001/sessions'] = () => [200, details['G-0001']];
+    render(Goals);
+    const region = await pane('Tidy the notes');
+    await fireEvent.click(within(region).getByRole('button', { name: 'Change how it works' }));
+    const box = within(region).getByRole('group', { name: 'Confirm: Change how it works' });
+    const tokens = within(box).getByLabelText('Tokens per session') as HTMLInputElement;
+    const rounds = within(box).getByLabelText('Planning rounds per session') as HTMLInputElement;
+    expect([tokens.value, rounds.value]).toEqual(['2000000', '12']);
+    await fireEvent.input(tokens, { target: { value: '4000000' } });
+    await fireEvent.input(rounds, { target: { value: '20' } });
+    expect(within(box).getByText('Session limits also apply to a session that is running now.')).toBeTruthy();
+    await fireEvent.click(within(box).getByRole('button', { name: 'Yes, change how it works' }));
+    expect(await within(region).findByText('Changed.')).toBeTruthy();
+    expect(posts().map((c) => [c.url, c.body])).toEqual([['/goals/G-0001/sessions', { planning_rounds: 20, session_budget: 4_000_000 }]]);
+  });
+
   it('a setting out of its range is said, and Yes cannot be pressed', async () => {
     handlers['GET /goals/options'] = () => [200, OPTIONS({ pacing: PACING() })];
     details['G-0001'] = { ...A, daily_at: '09:00', actions: ['run-now', 'pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel'] };
