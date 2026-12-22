@@ -13,17 +13,19 @@
   const labels = {
     waiting_on_you: 'Waiting on you', not_due: 'Not due yet', overdue_unhandled: 'Overdue and unhandled',
     covered: 'Covered by later work', woken_running: 'Work in progress', woken_done: 'Work completed',
-    woken_failed: 'Work failed or cancelled', reminded: 'Reminded',
+    woken_failed: 'Work incomplete, failed or cancelled', reminded: 'Reminded',
   };
   const reasons: Record<string, string> = {
     owner_done: 'You marked done', agent_done: 'Nous marked done', owner_drop: 'You dropped',
-    agent_drop: 'Nous dropped', unspecified: 'No reason recorded',
+    agent_drop: 'Nous dropped', unspecified: 'No reason recorded', repeat: 'Same as an earlier promise',
   };
   type Check = { key: string; label: string; ok: boolean; detail: string; fix: string };
+  type Counts = Record<keyof typeof labels, number> & { closed_30d: Record<string, number> };
   type Status = {
     checks: Check[]; can_act: boolean; last_check_at: string | null; next_check_at: string | null;
     in_quiet_hours: boolean; quiet_start: number; quiet_end: number; wakes_today: number; wakes_limit: number;
-    counts: Record<keyof typeof labels, number> & { background: number; closed_30d: Record<string, number> };
+    counts: Counts & { background: number; work_ended: number };
+    reports: { on: boolean; since: string | null; counts: Counts };
   };
 
   const status = usePoll(makePollStore((signal) => apiGet<Status>('/commitments/status', { signal }), 30_000));
@@ -40,8 +42,23 @@
   let editable = $derived($entries.data?.enabled && $entries.data.loaded !== false);
   let enabled = $derived(editable && $entries.data?.entries?.find((row) => row.key === 'promise_wake_mode')?.value === 'on');
   let blocked = $derived(enabled && data && !data.can_act);
-  let closed = $derived(Object.entries(data?.counts.closed_30d ?? {}));
 </script>
+
+{#snippet totals(counts: Counts)}
+  <dl>
+    {#each Object.entries(labels) as [key, label]}
+      <div><dt>{label}</dt><dd>{counts[key as keyof typeof labels]}</dd></div>
+    {/each}
+  </dl>
+  <h4>Closed in the last 30 days</h4>
+  {#if Object.keys(counts.closed_30d).length}
+    <dl>
+      {#each Object.entries(counts.closed_30d) as [reason, count]}
+        <div><dt>{reasons[reason] ?? reason.replaceAll('_', ' ')}</dt><dd>{count}</dd></div>
+      {/each}
+    </dl>
+  {:else}<p>No promises closed in this period.</p>{/if}
+{/snippet}
 
 {#snippet issue(check: Check)}
   <li>
@@ -129,20 +146,28 @@
   </div>
 
   {#if data}
-    <section class="panel totals" aria-labelledby="commit-totals">
-      <h3 id="commit-totals">Promises from your chats</h3>
-      <p>Since the watcher’s start date. A promise can appear in more than one count.</p>
-      <dl>
-        {#each Object.entries(labels) as [key, label]}
-          <div><dt>{label}</dt><dd>{data.counts[key as keyof typeof labels]}</dd></div>
-        {/each}
-      </dl>
-      <h3>Closed in the last 30 days</h3>
-      {#if closed.length}
-        <dl>{#each closed as [reason, count]}<div><dt>{reasons[reason] ?? reason.replaceAll('_', ' ')}</dt><dd>{count}</dd></div>{/each}</dl>
-      {:else}<p>No promises closed in this period.</p>{/if}
-      <dl class="background"><div><dt>From background work (not watched)</dt><dd>{data.counts.background}</dd></div></dl>
-    </section>
+    <div class="panel totals">
+      <section aria-labelledby="commit-chats">
+        <h3 id="commit-chats">From chats</h3>
+        <p>Since the watcher’s start date. A promise can appear in more than one count.</p>
+        {@render totals(data.counts)}
+      </section>
+      <section aria-labelledby="commit-reports">
+        <h3 id="commit-reports">From workflow reports</h3>
+        {#if data.reports?.on}
+          {#if data.reports.since}<p>Following reports since {fmtUtc(data.reports.since)}.</p>{/if}
+          {@render totals(data.reports.counts)}
+        {:else}
+          <p>Not followed up. Switch it on above.</p>
+        {/if}
+      </section>
+      <section aria-labelledby="commit-background">
+        <h3 id="commit-background">From other background work (not watched)</h3>
+        <dl><div><dt>Still open</dt><dd>{data.counts.background}</dd></div></dl>
+        <h4>Closed in the last 30 days</h4>
+        <dl><div><dt>Its work ended</dt><dd>{data.counts.work_ended ?? 0}</dd></div></dl>
+      </section>
+    </div>
   {/if}
 </div>
 
@@ -172,8 +197,8 @@
   .issues li + li { margin-top: 0.5rem; }
   .issues strong { display: block; }
   dd { flex-shrink: 0; white-space: nowrap; font-weight: 650; margin: 0; font-variant-numeric: tabular-nums; }
-  dl + h3 { margin-top: 1.25rem; }
-  .background { color: var(--muted); margin-top: 1.25rem; }
+  .totals section + section { margin-top: 1.75rem; }
+  h4 { font-weight: 650; margin: 0.875rem 0 0; }
   @media (max-width: 1160px) { .layout { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 768px) {
     .jump, a, summary { display: block; padding: 0.75rem 0; }

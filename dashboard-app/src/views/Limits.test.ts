@@ -474,11 +474,27 @@ describe('Commitments', () => {
     type: 'int', low: 60, high: 3600, unit: 'seconds', value: 300, server_value: 300, default: 300,
     applies: 'at_once', source: 'default', last_change: null, saved: null,
   };
-  function open(ready: boolean) {
-    go('#/limits/commitments');
+  const reportLabel = 'Follow up promises in workflow reports';
+  const tidyLabel = 'Close leftover promises when their work ends';
+  const wakeLabel = 'Act on overdue promises';
+  function open(ready: boolean, following = false, tab = 'commitments') {
+    go('#/limits/' + tab);
     serve({ limits: [TURNS(), limitRow({ key: 'promise_wake_max_per_day', label: 'Promise wake-ups a day' })] });
-    const wake = switchRow({ key: 'promise_wake_mode', value: 'on', label: 'Act on overdue promises' });
-    handlers['GET /autonomy/entries'] = () => [200, entriesAnswer([switchRow(), wake])];
+    const wake = switchRow({ key: 'promise_wake_mode', value: 'on', label: wakeLabel });
+    const reports = switchRow({ key: 'promise_reports_mode', value: following ? 'on' : 'off', label: reportLabel });
+    const tidy = switchRow({ key: 'promise_tidy_mode', label: tidyLabel });
+    handlers['GET /autonomy/entries'] = () => [200, entriesAnswer([switchRow(), wake, reports, tidy])];
+    handlers['PUT /autonomy/entries/promise_reports_mode'] = (body) => {
+      if (!(body as { confirm: boolean }).confirm) {
+        return [409, { needs_confirm: true, error: 'The usual approval settings still apply.' }];
+      }
+      reports.value = 'on';
+      return [200, { enabled: true, changed: true, entry: reports }];
+    };
+    handlers['PUT /autonomy/entries/promise_tidy_mode'] = () => {
+      tidy.value = 'on';
+      return [200, { enabled: true, changed: true, entry: tidy }];
+    };
     handlers['GET /autonomy/settings'] = () => [200, { enabled: true, loaded: true, settings: [interval] }];
     handlers['GET /commitments/status'] = () => [200, {
       checks: [{ key: 'heartbeat', label: ready ? 'Heartbeat is running' : 'Heartbeat is not running',
@@ -486,7 +502,10 @@ describe('Commitments', () => {
       can_act: ready, last_check_at: '2026-12-21T15:00:00Z', next_check_at: '2026-12-21T15:05:00Z',
       quiet_start: 23, quiet_end: 6, in_quiet_hours: false, wakes_today: 1, wakes_limit: 5,
       counts: { waiting_on_you: 10, not_due: 3, overdue_unhandled: 2, covered: 1, woken_running: 0, woken_done: 2,
-        woken_failed: 0, reminded: 0, closed_30d: { owner_done: 4 }, background: 95 },
+        woken_failed: 0, reminded: 0, closed_30d: { owner_done: 4 }, background: 95, work_ended: 52 },
+      reports: { on: reports.value === 'on', since: reports.value === 'on' ? '2026-12-21T12:00:00Z' : null,
+        counts: { waiting_on_you: 0, not_due: 1, overdue_unhandled: 3, covered: 0, woken_running: 1, woken_done: 0,
+          woken_failed: 1, reminded: 0, closed_30d: { repeat: 4 } } },
     }];
     render(Limits);
   }
@@ -511,9 +530,47 @@ describe('Commitments', () => {
     expect(screen.getByRole('link', { name: 'Heartbeat settings' }).getAttribute('href')).toBe('#/settings/heartbeat-alerts-and-companion/heartbeat');
     expect(screen.getByText('Overdue and unhandled').nextElementSibling?.textContent).toBe('2');
     expect(screen.getByText('You marked done').nextElementSibling?.textContent).toBe('4');
-    expect(screen.getByText('From background work (not watched)').nextElementSibling?.textContent).toBe('95');
+    const background = within(screen.getByRole('region', { name: 'From other background work (not watched)' }));
+    expect(background.getByText('Still open').nextElementSibling?.textContent).toBe('95');
+    expect(background.getByText('Its work ended').nextElementSibling?.textContent).toBe('52');
+    expect(screen.getByText('Not followed up. Switch it on above.')).toBeTruthy();
     expect(await screen.findByLabelText('Promise wake-ups a day')).toBeTruthy();
     expect(screen.queryByLabelText(TURNS().label)).toBeNull();
+  });
+
+  it('confirms following reports, then shows its own counts and keeps the warning under just the wake switch', async () => {
+    open(false);
+    const section = within(await screen.findByRole('region', { name: 'Automatic work' }));
+    const reports = within(section.getByRole('group', { name: reportLabel }));
+    const tidy = within(section.getByRole('group', { name: tidyLabel }));
+    expect(section.getAllByRole('group').map((g) => g.querySelector('legend')?.textContent)).toEqual(
+      [wakeLabel, reportLabel, tidyLabel],
+    );
+    await fireEvent.click(reports.getByRole('radio', { name: 'On' }));
+    expect(await section.findByText('The usual approval settings still apply.')).toBeTruthy();
+    expect(await reports.findByRole('radio', { name: 'Off', checked: true })).toBeTruthy();
+    await fireEvent.click(section.getByRole('button', { name: 'Turn on' }));
+    const workflow = within(screen.getByRole('region', { name: 'From workflow reports' }));
+    expect((await workflow.findByText('Same as an earlier promise')).nextElementSibling?.textContent).toBe('4');
+    expect(workflow.getByText('Overdue and unhandled').nextElementSibling?.textContent).toBe('3');
+    const chats = within(screen.getByRole('region', { name: 'From chats' }));
+    expect(chats.getByText('Overdue and unhandled').nextElementSibling?.textContent).toBe('2');
+    expect(chats.queryByText('Its work ended')).toBeNull();
+    expect(workflow.queryByText('Its work ended')).toBeNull();
+    expect(await section.findByText('On. Nous follows up promises in new workflow reports.')).toBeTruthy();
+    await fireEvent.click(tidy.getByRole('radio', { name: 'On' }));
+    expect(await section.findByText('On. The next check will close leftover promises from work that has ended.')).toBeTruthy();
+    expect(await tidy.findByRole('radio', { name: 'On', checked: true })).toBeTruthy();
+    expect(section.getAllByText('Automatic work is on, but Nous cannot start it yet.')).toHaveLength(1);
+    expect(sent('PUT').map((c) => c.body)).toEqual([
+      { value: 'on', confirm: false }, { value: 'on', confirm: true }, { value: 'on', confirm: false },
+    ]);
+  });
+
+  it('keeps all three commitment switches out of Tools', async () => {
+    open(true, true, 'tools');
+    await screen.findByRole('group', { name: switchRow().label });
+    for (const name of [wakeLabel, reportLabel, tidyLabel]) expect(screen.queryByRole('group', { name })).toBeNull();
   });
 
   it('edits the interval in minutes and saves seconds', async () => {

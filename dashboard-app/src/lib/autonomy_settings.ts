@@ -241,6 +241,14 @@ const SWITCH_TEXTS: Record<string, Record<string, string>> = {
     on: 'On. Nous starts work on an overdue promise.',
     off: 'Off. You are told about an overdue promise.',
   },
+  promise_reports_mode: {
+    on: 'On. Nous follows up promises in new workflow reports.',
+    off: 'Off. Work already started can finish.',
+  },
+  promise_tidy_mode: {
+    on: 'On. The next check will close leftover promises from work that has ended.',
+    off: 'Off. Promises already closed stay closed.',
+  },
   outside_judge_decisions_mode: {
     on: "On. Calibration counts the outside judge's sure grade of a decision in place of Nous's own.",
     off: 'Off. The outside judge only records its grades of decisions.',
@@ -255,7 +263,7 @@ export const SWITCH_WORDS: Record<string, string> = { off: 'Off', on: 'On' };
 /** What an entry's default is, in the list of changes. */
 export const ENTRY_DEFAULTS: Record<string, string> = {
   owner_sends_mode: 'Off', owner_addresses: 'none', request_checks_mode: 'Off', auto_approval_mode: 'Off', promise_wake_mode: 'Off',
-  outside_judge_reports_mode: 'Off', outside_judge_decisions_mode: 'Off',
+  promise_reports_mode: 'Off', promise_tidy_mode: 'Off', outside_judge_reports_mode: 'Off', outside_judge_decisions_mode: 'Off',
 };
 export const switchText = (key: string, word: string) =>
   SWITCH_TEXTS[key]?.[word] ?? `${SWITCH_WORDS[word] ?? word}.`;

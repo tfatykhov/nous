@@ -99,6 +99,7 @@ async def test_status_is_an_owner_read(db):
     assert all(check["ok"] for check in body["checks"]) and body["can_act"]
     assert body["last_check_at"] == now.isoformat()
     assert body["next_check_at"] == (now + timedelta(seconds=settings.promise_watcher_interval_seconds)).isoformat()
+    assert not body["reports"]["on"] and body["reports"]["since"] is None
     assert body["wakes_today"] == 0 and body["wakes_limit"] == 5 and not body["in_quiet_hours"]
 
 
@@ -129,7 +130,11 @@ async def test_counts_share_the_watch_filter_and_exclude_background_work(store):
     await store.claim_for_ping([reminded.id], "fake", now)
     done = await _due_row(store, "done", t0)
     await store.mark(done.short_id, "done", close_reason="owner_done")
-    counts = await store.status_counts(now, since)
+
+    async def counts_since(cutoff):
+        return (await store.status_snapshot(now, cutoff, reports_on=False))["counts"]
+
+    counts = await counts_since(since)
     assert counts["overdue_unhandled"] == len(await store.list_watchable(now, since)) == 1
     assert counts == dict(
         waiting_on_you=1,
@@ -142,9 +147,10 @@ async def test_counts_share_the_watch_filter_and_exclude_background_work(store):
         reminded=1,
         closed_30d={"owner_done": 1},
         background=1,
+        work_ended=0,
     )
-    assert not any((await store.status_counts(now, now)).values())
-    assert not any((await store.status_counts(now, None)).values())
+    assert not any((await counts_since(now)).values())
+    assert not any((await counts_since(None)).values())
 
 
 @pytest.mark.postgres_only

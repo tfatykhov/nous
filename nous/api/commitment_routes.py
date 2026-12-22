@@ -111,7 +111,11 @@ def build_commitment_routes(
         now = datetime.now(UTC)
         data = runtime_status(settings, heartbeat_runner, now)
         data["wakes_today"] = await store.wakes_since(now.replace(hour=0, minute=0, second=0, microsecond=0))
-        data["counts"] = await store.status_counts(now, parse_since(settings.promise_watcher_since))
+        data.update(
+            await store.status_snapshot(
+                now, parse_since(settings.promise_watcher_since), reports_on=settings.promise_reports_mode == "on"
+            )
+        )
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     # The dashboard permits the owner's proxy. Telegram's close route still requires the owner secret.
