@@ -3,6 +3,9 @@ package us.fatykhov.nous.companion.push
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -29,7 +32,7 @@ class PushManager(private val context: Context, private val settings: Settings, 
         fun channelFor(priority: Int) = when (priority) { 2 -> CHANNEL_APPROVALS; 1 -> CHANNEL_UPDATES; else -> CHANNEL_GENERAL }
     }
 
-    @Volatile var status: String = "not configured"; private set
+    var status by mutableStateOf("not configured"); private set
 
     fun initialiseIfConfigured() {
         ensureChannels()

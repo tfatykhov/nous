@@ -38,6 +38,7 @@ import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Pointer
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.PushManager
+import us.fatykhov.nous.companion.push.TokenState
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 
@@ -282,6 +283,14 @@ class OpenScreensTest {
         rule.onNodeWithText("close all apps (2)").assertIsEnabled()
         rule.runOnIdle { graph.store.connection = Connection.CONNECTING }
         rule.onNodeWithText("close all apps (2)").assertIsNotEnabled()
+    }
+
+    @Test fun settings_show_a_new_push_error() {
+        rule.runOnIdle { route = Route.Settings }
+        try {
+            rule.runOnIdle { TokenState.lastError = "boom" }
+            rule.onNodeWithText("boom").assertExists()
+        } finally { TokenState.lastError = null }
     }
 
     @Test fun settings_show_a_lost_connection() {

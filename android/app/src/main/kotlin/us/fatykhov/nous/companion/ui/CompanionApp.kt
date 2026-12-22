@@ -390,8 +390,11 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
         }
         PairingSection(graph)
         Section("Notifications") {
+            // Asked again when the window gets the focus back: the answer changes in the system's settings.
+            val focused = LocalWindowInfo.current.isWindowFocused
+            val allowed = remember(focused) { graph.push.notificationsEnabled() }
             KV("Push", graph.push.status); KV("Registered", TokenState.registeredAt?.let { java.text.DateFormat.getTimeInstance().format(it) } ?: "—")
-            KV("System permission", if (graph.push.notificationsEnabled()) "Allowed" else "Blocked")
+            KV("System permission", if (allowed) "Allowed" else "Blocked")
             TokenState.lastError?.let { KV("Last error", it) }
             NousButton(onClick = { scope.launch { graph.push.refreshConfig(); val r = runCatching { graph.http.postJson("/a2ui/push/test", """{"installation_id":"${graph.settings.installationId}"}""") }.getOrNull()
                 testMsg = when {

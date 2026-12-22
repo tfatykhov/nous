@@ -1,6 +1,9 @@
 package us.fatykhov.nous.companion.push
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.google.firebase.messaging.FirebaseMessaging
@@ -65,6 +68,6 @@ fun registrationOutcome(status: Int, body: String): Pair<Registration, String?> 
 
 /** Diagnostics for Settings (spec §7.2). */
 object TokenState {
-    @Volatile var registeredAt: Long? = null
-    @Volatile var lastError: String? = null
+    var registeredAt by mutableStateOf<Long?>(null)
+    var lastError by mutableStateOf<String?>(null)
 }
