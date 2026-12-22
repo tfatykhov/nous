@@ -659,3 +659,40 @@ def test_a_fix_checks_first_review_schema_answers_only_the_carried_ids():
     plain = j.envelope_schema("reviewer", 1, DIGEST)
     assert plain["properties"]["responses"]["items"]["properties"]["id"]["pattern"] == "^(F[1-9][0-9]?|approval)$"
     assert "answer exactly the earlier findings E1, E2" in j.envelope_spec("reviewer", 1, DIGEST, carried=["E1", "E2"])
+
+
+def _f(fid: str, severity: str = "P1") -> dict:
+    return {"id": fid, "severity": severity, "claim": "x", **BUG}
+
+
+def test_a_fix_check_carries_every_serious_finding_still_disputed_too():
+    verdict = {
+        "upheld": [_f("F1"), _f("F3", "P3"), _f("H1")],
+        "unresolved": [_f("F2", "P2"), _f("F4", "P3"), _f("F1")],
+        "notes": [_f("F3", "P3")],
+        "dropped": ["F5"],
+    }
+    # F1 upheld, F2 still disputed: both carried with their severity. F3 a note, F4 a P3 whose raise was disputed,
+    # F5 withdrawn and H1 the harness's own (checked again) are not.
+    assert [(f["id"], f["severity"]) for f in review_runs.still_open(verdict)] == [("F1", "P1"), ("F2", "P2")]
+
+
+def test_a_fix_check_with_as_many_findings_as_it_carries_can_be_judged_whole():
+    carried = [j.Finding.model_construct(id=f"E{n}", severity="P1", claim="x", **BUG) for n in range(1, 21)]
+    state = j.replay([], FROZEN, carried=carried, scope=frozenset({"out/app.py"}))
+    kept = [{"id": f"E{n}", "action": "maintain", "why": "still", "cite": BUG} for n in range(1, 21)]
+    new = [finding(f"F{n}") for n in range(1, 21)]
+    j.apply(
+        state,
+        j.parse(
+            env("reviewer", 1, verdict="findings", findings=new, responses=kept),
+            role="reviewer",
+            exchange=1,
+            digest=DIGEST,
+        ),
+        FROZEN,
+    )
+    assert len(j.to_judge(state)) == 40
+    verdicts = [{"id": fid, "verdict": "AGREE"} for fid in j.to_judge(state)]
+    j.apply(state, j.parse(env("critic", 1, verdicts=verdicts), role="critic", exchange=1, digest=DIGEST), FROZEN)
+    assert j.decide(state, [("reviewer", 1), ("critic", 1)]).kind == "findings" and len(state.upheld) == 40

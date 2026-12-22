@@ -26,6 +26,16 @@ P1 = {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong"}
 async def ready_two(runner_env, tmp_path):  # noqa: F811
     """A team goal whose task made prices.csv and notes.md, declared ready, and its first review with one upheld P1
     on prices.csv: the reviewer and the critic each read every file whole."""
+    w = await ready_one(runner_env, tmp_path)
+    assert await answer(w, {"verdict": "findings", "findings": [{**P1, **BUG, "file": w.rel}]}) == (
+        "started the critic, exchange 1"
+    )
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
+    return w
+
+
+async def ready_one(runner_env, tmp_path):  # noqa: F811
+    """As ``ready_two``, up to its first review's reviewer run."""
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
     w.env.settings._goal_review_model = "auto"
@@ -38,10 +48,6 @@ async def ready_two(runner_env, tmp_path):  # noqa: F811
     await finish_runs(w)
     said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[w.rel, w.notes])
     assert not error and "a check of the fixes" not in said, said
-    assert await answer(w, {"verdict": "findings", "findings": [{**P1, **BUG, "file": w.rel}]}) == (
-        "started the critic, exchange 1"
-    )
-    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
     return w
 
 
@@ -233,3 +239,61 @@ async def test_a_failed_role_run_of_a_fix_check_is_run_again(runner_env, tmp_pat
     again = await running(w)
     assert again.run_id != r1.run_id and again.attempt == 2
     assert await answer(w, {"verdict": "approve", "responses": [fixed_e1(w)]}) == "started the critic, exchange 1"
+
+
+KETTLE = {"file": "", "line": 1, "quote": "kettle,9.99"}
+
+
+async def test_a_serious_finding_still_disputed_is_carried_with_its_severity(runner_env, tmp_path):  # noqa: F811
+    """A review ended with findings while another P1 was still disputed: the fix check carries both, and the disputed
+    one keeps its severity, is answered by the reviewer and judged by the critic, and blocks when upheld."""
+    w = await ready_one(runner_env, tmp_path)
+    kettle = {"id": "F2", "severity": "P1", "claim": "the kettle price is wrong", **KETTLE, "file": w.rel}
+    assert await answer(w, {"verdict": "findings", "findings": [{**P1, **BUG, "file": w.rel}, kettle]}) == (
+        "started the critic, exchange 1"
+    )
+    doubt = {"id": "F2", "verdict": "DISAGREE_CONCERN", "why": "9.99 may be right"}
+    keep = {"id": "F2", "action": "maintain", "why": "INTENT says 8.99", "cite": {**KETTLE, "file": w.rel}}
+    assert (
+        await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}, doubt]}) == "started the reviewer, exchange 2"
+    )
+    for exchange in (2, 3):
+        assert (
+            await answer(w, {"verdict": "findings", "responses": [keep]}) == f"started the critic, exchange {exchange}"
+        )
+        nxt = "findings" if exchange == 3 else f"started the reviewer, exchange {exchange + 1}"
+        assert await answer(w, {"verdicts": [doubt]}) == nxt
+    [first] = await reviews(w)
+    assert [f["id"] for f in first.verdict["unresolved"]] == ["F2"]
+
+    await fix(w)
+    [_, row] = await reviews(w)
+    carried = row.request["fix_check"]["findings"]
+    assert [(f["id"], f["was"], f["severity"]) for f in carried] == [("E1", "F1", "P1"), ("E2", "F2", "P1")]
+    assert "E2 (P1)" in await brief_of(w, await running(w))
+    assert await answer(w, {"verdict": "approve", "responses": [fixed_e1(w)]}) == "started the reviewer, exchange 1"
+    assert "answers exactly E1, E2" in (await turns(w))[-2].block  # never passed over
+    still = [
+        {"id": fid, "action": "maintain", "why": "Unchanged", "cite": {**cite, "file": w.rel}}
+        for fid, cite in (("E1", FIXED_CITE), ("E2", KETTLE))
+    ]
+    assert await answer(w, {"verdict": "findings", "responses": still}) == "started the critic, exchange 1"
+    agree = [{"id": fid, "verdict": "AGREE"} for fid in ("E1", "E2")]
+    assert await answer(w, {"verdicts": agree}) == "findings"
+    [_, row] = await reviews(w)
+    assert [(f["id"], f["severity"]) for f in row.verdict["upheld"]] == [("E1", "P1"), ("E2", "P1")]
+
+
+async def test_more_findings_than_a_fix_check_carries_make_a_full_review(runner_env, tmp_path):  # noqa: F811
+    w = await ready_two(runner_env, tmp_path)
+    [first] = await reviews(w)
+    many = [{**P1, **BUG, "file": w.rel, "id": f"F{n}"} for n in range(1, 22)]
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalReview).where(GoalReview.id == first.id).values(verdict={**first.verdict, "upheld": many})
+        )
+        await s.commit()
+    said = await fix(w)
+    assert "a check of the fixes" not in said  # none of the 21 dropped: the whole work is reviewed again
+    [_, row] = await reviews(w)
+    assert "fix_check" not in row.request

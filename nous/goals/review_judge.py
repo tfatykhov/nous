@@ -44,6 +44,7 @@ INTENT = "INTENT"  # the file of the owner's words: what OUT_OF_SCOPE cites
 ATTACHMENTS = "ATTACHMENTS/"  # the frozen copies of the files the owner attached: owner text OUT_OF_SCOPE may cite too
 APPROVAL = "approval"
 FINDINGS_MAX = 20
+ANSWERS_MAX = 2 * FINDINGS_MAX + 1  # R's responses, C's verdicts: a fix check's carried, new ones, approval
 _ID = r"^F[1-9][0-9]?$"
 _SHORT_ID = re.compile(r"[A-Za-z]{1,4}-?[0-9]{1,3}")  # an id as "N1": the only text of a role its rejection repeats
 REJECTION_CHARS = 400  # of what failed in an envelope: a retry's brief shows 500 of its whole reason
@@ -85,7 +86,7 @@ class ReviewerTurn(_Strict):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     verdict: Literal["approve", "findings"]
     findings: list[Finding] = Field(default_factory=list, max_length=FINDINGS_MAX)
-    responses: list[Response] = Field(default_factory=list, max_length=FINDINGS_MAX + 1)
+    responses: list[Response] = Field(default_factory=list, max_length=ANSWERS_MAX)
 
 
 class CriticVerdict(_Strict):
@@ -100,7 +101,7 @@ class CriticTurn(_Strict):
     role: Literal["critic"]
     exchange: int = Field(ge=1, le=EXCHANGES)
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
-    verdicts: list[CriticVerdict] = Field(max_length=FINDINGS_MAX + 1)
+    verdicts: list[CriticVerdict] = Field(max_length=ANSWERS_MAX)
 
 
 Turn = ReviewerTurn | CriticTurn

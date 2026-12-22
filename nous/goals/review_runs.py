@@ -645,8 +645,9 @@ async def fix_check_at_freeze(
     """At the freeze, under the cycle's lock: the fix check the next candidate of ``cycle`` is (its request's
     ``fix_check``), or None for a full review. A fix check follows a review of the cycle with findings, when no
     review was decided since and INTENT (``criteria``), the owner's attached files (``attached``, as frozen) and the
-    reader are those it had. It carries that review's blocking findings, the harness's own (``H<n>``, checked again
-    at every review) aside, as ``E1``, ``E2``, …"""
+    reader are those it had. It carries that review's blocking findings (``still_open``: the disputed ones too), the
+    harness's own (``H<n>``, checked again at every review) aside, as ``E1``, ``E2``, … More than FINDINGS_MAX of
+    them make a full review."""
     base = await s.scalar(
         select(GoalReview)
         .where(
@@ -666,19 +667,25 @@ async def fix_check_at_freeze(
         or (base.request.get("attachments") or []) != list(attached)
     ):
         return None
-    verdict = base.verdict if isinstance(base.verdict, dict) else {}
-    notes = {str(f.get("id")) for f in verdict.get("notes") or [] if isinstance(f, dict)}
-    blocking = [
-        f
-        for f in verdict.get("upheld") or []
-        if isinstance(f, dict) and str(f.get("id")) not in notes and not str(f.get("id")).startswith("H")
-    ]
+    blocking = still_open(base.verdict if isinstance(base.verdict, dict) else {})
+    if len(blocking) > review_judge.FINDINGS_MAX:
+        return None  # more than a fix check carries: a full review, rather than one that drops any
     keys = ("severity", "file", "line", "quote", "claim")
-    findings = [
-        {"id": f"E{n}", "was": f.get("id"), **{k: f.get(k) for k in keys}}
-        for n, f in enumerate(blocking[: review_judge.FINDINGS_MAX], 1)
-    ]
+    findings = [{"id": f"E{n}", "was": f.get("id"), **{k: f.get(k) for k in keys}} for n, f in enumerate(blocking, 1)]
     return {"of": str(base.id), "generation": base.generation, "findings": findings}
+
+
+def still_open(verdict: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The findings of a review with findings that its fix check carries: each that blocks by its severity (P1 or
+    P2), upheld or still disputed when the review ended (a claimed fix the critic disputed among them), once each. Not
+    a note, nor one withdrawn or dropped as out of scope, nor the harness's own (``H<n>``, checked again)."""
+    notes = {str(f.get("id")) for f in verdict.get("notes") or [] if isinstance(f, dict)}
+    found: dict[str, dict[str, Any]] = {}
+    for f in [*(verdict.get("upheld") or []), *(verdict.get("unresolved") or [])]:
+        fid = str(f.get("id")) if isinstance(f, dict) else ""
+        if fid and fid not in notes and not fid.startswith("H") and f.get("severity") in ("P1", "P2"):
+            found.setdefault(fid, f)
+    return list(found.values())
 
 
 def fix_check(row: GoalReview) -> dict[str, Any] | None:
@@ -761,8 +768,8 @@ def fix_words(basis: FixBasis, role: str, exchange: int, unchanged_read: int) ->
     text = (
         f"\n\n## FIX CHECK\nThe review of candidate {basis.generation} of this cycle had findings. This review checks "
         "the fixes, not the whole work again: its scope is the earlier findings below, the files that changed since, "
-        f"and any regression those changes cause.\nThe earlier findings, as upheld then (their lines may have "
-        f"moved):\n{listed}\nChanged or new since then: {names or 'none'}"
+        f"and any regression those changes cause.\nThe earlier findings, as upheld or still disputed then (their "
+        f"lines may have moved):\n{listed}\nChanged or new since then: {names or 'none'}"
     )
     text += (
         "\nEvery other frozen file has the same sha256 as then: it stays readable and citable for context, and "
