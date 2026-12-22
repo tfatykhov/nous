@@ -250,3 +250,12 @@ class TestFactsAreLinkedToTheirEpisode:
                     await s.execute(text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": agent})
                 await s.execute(text("DELETE FROM nous_system.agents WHERE id = :a"), {"a": agent})
                 await s.commit()
+
+    def test_the_app_gives_the_extractor_its_linker(self):
+        """Without it nothing is linked, and nothing is logged."""
+        import inspect
+
+        from nous import main
+
+        src = inspect.getsource(main.create_components)
+        assert "FactExtractor(heart, settings, bus, api_client, graph_linker=graph_linker)" in src

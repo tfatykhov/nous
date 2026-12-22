@@ -109,6 +109,8 @@ class FactExtractor:
     Max 5 facts per episode.
     """
 
+    _graph_linker: GraphLinker | None = None  # for callers that skip __init__
+
     def __init__(
         self,
         heart: Heart,

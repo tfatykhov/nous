@@ -467,6 +467,42 @@ async def test_find_orphans_excludes_linked(db, settings, mock_embeddings, _fix_
 
 @pytest.mark.postgres_only
 @pytest.mark.asyncio
+async def test_a_link_to_its_conversation_does_not_hide_a_fact_from_the_backfill(db, settings, mock_embeddings):
+    """Every fact has a deterministic extracted_from edge. It must not stop sleep from linking the fact, or the
+    conversation, to similar ones; an extracted_from edge made by similarity still counts as a link."""
+    from datetime import UTC, datetime
+
+    agent_id = f"test-orphan-origin-{uuid4().hex[:8]}"
+    linker = GraphLinker(db, mock_embeddings, settings, agent_id)
+    densifier = GraphDensifier(db, linker, mock_embeddings, settings, agent_id)
+    async with db.session() as session:
+        fact = await _insert_fact(session, agent_id, "a fact", await mock_embeddings.embed("a fact"))
+        similar = await _insert_fact(session, agent_id, "another", await mock_embeddings.embed("another"))
+        episode = await _insert_lifecycle_episode(
+            session, agent_id, "its conversation", active=False, ended_at=datetime.now(UTC), outcome="success"
+        )
+        assert len(await linker.link_episode_deterministic(episode, [], [fact], session)) == 1
+        other = await _insert_lifecycle_episode(
+            session, agent_id, "another one", active=False, ended_at=datetime.now(UTC), outcome="success"
+        )
+        await session.execute(
+            text(
+                "INSERT INTO brain.graph_edges (source_id, target_id, source_type, target_type, agent_id, relation, "
+                "weight, auto_linked, extraction_method) "
+                "VALUES (:f, :e, 'fact', 'episode', :a, 'extracted_from', 0.4, true, 'inferred')"
+            ),
+            {"f": similar, "e": other, "a": agent_id},
+        )
+        await session.commit()
+
+    async with db.session() as session:
+        facts = {i for i, _ in await densifier.find_orphans("fact", 10, session)}
+        episodes = {i for i, _ in await densifier.find_orphans("episode", 10, session, require_embedding=False)}
+    assert facts == {fact} and episodes == {episode}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
 async def test_find_orphans_ignores_comention_edges(db, settings, mock_embeddings, _fix_stale_relation_constraint):
     """F076 (codex P2-C): a fact whose ONLY edge is co_mention must still be an orphan.
 
