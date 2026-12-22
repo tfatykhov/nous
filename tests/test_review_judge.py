@@ -572,3 +572,278 @@ def test_a_restated_finding_is_no_answer_and_a_new_one_still_needs_a_disputed_ap
     with pytest.raises(j.Malformed, match="may add findings only after"):
         j.apply(state, j.parse(text, role="reviewer", exchange=2, digest=DIGEST), FROZEN)
     assert state.findings["F3"].severity == "P3" and "F6" not in state.findings  # refused: nothing changed
+
+
+# ---- a check of the fixes ----------------------------------------------------------------------------------------
+
+EARLIER = j.Finding.model_construct(id="E1", severity="P2", claim="subtracts", **BUG)
+
+
+def fix_check(*texts: str, scope=frozenset({"out/app.py"})) -> tuple[j.State, j.Next]:
+    """``run`` for a fix check carrying EARLIER, where a new P2 blocks only in ``scope``."""
+    state, done = j.replay([], FROZEN, carried=[EARLIER], scope=scope), []
+    for text in texts:
+        nxt = j.decide(state, done)
+        assert nxt.kind == "run", nxt
+        j.apply(state, j.parse(text, role=nxt.role, exchange=nxt.exchange, digest=DIGEST), FROZEN)
+        done.append((nxt.role, nxt.exchange))
+    return state, j.decide(state, done)
+
+
+FIXED = {"id": "E1", "action": "withdraw", "why": "fixed", "cite": GOOD}
+
+
+@pytest.mark.parametrize(
+    "responses, match",
+    [
+        ([], "answers exactly E1"),
+        ([{"id": "E1", "action": "withdraw", "why": "fixed"}], "withdraw of E1 needs a citation"),
+        ([{"id": "E1", "action": "maintain", "why": "still", "cite": MADE_UP}], "invalid citation"),
+    ],
+)
+def test_the_first_review_of_a_fix_check_answers_each_earlier_finding_with_a_citation(responses, match):
+    with pytest.raises(j.Malformed, match=match):
+        fix_check(env("reviewer", 1, verdict="approve", responses=responses))
+
+
+def test_a_fix_claimed_never_passes_on_the_reviewer_alone():
+    state, nxt = fix_check(env("reviewer", 1, verdict="approve", responses=[FIXED]))
+    assert (nxt.role, nxt.exchange) == ("critic", 1) and j.to_judge(state) == ["E1", "approval"]
+    agree = [{"id": "E1", "verdict": "AGREE"}, {"id": "approval", "verdict": "AGREE"}]
+    state, nxt = fix_check(env("reviewer", 1, verdict="approve", responses=[FIXED]), env("critic", 1, verdicts=agree))
+    assert nxt.kind == "pass" and state.dropped == ["E1"] and state.upheld == []
+
+
+NEW_P1 = finding("F1", **GOOD)
+DOUBT = {"id": "E1", "verdict": "DISAGREE_CONCERN", "why": "still subtracts"}
+
+
+def test_the_critic_audits_a_fix_claimed_beside_new_findings():
+    """G-0031 gap: R withdrew E1 as fixed and also returned findings, so C never judged the withdrawal."""
+    note = {**finding("F1", **GOOD), "severity": "P3"}
+    for new in (NEW_P1, note):
+        state, nxt = fix_check(env("reviewer", 1, verdict="findings", findings=[new], responses=[FIXED]))
+        assert (nxt.role, nxt.exchange) == ("critic", 1) and j.to_judge(state) == ["E1", "F1"]
+        assert "E1" not in state.dropped  # not taken as fixed before C agrees
+    state, nxt = fix_check(
+        env("reviewer", 1, verdict="findings", findings=[note], responses=[FIXED]),
+        env("critic", 1, verdicts=[{"id": "E1", "verdict": "AGREE"}, {"id": "F1", "verdict": "AGREE"}]),
+    )
+    assert nxt.kind == "pass" and state.dropped == ["E1"] and state.upheld == ["F1"]
+
+
+def test_a_disputed_fix_goes_back_to_the_reviewer_and_stays_disputed_at_the_cap():
+    r1 = env("reviewer", 1, verdict="findings", findings=[NEW_P1], responses=[FIXED])
+    c1 = env("critic", 1, verdicts=[{"id": "F1", "verdict": "AGREE"}, DOUBT])
+    state, nxt = fix_check(r1, c1)
+    assert (nxt.role, nxt.exchange) == ("reviewer", 2) and list(state.disputed) == ["E1"]
+    bare = {"id": "E1", "action": "withdraw", "why": "fixed"}
+    with pytest.raises(j.Malformed, match="withdraw of E1 needs a citation"):  # even after DISAGREE_EVIDENCE
+        evidence = {"id": "E1", "verdict": "DISAGREE_EVIDENCE", "why": "no", "cite": BUG}
+        fix_check(
+            r1,
+            env("critic", 1, verdicts=[{"id": "F1", "verdict": "AGREE"}, evidence]),
+            env("reviewer", 2, verdict="findings", responses=[bare]),
+        )
+    again = env("reviewer", 2, verdict="findings", responses=[FIXED])
+    state, nxt = fix_check(r1, c1, again)
+    assert (nxt.role, nxt.exchange) == ("critic", 2) and j.to_judge(state) == ["E1"]
+    turns = [r1, c1]
+    for exchange in (2, 3):
+        turns += [
+            env("reviewer", exchange, verdict="findings", responses=[FIXED]),
+            env("critic", exchange, verdicts=[DOUBT]),
+        ]
+    state, nxt = fix_check(*turns)
+    # F1 blocks, so the review has findings; E1 is still disputed, never dropped as fixed, and is carried on.
+    assert nxt.kind == "findings" and list(state.disputed) == ["E1"] and "E1" not in state.dropped
+
+
+def test_a_disputed_fix_with_nothing_else_open_is_unresolved_at_the_cap():
+    agree_approval = {"id": "approval", "verdict": "AGREE"}
+    turns = [
+        env("reviewer", 1, verdict="approve", responses=[FIXED]),
+        env("critic", 1, verdicts=[DOUBT, agree_approval]),
+    ]
+    for exchange in (2, 3):
+        turns += [
+            env("reviewer", exchange, verdict="approve", responses=[FIXED]),
+            env("critic", exchange, verdicts=[DOUBT]),
+        ]
+    state, nxt = fix_check(*turns)
+    assert nxt.kind == "unresolved" and state.approval_agreed and "E1" not in state.dropped
+
+
+def test_a_fix_the_reviewer_concedes_is_judged_as_a_finding():
+    still = {"id": "E1", "action": "maintain", "why": "still", "cite": BUG}
+    state, nxt = fix_check(
+        env("reviewer", 1, verdict="approve", responses=[FIXED]),
+        env("critic", 1, verdicts=[DOUBT, {"id": "approval", "verdict": "AGREE"}]),
+        env("reviewer", 2, verdict="findings", responses=[still]),
+    )
+    assert j.to_judge(state) == ["E1"] and state.fixed == []
+    j.apply(
+        state,
+        j.parse(
+            env("critic", 2, verdicts=[{"id": "E1", "verdict": "AGREE"}]), role="critic", exchange=2, digest=DIGEST
+        ),
+        FROZEN,
+    )
+    assert j.outcome(state).kind == "findings" and state.upheld == ["E1"]
+
+
+def test_an_approval_kept_beside_a_fix_claimed_again_is_audited_with_it():
+    state, nxt = fix_check(
+        env("reviewer", 1, verdict="approve", responses=[FIXED]),
+        env("critic", 1, verdicts=[DOUBT, {"id": "approval", "verdict": "DISAGREE_CONCERN", "why": "E1"}]),
+        env(
+            "reviewer",
+            2,
+            verdict="approve",
+            responses=[FIXED, {"id": "approval", "action": "maintain", "why": "fixed", "cite": GOOD}],
+        ),
+    )
+    assert j.to_judge(state) == ["E1", "approval"]
+
+
+def test_an_earlier_finding_maintained_is_judged_and_blocks():
+    still = {"id": "E1", "action": "maintain", "why": "still", "cite": BUG}
+    state, nxt = fix_check(
+        env("reviewer", 1, verdict="findings", responses=[still]),
+        env("critic", 1, verdicts=[{"id": "E1", "verdict": "AGREE"}]),
+    )
+    assert nxt.kind == "findings" and state.upheld == ["E1"]
+
+
+@pytest.mark.parametrize(
+    "severity, cite, blocks",
+    [("P1", GOOD, True), ("P2", GOOD, False), ("P2", BUG, True), ("P3", BUG, False)],
+)
+def test_where_a_new_finding_blocks_in_a_fix_check(severity, cite, blocks):
+    state = j.replay([], FROZEN, carried=[EARLIER], scope=frozenset({"out/app.py"}))
+    f = j.Finding(id="F1", severity=severity, claim="x", **cite)
+    assert state.would_block(f) is blocks
+    assert j.State().would_block(f) is (severity != "P3")  # a full review: every P1 and P2 blocks
+
+
+def test_a_critic_may_raise_an_out_of_scope_p2_to_p1_and_nothing_else():
+    state = j.replay([], FROZEN, carried=[EARLIER], scope=frozenset({"out/app.py"}))
+    state.findings["F1"] = j.Finding(id="F1", severity="P2", claim="x", **GOOD)
+    assert state.raises("F1", "P1") and not state.raises("F1", "P2") and not state.raises("E1", "P1")
+    full = j.State(findings={"F1": j.Finding(id="F1", severity="P2", claim="x", **GOOD)})
+    assert not full.raises("F1", "P1")  # a full review: a P2 already blocks, as before
+
+
+def test_a_fix_checks_first_review_schema_answers_only_the_carried_ids():
+    schema = j.envelope_schema("reviewer", 1, DIGEST, carried=["E1", "E2"])
+    assert schema["properties"]["responses"]["items"]["properties"]["id"] == {"type": "string", "enum": ["E1", "E2"]}
+    plain = j.envelope_schema("reviewer", 1, DIGEST)
+    assert plain["properties"]["responses"]["items"]["properties"]["id"]["pattern"] == "^(F[1-9][0-9]?|approval)$"
+    assert "answer exactly the earlier findings E1, E2" in j.envelope_spec("reviewer", 1, DIGEST, carried=["E1", "E2"])
+
+
+def _f(fid: str, severity: str = "P1") -> dict:
+    return {"id": fid, "severity": severity, "claim": "x", **BUG}
+
+
+def test_a_fix_check_carries_every_serious_finding_still_disputed_too():
+    verdict = {
+        "upheld": [_f("F1"), _f("F3", "P3"), _f("H1")],
+        "unresolved": [_f("F2", "P2"), _f("F4", "P3"), _f("F1")],
+        "notes": [_f("F3", "P3")],
+        "dropped": ["F5"],
+    }
+    # F1 upheld, F2 still disputed: both carried with their severity. F3 a note, F4 a P3 whose raise was disputed,
+    # F5 withdrawn and H1 the harness's own (checked again) are not.
+    assert [(f["id"], f["severity"]) for f in review_runs.still_open(verdict)] == [("F1", "P1"), ("F2", "P2")]
+
+
+def test_a_fix_check_with_as_many_findings_as_it_carries_can_be_judged_whole():
+    carried = [j.Finding.model_construct(id=f"E{n}", severity="P1", claim="x", **BUG) for n in range(1, 21)]
+    state = j.replay([], FROZEN, carried=carried, scope=frozenset({"out/app.py"}))
+    kept = [{"id": f"E{n}", "action": "maintain", "why": "still", "cite": BUG} for n in range(1, 21)]
+    new = [finding(f"F{n}") for n in range(1, 21)]
+    j.apply(
+        state,
+        j.parse(
+            env("reviewer", 1, verdict="findings", findings=new, responses=kept),
+            role="reviewer",
+            exchange=1,
+            digest=DIGEST,
+        ),
+        FROZEN,
+    )
+    assert len(j.to_judge(state)) == 40
+    verdicts = [{"id": fid, "verdict": "AGREE"} for fid in j.to_judge(state)]
+    j.apply(state, j.parse(env("critic", 1, verdicts=verdicts), role="critic", exchange=1, digest=DIGEST), FROZEN)
+    assert j.decide(state, [("reviewer", 1), ("critic", 1)]).kind == "findings" and len(state.upheld) == 40
+
+
+def test_an_approval_the_reviewer_took_back_never_passes_the_work():
+    """C agreed with the approval and disputed the fix; R then says E1 is still there. C puts E1 out of scope: R must
+    approve again, and C audits that approval."""
+    doubt = [
+        {"id": "E1", "verdict": "DISAGREE_CONCERN", "why": "not sure"},
+        {"id": "approval", "verdict": "AGREE"},
+    ]
+    still = {"id": "E1", "action": "maintain", "why": "still", "cite": BUG}
+    out = {"id": "E1", "verdict": "OUT_OF_SCOPE", "why": "not asked", "cite": SCOPE}
+    turns = [
+        env("reviewer", 1, verdict="approve", responses=[FIXED]),
+        env("critic", 1, verdicts=doubt),
+        env("reviewer", 2, verdict="findings", responses=[still]),
+        env("critic", 2, verdicts=[out]),
+    ]
+    _, nxt = fix_check(*turns)
+    assert (nxt.kind, nxt.role, nxt.exchange) == ("run", "reviewer", 3)
+    state, nxt = fix_check(*turns, env("reviewer", 3, verdict="approve"))
+    assert (nxt.kind, nxt.role) == ("run", "critic") and state.to_audit == ["approval"]
+
+
+def test_every_earlier_finding_is_in_the_brief_however_many():
+    carried = tuple(
+        j.Finding.model_construct(id=f"E{n}", severity="P1", claim=f"claim {n} " + "x" * 400, **BUG)
+        for n in range(1, j.FINDINGS_MAX + 1)
+    )
+    basis = review_runs.FixBasis(1, carried, frozenset({"out/app.py"}), {})
+    for role in ("reviewer", "critic"):
+        said = review_runs.fix_words(basis, role, 1, {"out/app.py": ["x"]})
+        assert all(f"- E{n} (P1) out/app.py" in said and f"claim {n} " in said for n in range(1, j.FINDINGS_MAX + 1))
+
+
+def test_a_new_p2_blocks_in_a_file_either_role_did_not_read_whole_before():
+    spec = f"{j.ATTACHMENTS}spec.md"  # the owner's words, as INTENT is
+    work = {name: ["one", "two"] for name in ("a.py", "b.py", "c.py", "d.py", spec)}
+    whole = [(0, review_runs.ends_of(["one", "two"])[-1])]
+    read = {
+        "reviewer": {"b.py": whole, "c.py": whole, "d.py": [(0, 2)], spec: whole},  # d.py only in part
+        "critic": {"b.py": whole, "d.py": whole, spec: whole},  # c.py not at all
+    }
+    basis = review_runs.FixBasis(1, (), frozenset({"a.py"}), read)
+    assert review_runs.unread_before(work, basis) == {"c.py", "d.py"}
+    scope = review_runs.fix_scope(work, basis)
+    assert scope == {"a.py", "c.py", "d.py", "INTENT", "SUMMARY", spec}  # b.py: both read it whole
+    left_out = j.Finding(id="F1", severity="P2", claim="the report lacks the totals", **SCOPE)
+    assert j.replay([], FROZEN, carried=[EARLIER], scope=scope).would_block(left_out)  # nothing in the work to cite
+    assert "not read whole then by both roles: c.py, d.py" in review_runs.fix_words(basis, "critic", 1, work)
+    assert review_runs.fix_scope(work, review_runs.FixBasis(1, (), None, {})) is None  # every file
+
+
+@pytest.mark.parametrize("path", [40, 80, 150])
+def test_the_brief_of_the_largest_fix_check_fits_its_task(path):
+    """team_tasks.brief takes 20,000 characters: a longer one could not be written, and the review would never start."""
+    names = [f"out/{n:03}".ljust(path - 3, "x") + ".py" for n in range(200)]
+    work = {name: ["one", "two"] for name in names}
+    carried = tuple(
+        j.Finding.model_construct(id=f"E{n}", severity="P1", file=names[n], line=1, quote="one", claim="y" * 400)
+        for n in range(1, j.FINDINGS_MAX + 1)
+    )
+    basis = review_runs.FixBasis(1, carried, frozenset(names[:100]), {})
+    intent = {"title": "T", "objective": "o " * 1900, "done_when": "d " * 900}
+    request = {"summary": "s " * 900, "intent": intent, "reader": review_runs.READER}
+    row = GoalReview(request=request, digest=DIGEST)
+    for role, exchange in (("reviewer", 1), ("reviewer", 2), ("critic", 1)):
+        judge = [f.id for f in carried]
+        said = review_runs.brief(row, names, role, exchange, "r" * 600, frozen=work, judge=judge, fix=basis)
+        assert len(said) <= review_runs.BRIEF_CHARS, (role, exchange, len(said))
+        assert all(f"- E{n} (P1)" in said for n in range(1, j.FINDINGS_MAX + 1)) and " more files: list them" in said

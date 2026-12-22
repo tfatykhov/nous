@@ -137,7 +137,9 @@ async def test_a_missing_commit_is_a_finding_an_approving_reviewer_and_critic_ca
     [woke] = await lead_results(w, row)  # the lead can fix and resubmit in one turn: the ranges
     said = woke.body.split("\nThe commits of this review: ", 1)[1].split("\n", 1)[0]
     assert json.loads(said) == COMMITS  # whole SHAs, never masked
-    assert woke.body.endswith("update the heads of changed work before you call ready_for_review again.")
+    assert woke.body.endswith(
+        f"update the heads of changed work before you call ready_for_review again.\n{review_runs.NOTHING_RAN}"
+    )
 
 
 async def test_a_missing_commit_at_the_run_cap_is_findings_never_unresolved(runner_env, tmp_path, monkeypatch):  # noqa: F811

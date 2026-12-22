@@ -2336,6 +2336,7 @@ class TeamTools:
                 if failed >= 2:
                     raise _Refused("this work failed two reviews and waits for the owner")
                 await review_flow.stale_live(s, cycle)
+                fix = await review_runs.fix_check_at_freeze(s, cycle, criteria, attached)
                 generation = 1 if latest is None else latest.generation + 1
                 now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
                 request = {
@@ -2349,6 +2350,8 @@ class TeamTools:
                     "attachments": attached,  # [] too: a file attached later makes this candidate stale
                     "reader": review_runs.READER,  # an approval needs what it was shown (review_runs.reading_checked)
                 }
+                if fix is not None:  # a check of the fixes to the review that had findings (review_runs.fix_basis)
+                    request["fix_check"] = fix
                 s.add(
                     GoalReview(
                         id=review_id,
@@ -2397,10 +2400,11 @@ class TeamTools:
                 f"{review_runs.HOLD_WORDS.get(said.split(': ', 1)[-1], 'see the journal')}. The goal waits for the "
                 "owner. Do not claim done."
             )
+        checks = f", a check of the fixes to candidate {fix['generation']}" if fix is not None else ""
         return (
             f"Candidate {generation} is frozen ({len(items)} files, {len(commits)} commits) and queued for an "
-            "independent review by the reviewer and the critic; its result comes back to you. Until it passes, a "
-            "done_claim is refused, and a task given out meanwhile makes it stale."
+            f"independent review by the reviewer and the critic{checks}; its result comes back to you. Until it "
+            "passes, a done_claim is refused, and a task given out meanwhile makes it stale."
             + (
                 " Its commits are checked on the code host first: one that was not pushed comes back as a finding "
                 "(push the work branch, not a merge, then call ready_for_review again). Deliver only after the pass."

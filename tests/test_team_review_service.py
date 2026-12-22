@@ -40,9 +40,16 @@ async def fail_twice(w, *, with_note=False) -> None:
     findings = [finding]
     if with_note:
         findings.append({**finding, "id": "F2", "severity": "P3", "claim": "Typo"})
-    for _ in range(2):
-        await answer(w, {"verdict": "findings", "findings": findings})
-        await answer(w, {"verdicts": [{"id": f["id"], "verdict": "AGREE"} for f in findings]})
+    for n in range(2):
+        if n == 0:
+            await answer(w, {"verdict": "findings", "findings": findings})
+            await answer(w, {"verdicts": [{"id": f["id"], "verdict": "AGREE"} for f in findings]})
+        else:  # a check of the fixes: the earlier P1 is E1, answered first; the note is raised again
+            still = {"id": "E1", "action": "maintain", "why": "Unchanged", "cite": {**BUG, "file": w.rel}}
+            notes = [{**f, "id": "F1"} for f in findings if f["severity"] == "P3"]
+            await answer(w, {"verdict": "findings", "findings": notes, "responses": [still]})
+            judged = ["E1", *(f["id"] for f in notes)]
+            await answer(w, {"verdicts": [{"id": fid, "verdict": "AGREE"} for fid in judged]})
         if (await cycle_now(w)).state == "held":
             return
         async with w.db.session() as s:  # a fix, then the same work ready again (a new candidate after the rev moved)
@@ -74,7 +81,7 @@ async def test_the_view_follows_the_cycle_in_the_contracts_shape(runner_env, tmp
         "two_failed_reviews",
         True,
     )
-    assert cycle["findings"] and cycle["findings"][0].startswith("F1 (P1)")
+    assert cycle["findings"] and cycle["findings"][0].startswith("E1 (P1)")  # the fix check's carried F1
 
 
 async def test_restart_fixing_once_carries_the_findings_and_resumes_the_goal(runner_env, tmp_path):  # noqa: F811
@@ -90,7 +97,7 @@ async def test_restart_fixing_once_carries_the_findings_and_resumes_the_goal(run
     assert (goal.state, goal.pause_reason) == ("active", None)
     cycle = (await view(w))["cycle"]
     assert (cycle["n"], cycle["phase"], cycle["round"], cycle["can_restart"]) == (2, "building", 0, False)
-    assert cycle["findings"][0].startswith("F1 (P1)")
+    assert cycle["findings"][0].startswith("E1 (P1)")
     async with w.db.session() as s:  # held again: a restarted cycle is not restarted twice
         await s.execute(
             update(GoalReviewCycle)
@@ -292,4 +299,4 @@ async def test_restart_does_not_carry_notes_as_findings(runner_env, tmp_path):  
     assert len(held["notes"]) == 1 and "Typo" in held["notes"][0]
     await service(w).restart_fixing(w.agent, str(w.goal.id), n=1, version=held["version"], actor="owner")
     kept = (await view(w))["cycle"]["findings"]
-    assert len(kept) == 1 and kept[0].startswith("F1 (P1)")
+    assert len(kept) == 1 and kept[0].startswith("E1 (P1)")

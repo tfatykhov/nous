@@ -30,7 +30,7 @@ import logging
 import mimetypes
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -83,6 +83,7 @@ INTENT_FILE, SUMMARY_FILE = review_judge.INTENT, "SUMMARY"  # the owner's words 
 COMMITS_DIR = "COMMITS"  # the harness's check of each commit range, frozen beside the files (role "source")
 NAMES_SHOWN = 50  # of the frozen files, in a role's task text; read_goal_file with no path lists them all
 FILES_CHARS = 6_000  # of a role's task text, for its list of the files
+SHORT_CHARS = 500  # of a role's task text that would be too long, for each of its lists of files
 FINDING_CHARS = 600  # of one finding, as the lead and the owner are shown it
 BRIEF_CHARS = 19_000  # under team_tasks.brief's 20,000
 TERMINAL = ("completed", "failed", "cancelled")
@@ -479,7 +480,8 @@ CONTINUED = "Continued: "  # a turn's block when its run ended before its report
 # Each run's record is bound to its review, role, run, candidate digest and the files' names and hashes; one that is
 # not, or is malformed, counts nothing.
 
-READER = 3  # goal_reviews.request["reader"]: severity rules and full reading
+READER = 4  # goal_reviews.request["reader"]: what blocks is ``SEVERITY``
+NOTES_READER = 3  # severity rules and full reading, P3 notes pass (``_V3_SEVERITY``)
 FULL_READ = 2  # full reading, every upheld finding blocks
 LEGACY = 1  # the reader of a review whose request names none: frozen before the check, it reads frozen files only
 COVERAGE = 1  # goal_review_turns.coverage["v"]
@@ -492,11 +494,16 @@ def reader(row: GoalReview) -> int | None:
     """The reader ``row`` was frozen under: LEGACY when its request names none, None for one this harness does not
     know (``plan`` holds such a review, and read_goal_file reads none of its files)."""
     value = row.request.get("reader", LEGACY)
-    return value if type(value) is int and value in (LEGACY, FULL_READ, READER) else None
+    return value if type(value) is int and value in (LEGACY, FULL_READ, NOTES_READER, READER) else None
 
 
 def reading_checked(row: GoalReview) -> bool:
-    return reader(row) in (FULL_READ, READER)
+    return reader(row) in (FULL_READ, NOTES_READER, READER)
+
+
+def notes_on(row: GoalReview) -> bool:
+    """Whether an upheld P3 of ``row`` is a note that does not block (a review frozen under the severity rules)."""
+    return reader(row) in (NOTES_READER, READER)
 
 
 def manifest(items: Sequence[tuple[str, str, str]], cited: Mapping[str, Sequence[str]]) -> dict[str, str]:
@@ -603,6 +610,225 @@ def owed(files: Mapping[str, Sequence[str]], read: Mapping[str, Sequence[tuple[i
     return missing
 
 
+# ---- a check of the fixes (READER 4) -----------------------------------------------------------------------------
+#
+# The review after one with findings in the same cycle, with the same INTENT, attached files and reader, checks the
+# fixes (``request["fix_check"]``, written at the freeze): the earlier blocking findings carried in as E1, E2, … and
+# the files whose sha256 changed. A frozen text whose hash is that of the earlier review's, and that the same role was
+# shown whole there (``credited`` of that review, bound to its files), counts as read in this one.
+
+FIX_NAMES_CHARS = 2_500  # of a brief, for each list of files of a fix check (the earlier findings are never cut)
+CARRIED_CHARS = 300  # of one earlier finding, in that section
+
+
+@dataclass(frozen=True)
+class FixBasis:
+    """What a fix check stands on. ``changed``: the frozen texts whose hash is not the earlier review's (new ones
+    too); None when that review cannot be read, and then every file counts as changed and nothing read there counts.
+    ``read``: by role, what that role was shown of each unchanged text there."""
+
+    generation: int
+    carried: tuple[review_judge.Finding, ...]
+    changed: frozenset[str] | None
+    read: Mapping[str, Mapping[str, list[tuple[int, int]]]]
+
+
+async def fix_check_at_freeze(
+    s: AsyncSession, cycle: GoalReviewCycle, criteria: str, attached: Sequence[Mapping[str, Any]]
+) -> dict[str, Any] | None:
+    """At the freeze, under the cycle's lock: the fix check the next candidate of ``cycle`` is (its request's
+    ``fix_check``), or None for a full review. A fix check follows a review of the cycle with findings, when no
+    review was decided since and INTENT (``criteria``), the owner's attached files (``attached``, as frozen) and the
+    reader are those it had. It carries that review's blocking findings (``still_open``: the disputed ones too), the
+    harness's own (``H<n>``, checked again at every review) aside, as ``E1``, ``E2``, … More than FINDINGS_MAX of
+    them make a full review."""
+    base = await s.scalar(
+        select(GoalReview)
+        .where(
+            GoalReview.agent_id == cycle.agent_id,
+            GoalReview.goal_id == cycle.goal_id,
+            GoalReview.cycle_n == cycle.n,
+            GoalReview.state.in_(("pass", "findings")),
+        )
+        .order_by(GoalReview.generation.desc())
+        .limit(1)
+    )
+    if (
+        base is None
+        or base.state != "findings"
+        or reader(base) != READER
+        or base.criteria_rev != criteria
+        or (base.request.get("attachments") or []) != list(attached)
+    ):
+        return None
+    blocking = still_open(base.verdict if isinstance(base.verdict, dict) else {})
+    if len(blocking) > review_judge.FINDINGS_MAX:
+        return None  # more than a fix check carries: a full review, rather than one that drops any
+    keys = ("severity", "file", "line", "quote", "claim")
+    findings = [{"id": f"E{n}", "was": f.get("id"), **{k: f.get(k) for k in keys}} for n, f in enumerate(blocking, 1)]
+    return {"of": str(base.id), "generation": base.generation, "findings": findings}
+
+
+def still_open(verdict: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The findings of a review with findings that its fix check carries: each that blocks by its severity (P1 or
+    P2), upheld or still disputed when the review ended (a claimed fix the critic disputed among them), once each. Not
+    a note, nor one withdrawn or dropped as out of scope, nor the harness's own (``H<n>``, checked again)."""
+    notes = {str(f.get("id")) for f in verdict.get("notes") or [] if isinstance(f, dict)}
+    found: dict[str, dict[str, Any]] = {}
+    for f in [*(verdict.get("upheld") or []), *(verdict.get("unresolved") or [])]:
+        fid = str(f.get("id")) if isinstance(f, dict) else ""
+        if fid and fid not in notes and not fid.startswith("H") and f.get("severity") in ("P1", "P2"):
+            found.setdefault(fid, f)
+    return list(found.values())
+
+
+def fix_check(row: GoalReview) -> dict[str, Any] | None:
+    """The fix check ``row`` was frozen as, or None for a full review (and for any review of an older reader)."""
+    spec = row.request.get("fix_check")
+    return spec if reader(row) == READER and isinstance(spec, dict) else None
+
+
+def carried_findings(spec: Mapping[str, Any]) -> tuple[review_judge.Finding, ...]:
+    """The earlier blocking findings a fix check carries, as frozen in its request: never checked against its work."""
+    keys = ("id", "severity", "file", "line", "quote", "claim")
+    return tuple(review_judge.Finding.model_construct(**{k: f[k] for k in keys}) for f in spec.get("findings") or [])
+
+
+async def fix_basis(s: AsyncSession, row: GoalReview, items: Sequence[tuple[str, str, str]]) -> FixBasis | None:
+    """``row``'s fix check, read against the earlier review it names (``fix_check``), or None for a full review."""
+    spec = fix_check(row)
+    if spec is None:
+        return None
+    carried = carried_findings(spec)
+    generation = int(spec.get("generation") or 0)
+    try:
+        base = await s.get(GoalReview, uuid.UUID(str(spec.get("of"))))
+    except ValueError:
+        base = None
+    if (
+        base is None
+        or (base.agent_id, base.goal_id, base.cycle_n) != (row.agent_id, row.goal_id, row.cycle_n)
+        or base.state != "findings"
+        or base.criteria_rev != row.criteria_rev
+        or reader(base) != reader(row)
+    ):
+        return FixBasis(generation, carried, None, {})
+    bound, base_bound = manifest(items, texts(row)), manifest(await frozen_items(s, base), texts(base))
+    changed = frozenset(name for name, sha in bound.items() if base_bound.get(name) != sha)
+    if INTENT_FILE in changed:  # never: the freeze checked it; then no reading counts
+        return FixBasis(generation, carried, changed, {})
+    turns = await turns_of(s, base.id)
+    read = {
+        role: {name: spans for name, spans in credited(base, turns, role, base_bound).items() if name not in changed}
+        for role in ROLES
+    }
+    return FixBasis(generation, carried, changed, read)
+
+
+def read_before(
+    files: Mapping[str, Sequence[str]], basis: FixBasis | None, role: str
+) -> dict[str, list[tuple[int, int]]]:
+    """Of ``files``, those ``role`` was shown whole in the earlier review of a fix check, unchanged since: each as
+    read whole. A file shown there only in part counts nothing."""
+    if basis is None:
+        return {}
+    earlier = basis.read.get(role) or {}
+    return {
+        name: list(earlier[name])
+        for name in files
+        if name in earlier and not owed({name: files[name]}, {name: earlier[name]})
+    }
+
+
+def unread_before(work: Mapping[str, Sequence[str]], basis: FixBasis) -> frozenset[str]:
+    """The unchanged files of ``work`` that the reviewer or the critic was not shown whole in the earlier review: it
+    could end with findings before they were read, so nobody has judged them yet."""
+    read = [read_before(work, basis, role) for role in ROLES]
+    return frozenset(n for n in work if n not in (basis.changed or ()) and not all(n in r for r in read))
+
+
+def fix_scope(work: Mapping[str, Sequence[str]], basis: FixBasis) -> frozenset[str] | None:
+    """Where a new P2 blocks in a fix check: the changed files, those the earlier findings cite, those not read whole
+    then (``unread_before``), and INTENT, the owner's files and SUMMARY, which a finding on something left out cites.
+    None, everywhere, when the earlier review cannot be read."""
+    if basis.changed is None:
+        return None
+    words = {INTENT_FILE, SUMMARY_FILE, *(n for n in work if n.startswith(review_judge.ATTACHMENTS))}
+    return basis.changed | {f.file for f in basis.carried} | unread_before(work, basis) | words
+
+
+def with_earlier(
+    read: Mapping[str, list[tuple[int, int]]], earlier: Mapping[str, list[tuple[int, int]]]
+) -> dict[str, list[tuple[int, int]]]:
+    return {name: merged([*read.get(name, ()), *earlier.get(name, ())]) for name in {*read, *earlier}}
+
+
+def _names(names: Iterable[str], most: int) -> str:
+    """The names within ``most`` characters, at least the first."""
+    said = ""
+    for n, name in enumerate(every := sorted(names)):
+        if said and len(said) + len(name) > most:
+            return f"{said}, and {len(every) - n} more"
+        said = f"{said}, {name}" if said else name
+    return said
+
+
+def fix_words(
+    basis: FixBasis, role: str, exchange: int, work: Mapping[str, Sequence[str]], most: int = FIX_NAMES_CHARS
+) -> str:
+    """The brief's section of a fix check of ``work``: its scope, the earlier findings, the changed files and what
+    blocks. Each earlier finding is there, however many: R and C judge them, and their text is nowhere else. ``most``:
+    the characters of each list of file names."""
+    unchanged_read = len(read_before(work, basis, role))
+    lines = []
+    for f in basis.carried:
+        claim = " ".join(lead_text(f.claim, CARRIED_CHARS).split())
+        lines.append(f"- {f.id} ({f.severity}) {f.file}:{f.line}: {claim}")
+    names = (
+        _names(basis.changed, most) if basis.changed is not None else "every file (the earlier review cannot be read)"
+    )
+    listed = "\n".join(lines) or "(none: its blocking findings were the harness's own, checked again)"
+    text = (
+        f"\n\n## FIX CHECK\nThe review of candidate {basis.generation} of this cycle had findings. This review checks "
+        "the fixes, not the whole work again: its scope is the earlier findings below, the files that changed since, "
+        f"and any regression those changes cause.\nThe earlier findings, as upheld or still disputed then (their "
+        f"lines may have moved):\n{listed}\nChanged or new since then: {names or 'none'}"
+    )
+    if basis.changed is not None and (unread := unread_before(work, basis)):
+        text += f"\nUnchanged, but not read whole then by both roles: {_names(unread, most)}"
+    text += (
+        "\nEvery other frozen file has the same sha256 as then: it stays readable and citable for context, and "
+        + (
+            f"{unchanged_read} of them your role read whole then, which counts: you need not read those again."
+            if unchanged_read
+            else "a file your role read whole then counts as read."
+        )
+        + "\nWhat blocks here: an earlier finding still there; a new P1 anywhere (a wrong result, a crash, data loss "
+        "or a security hole is P1 wherever it is: never lower a severity for where a defect is); a new P2 only in a "
+        "changed file, a file of an earlier finding or a file not read whole then by both roles, or one that cites "
+        "INTENT, a file of the owner or SUMMARY for something left out or wrongly claimed. A regression the change "
+        "causes elsewhere cites the changed line that causes it. Any other new P2 passes as a note."
+    )
+    if role == "reviewer" and exchange == 1:
+        text += (
+            "\nAnswer each earlier finding first, in responses, with a citation: withdraw it when the change fixed it, "
+            "citing the line that fixes it; maintain it when it is still there, citing where. The critic audits every "
+            "fix you claim, whatever your verdict. Then report new findings as usual."
+        )
+    elif role == "reviewer":
+        text += (
+            "\nWhen the critic disputes a fix you claimed (an E<n>), withdraw it again only with a citation of the "
+            "line that fixes it, or maintain it when it is still there, citing where."
+        )
+    else:
+        text += (
+            "\nEach earlier finding R withdrew as fixed is among the ids you judge, whatever R's verdict: AGREE only "
+            "once you checked that the cited line fixes it; otherwise disagree, citing where it is still there, or "
+            "with your doubt. A fix you dispute is not taken as fixed."
+        )
+    return text
+
+
 def approves(turn: review_judge.Turn, *, notes_enabled: bool = True) -> str | None:
     """What ``turn`` approves, or None: R's approve (also one that withdraws its last finding), C's AGREE with it."""
     if isinstance(turn, review_judge.ReviewerTurn):
@@ -664,15 +890,17 @@ async def report_problem(db: Any, settings: Any, task_id: uuid.UUID, report: Map
                 )
             except review_judge.Malformed:
                 return None
-            if (what := approves(parsed, notes_enabled=reader(row) == READER)) is None:
+            if (what := approves(parsed, notes_enabled=notes_on(row))) is None:
                 return None
             items = await frozen_items(s, row)
             turns = await turns_of(s, row.id)
+            basis = await fix_basis(s, row, items)
             work = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, {}, 1, unreadable(row))
             cited = texts(row)
             files = required(work, cited)
             bound = manifest(items, cited)
-            if not (missing := owed(files, credited(row, turns, turn.role, bound))):
+            read = with_earlier(credited(row, turns, turn.role, bound), read_before(files, basis, turn.role))
+            if not (missing := owed(files, read)):
                 return None
             locked = await _turn_for_update(s, task_id)
             if locked is not None:
@@ -903,7 +1131,7 @@ _V2_WORDS = {
     ),
 }
 
-_SEVERITY = (
+_V3_SEVERITY = (  # READER 3's rules: a review frozen under it keeps them
     "\nSeverity — what blocks\n"
     "P1: a wrong result; a crash; a NaN, infinity or division by zero reachable on valid input; a departure from a "
     "stated definition, formula, bound or signature; a missing required deliverable; data loss; a security hole.\n"
@@ -912,46 +1140,80 @@ _SEVERITY = (
     "P3: everything else.\n"
     "P3 findings are notes. Passing with notes requires both roles to read every frozen file in full."
 )
-_ROLE_WORDS = {
-    ("reviewer", True): (
-        "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
-        "under COMMITS/ too, are the work and the only text you may cite; "
-        f"{TEAM_FILES}. Read them with read_goal_file, by the path listed. List each defect as a finding "
-        "citing file:line with the exact quoted text; prefer one root-cause finding over several symptoms. A finding "
-        f"needs only the lines it cites. {_FULL_READ} A text file you cannot read, or work INTENT asks for that is "
-        "missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file under COMMITS/ "
-        "is the harness's check of a commit range the lead names: read the diff there as the work; a commit it did "
-        "not find is already the harness's own finding. Approve when you find no P1 or P2. Include P3 notes in "
-        f"findings even when approving. Number every finding F1, F2, …, P3 notes too.{_SEVERITY}"
-    ),
-    ("reviewer", False): (
-        f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
-        "and not OUT_OF_SCOPE. Maintain the finding with code that survives the objection, or withdraw it. A "
-        "withdrawal after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, "
-        "approve again with a citation that grounds it, or withdraw it and raise the findings you now see. "
-        "Add new cited findings with fresh IDs only when withdrawing approval or sent back to finish reading. "
-        "Never list an earlier finding again: answer only the critic's disputes in responses. A new one takes the next "
-        "free number. "
-        "Approving again, or withdrawing your last finding, is an approval: "
-        f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} When the critic proposes a higher severity, withdraw the P3 "
-        'or maintain it with "severity": "P1" or "P2" in its response and a citation. '
-        f"Omit severity on other responses.{_SEVERITY}"
-    ),
-    ("critic", True): (
-        f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may be "
-        f"cited; {TEAM_FILES}. Audit R's claims, not the code in "
-        "isolation: for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the "
-        "file:line and quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no "
-        f"such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} "
-        f"or of a text file under {review_flow.ATTACHMENTS_DIR}/ that shows it. A verdict on a finding needs only the "
-        "lines it cites. OUT_OF_SCOPE never applies to a P1 in delivered code. Judge each P3 note by its id. "
-        "Disagree when a P3 should be P1 or P2; say which and why. Include the proposed severity in that "
-        'disagreement as "severity": "P1" or "P2". Omit severity otherwise. '
-        'Only when "approval" is among the ids to judge named below, give one verdict with that id: AGREE, or a '
-        f"disagreement with your reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} "
-        f"Every citation you give is checked against the files, whatever the verdict.{_SEVERITY}"
-    ),
-}
+# The one text of what blocks (READER 4), in every role's brief. G-0031: a result silently incomplete was filed as a
+# note while missing tests blocked, and the solution files were reviewed again unchanged.
+SEVERITY = (
+    "\nSeverity — what blocks\n"
+    "Only these block (P1 or P2). P1: a wrong result, a result that is silently incomplete or mislabelled among them "
+    "(cases left out, or numbered or named wrongly, with nothing said); a crash on valid input; a missing required "
+    "deliverable; data loss; a security hole. P2: slowness or resource use that is impractical at a size the task "
+    "states or clearly implies (name that size and the line of INTENT that states or implies it); a departure from a "
+    "stated definition, formula, bound or signature; required report content wrong in substance.\n"
+    "P3, a note that never blocks: everything else. A missing test, or a test that cannot fail, is P3 by itself, "
+    "unless INTENT explicitly requires that test as a deliverable. When the untested case actually gives a wrong "
+    "result, that wrong result is the finding, cited where the work produces it.\n"
+    "P3 findings are notes. Passing with notes requires both roles to read every frozen file in full."
+)
+# READER 4: no review role can run anything (TOOLS read only), and the brief and the outcome say so plainly.
+NOTHING_RUN = (
+    "Nothing is run in this review: you and the other role can only read the frozen files, never run code, a test or "
+    "a command, so judge by what the text shows."
+)
+NOTHING_RAN = (
+    "Nothing was run in this review: the reviewer and the critic only read the work, and ran no code, test or command."
+)
+# What a critic who asks to raise a P3 says, beside which severity and why (READER 4).
+RAISE_WORDS = ", naming the concrete input and the wrong outcome it gives: a missing or weak test is not enough"
+
+
+def _role_words(severity: str, raise_words: str = "") -> dict[tuple[str, bool], str]:
+    """The words of each role and turn of a review frozen under the severity rules (READER 3, and READER 4 with
+    ``SEVERITY`` and ``RAISE_WORDS``)."""
+    return {
+        ("reviewer", True): (
+            "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
+            "under COMMITS/ too, are the work and the only text you may cite; "
+            f"{TEAM_FILES}. Read them with read_goal_file, by the path listed. List each defect as a finding "
+            "citing file:line with the exact quoted text; prefer one root-cause finding over several symptoms. A "
+            f"finding needs only the lines it cites. {_FULL_READ} A text file you cannot read, or work INTENT asks for "
+            "that is missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file "
+            "under COMMITS/ is the harness's check of a commit range the lead names: read the diff there as the work; "
+            "a commit it did not find is already the harness's own finding. Approve when you find no P1 or P2. "
+            f"Include P3 notes in findings even when approving. Number every finding F1, F2, …, P3 notes too.{severity}"
+        ),
+        ("reviewer", False): (
+            f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
+            "and not OUT_OF_SCOPE. Maintain the finding with code that survives the objection, or withdraw it. A "
+            "withdrawal after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, "
+            "approve again with a citation that grounds it, or withdraw it and raise the findings you now see. "
+            "Add new cited findings with fresh IDs only when withdrawing approval or sent back to finish reading. "
+            "Never list an earlier finding again: answer only the critic's disputes in responses. A new one takes the "
+            "next free number. "
+            "Approving again, or withdrawing your last finding, is an approval: "
+            f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} When the critic proposes a higher severity, withdraw the P3 "
+            'or maintain it with "severity": "P1" or "P2" in its response and a citation. '
+            f"Omit severity on other responses.{severity}"
+        ),
+        ("critic", True): (
+            f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may "
+            f"be cited; {TEAM_FILES}. Audit R's claims, not the code in "
+            "isolation: for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the "
+            "file:line and quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have "
+            f"no such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of "
+            f"{INTENT_FILE} or of a text file under {review_flow.ATTACHMENTS_DIR}/ that shows it. A verdict on a "
+            "finding needs only the lines it cites. OUT_OF_SCOPE never applies to a P1 in delivered code. Judge each "
+            f"P3 note by its id. Disagree when a P3 should be P1 or P2; say which and why{raise_words}. Include the "
+            'proposed severity in that disagreement as "severity": "P1" or "P2". Omit severity otherwise. '
+            'Only when "approval" is among the ids to judge named below, give one verdict with that id: AGREE, or a '
+            "disagreement with your reason. AGREE on the approval is an approval: "
+            f"{_FULL_READ[0].lower()}{_FULL_READ[1:]} "
+            f"Every citation you give is checked against the files, whatever the verdict.{severity}"
+        ),
+    }
+
+
+_V3_WORDS = _role_words(_V3_SEVERITY)
+_ROLE_WORDS = _role_words(SEVERITY, RAISE_WORDS)
 
 
 def brief(
@@ -966,8 +1228,12 @@ def brief(
     judge: Sequence[str] = (),
     *,
     new_findings: bool = True,
+    fix: FixBasis | None = None,
+    short: bool = False,
 ) -> str:
     """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with, within BRIEF_CHARS.
+    ``fix``: a check of the fixes, whose section (``fix_words``) comes before the turn. ``short``: the lists of files
+    are cut to SHORT_CHARS each, for a text that is too long with them.
     ``judge``: the ids the critic's verdicts must name (``review_judge.to_judge``), or R's responses (the disputed
     ones); ``new_findings``: whether R's
     later review may add findings (``review_judge.new_findings_allowed``).
@@ -982,7 +1248,7 @@ def brief(
         if what is None and (lines := (frozen or {}).get(name)) is not None:
             what = read_size(lines)
         line = f"\n- {name}" + (f"\n  ({what})" if what else "")  # the path alone on its line, to read it by
-        if len(shown) + len(line) > FILES_CHARS:
+        if len(shown) + len(line) > (SHORT_CHARS if short else FILES_CHARS):
             break
         shown, listed = shown + line, listed + 1
     if listed < len(names):
@@ -992,17 +1258,24 @@ def brief(
         )
     elif not names:
         shown += "\n(none: the work is the summary)"
-    words = {LEGACY: _LEGACY_WORDS, FULL_READ: _V2_WORDS, READER: _ROLE_WORDS}[reader(row)]
+    words = {LEGACY: _LEGACY_WORDS, FULL_READ: _V2_WORDS, NOTES_READER: _V3_WORDS, READER: _ROLE_WORDS}[reader(row)]
     turn = words[(role, exchange == 1)] if role == "reviewer" else words[("critic", True)]
+    if reader(row) == READER:
+        turn += f" {NOTHING_RUN}"
     if judge and role == "reviewer":
         turn += f" Answer exactly these in responses: {', '.join(judge)}."
     elif judge:
         turn += f" Judge exactly these: {', '.join(judge)}."
         if review_judge.APPROVAL not in judge:
             turn += f" Give no verdict with id {review_judge.APPROVAL}."
+    carried = [f.id for f in fix.carried] if fix is not None else []
     spec = review_judge.envelope_spec(
-        role, exchange, str(row.digest), notes_enabled=reader(row) == READER, new_findings=new_findings
+        role, exchange, str(row.digest), notes_enabled=notes_on(row), new_findings=new_findings, carried=carried
     )
+    checked = ""
+    if fix is not None:
+        work = {n: lines for n, lines in (frozen or {}).items() if n not in (INTENT_FILE, SUMMARY_FILE)}
+        checked = fix_words(fix, role, exchange, work, SHORT_CHARS if short else FIX_NAMES_CHARS)
     again = (
         "\n\nYour last run of this turn ended before its report; what it received counts."
         if rejected and rejected.startswith(CONTINUED)
@@ -1012,7 +1285,7 @@ def brief(
     )
     tail = (
         f"\nThe frozen files of the work, by their paths, each with the pages of read_goal_file that read it all:"
-        f"{shown}\n\n## YOUR TURN (exchange {exchange} of "
+        f"{shown}{checked}\n\n## YOUR TURN (exchange {exchange} of "
         f"{review_judge.EXCHANGES})\n{turn} The three exchanges of this task and the envelope below replace the round "
         f"count and the output format of the skill you follow.{again}\n\n{spec}"
     )
@@ -1031,6 +1304,21 @@ def brief(
     text = head + body + head_files + done + summary + "\n" + tail
     if len(text) > BRIEF_CHARS:  # long words of the owner or the lead: read as files, line by line
         text = head + LONG.format(INTENT_FILE) + head_files + done + LONG.format(SUMMARY_FILE) + "\n" + tail
+    if len(text) > BRIEF_CHARS and not short:  # its task could not be written: the review would never start
+        return brief(
+            row,
+            names,
+            role,
+            exchange,
+            rejected,
+            notes,
+            binary,
+            frozen,
+            judge,
+            new_findings=new_findings,
+            fix=fix,
+            short=True,
+        )
     return text
 
 
@@ -1062,6 +1350,7 @@ class Step:
     notes: tuple[str, ...] = ()  # what the brief adds about the files: each cut check of the commits
     binary: Mapping[str, str] | None = None  # what a role is told of each binary file, by its name
     bound: Mapping[str, str] | None = None  # what a run's reading record is bound to (``manifest``)
+    fix: FixBasis | None = None  # a check of the fixes (``fix_basis``)
 
 
 async def live_review(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> GoalReview | None:
@@ -1121,6 +1410,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         checks = await commit_checks(s, row)
         described = unreadable(row)
         notes = tuple(await cut_notes(s, row))
+        basis = await fix_basis(s, row, items)
     if _missing_evidence(row, items):
         return None  # ``collect`` checks the commits first
     step = Step(row.id, (row.state, running.run_id if running else None))
@@ -1150,11 +1440,24 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         return replace(step, held=held, turn=_failed_turn(running, str(held)))
     names = tuple(name for name, _, _ in items)
     step = replace(
-        step, persona=persona, model=model, frozen=frozen, names=names, notes=notes, binary=binary, bound=bound
+        step,
+        persona=persona,
+        model=model,
+        frozen=frozen,
+        names=names,
+        notes=notes,
+        binary=binary,
+        bound=bound,
+        fix=basis,
     )
     accepted = _accepted(turns, row)
-    notes_enabled = reader(row) == READER
-    state = review_judge.replay(accepted, frozen, forced, notes_enabled=notes_enabled)
+    notes_enabled = notes_on(row)
+    carried, scope = (basis.carried, fix_scope(work, basis)) if basis is not None else ((), None)
+
+    def replayed() -> review_judge.State:
+        return review_judge.replay(accepted, frozen, forced, notes_enabled=notes_enabled, carried=carried, scope=scope)
+
+    state = replayed()
     done = [(t.role, t.exchange) for t in turns if t.state == "done"]
     runs = len(turns)
 
@@ -1163,15 +1466,28 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         if not reading_checked(row):
             return {}, {}
         files = required(work, texts(row))
-        return files, owed(files, credited(row, turns, role, bound))
+        return files, owed(files, with_earlier(credited(row, turns, role, bound), read_before(files, basis, role)))
 
     def shown(nxt: review_judge.Next) -> tuple[str, ...]:
         """For the brief of the role run next: what its earlier runs of this review were already shown, which counts."""
-        if nxt.kind != "run" or not reading_checked(row) or not credited(row, turns, nxt.role, bound):
+        if nxt.kind != "run" or not reading_checked(row):
+            return ()
+        before = read_before(required(work, texts(row)), basis, nxt.role)
+        if not credited(row, turns, nxt.role, bound) and not before:
             return ()
         files, missing = owing(nxt.role)
+        if not missing and before:
+            return (
+                "every frozen file was shown to your role whole, in this review's runs or, unchanged, in the earlier "
+                "review's: that reading counts.",
+            )
         if not missing:
             return ("your earlier runs of this review were shown every frozen file whole: that reading counts.",)
+        if before:
+            return (
+                "the unchanged files your role read whole in the earlier review count as read; not yet: "
+                f"{owed_words(files, missing)}.",
+            )
         return (
             "your earlier runs of this review were shown part of the frozen files; not yet: "
             f"{owed_words(files, missing)}.",
@@ -1262,7 +1578,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             # Agreeing with a P3 or withdrawing the last blocker can approve without an explicit approval verdict.
             if (nxt.kind == "pass" or state.to_audit == [review_judge.APPROVAL]) and (owe := owing(running.role))[1]:
                 unread = True
-                state = review_judge.replay(accepted, frozen, forced, notes_enabled=notes_enabled)
+                state = replayed()
                 raise review_judge.Malformed(owed_problem("passed the work with notes", *owe))
         except review_judge.Malformed as e:
             ok, why = False, str(e)
@@ -1817,10 +2133,21 @@ async def _start_role(
         judge = review_judge.to_judge(step.state) if role == "critic" else list(step.state.disputed)
     adds = role != "reviewer" or step.state is None or review_judge.new_findings_allowed(step.state)
     text = brief(
-        row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen, judge, new_findings=adds
+        row,
+        step.names,
+        role,
+        exchange,
+        rejected,
+        step.notes,
+        step.binary or {},
+        step.frozen,
+        judge,
+        new_findings=adds,
+        fix=step.fix,
     )
+    carried = [f.id for f in step.fix.carried] if step.fix is not None else []
     title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
-    typed = reader(row) == READER  # its report has the ``review`` field; an older review keeps the summary's block
+    typed = notes_on(row)  # its report has the ``review`` field; an older review keeps the summary's block
     done_when = (
         "The report you submit with submit_final_report has your envelope in its `review` field."
         if typed
@@ -1891,7 +2218,7 @@ async def _start_role(
             **(
                 {
                     team_task.REVIEW_SCHEMA_KEY: review_judge.envelope_schema(
-                        role, exchange, str(row.digest), judge, new_findings=adds
+                        role, exchange, str(row.digest), judge, new_findings=adds, carried=carried
                     )
                 }
                 if typed
@@ -2023,8 +2350,19 @@ async def _outcome(
             f"The review of candidate {generation} stopped: {HOLD_WORDS[hold]}. The goal waits for the owner. Do not "
             "claim done." + (f"\nWhy: {verdict['why']}" if verdict.get("why") else "")
         )
+    if disputed and state and reader(row) == READER:
+        claimed = [
+            line + (" (a fix the reviewer claims and the critic disputes)" if fid in state.fixed else "")
+            for fid in disputed
+            for line in _finding_lines(state, [fid])
+        ]
+        body += "\nStill disputed when the review ended, so not settled and not taken as fixed:\n" + "\n".join(claimed)
     if notes and state:
         body += "\nNotes (non-blocking):\n" + "\n".join(_finding_lines(state, notes))
+    first = body.split("\n", 1)[0]
+    if reader(row) == READER:
+        body += f"\n{NOTHING_RAN}"
+        first = f"{first[: 499 - len(NOTHING_RAN)]} {NOTHING_RAN}"  # the journal line the owner reads says it too
     row.verdict, row.decided_at, row.updated_at = verdict, now, now
     cycle.version += 1
     cycle.updated_at = now
@@ -2035,7 +2373,7 @@ async def _outcome(
         s,
         goal.id,
         "state",
-        body.split("\n", 1)[0][:500],
+        first[:500],
         actor="chain",
         session_n=session.n,
         evidence=[f"review:{row.id}"],
