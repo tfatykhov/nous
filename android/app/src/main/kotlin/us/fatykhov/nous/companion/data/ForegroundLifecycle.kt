@@ -20,6 +20,8 @@ import us.fatykhov.nous.companion.push.ReconcileFlag
  */
 class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserver {
     private var lastConnection: Connection? = null
+    /** When the last reload began; the reconcile after it leaves alone what was posted since. */
+    private var reloadStarted = 0L
 
     /**
      * Between ON_START and ON_STOP. Work that finishes later on the app's scope
@@ -45,9 +47,10 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
         graph.store.onChange {
             val now = graph.store.connection
             val becameLive = now == Connection.LIVE && lastConnection != Connection.LIVE
+            if (now != Connection.LIVE && now != lastConnection) reloadStarted = System.currentTimeMillis()
             lastConnection = now
             if (now == Connection.LIVE && (becameLive || ReconcileFlag.pending)) {
-                Notifications.reconcile(graph.appContext, graph.store.surfaces.keys.toSet())
+                Notifications.reconcile(graph.appContext, graph.store.surfaces.keys.toSet(), reloadStarted)
                 ReconcileFlag.pending = false
             }
         }
@@ -56,6 +59,7 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
     override fun onStart(owner: LifecycleOwner) {
         inForeground = true
         if (!graph.settings.configured) return
+        reloadStarted = System.currentTimeMillis()   // left during a retry, the store is RESYNCING already and the listener sees no change
         graph.store.connection = Connection.RESYNCING
         graph.engine.connect()
         // A config fetch that failed at first run (transient outage) left no

@@ -15,8 +15,9 @@ import us.fatykhov.nous.companion.NousApp
 import us.fatykhov.nous.companion.R
 
 /**
- * Spec §6.6. Data-only messages: `surface` (post, unless tombstoned or the
- * app is in the foreground), `dismiss` (cancel by tag + tombstone), `test`.
+ * Spec §6.6. Data-only messages: `surface` (post, unless tombstoned, or the
+ * app is in front and the priority is below 2), `dismiss` (cancel by tag +
+ * tombstone), `test`.
  * The SSE `deleteSurface` event NEVER cancels a notification; only a
  * dismiss or opening the surface does.
  */
@@ -34,8 +35,9 @@ class NousMessagingService : FirebaseMessagingService() {
             "surface" -> {
                 val id = d["surface_id"] ?: return
                 if (Tombstones.contains(this, id)) return
-                if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
-                post(this, id, d["title"] ?: "Nous", d["body"] ?: "", d["priority"]?.toIntOrNull() ?: 0, d["expires_at"])
+                val priority = d["priority"]?.toIntOrNull() ?: 0
+                if (!announces(priority, ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))) return
+                post(this, id, d["title"] ?: "Nous", d["body"] ?: "", priority, d["expires_at"])
             }
             "dismiss" -> {
                 val id = d["surface_id"] ?: return
@@ -72,6 +74,9 @@ class NousMessagingService : FirebaseMessagingService() {
     }
 }
 
+/** An approval (priority 2) always gets a notification: an app in front may have no connection, or have just been left. */
+internal fun announces(priority: Int, inFront: Boolean) = priority >= 2 || !inFront
+
 object Notifications {
     fun cancel(ctx: Context, surfaceId: String) {
         (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(surfaceId, PushManager.NOTIF_ID)
@@ -80,12 +85,16 @@ object Notifications {
     fun cancelAll(ctx: Context) {
         (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
     }
-    /** Spec §6.6 reconcile: cancel every active notification whose tag is not live. */
-    fun reconcile(ctx: Context, liveIds: Set<String>) {
+    /**
+     * Spec §6.6 reconcile: cancel every active notification whose tag is not live
+     * and that was posted before that reload began: a card pushed during the
+     * reload can be missing from [liveIds].
+     */
+    fun reconcile(ctx: Context, liveIds: Set<String>, postedBefore: Long = Long.MAX_VALUE) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         for (sbn in nm.activeNotifications) {
             val tag = sbn.tag ?: continue
-            if (sbn.id == PushManager.NOTIF_ID && tag != "test" && tag !in liveIds) nm.cancel(tag, PushManager.NOTIF_ID)
+            if (sbn.id == PushManager.NOTIF_ID && tag != "test" && tag !in liveIds && sbn.postTime < postedBefore) nm.cancel(tag, PushManager.NOTIF_ID)
         }
     }
 }

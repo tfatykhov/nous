@@ -226,14 +226,14 @@ Telegram and FCM both fire, and there is no setting. Duplicate alerts are the ac
 
 ### 6.6 Android handling
 
-- **App in the foreground** (`ProcessLifecycleOwner` STARTED): no system notification is posted, because the live UI already shows the surface.
+- **App in the foreground** (`ProcessLifecycleOwner` STARTED): priority 0 and 1 post no system notification, because the live UI already shows the surface. Priority 2 always posts one: the app may have no connection, or have just been left.
 - **`surface`:** ignored if tombstoned. Otherwise `notify(tag = surface_id, id = 1)`:
   - on versioned channels `approvals_v1` (priority 2, high), `updates_v1` (1, default), `general_v1` (0, low);
   - with `setTimeoutAfter(expires_at − now)` when present;
   - the tap is an **explicit** `PendingIntent` to `MainActivity` (`FLAG_IMMUTABLE`), whose data URI `nouscompanion://s/<id>` exists only to make each intent distinct. It is not an exported intent filter; there is no public scheme.
   - `MainActivity` is `singleTop` and handles `onNewIntent`.
 - **`dismiss`:** `cancel(surface_id, 1)`, then add a tombstone (persisted, 48 h, at most 500 ids).
-- **Reconcile** on every R1 hydration: cancel every active notification whose tag is not in the live index. Also on the next foreground after `onDeletedMessages()`.
+- **Reconcile** on every R1 hydration: cancel every active notification whose tag is not in the live index and that was posted before that reload began. Also on the next foreground after `onDeletedMessages()`.
 - **Tapping a surface that is no longer live** shows R16's "not found" state and cancels the notification.
 - The SSE `deleteSurface` event **never** cancels a notification (replacement arrives as delete + create).
 - **Token Worker:** `enqueueUniqueWork("push-token", REPLACE)`.
@@ -383,7 +383,7 @@ No production behaviour change. Test-only additions:
    - Expected text is derived mechanically from each fixture's literal strings, not written by the renderer's author.
 4. **`:app` (Robolectric, CI).**
    - Renderers against those fixtures, with the same two assertions over the Compose semantics tree.
-   - The messaging handler with `ShadowNotificationManager`: post by tag, cancel by tag, channel mapping, tombstone suppression, foreground suppression, reconcile.
+   - The messaging handler with `ShadowNotificationManager`: post by tag, cancel by tag, channel mapping, tombstone suppression, foreground suppression (priority 0 and 1), reconcile.
    - A test `Application` keeps Firebase and WorkManager out of unit tests.
    - Roborazzi images are **review artifacts** (record mode), not verification.
 5. **Server (pytest, Postgres in CI).**
