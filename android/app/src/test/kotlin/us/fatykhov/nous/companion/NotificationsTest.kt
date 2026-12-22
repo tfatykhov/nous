@@ -5,26 +5,34 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.SystemClock
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.push.Tombstones
 import us.fatykhov.nous.companion.push.announces
+import us.fatykhov.nous.companion.ui.CompanionApp
+import us.fatykhov.nous.companion.ui.Route
 
-/** Spec §10.4: post/cancel by tag, channel mapping, tombstones, reconcile. */
+/** Spec §10.4: post/cancel by tag, channel mapping, tombstones, reconcile. And what the list says when approvals would not alert. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = TestApp::class, sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class NotificationsTest {
+    @get:Rule val rule = createComposeRule()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private val n = Notification.Builder(ctx, PushManager.CHANNEL_UPDATES).setContentTitle("t").build()
@@ -88,5 +96,49 @@ class NotificationsTest {
         assertFalse(Tombstones.contains(ctx, "b"))
         for (i in 0 until 600) Tombstones.add(ctx, "x$i")
         assertTrue(ctx.getSharedPreferences("tombstones", Context.MODE_PRIVATE).all.size <= 500)
+    }
+
+    /** The channel comes first: the list reads it once, when it is drawn. */
+    private fun openList(approvals: Int, connection: Connection = Connection.LIVE) {
+        nm.createNotificationChannel(NotificationChannel(PushManager.CHANNEL_APPROVALS, "Approvals", approvals))
+        val g = AppGraph(ctx)
+        g.settings.baseUrl = "https://nous.invalid"
+        g.store.connection = connection
+        rule.setContent { CompanionApp(g, Route.Inbox) { } }
+        rule.onNodeWithText("Nous").assertExists()
+    }
+    private fun warning() = rule.onNodeWithText("won't alert you to approvals", substring = true)
+    private fun promise() = rule.onNodeWithText("still arrive", substring = true)
+
+    @Test fun approvalsThatAlertNeedNoWarning() {
+        openList(NotificationManager.IMPORTANCE_HIGH)
+        warning().assertDoesNotExist()
+    }
+
+    @Test fun theListWarnsWhenApprovalsAreSilent() {
+        openList(NotificationManager.IMPORTANCE_LOW)
+        warning().assertExists()
+    }
+
+    @Test fun theListWarnsWhenApprovalsAreOff() {
+        openList(NotificationManager.IMPORTANCE_NONE)
+        warning().assertExists()
+    }
+
+    @Test fun theListWarnsWhenNotificationsAreOff() {
+        shadowOf(nm).setNotificationsEnabled(false)
+        openList(NotificationManager.IMPORTANCE_HIGH)
+        warning().assertExists()
+    }
+
+    @Test fun aLostConnectionPromisesNoAlertsWhenApprovalsAreOff() {
+        openList(NotificationManager.IMPORTANCE_NONE, Connection.ERROR)
+        rule.onNodeWithText("Can't reach Nous").assertExists()
+        promise().assertDoesNotExist()
+    }
+
+    @Test fun aLostConnectionPromisesAlertsThatWillCome() {
+        openList(NotificationManager.IMPORTANCE_HIGH, Connection.ERROR)
+        promise().assertExists()
     }
 }

@@ -1,7 +1,9 @@
 package us.fatykhov.nous.companion.ui
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,6 +44,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -225,7 +229,17 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
             Spacer(Modifier.width(8.dp))
             TextButton(onClick = { navigate(Route.Settings) }) { Text("Settings", color = t.accent) }
         }
-        if (conn == Connection.ERROR) NotConnected(graph) { navigate(Route.Settings) } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Read again whenever the window gets the focus back: the owner may come from the system's notification settings.
+        val focused = LocalWindowInfo.current.isWindowFocused
+        val rings = remember(focused) { graph.push.approvalsRing() }
+        if (!rings) {
+            val context = LocalContext.current
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                Text("This phone won't alert you to approvals: notifications are off or silent.", color = t.warn, fontSize = 13.sp)
+                TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }, contentPadding = PaddingValues(0.dp)) { Text("Open notification settings", color = t.accent, fontSize = 13.sp) }
+            }
+        }
+        if (conn == Connection.ERROR) NotConnected(graph, rings) { navigate(Route.Settings) } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (feed.isEmpty()) Text(if (conn == Connection.LIVE) "Nothing needs you right now. Surfaces Nous pushes — escalations, action reviews, triage — appear here." else "Connecting…", color = t.muted, fontSize = 15.sp, modifier = Modifier.padding(top = 24.dp))
             val micro = feed.filter { Shell.kindOf(it.surfaceId) == "micro_app" }
             for (s in feed) SurfaceRow(graph, s) { navigate(Route.Surface(s.surfaceId)) }
@@ -284,7 +298,7 @@ private fun NotPaired(refused: Refusal, openSettings: () -> Unit) {
 }
 
 @Composable
-private fun NotConnected(graph: AppGraph, openSettings: () -> Unit) {
+private fun NotConnected(graph: AppGraph, rings: Boolean, openSettings: () -> Unit) {
     val t = LocalNousTheme.current
     graph.engine.refused?.let { NotPaired(it, openSettings); return }
     if (graph.needsHttps()) {
@@ -297,10 +311,10 @@ private fun NotConnected(graph: AppGraph, openSettings: () -> Unit) {
         }
         return
     }
-    Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(32.dp))
         Text("Can't reach Nous", color = t.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text("This phone isn't on your tailnet. Turn on Tailscale, then try again. Notifications still arrive while you're away.", color = t.soft, fontSize = 15.sp)
+        Text("This phone isn't on your tailnet. Turn on Tailscale, then try again." + (if (rings) " Notifications still arrive while you're away." else ""), color = t.soft, fontSize = 15.sp)
         NousButton(onClick = { graph.engine.connect() }, kind = ButtonKind.Primary, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(14.dp)) { Text("Retry", color = t.onAccent, fontWeight = FontWeight.SemiBold) }
         graph.engine.lastError?.let { Text(it, color = t.muted, fontSize = 12.sp) }
         Text("Cards aren't shown while disconnected, so nothing here is ever out of date.", color = t.muted, fontSize = 13.sp)
@@ -328,7 +342,8 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
                 // Refused for the device proof: no stale card, and not "no longer live" either.
                 NotPaired(refused, LocalOpenSettings.current)
             } else if (s == null && graph.store.connection == Connection.ERROR) {
-                NotConnected(graph, LocalOpenSettings.current)
+                val focused = LocalWindowInfo.current.isWindowFocused
+                NotConnected(graph, remember(focused) { graph.push.approvalsRing() }, LocalOpenSettings.current)
             } else if (s == null || graph.store.connection == Connection.RESYNCING) {
                 // R16/R17: absent after hydration → not-found; resyncing → nothing presented as current.
                 Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {

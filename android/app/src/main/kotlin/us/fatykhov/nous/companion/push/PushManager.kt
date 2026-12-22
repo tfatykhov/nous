@@ -81,6 +81,12 @@ class PushManager(private val context: Context, private val settings: Settings, 
     /** What Nous is told. One channel that is off does not count: Nous would send nothing at all, and Android blocks that channel itself. */
     fun notificationsEnabled() = NotificationManagerCompat.from(context).areNotificationsEnabled()
 
+    /** Whether a new approval alerts the owner: notifications are allowed and the Approvals channel is neither off nor silent. */
+    fun approvalsRing(): Boolean {
+        val ch = NotificationManagerCompat.from(context).getNotificationChannel(CHANNEL_APPROVALS)
+        return notificationsEnabled() && (ch == null || ch.importance >= NotificationManager.IMPORTANCE_DEFAULT)
+    }
+
     private fun ensureChannels() {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel(CHANNEL_APPROVALS, "Approvals", NotificationManager.IMPORTANCE_HIGH).apply { description = "Cards that need you" })
