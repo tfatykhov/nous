@@ -2005,6 +2005,14 @@ class Settings(BaseSettings):
     # may hold, in MB. Read at each upload; the owner changes them on the Limits screen.
     goal_attachment_max_mb: int = Field(default=10, ge=1, le=32)
     goal_attachments_total_mb: int = Field(default=25, ge=1, le=200)
+    # G-0031: the owner's price list for the cost summary a goal gets when it ends (nous/goals/cost.py), as JSON:
+    # {"<model>": {"input": 3, "cache_write": 3.75, "cache_read": 0.3, "output": 15}}, dollars per million tokens.
+    # Empty or not that JSON: every model's tokens are shown with "price unknown". Text, so an empty value never
+    # stops the start. Changes no budget.
+    goal_cost_prices: str = Field(
+        default="",
+        description="Dollars per million tokens of each model, for the cost summary a goal gets when it ends.",
+    )
     # F115 per-goal tools: the owner may allow one goal's background sessions to use an outward tool (send_file,
     # send_email, browser_task, a connected MCP server's tool) without asking (nous/goals/grants.py). Needs
     # goals_enabled, autonomy_settings_enabled and tool_guard_enabled; without them a WARNING and it stays off.

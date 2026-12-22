@@ -57,7 +57,7 @@ from nous.autonomy import sandbox_files, tool_guard
 from nous.brain import continuation, intentions
 from nous.cancellation import cancel_requested
 from nous.dag.store import TERMINAL_NODE_STATUSES
-from nous.goals import charter, default_prompt, owner_message, pacing, review_flow, review_runs, roots, spend
+from nous.goals import charter, cost, default_prompt, owner_message, pacing, review_flow, review_runs, roots, spend
 from nous.goals import commands as goal_commands
 from nous.goals import team as goal_team
 from nous.goals.store import (
@@ -441,6 +441,7 @@ class GoalDriver:
             )
         if self.team_log is not None:  # after the lock: a start does not wait for it
             await self.team_log.tick()
+        await cost.write_ended(self._db, self._settings)  # after the lock too; it never raises
         return report
 
     async def _reconcile_modes(self) -> None:
