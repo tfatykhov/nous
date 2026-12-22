@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    FILES_GONE_TEXT, RESTARTED_TEXT, WAIT_PILL, givenText, modelText, notStartedText, taskWord, tokensText, waitsFor,
+    FILES_GONE_TEXT, RESTARTED_TEXT, WAIT_PILL, givenText, modelText, notStartedText, taskState, tokensText,
     type TeamMessage, type TeamTask,
   } from '../../lib/teams';
   import type { GoalAttachment } from '../../lib/goals';
@@ -19,13 +19,12 @@
   <thead>
     <tr>
       <th scope="col">Task</th><th scope="col">Member</th><th scope="col">Model</th><th scope="col">State</th>
-      <th scope="col" class="num">Tokens</th><th scope="col">Waits for</th>
+      <th scope="col" class="num">Tokens</th>
     </tr>
   </thead>
   <tbody>
     {#each tasks as task (task.n)}
-      {@const word = taskWord(task.state)}
-      {@const waits = waitsFor(task, ended)}
+      {@const word = taskState(task)}
       <tr class="task">
         <td><button type="button" class="open" aria-expanded={open === task.n} aria-controls="team-task-{task.n}"
           onclick={() => (open = open === task.n ? null : task.n)}>{task.n}. {task.title}</button></td>
@@ -33,11 +32,10 @@
         <td data-label="Model" title={task.model}>{modelText(task.model)}</td>
         <td data-label="State"><span class="status-pill {WAIT_PILL[word.tone]}">{word.text}</span></td>
         <td data-label="Tokens" class="num">{tokensText(task)}</td>
-        <td data-label="Waits for">{waits || 'nothing'}</td>
       </tr>
       {#if open === task.n}
         <tr class="more" id="team-task-{task.n}">
-          <td colspan="6">
+          <td colspan="5">
             <dl>
               {#if task.partial_report}<div><dt>Partial report</dt><dd class="text">{task.partial_report}</dd></div>{/if}
               <div><dt>What it was asked</dt><dd class="text">{task.brief}</dd></div>

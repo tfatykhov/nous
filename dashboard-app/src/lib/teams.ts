@@ -73,6 +73,16 @@ export interface TeamTask {
   not_started: 'found' | 'found_twice' | 'waiting' | 'blocked' | 'dropped' | null;
   /** The numbers of the tasks it waits on. */
   after: number[];
+  /** Of those, while it waits, the ones not done yet. */
+  pending: number[];
+  /** The task that kept a blocked one from starting; null when something else did. */
+  blocked_by: number | null;
+  /** The coordinator dropped it. */
+  dropped: boolean;
+  /** The newest redo of a task that was dropped or never started. */
+  replaced_by: number | null;
+  /** The owner has a request to start it. */
+  asked: boolean;
   check_rounds: number;
   /** null until its run reported. */
   tokens: number | null;
@@ -242,6 +252,22 @@ export const TASK_WORDS: Record<string, { text: string; tone: TeamTone }> = {
 };
 export const taskWord = (state: string) => TASK_WORDS[state] ?? { text: state, tone: 'neutral' as TeamTone };
 
+/** Whether nothing more comes of a task: it was dropped, or another does its work. It leaves the count of tasks done. */
+export const setAside = (task: TeamTask) => task.dropped || task.replaced_by !== null;
+
+/** A task's state in its row: one that was not started says why, one set aside after its run says so too. */
+export function taskState(task: TeamTask): { text: string; tone: TeamTone } {
+  const word = taskWord(task.state);
+  if (setAside(task)) {
+    const why = task.replaced_by !== null ? `Replaced by task ${task.replaced_by}` : 'Dropped';
+    return { text: task.run_id === null ? why : `${word.text}, ${why.toLowerCase()}`, tone: 'neutral' };
+  }
+  if (task.not_started === 'waiting') return { text: task.pending.length ? `Waiting for ${tasksText(task.pending)}` : 'Waiting to start', tone: 'neutral' };
+  if (task.not_started === 'blocked') return { text: task.blocked_by !== null ? `Blocked by task ${task.blocked_by}` : 'Could not start', tone: 'warn' };
+  if (task.asked) return { text: 'Waiting for your answer', tone: 'wait' };
+  return task.not_started === null ? word : { text: 'Check found a problem', tone: 'warn' };
+}
+
 export const PHASE_WORDS: Record<string, { text: string; says: string; tone: TeamTone }> = {
   planning: { text: 'Starting', says: 'The session is starting.', tone: 'info' },
   deciding: { text: 'Deciding', says: 'Deciding what comes next.', tone: 'info' },
@@ -277,6 +303,8 @@ export const seat = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCa
 export interface Facts {
   done: number;
   given: number;
+  /** Tasks left out of `given`: dropped, or replaced by another. */
+  aside: number;
   members: string[];
   working: number;
 }
@@ -291,13 +319,18 @@ export function distinct(names: string[]): string[] {
 /** The numbers of the tasks shown. A task that was not started has no member at work. */
 export function factsOf(tasks: TeamTask[]): Facts {
   const members = distinct(tasks.filter((t) => t.run_id !== null).map((t) => t.member));
+  const aside = tasks.filter(setAside).length;
   return {
     done: tasks.filter((t) => t.state === 'done').length,
-    given: tasks.length,
+    given: tasks.length - aside,
+    aside,
     members,
     working: distinct(tasks.filter((t) => t.state === 'working').map((t) => t.member)).length,
   };
 }
+
+/** The tasks the count leaves out, "" for none. */
+export const asideText = (n: number) => (n ? `${n} more dropped or replaced` : '');
 
 /** The status sentence: what it does, the numbers, and what waits for the owner. */
 export function statusSentence(answer: TeamAnswer, goal: GoalDetail): { lead: string; rest: string; waiting: string } {
@@ -314,6 +347,7 @@ export function statusSentence(answer: TeamAnswer, goal: GoalDetail): { lead: st
     lead = n ? `Waiting for you on ${n}` : 'Waiting for you';
   }
   if (facts.given) parts.push(`${facts.done} of ${facts.given} ${facts.given === 1 ? 'task' : 'tasks'} done`);
+  if (facts.aside) parts.push(asideText(facts.aside));
   if (answer.session) parts.push(`${spentPercent(answer.session.tokens, answer.limits.session_tokens)}% of the session's tokens used`);
   const saidAlready = lead.startsWith('Waiting for you on');
   return { lead, rest: parts.join(', '), waiting: n && !saidAlready ? `waiting for you on ${n}` : '' };
@@ -338,25 +372,23 @@ export function modelText(id: string): string {
   return `${name.charAt(0).toUpperCase()}${name.slice(1)} ${major}${minor ? `.${minor}` : ''}`;
 }
 
-/** What a task waits for, from code only; a task of a session that has ended waits for nothing. */
-export function waitsFor(task: TeamTask, ended: boolean): string {
-  if (ended) return '';
-  if (task.not_started === 'found') return 'a brief without what the check found';
-  if (task.not_started === 'waiting') return tasksText(task.after);
-  return task.state === 'queued' ? 'a free worker' : '';
-}
-
 /** "task 2" or "tasks 2, 3". */
 const tasksText = (numbers: number[]) => `${numbers.length === 1 ? 'task' : 'tasks'} ${numbers.join(', ')}`;
 
 /** Why a task was not started. */
 export function notStartedText(task: TeamTask, ended: boolean): string | null {
   if (task.not_started === null) return null;
+  const next = task.replaced_by !== null ? `Task ${task.replaced_by} does its work instead.` : task.dropped ? 'The coordinator dropped it.' : null;
   if (task.not_started === 'waiting') return `It waits for ${tasksText(task.after)}. ${ended ? 'The session ended first.' : 'It starts by itself when they are done.'}`;
-  if (task.not_started === 'blocked') return `It was not started: a task it waited for did not finish, the session ended, or it could no longer start as it was given. The coordinator decides what to do instead.`;
-  if (task.not_started === 'dropped') return `It was dropped, so your request for it is withdrawn.`;
-  if (task.not_started === 'found_twice') return `The check found details it does not need, twice. ${ended ? 'It was not started.' : 'It starts only if you say so.'}`;
-  return `The check found details it does not need. ${ended ? 'It was not tried again.' : 'It may be tried once more.'}`;
+  if (task.not_started === 'blocked') {
+    const why = task.blocked_by !== null
+      ? `task ${task.blocked_by}, which it waited for, did not finish`
+      : 'it could no longer start as it was given, or the session ended first';
+    return `It was not started: ${why}. ${next ?? 'The coordinator decides what to do instead.'}`;
+  }
+  if (task.not_started === 'dropped') return `It was dropped, so your request for it is withdrawn.${task.replaced_by !== null ? ` ${next}` : ''}`;
+  if (task.not_started === 'found_twice') return `The check found details it does not need, twice. ${next ?? (ended ? 'It was not started.' : 'It starts only if you say so.')}`;
+  return `The check found details it does not need. ${next ?? (ended ? 'It was not tried again.' : 'It may be tried once more.')}`;
 }
 
 /** The last part of a path: "given: tool-a.md". */

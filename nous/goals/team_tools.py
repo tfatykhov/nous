@@ -654,10 +654,62 @@ _REFUSALS = (_Refused, team_task.PathRefused, team_task.TeamTaskError, worker_op
 
 
 # What the log redaction masks that a team's text may hold (T1): a variable named, not its value ($NAME, ${NAME},
-# <placeholder>), a NAME=value whose value is not random-looking, a git commit hash and a labelled SHA-256 digest.
+# <placeholder>), a NAME=value whose value is not random-looking or is a file path, a git commit hash, a file's SHA-256
+# and a labelled value of at most SHORT_MAX characters ("secret: no").
 _REFERENCE = re.compile(r"[\"'`]?(?:\$\{?[A-Za-z_]\w*\}?|<[^<>\s]{1,40}>)[\"'`]?[.,;:)]*")
 _RANDOM = re.compile(r"(?=\S*\d)(?=\S*[A-Za-z])\S{16,}")
+SHORT_MAX = 3
+_ENDS_LINE = re.compile(r"[\"'`.,;:)\]}]*[ \t]*(?:\r?\n|$)")  # what the pattern took is all of the value
+_PLAIN = re.compile(r"[\"'`(]?[A-Za-z]?[a-z]{0,20}(?:['-][a-z]{1,20}){0,3}[\"'`.,;:!?)]{0,4}")  # a word of prose
+# One word of a name in a path: letters with a few digits, CamelCase, a number or a short commit hash. A base64 key can
+# hold slashes too, but what stands between them mixes cases and digits as no name does.
+_WORD = re.compile(
+    r"[A-Z]?[a-z]{0,20}\d{0,4}[a-z]{0,4}|[A-Z]{1,20}\d{0,4}|(?:[A-Z][a-z]{2,12}){1,5}\d{0,4}|\d{1,8}|[0-9a-f]{7,12}"
+)
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _DIGEST_LABEL = re.compile(r"(?i)\b(?:sha-?256|digest)\W{1,4}$")
+_DIGEST_LINE = re.compile(r"(?i)(?<![a-z])(?:sha-?256(?:sum)?|checksum|digest)(?![a-z])")
+_SUM_NAME = re.compile(r" [ *](\S+)[ \t]*(?:\r?\n|$)")  # after the hash in a line of sha256sum: the file's name
+
+
+def _is_path(value: str) -> bool:
+    """Whether ``value``, maybe in quotes, is plainly a file path, or several with colons between them: from a root
+    (``/``, ``~/``, ``./``, ``../``, ``$NAME/``) at least two names, else at least three, each made of plain words."""
+    bare = value.lstrip("\"'`").rstrip("\"'`.,;:)]}")
+
+    def path(item: str) -> bool:
+        root, *names = item.removesuffix("/").split("/")
+        rooted = root in ("", "~", ".", "..") or bool(_REFERENCE.fullmatch(root))
+        names = names if rooted else [root, *names]
+        return len(names) >= (2 if rooted else 3) and all(
+            name and (_UUID.fullmatch(name) or all(map(_WORD.fullmatch, re.split(r"[._-]+", name)))) for name in names
+        )
+
+    return all(path(item) or _REFERENCE.fullmatch(item) for item in bare.split(":"))
+
+
+def _is_file_hash(match: re.Match[str], text: str) -> bool:
+    """Whether 64 hexadecimal characters are plainly a file's SHA-256: right after such a label, after one on the same
+    line that names no key or password, or in a line of ``sha256sum``."""
+    before = text[max(0, match.start() - 100) : match.start()].rpartition("\n")[2]
+    if _DIGEST_LABEL.search(before):
+        return True
+    if _DIGEST_LINE.search(before):
+        return not any(map(_label_of, re.findall(r"[A-Za-z]+", before)))
+    name = _SUM_NAME.match(text, match.end())
+    return not before.strip(" \t>*`-") and name is not None and not _label_of(name[1])
+
+
+def _is_short(match: re.Match[str], value: str, text: str) -> bool:
+    """Whether a labelled value is too short to be one: at most SHORT_MAX characters that end the line, or that begin
+    a line of plain words ("secret: no one ..."). After a password's label only the first: a pass phrase is words."""
+    bare = value.strip("\"'`")
+    if len(bare) > SHORT_MAX:
+        return False
+    if _ENDS_LINE.match(text, match.end()):
+        return True
+    rest = text[match.end() : match.end() + 200].partition("\n")[0]
+    return bare.isalpha() and "pass" not in match[1].lower() and all(map(_PLAIN.fullmatch, rest.split()))
 
 
 def _not_a_secret(match: re.Match[str] | None, text: str) -> bool:
@@ -669,13 +721,16 @@ def _not_a_secret(match: re.Match[str] | None, text: str) -> bool:
     if re.fullmatch(r"[0-9a-f]{40}", whole):
         return True
     if re.fullmatch(r"[0-9a-f]{64}", whole):
-        return bool(_DIGEST_LABEL.search(text[max(0, match.start() - 12) : match.start()]))
+        return _is_file_hash(match, text)
     if match.re.groups:  # label: value, the value after the label group
-        return bool(_REFERENCE.fullmatch(whole[match.end(1) - match.start() :]))
+        value = whole[match.end(1) - match.start() :]
+        return bool(_REFERENCE.fullmatch(value)) or _is_short(match, value, text)
     if re.match(r"[A-Z_]{2,}=", whole):  # NAME=value; a secret's name (PASSWORD=, TOKEN=) has a rule of its own
-        value = whole.split("=", 1)[1]
-        return bool(_REFERENCE.fullmatch(value)) or not _RANDOM.match(value)
-    return bool(_REFERENCE.fullmatch(re.sub(r"(?i)^bearer\s+", "", whole)))
+        name, value = whole.split("=", 1)
+        if _REFERENCE.fullmatch(value) or not _RANDOM.match(value):
+            return True
+        return not _label_of(name) and _is_path(value)
+    return bool(_REFERENCE.fullmatch(re.sub(r"(?i)^bearer\s+", "", whole))) or _is_path(whole)
 
 
 _KINDS = (  # by the shape of what matched: the kind is told, never the value

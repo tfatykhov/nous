@@ -1942,6 +1942,15 @@ async def test_a_secret_in_what_a_task_wrote_blocks_the_tasks_that_waited_for_it
     assert not task_path(w, 2, "inputs/input-1").exists()
 
 
+async def test_folder_paths_and_file_hashes_in_what_a_task_wrote_are_handed_on(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    wrote = f"NOUS_CHECKOUT=/work/g33/t2/nous-bed76f5f\nFX='/work/g33/t8/fixtures-v2'\n{'9f86d081' * 8}  medical.py\n"
+    put(w, 1, "notes/run.txt", wrote)
+    await finish(w, (await runs(w))[0])
+    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
+    assert "fixtures-v2" in task_path(w, 2, "inputs/input-1").read_text()
+
+
 @pytest.mark.parametrize("change", [{"side": "private"}, {"tools": ["web_search", "read_file"]}])
 async def test_a_task_that_goes_online_is_handed_nothing_of_a_task_that_reads_private_things(
     runner_env,  # noqa: F811

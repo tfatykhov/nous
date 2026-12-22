@@ -16,10 +16,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nous.api.tool_classes import mcp_tool_identity
 from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
-from nous.goals import spend, team_log
+from nous.goals import review_flow, spend, team_log
 from nous.goals import team as goal_team
-from nous.goals.team_work import TaskView, task_files, tasks_of
-from nous.storage.models import Goal, GoalSession, Intention, IntentionArrival, Subtask, TeamMessage, TeamTask
+from nous.goals.team_work import BLOCKED, WAITING, TaskView, never_done, task_files, tasks_of, waits_on
+from nous.storage.models import (
+    Goal,
+    GoalSession,
+    Intention,
+    IntentionArrival,
+    IntentionProposal,
+    Subtask,
+    TeamMessage,
+    TeamTask,
+)
 
 MESSAGES_MAX = 200
 DECISIONS_MAX = 100
@@ -47,6 +56,30 @@ def _tool_label(name: str) -> str:
     """``tool_label``; a connected service's tool by the service's own name for it, and the service."""
     identity = mcp_tool_identity(name)
     return tool_label(name) if identity is None else f"{identity.remote_tool} on {identity.server_name}"
+
+
+def standing(views: Sequence[TaskView], asked: Collection[tuple[Any, Any]] = ()) -> list[dict[str, Any]]:
+    """What each task's state alone does not say, in their order: ``pending``, the tasks one that waits still waits
+    for; ``blocked_by``, the task that ended without its work (None: it could not start for another reason);
+    ``dropped`` by the lead; ``replaced_by``, the newest usable redo of one that is dropped or never started; and
+    ``asked``, whether the owner has a request to start it (``asked``: the number and text hash of each)."""
+    history = review_flow.TaskHistory(views)
+    out = []
+    for view in views:
+        task = view.task
+        dropped = review_flow.dropped(task)
+        over = dropped or (task.run_id is None and task.not_started != WAITING)
+        redo = history.newest_usable(task.n) if over else None
+        out.append(
+            {
+                "pending": waits_on(views, task.after)[1] if task.not_started == WAITING else [],
+                "blocked_by": never_done(views, task.after) if task.not_started == BLOCKED else None,
+                "dropped": dropped,
+                "replaced_by": None if redo is None else redo.task.n,
+                "asked": task.run_id is None and (task.n, task.text_hash) in asked,
+            }
+        )
+    return out
 
 
 def _task(view: TaskView, files: list[str], gone: bool) -> dict[str, Any]:
@@ -117,7 +150,19 @@ async def _task_rows(s: AsyncSession, row: GoalSession, views: Sequence[TaskView
         )
     )
     had = set(named.scalars())
-    return [_task(v, mine, not mine and v.task.id in had) for v, mine in zip(views, files, strict=True)]
+    requests = await s.scalars(
+        select(IntentionProposal.arguments).where(
+            IntentionProposal.agent_id == row.agent_id,
+            IntentionProposal.root_id == row.root_id,
+            IntentionProposal.tool == continuation.TASK_START,
+            IntentionProposal.state == continuation.PROPOSAL_PENDING,
+        )
+    )
+    more = standing(views, {(asks.get("task"), asks.get("text_hash")) for asks in requests})
+    return [
+        {**_task(v, mine, not mine and v.task.id in had), **stands}
+        for v, mine, stands in zip(views, files, more, strict=True)
+    ]
 
 
 async def _phase(s: AsyncSession, row: GoalSession, views: Sequence[TaskView], first: Subtask | None) -> str:
