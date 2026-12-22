@@ -812,16 +812,17 @@ def test_every_earlier_finding_is_in_the_brief_however_many():
 
 
 def test_a_new_p2_blocks_in_a_file_either_role_did_not_read_whole_before():
-    work = {"a.py": ["one", "two"], "b.py": ["one", "two"], "c.py": ["one", "two"], "d.py": ["one", "two"]}
+    spec = f"{j.ATTACHMENTS}spec.md"  # the owner's words, as INTENT is
+    work = {name: ["one", "two"] for name in ("a.py", "b.py", "c.py", "d.py", spec)}
     whole = [(0, review_runs.ends_of(["one", "two"])[-1])]
     read = {
-        "reviewer": {"b.py": whole, "c.py": whole, "d.py": [(0, 2)]},  # d.py only in part
-        "critic": {"b.py": whole, "d.py": whole},  # c.py not at all
+        "reviewer": {"b.py": whole, "c.py": whole, "d.py": [(0, 2)], spec: whole},  # d.py only in part
+        "critic": {"b.py": whole, "d.py": whole, spec: whole},  # c.py not at all
     }
     basis = review_runs.FixBasis(1, (), frozenset({"a.py"}), read)
     assert review_runs.unread_before(work, basis) == {"c.py", "d.py"}
     scope = review_runs.fix_scope(work, basis)
-    assert scope == {"a.py", "c.py", "d.py", "INTENT", "SUMMARY"}  # b.py: both read it whole
+    assert scope == {"a.py", "c.py", "d.py", "INTENT", "SUMMARY", spec}  # b.py: both read it whole
     left_out = j.Finding(id="F1", severity="P2", claim="the report lacks the totals", **SCOPE)
     assert j.replay([], FROZEN, carried=[EARLIER], scope=scope).would_block(left_out)  # nothing in the work to cite
     assert "not read whole then by both roles: c.py, d.py" in review_runs.fix_words(basis, "critic", 1, work)

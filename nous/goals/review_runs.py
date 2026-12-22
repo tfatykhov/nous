@@ -749,11 +749,12 @@ def unread_before(work: Mapping[str, Sequence[str]], basis: FixBasis) -> frozens
 
 def fix_scope(work: Mapping[str, Sequence[str]], basis: FixBasis) -> frozenset[str] | None:
     """Where a new P2 blocks in a fix check: the changed files, those the earlier findings cite, those not read whole
-    then (``unread_before``), and INTENT and SUMMARY, which a finding on something left out cites. None, everywhere,
-    when the earlier review cannot be read."""
+    then (``unread_before``), and INTENT, the owner's files and SUMMARY, which a finding on something left out cites.
+    None, everywhere, when the earlier review cannot be read."""
     if basis.changed is None:
         return None
-    return basis.changed | {f.file for f in basis.carried} | unread_before(work, basis) | {INTENT_FILE, SUMMARY_FILE}
+    words = {INTENT_FILE, SUMMARY_FILE, *(n for n in work if n.startswith(review_judge.ATTACHMENTS))}
+    return basis.changed | {f.file for f in basis.carried} | unread_before(work, basis) | words
 
 
 def with_earlier(
@@ -805,7 +806,7 @@ def fix_words(
         + "\nWhat blocks here: an earlier finding still there; a new P1 anywhere (a wrong result, a crash, data loss "
         "or a security hole is P1 wherever it is: never lower a severity for where a defect is); a new P2 only in a "
         "changed file, a file of an earlier finding or a file not read whole then by both roles, or one that cites "
-        "INTENT or SUMMARY for something left out or wrongly claimed. A regression the change causes elsewhere cites "
+        "INTENT, a file of the owner or SUMMARY for something left out or wrongly claimed. A regression the change causes elsewhere cites "
         "the changed line that causes it. Any other new P2 passes as a note."
     )
     if role == "reviewer" and exchange == 1:
