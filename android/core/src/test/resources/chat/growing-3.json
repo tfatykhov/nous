@@ -1,0 +1,24 @@
+{
+  "rev": "k7-34",
+  "reset": false,
+  "more": false,
+  "messages": [
+    {
+      "id": 104,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": 103,
+      "session": "s-2",
+      "at": "2026-12-22T14:00:30.482913+00:00",
+      "activity": null,
+      "client_id": null,
+      "parts": [
+        {
+          "type": "text",
+          "text": "€460 so far, and €140 of it since Sunday. Most of that was **two dinners by the river**.\n\nCook twice this week and you keep about €90."
+        }
+      ]
+    }
+  ]
+}

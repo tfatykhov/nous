@@ -1,0 +1,226 @@
+package us.fatykhov.nous.companion.core
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
+
+/**
+ * One message of the owner's chat, as the server sent it (docs/reference/companion-chat.md).
+ * Role, origin, status and activity stay text, so a value this app does not know survives.
+ */
+data class ChatMessage(
+    val id: Long,
+    val role: String,
+    val origin: String,
+    val status: String,
+    /** On a reply, the id of the message it answers. */
+    val replyTo: Long?,
+    val clientId: String?,
+    val session: String?,
+    /** ISO 8601; a reply has the time of its question. */
+    val at: String,
+    /** What a running reply does: `waiting`, `thinking`, `writing`, `tool`. */
+    val activity: String?,
+    val parts: List<ChatPart>,
+) {
+    /** Only a running message can still change. */
+    val running: Boolean get() = status == "running"
+}
+
+/** A part of a message. Its place in the message is its identity. */
+sealed interface ChatPart {
+    data class Text(val text: String) : ChatPart
+    /** A card or app; [message] is the sentence to show in its place once [state] is `closed`. */
+    data class Surface(val surfaceId: String, val title: String, val kind: String, val state: String, val message: String?) : ChatPart
+    /** A part of a type this app does not know. */
+    data class Unknown(val type: String) : ChatPart
+}
+
+/** What the last answer said. All but the first three end the reading until the chat next comes on screen, or [Chat.retry]. */
+enum class ChatState {
+    /** Nothing was read yet. */
+    LOADING,
+    LIVE,
+    /** No answer, or none that can be read; it is asked again. */
+    NOT_CONNECTED,
+    /** The chat is switched off. */
+    OFF,
+    /** This server has no chat. */
+    NO_CHAT,
+    /** A login page, or the way to one. */
+    SIGN_IN,
+    /** The phone has to be paired. */
+    NOT_PAIRED,
+    /** The chat is not available on this device; its pairing stays. */
+    NOT_ALLOWED,
+}
+
+/**
+ * The owner's chat: reads the server's messages while the chat is on screen, and holds them in memory.
+ *
+ * Not thread-safe: the app confines it, and [scope], to the main dispatcher; only the answers are taken apart
+ * on [parsing]. The reading loop keeps its place in the fields alone, so a wait is ended by cancelling the
+ * loop and starting it again.
+ */
+class Chat(
+    private val http: Http,
+    private val scope: CoroutineScope,
+    private val parsing: CoroutineDispatcher = Dispatchers.Default,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val hasDeviceToken: () -> Boolean,
+) {
+    /** By rising id, and only what a read has brought. */
+    var messages: List<ChatMessage> = emptyList(); private set
+    var state = ChatState.LOADING; private set
+    /** The server's sentence to an answer that ended the reading, to be shown as it is; null when it gave none. */
+    var reason: String? = null; private set
+    /** When the last read ended, with a page or without one. */
+    var checkedAt = 0L; private set
+
+    private var visible = false
+    private var loop: Job? = null
+    /** The `rev` up to which [messages] has every change above [seenAfter]. */
+    private var seen: String? = null
+    private var seenAfter = 0L
+
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    fun onChange(l: () -> Unit) { listeners += l }
+    private fun changed() { listeners.forEach { it() } }
+
+    /** Reads only while [visible]: leaving ends the waiting read, and no other follows. */
+    fun onScreen(visible: Boolean) {
+        this.visible = visible
+        loop?.cancel()
+        if (visible) loop = scope.launch { read() }
+    }
+
+    /** After a change of network: ends the waiting read, or the pause after a lost one, and reads at once. */
+    fun restart() { if (loop?.isActive == true) onScreen(true) }
+
+    /** "Try again": reads at once, and without `seen`, so the answer does not wait for news. */
+    fun retry() {
+        seen = null
+        if (visible) onScreen(true)
+    }
+
+    private suspend fun read() {
+        var pause = FIRST_PAUSE_MS
+        while (true) {
+            if (round()) { pause = FIRST_PAUSE_MS; continue }
+            currentCoroutineContext().ensureActive()   // an answer that ends the reading has set its own state
+            say(ChatState.NOT_CONNECTED)
+            delay(pause)
+            pause = minOf(pause * 2, LAST_PAUSE_MS)
+        }
+    }
+
+    /** One answer with all its pages. False when a page is missing: the next round goes on from what is held. */
+    private suspend fun round(): Boolean {
+        if (messages.isEmpty() && seen == null) { newest(fetch("") ?: return false); return true }
+        val after = messages.firstOrNull { it.running }?.let { it.id - 1 } ?: messages.lastOrNull()?.id ?: 0
+        // `seen` says nothing about what lies below the `after` it came with.
+        val since = seen?.takeIf { after >= seenAfter }?.let { "&seen=" + encodeURIComponent(it) } ?: ""
+        var page = fetch("?after=$after$since") ?: return false
+        val rev = page.rev
+        while (!page.reset) {
+            messages = (messages + page.messages).associateBy { it.id }.values.sortedBy { it.id }
+            say(ChatState.LIVE)
+            if (!page.more) { seen = rev; seenAfter = after; return true }
+            page = fetch("?after=${page.messages.last().id}") ?: return false
+        }
+        newest(page)
+        return true
+    }
+
+    /** Takes a first page, or the page of a reset, in place of all that is held. */
+    private fun newest(page: Page) {
+        messages = page.messages
+        seen = page.rev
+        seenAfter = (messages.firstOrNull()?.id ?: 1) - 1
+        say(ChatState.LIVE)
+    }
+
+    private fun say(state: ChatState, reason: String? = null) {
+        this.state = state; this.reason = reason; checkedAt = nowMs()
+        changed()
+    }
+
+    private suspend fun fetch(query: String): Page? {
+        val body = ask { http.get("/conversation/messages$query") } ?: return null
+        return withContext(parsing) { try { Page(body) } catch (_: Exception) { null } }
+    }
+
+    /**
+     * Sorts every answer, by its status first. Returns the JSON of a good one, else null: the request may go out
+     * again, unless the answer said why there is no chat, which sets [state] and ends the loop.
+     */
+    private suspend fun ask(request: suspend () -> Http.Response): JsonObject? {
+        val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); return null }
+        if (res.status >= 500) return null
+        val body = withContext(parsing) { try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null } }
+        if (res.ok && body != null) return body
+        val error = body?.get("error") as? JsonObject
+        val end = when (res.status) {
+            401, in 200..399 -> ChatState.SIGN_IN
+            403 -> when {
+                Refusal.of(res.status, res.body) != null -> ChatState.NOT_PAIRED
+                hasDeviceToken() -> ChatState.NOT_ALLOWED
+                else -> ChatState.SIGN_IN
+            }
+            404 -> if (error?.get("code")?.stringOrNull == "CHAT_OFF") ChatState.OFF else ChatState.NO_CHAT
+            405 -> ChatState.NO_CHAT
+            else -> return null
+        }
+        loop?.cancel()
+        seen = null   // so the next read is answered at once, not when there is news
+        say(end, error?.get("message")?.stringOrNull)
+        return null
+    }
+}
+
+private const val FIRST_PAUSE_MS = 1_000L
+private const val LAST_PAUSE_MS = 30_000L
+
+/** One answer to a read. Throws when anything in it cannot be read: a page counts as a whole or not at all. */
+private class Page(o: JsonObject) {
+    val rev = o.text("rev")
+    val reset = o.getValue("reset").jsonPrimitive.boolean
+    val more = o.getValue("more").jsonPrimitive.boolean
+    val messages = o.getValue("messages").jsonArray.map { message(it.jsonObject) }
+    init { require(!more || messages.isNotEmpty()) { "more messages, but none to read on from" } }
+}
+
+private fun message(o: JsonObject) = ChatMessage(
+    id = o.getValue("id").jsonPrimitive.long,
+    role = o.text("role"),
+    origin = o.text("origin"),
+    status = o.text("status"),
+    replyTo = o["reply_to"]?.jsonPrimitive?.longOrNull,
+    clientId = o["client_id"]?.stringOrNull,
+    session = o["session"]?.stringOrNull,
+    at = o.text("at"),
+    activity = (o["activity"] as? JsonObject)?.get("state")?.stringOrNull,
+    parts = o.getValue("parts").jsonArray.map { part(it.jsonObject) },
+)
+
+private fun part(o: JsonObject): ChatPart = when (val type = o.text("type")) {
+    "text" -> ChatPart.Text(o.text("text"))
+    "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
+    else -> ChatPart.Unknown(type)
+}
+
+private fun JsonObject.text(key: String): String = requireNotNull(getValue(key).stringOrNull) { key }

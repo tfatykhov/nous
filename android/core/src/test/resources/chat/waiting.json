@@ -1,0 +1,74 @@
+{
+  "rev": "k7-165",
+  "reset": false,
+  "more": false,
+  "messages": [
+    {
+      "id": 224,
+      "role": "user",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": null,
+      "session": "s-5",
+      "at": "2026-12-22T18:20:00+00:00",
+      "activity": null,
+      "client_id": "91d3f6b4-7c25-4e8a-b1f0-6a4c2e9d8753",
+      "parts": [
+        {
+          "type": "text",
+          "text": "What did the tram cost in all?"
+        }
+      ]
+    },
+    {
+      "id": 225,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "running",
+      "reply_to": 224,
+      "session": "s-5",
+      "at": "2026-12-22T18:20:00+00:00",
+      "activity": {
+        "state": "writing"
+      },
+      "client_id": null,
+      "parts": [
+        {
+          "type": "text",
+          "text": "Six rides so far, €18 in all. That is"
+        }
+      ]
+    },
+    {
+      "id": 226,
+      "role": "user",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": null,
+      "session": "s-5",
+      "at": "2026-12-22T18:20:09+00:00",
+      "activity": null,
+      "client_id": "3f5a8e07-b9d1-4627-8c4e-d07b1a92f6e5",
+      "parts": [
+        {
+          "type": "text",
+          "text": "And the ferry?"
+        }
+      ]
+    },
+    {
+      "id": 227,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "running",
+      "reply_to": 226,
+      "session": "s-5",
+      "at": "2026-12-22T18:20:09+00:00",
+      "activity": {
+        "state": "waiting"
+      },
+      "client_id": null,
+      "parts": []
+    }
+  ]
+}

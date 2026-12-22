@@ -1,0 +1,53 @@
+{
+  "rev": "m2-1",
+  "reset": false,
+  "more": false,
+  "messages": [
+    {
+      "id": 225,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "interrupted",
+      "reply_to": 224,
+      "session": "s-5",
+      "at": "2026-12-22T18:20:00+00:00",
+      "activity": null,
+      "client_id": null,
+      "parts": [
+        {
+          "type": "text",
+          "text": "Six rides so far"
+        }
+      ]
+    },
+    {
+      "id": 226,
+      "role": "user",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": null,
+      "session": "s-5",
+      "at": "2026-12-22T18:20:09+00:00",
+      "activity": null,
+      "client_id": "3f5a8e07-b9d1-4627-8c4e-d07b1a92f6e5",
+      "parts": [
+        {
+          "type": "text",
+          "text": "And the ferry?"
+        }
+      ]
+    },
+    {
+      "id": 227,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "interrupted",
+      "reply_to": 226,
+      "session": "s-5",
+      "at": "2026-12-22T18:20:09+00:00",
+      "activity": null,
+      "client_id": null,
+      "parts": []
+    }
+  ]
+}

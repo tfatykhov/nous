@@ -1,0 +1,18 @@
+{
+  "rev": "k7-152",
+  "reset": false,
+  "more": false,
+  "messages": [
+    {"id": 208, "role": "user", "origin": "telegram", "status": "done", "reply_to": null, "session": "s-4", "at": "2026-12-22T17:30:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Water, €1"}]},
+    {"id": 209, "role": "assistant", "origin": "telegram", "status": "done", "reply_to": 208, "session": "s-4", "at": "2026-12-22T17:30:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Noted. That makes €413."}]},
+    {"id": 210, "role": "result", "origin": "telegram", "status": "done", "reply_to": null, "session": "s-4", "at": "2026-12-22T17:33:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "The search you asked for is finished: four places have a free table on Friday."}]},
+    {"id": 211, "role": "user", "origin": "telegram", "status": "done", "reply_to": null, "session": "s-4", "at": "2026-12-22T17:33:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Postcards, €4"}]},
+    {"id": 212, "role": "assistant", "origin": "telegram", "status": "done", "reply_to": 211, "session": "s-4", "at": "2026-12-22T17:33:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Noted. That makes €417."}]},
+    {"id": 213, "role": "user", "origin": "telegram", "status": "done", "reply_to": null, "session": "s-4", "at": "2026-12-22T17:36:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Ferry, €2"}]},
+    {"id": 214, "role": "assistant", "origin": "telegram", "status": "done", "reply_to": 213, "session": "s-4", "at": "2026-12-22T17:36:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Noted. That makes €419."}]},
+    {"id": 215, "role": "user", "origin": "telegram", "status": "done", "reply_to": null, "session": "s-4", "at": "2026-12-22T17:39:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Pastries, €5"}]},
+    {"id": 216, "role": "assistant", "origin": "telegram", "status": "done", "reply_to": 215, "session": "s-4", "at": "2026-12-22T17:39:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Noted. That makes €424."}]},
+    {"id": 217, "role": "user", "origin": "telegram", "status": "done", "reply_to": null, "session": "s-4", "at": "2026-12-22T17:42:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Dinner, €32"}]},
+    {"id": 218, "role": "assistant", "origin": "telegram", "status": "done", "reply_to": 217, "session": "s-4", "at": "2026-12-22T17:42:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Noted. That makes €456."}]}
+  ]
+}

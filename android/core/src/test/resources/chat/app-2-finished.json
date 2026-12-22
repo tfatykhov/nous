@@ -1,0 +1,35 @@
+{
+  "rev": "k7-37",
+  "reset": false,
+  "more": false,
+  "messages": [
+    {
+      "id": 106,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": 105,
+      "session": "s-2",
+      "at": "2026-12-22T14:02:11+00:00",
+      "activity": null,
+      "client_id": null,
+      "parts": [
+        {
+          "type": "text",
+          "text": "You have spent €1,840 of €2,600, with five days to go. That leaves €152 a day. Food is the part to watch."
+        },
+        {
+          "type": "surface",
+          "surface_id": "nous:chat:micro_app:4e1b9c",
+          "title": "Lisbon trip budget",
+          "kind": "micro_app",
+          "state": "open"
+        },
+        {
+          "type": "text",
+          "text": "Shall I tell you when a day goes over €152?"
+        }
+      ]
+    }
+  ]
+}
