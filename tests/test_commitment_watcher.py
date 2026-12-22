@@ -962,6 +962,7 @@ def test_the_longest_message_fits_telegram():
     rows = [
         SimpleNamespace(
             label=f"C-{100000 + i}",
+            report=None,
             promise_text="x" * 500,
             due_at=t0,
             evidence={"due_parsed": False, "wake": {"state": "started"}},  # every suffix: the longest line

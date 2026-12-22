@@ -380,6 +380,19 @@ def _wake_loosens(old: Any, new: Any) -> str | None:
     )
 
 
+def _reports_loosens(old: Any, new: Any) -> str | None:
+    if old == new or new != "on":
+        return None
+    return (
+        "Nous may then start background work on promises from its workflow reports, up to the wake-ups a day "
+        "you set. The usual approval settings still apply."
+    )
+
+
+def _promise_mode_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else "Choose on or off."
+
+
 def _sends_problem(value: Any) -> str | None:
     return None if value in _SWITCH else f"{_OWNER_SENDS_LABEL} must be on or off."
 
@@ -734,6 +747,31 @@ ENTRIES: tuple[Entry, ...] = (
         "At once, for the next overdue promise.",
         _wake_problem,
         _wake_loosens,
+        values=_SWITCH,
+    ),
+    Entry(
+        "promise_reports_mode",
+        "Follow up promises in workflow reports",
+        "When a workflow finishes, Nous sends you a report. On: a promise made in that report is followed up like "
+        "one made in chat. It counts toward the same daily limit. Only reports written after you switch this on "
+        "are included.",
+        "switch",
+        "off",
+        "At once, for the next check.",
+        _promise_mode_problem,
+        _reports_loosens,
+        values=_SWITCH,
+    ),
+    Entry(
+        "promise_tidy_mode",
+        "Close leftover promises when their work ends",
+        "Goals and background tasks often write down their next step as a promise. On: when that goal session or "
+        "task has ended, the leftover is closed. Nothing is deleted.",
+        "switch",
+        "off",
+        "At once, for the next check.",
+        _promise_mode_problem,
+        _loosens_nothing,
         values=_SWITCH,
     ),
     Entry(

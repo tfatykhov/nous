@@ -9,8 +9,8 @@
   } from '../../lib/autonomy_settings';
 
   // The owner's entries (GET /autonomy/entries): the switch for sending to the owner without asking, the owner's
-  // addresses, the switch for checking a request before the owner is asked, and the switch for acting on overdue
-  // promises. A change that loosens a protection is refused with a sentence; the sentence is shown under its
+  // addresses, the switch for checking a request before the owner is asked, and the three switches for
+  // commitments. A change that loosens a protection is refused with a sentence; the sentence is shown under its
   // row with Turn on or Add it, and only that sends the change again as confirmed. Turning off and removing an address
   // need none. Nothing is shown while the settings are off or could not be read: the tab below says why. Labels,
   // sentences and addresses the server sends are text nodes.
@@ -28,7 +28,10 @@
   let notes = $state<Record<string, Note>>({});
   let draft = $state('');
 
-  let rows = $derived(answer?.enabled && answer.loaded !== false ? (answer.entries ?? []).filter((row) => (row.key === 'promise_wake_mode') === commitments) : []);
+  const commitmentKeys = ['promise_wake_mode', 'promise_reports_mode', 'promise_tidy_mode'];
+  let rows = $derived(answer?.enabled && answer.loaded !== false
+    ? (answer.entries ?? []).filter((row) => commitmentKeys.includes(row.key) === commitments)
+    : []);
 
   const list = (row: EntryRow) => (Array.isArray(row.value) ? row.value : []);
 
@@ -144,7 +147,7 @@
             </fieldset>
             <div class="more">
               {@render ask(row)}
-              {#if row.value === 'on'}{@render children?.()}{/if}
+              {#if row.key === 'promise_wake_mode' && row.value === 'on'}{@render children?.()}{/if}
               <p class="description" id="ent-d.{row.key}">{row.description}</p>
               <p class="line">{changedText(row)}</p>
               {@render said(row)}

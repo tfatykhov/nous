@@ -2057,6 +2057,8 @@ class Settings(BaseSettings):
     _owner_addresses: tuple[str, ...] = PrivateAttr(default=())
     _request_checks_mode: str = PrivateAttr(default="off")
     _auto_approval_mode: str = PrivateAttr(default="off")
+    _promise_reports_mode: str = PrivateAttr(default="off")
+    _promise_tidy_mode: str = PrivateAttr(default="off")
     _promise_wake_mode: str = PrivateAttr(default="off")  # F111: act on overdue promises
     _worker_options_mode: str = PrivateAttr(default="off")
     _worker_models: tuple[str, ...] = PrivateAttr(default=())
@@ -5758,6 +5760,14 @@ class Settings(BaseSettings):
     def owner_sends_mode(self) -> str:
         """``on``: background work may send files and mail to the owner without asking; else ``off``."""
         return self._owner_sends_mode
+
+    @property
+    def promise_reports_mode(self) -> str:
+        return self._promise_reports_mode
+
+    @property
+    def promise_tidy_mode(self) -> str:
+        return self._promise_tidy_mode
 
     @property
     def promise_wake_mode(self) -> str:

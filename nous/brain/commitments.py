@@ -22,6 +22,8 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from nous.api.idempotency import SUMMARY_SESSION_PREFIX
+from nous.brain import intentions
 from nous.cognitive.ledger_store import redact_output
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,39 @@ _COLUMNS = (
 )
 
 
+# substring returns NULL for a malformed session, so a bad id cannot abort the UUID cast.
+_REPORT_DAG = f"CAST(substring(c.session_id FROM '^{SUMMARY_SESSION_PREFIX}([0-9a-fA-F]{{32}})-g[0-9]+$') AS uuid)"
+_REPORT_PERIOD = """
+    SELECT updated_at FROM nous_system.autonomy_settings
+    WHERE agent_id = :agent_id AND key = 'promise_reports_mode' AND value = '"on"'
+"""
+# The owner can switch off (and even back on) while a judgement is in flight.
+_CURRENT_PERIOD = f"""
+    (evidence ->> 'turn_kind' IS DISTINCT FROM 'dag_summary' OR status = 'backed'
+     OR created_at >= ({_REPORT_PERIOD}))
+"""
+_REPORT_COLUMNS = """
+    flow.id AS report_dag, flow.name AS report_name, flow.completed_at AS report_finished,
+    regexp_replace(flow.name, '-[0-9]{4}-[0-9]{2}-[0-9]{2}$', '') AS series
+"""
+_REPORTS = f"""
+    period AS ({_REPORT_PERIOD} AND :reports_on), reports AS (
+        SELECT c.id AS report_row, {_REPORT_COLUMNS}
+        FROM period p JOIN brain.commitments c ON c.created_at >= p.updated_at
+        JOIN nous_system.execution_dags flow ON flow.agent_id = c.agent_id AND flow.id = {_REPORT_DAG}
+        JOIN brain.intentions i ON i.agent_id = c.agent_id AND i.source_kind = 'dag'
+            AND i.source_id = CAST(flow.id AS text)
+        JOIN brain.intentions r ON r.agent_id = c.agent_id AND r.id = i.root_id AND r.root_id = r.id
+        WHERE c.agent_id = :agent_id AND c.evidence ->> 'turn_kind' = 'dag_summary'
+          AND r.origin_kind <> '{intentions.ORIGIN_PROMISE_WAKE}'
+    )
+"""
+_WORK_OVER = """
+    (r.root_cancelled_at IS NOT NULL OR r.root_expired_at IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM brain.intentions i WHERE i.agent_id = r.agent_id AND i.root_id = r.id
+        AND i.state IN ('pending', 'result_ready', 'deciding', 'awaiting_owner')))
+"""
+
 # Shared verbatim by the watcher's bounded selection and the dashboard's unbounded count.
 _WATCHABLE = (
     "status IN ('open', 'proposed') AND artifact_id IS NULL "
@@ -60,7 +95,7 @@ _WATCHABLE = (
     "AND (evidence -> 'watch' -> 'suppressed_by') IS NULL "
     "AND due_at < :now AND due_at + make_interval(secs => grace_seconds) < :now "
     "AND (evidence -> 'stage2' ->> 'verdict') IS DISTINCT FROM 'not_promise' "
-    "AND evidence ->> 'turn_kind' = 'interactive' "
+    "AND (evidence ->> 'turn_kind' = 'interactive' OR report_row IS NOT NULL) "
 )
 
 _INSERT = text(
@@ -111,6 +146,14 @@ class CommitmentRefused(ValueError):
 
 
 @dataclass(frozen=True)
+class Report:
+    dag_id: UUID
+    name: str
+    finished: datetime | None
+    series: str
+
+
+@dataclass(frozen=True)
 class Commitment:
     id: UUID
     short_id: int
@@ -131,6 +174,8 @@ class Commitment:
     created_at: datetime
     inserted: bool = True  # False when create_idempotent found the row an earlier write made
     evidence: dict[str, Any] | None = None  # e.g. {"due_parsed": true, "stage2": {...}, "ping": {...}}
+
+    report: Report | None = None
 
     @property
     def label(self) -> str:
@@ -214,6 +259,9 @@ def _row(row: Any, inserted: bool = True) -> Commitment:
         created_at=m["created_at"],
         inserted=inserted,
         evidence=m["evidence"],
+        report=Report(m["report_dag"], m["report_name"], m["report_finished"], m["series"])
+        if m.get("report_dag")
+        else None,
     )
 
 
@@ -353,6 +401,8 @@ class CommitmentStore:
         now: datetime | None = None,
         since: datetime | None = None,
         limit: int = 100,
+        *,
+        reports_on: bool = True,
     ) -> list[Commitment]:
         """What the overdue watcher may ping: open or proposed rows with no artifact, never pinged or claimed
         (``notify_count = 0``), not suppressed by a later backing call (``evidence.watch.suppressed_by``), past
@@ -360,61 +410,150 @@ class CommitmentStore:
         ``goal`` or ``awaiting_user`` row, and never a backed, closed, deferred or superseded one. Ordered by
         ``due_at``, then ``id``. ``due_at < :now`` lets migration 108's index apply. Never a row stage 2 called
         ``not_promise``, whatever the classifier flag says now (they stay open and are never pinged, so they must not
-        fill ``limit``; owner ruling I3 on PR #906). Only a row of an interactive turn (``evidence.turn_kind``): the
-        watcher acts on no other, and they must not fill ``limit`` either (Codex P2 on PR #1039)."""
-        params: dict[str, Any] = {"agent_id": self._agent_id, "now": now or datetime.now(UTC), "limit": limit}
-        extra_where = ""
-        if since is not None:
-            extra_where += "AND created_at >= :since "
-            params["since"] = since
-        async with self._db.session() as session:
-            result = await session.execute(
-                text(
-                    f"SELECT {_COLUMNS} FROM brain.commitments "
-                    f"WHERE agent_id = :agent_id AND {_WATCHABLE}"
-                    f"{extra_where}ORDER BY due_at, id LIMIT :limit"
-                ),
-                params,
-            )
-            rows = result.all()
-        return [_row(r) for r in rows]
-
-    async def status_counts(self, now: datetime, since: datetime | None) -> dict[str, Any]:
-        """One snapshot of this agent's rows since the cutoff. No valid cutoff means no watched period."""
+        fill the limit). Filter before ordering so background rows cannot crowd out owner promises."""
+        params = {
+            "agent_id": self._agent_id,
+            "now": now or datetime.now(UTC),
+            "limit": limit,
+            "since": since,
+            "reports_on": reports_on,
+        }
         async with self._db.session() as session:
             result = await session.execute(
                 text(f"""
-                    WITH scoped AS (
-                        SELECT *, evidence ->> 'turn_kind' = 'interactive' AS chat,
-                               ({_WATCHABLE}) AS watchable
-                        FROM brain.commitments WHERE agent_id = :agent AND created_at >= :since
+                    WITH {_REPORTS}
+                    SELECT {_COLUMNS}, reports.* FROM brain.commitments c LEFT JOIN reports ON report_row = c.id
+                    WHERE agent_id = :agent_id AND {_WATCHABLE}
+                    AND created_at >= coalesce(:since, '-infinity'::timestamptz)
+                    ORDER BY due_at, id LIMIT :limit
+                """),
+                params,
+            )
+            return [_row(r) for r in result]
+
+    async def status_snapshot(self, now: datetime, since: datetime | None, *, reports_on: bool) -> dict[str, Any]:
+        """Count both sources against the same snapshot and cutoff as selection, without its limit."""
+        async with self._db.session() as session:
+            result = await session.execute(
+                text(f"""
+                    WITH {_REPORTS}, scoped AS (
+                        SELECT c.*, ({_WATCHABLE}) AS watchable,
+                            CASE WHEN report_row IS NOT NULL THEN 'report'
+                                 WHEN evidence ->> 'turn_kind' = 'interactive' THEN 'chat'
+                                 ELSE 'background' END AS bucket
+                        FROM brain.commitments c LEFT JOIN reports ON report_row = c.id
+                        WHERE agent_id = :agent_id AND created_at >= :since
                     ), closed AS (
-                        SELECT coalesce(close_reason, 'unspecified') AS reason, count(*) AS n
-                        FROM scoped WHERE chat AND closed_at >= :month GROUP BY 1
+                        SELECT bucket, coalesce(close_reason, 'unspecified') AS reason, count(*) AS n
+                        FROM scoped WHERE closed_at >= :month GROUP BY 1, 2
                     )
-                    SELECT
-                        count(*) FILTER (WHERE chat AND c.status = 'open' AND kind = 'awaiting_user') AS waiting_on_you,
-                        count(*) FILTER (WHERE chat AND c.status IN ('open', 'proposed') AND kind = 'action'
+                    SELECT b.source, (SELECT updated_at FROM period) AS start,
+                        count(*) FILTER (WHERE c.status = 'open' AND kind = 'awaiting_user') AS waiting_on_you,
+                        count(*) FILTER (WHERE c.status IN ('open', 'proposed') AND kind = 'action'
                             AND due_at + make_interval(secs => grace_seconds) > :now) AS not_due,
                         count(*) FILTER (WHERE watchable) AS overdue_unhandled,
-                        count(*) FILTER (WHERE chat AND c.status = 'open'
+                        count(*) FILTER (WHERE c.status = 'open'
                             AND evidence -> 'watch' ->> 'suppressed_by' IS NOT NULL) AS covered,
                         count(*) FILTER (WHERE d.status IN ('running', 'pending')) AS woken_running,
                         count(*) FILTER (WHERE d.status = 'completed') AS woken_done,
-                        count(*) FILTER (WHERE d.status IN ('failed', 'cancelled')) AS woken_failed,
-                        count(*) FILTER (WHERE chat AND notify_count > 0) AS reminded,
-                        (SELECT coalesce(jsonb_object_agg(reason, n), '{{}}'::jsonb) FROM closed) AS closed_30d,
-                        count(*) FILTER (WHERE chat IS NOT TRUE
-                            AND c.status IN ('open', 'proposed', 'backed')) AS background
-                    FROM scoped c LEFT JOIN nous_system.execution_dags d
-                      ON chat AND c.status = 'backed' AND c.artifact_kind = 'dag'
-                      AND d.agent_id = c.agent_id AND CAST(d.id AS TEXT) = c.artifact_id
+                        count(*) FILTER (WHERE d.status IN ('failed', 'cancelled', 'partial')) AS woken_failed,
+                        count(*) FILTER (WHERE notify_count > 0) AS reminded,
+                        (SELECT coalesce(jsonb_object_agg(reason, n), '{{}}'::jsonb)
+                         FROM closed WHERE bucket = b.source) AS closed_30d,
+                        count(*) FILTER (WHERE c.status IN ('open', 'proposed', 'backed')) AS live
+                    FROM (VALUES ('chat'), ('report'), ('background')) AS b(source)
+                    LEFT JOIN scoped c ON c.bucket = b.source
+                    LEFT JOIN nous_system.execution_dags d ON c.status = 'backed' AND c.artifact_kind = 'dag'
+                        AND d.agent_id = c.agent_id AND CAST(d.id AS text) = c.artifact_id
+                    GROUP BY b.source
                 """),
-                {"agent": self._agent_id, "since": since, "now": now, "month": now - timedelta(days=30)},
+                {
+                    "agent_id": self._agent_id,
+                    "since": since,
+                    "now": now,
+                    "month": now - timedelta(days=30),
+                    "reports_on": reports_on,
+                },
             )
-            return dict(result.mappings().one())
+            groups = {row["source"]: dict(row) for row in result.mappings()}
+        start = groups["report"]["start"]
+        background = groups.pop("background")
+        for group in groups.values():
+            for key in ("source", "live", "start"):
+                del group[key]
+        groups["chat"]["background"] = background["live"]
+        groups["chat"]["work_ended"] = background["closed_30d"].get("work_ended", 0)
+        return {
+            "counts": groups["chat"],
+            "reports": {"on": reports_on, "since": start.isoformat() if start else None, "counts": groups["report"]},
+        }
 
-    async def _merge_evidence(self, row_id: UUID, key: str, doc: dict[str, Any]) -> bool:
+    async def earlier_reports(self, row: Commitment) -> list[Commitment]:
+        """Only the five most recent promises from the same series and current opt-in period."""
+        assert row.report is not None
+        async with self._db.session() as session:
+            result = await session.execute(
+                text(f"""
+                    WITH {_REPORTS}
+                    SELECT {_COLUMNS} FROM brain.commitments c JOIN reports ON report_row = c.id
+                    WHERE c.agent_id = :agent_id AND series = :series
+                      AND (created_at, short_id) < (:created, :short_id) AND created_at >= :oldest
+                      AND kind = 'action' AND evidence -> 'stage2' ->> 'verdict' IS DISTINCT FROM 'not_promise'
+                      AND (status IN ('open','proposed','backed') OR (
+                        status = 'done' AND close_reason = 'agent_done' AND closed_at >= :created
+                        AND artifact_kind = 'dag' AND evidence -> 'wake' IS NOT NULL
+                        AND EXISTS (SELECT 1 FROM nous_system.execution_dags w
+                            WHERE w.agent_id = c.agent_id AND CAST(w.id AS text) = c.artifact_id
+                              AND w.completed_at > :created)))
+                    ORDER BY created_at DESC, short_id DESC LIMIT 5
+                """),
+                {
+                    "agent_id": self._agent_id,
+                    "reports_on": True,
+                    "series": row.report.series,
+                    "created": row.created_at,
+                    "short_id": row.short_id,
+                    "oldest": row.created_at - timedelta(days=14),
+                },
+            )
+            return [_row(r) for r in result]
+
+    async def record_repeat_checks(self, row_id: UUID, checked: list[str]) -> None:
+        """Remember only definitive differences, so inconclusive pairs can be retried."""
+        await self._merge_evidence(row_id, "repeat_checked", checked)
+
+    async def tidy(self, now: datetime) -> int:
+        """Close up to 100 old gate records whose exact root or unique subtask has ended."""
+        async with self._db.session() as session:
+            result = await session.execute(
+                text(f"""
+                    WITH ended AS (
+                        SELECT c.id FROM brain.commitments c
+                        WHERE c.agent_id = :agent_id AND c.status = 'open' AND c.artifact_id IS NULL
+                          AND c.artifact_kind IS NULL AND c.detected_by = 'gate' AND c.created_at <= :cutoff
+                          AND ((c.evidence ->> 'turn_kind' = 'continuation' AND EXISTS (
+                            SELECT 1 FROM brain.intentions r WHERE r.agent_id = c.agent_id AND r.root_id = r.id
+                            AND c.session_id = 'intent-' || CAST(r.id AS text) AND {_WORK_OVER}
+                          )) OR (c.evidence ->> 'turn_kind' = 'subtask' AND (
+                            SELECT count(*) = 1 AND bool_and(t.status = ANY(:terminal)) FROM heart.subtasks t
+                            WHERE t.agent_id = c.agent_id AND c.session_id = 'subtask-' || left(CAST(t.id AS text), 8)
+                          )))
+                        ORDER BY c.created_at, c.id LIMIT 100 FOR UPDATE SKIP LOCKED
+                    )
+                    UPDATE brain.commitments SET status = 'superseded', close_reason = 'work_ended',
+                        closed_at = :now, updated_at = now() WHERE agent_id = :agent_id AND id IN (SELECT id FROM ended)
+                """),
+                {
+                    "agent_id": self._agent_id,
+                    "cutoff": now - timedelta(hours=1),
+                    "now": now,
+                    "terminal": list(intentions.TERMINAL_SUBTASK_STATUSES),
+                },
+            )
+            await session.commit()
+            return result.rowcount
+
+    async def _merge_evidence(self, row_id: UUID, key: str, doc: dict[str, Any] | list[str]) -> bool:
         """``evidence[key] = doc`` on one row of this agent (a jsonb merge, as ``mark`` does). True when a row
         changed."""
         async with self._db.session() as session:
@@ -473,7 +612,7 @@ class CommitmentStore:
                     "UPDATE brain.commitments SET updated_at = now(), evidence = coalesce(evidence, '{}'::jsonb) || "
                     "jsonb_build_object('wake', jsonb_build_object('state', 'claimed', 'at', CAST(:now AS TEXT))) "
                     "WHERE agent_id = :agent_id AND id = :id AND status = 'open' AND artifact_id IS NULL "
-                    "AND notify_count = 0 AND (evidence -> 'wake') IS NULL"
+                    f"AND notify_count = 0 AND (evidence -> 'wake') IS NULL AND {_CURRENT_PERIOD}"
                 ),
                 {"agent_id": self._agent_id, "id": row_id, "now": now.isoformat()},
             )
@@ -491,17 +630,15 @@ class CommitmentStore:
         async with self._db.session() as session:
             result = await session.execute(
                 text(
-                    f"SELECT {_COLUMNS} FROM brain.commitments WHERE agent_id = :agent_id AND id IN ("
-                    "SELECT c.id FROM brain.commitments c "
-                    "JOIN brain.intentions d ON d.agent_id = c.agent_id AND d.source_kind = 'dag' "
-                    "AND d.source_id = c.artifact_id "
+                    f"SELECT c.*, {_REPORT_COLUMNS} "
+                    "FROM brain.commitments c JOIN brain.intentions d ON d.agent_id = c.agent_id "
+                    "AND d.source_kind = 'dag' AND d.source_id = c.artifact_id "
                     "JOIN brain.intentions r ON r.agent_id = c.agent_id AND r.id = d.root_id "
+                    "LEFT JOIN nous_system.execution_dags flow ON flow.agent_id = c.agent_id "
+                    f"AND c.evidence ->> 'turn_kind' = 'dag_summary' AND flow.id = {_REPORT_DAG} "
                     "WHERE c.agent_id = :agent_id AND c.status = 'backed' AND c.artifact_kind = 'dag' "
                     "AND c.notify_count = 0 AND (c.evidence -> 'wake') IS NOT NULL "
-                    "AND (r.root_cancelled_at IS NOT NULL OR r.root_expired_at IS NOT NULL OR NOT EXISTS ("
-                    "SELECT 1 FROM brain.intentions i WHERE i.agent_id = c.agent_id AND i.root_id = d.root_id "
-                    "AND i.state IN ('pending', 'result_ready', 'deciding', 'awaiting_owner')))) "
-                    "ORDER BY due_at, id LIMIT :limit"
+                    f"AND {_WORK_OVER} ORDER BY c.due_at, c.id LIMIT :limit"
                 ),
                 {"agent_id": self._agent_id, "limit": limit},
             )
@@ -550,7 +687,7 @@ class CommitmentStore:
                     "'state', 'claimed', 'run_id', CAST(:run_id AS TEXT), 'claimed_at', CAST(:now AS TIMESTAMPTZ), "
                     "'unknown_sends', coalesce(CAST(evidence -> 'ping' ->> 'unknown_sends' AS INT), 0))) "
                     "WHERE agent_id = :agent_id AND id = ANY(:ids) AND notify_count = 0 "
-                    f"AND status IN ('open', 'proposed', 'backed') RETURNING {_COLUMNS}"
+                    f"AND status IN ('open', 'proposed', 'backed') AND {_CURRENT_PERIOD} RETURNING {_COLUMNS}"
                 ),
                 {"agent_id": self._agent_id, "ids": list(row_ids), "run_id": run_id, "now": now},
             )
@@ -649,6 +786,13 @@ class CommitmentStore:
         who closed it) is merged into the row's ``evidence``."""
         if status not in CLOSING_STATUSES:
             raise ValueError(f"status {status!r} is not a closing status")
+        # A slow comparison must not supersede a claimed row or one from a previous period.
+        guard = ""
+        if close_reason == "repeat":
+            guard = (
+                "AND status <> 'backed' AND artifact_id IS NULL AND notify_count = 0 "
+                f"AND evidence -> 'wake' IS NULL AND {_CURRENT_PERIOD} "
+            )
         async with self._db.session() as session:
             result = await session.execute(
                 text(
@@ -656,7 +800,7 @@ class CommitmentStore:
                     "updated_at = now(), "
                     "evidence = coalesce(evidence, '{}'::jsonb) || coalesce(CAST(:evidence AS JSONB), '{}'::jsonb) "
                     "WHERE agent_id = :agent_id AND short_id = :short_id AND status IN ('open', 'backed', 'proposed') "
-                    f"RETURNING {_COLUMNS}"
+                    f"{guard}RETURNING {_COLUMNS}"
                 ),
                 {
                     "agent_id": self._agent_id,
