@@ -237,7 +237,7 @@ Telegram and FCM both fire, and there is no setting. Duplicate alerts are the ac
 - **Tapping a surface that is no longer live** shows R16's "not found" state; with no connection, the not-connected page. The screen never cancels a notification: a dismiss, the reconcile or the timeout does, and below priority 2 the tap itself.
 - The SSE `deleteSurface` event **never** cancels a notification (replacement arrives as delete + create).
 - **Token Worker:** `enqueueUniqueWork("push-token", REPLACE)`.
-  - It reads `FirebaseMessaging.token` itself, is a no-op without valid cached options, and sends `notifications_enabled` (`areNotificationsEnabled()` and the target channel not `IMPORTANCE_NONE`).
+  - It reads `FirebaseMessaging.token` itself, is a no-op without valid cached options, and sends `notifications_enabled` (`areNotificationsEnabled()` only; Android itself blocks a channel that is turned off).
   - It runs on every app start, on resume, and from `onNewToken`. Failures show in Settings diagnostics.
 - **Permissions.** `POST_NOTIFICATIONS` is requested at first run; after two denials, Settings deep-links to `ACTION_APP_NOTIFICATION_SETTINGS`.
 - **No Google Play services** (`GoogleApiAvailability`): Settings shows push as unavailable, and the app works in the foreground.

@@ -1,6 +1,7 @@
 package us.fatykhov.nous.companion
 
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.SystemClock
@@ -74,6 +75,11 @@ class NotificationsTest {
         notifyNow("new")
         g.store.connection = Connection.LIVE
         assertEquals(listOf("new"), nm.activeNotifications.map { it.tag })
+    }
+
+    @Test fun mutingUpdatesLeavesThePhoneOn() {
+        nm.createNotificationChannel(NotificationChannel(PushManager.CHANNEL_UPDATES, "Updates", NotificationManager.IMPORTANCE_NONE))
+        assertTrue(AppGraph(ctx).push.notificationsEnabled())
     }
 
     @Test fun tombstonesExpireAndCap() {

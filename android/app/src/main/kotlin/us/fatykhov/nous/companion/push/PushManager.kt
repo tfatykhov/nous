@@ -78,12 +78,8 @@ class PushManager(private val context: Context, private val settings: Settings, 
         WorkManager.getInstance(context).cancelUniqueWork("push-token")
     }
 
-    fun notificationsEnabled(): Boolean {
-        val nm = NotificationManagerCompat.from(context)
-        if (!nm.areNotificationsEnabled()) return false
-        val ch = nm.getNotificationChannel(CHANNEL_UPDATES)
-        return ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
-    }
+    /** What Nous is told. One channel that is off does not count: Nous would send nothing at all, and Android blocks that channel itself. */
+    fun notificationsEnabled() = NotificationManagerCompat.from(context).areNotificationsEnabled()
 
     private fun ensureChannels() {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
