@@ -2,6 +2,8 @@ package us.fatykhov.nous.companion
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -29,6 +31,16 @@ import us.fatykhov.nous.companion.ui.Themes
 import us.fatykhov.nous.companion.ui.catalog.Registry
 import java.io.File
 
+private val INTERNAL_NAME = Regex("""[a-z]\S*|[a-z-]+:\S.*""")
+
+/**
+ * Spoken names that look like code: one word that starts in lower case ("stamp", "skipPrevious", "tab:0"),
+ * or a kind with more behind it ("nous-placeholder:waiting for title").
+ */
+internal fun SemanticsNodeInteractionsProvider.internalNames(): List<String> =
+    onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription), useUnmergedTree = true).fetchSemanticsNodes()
+        .flatMap { it.config[SemanticsProperties.ContentDescription] }.filter { INTERNAL_NAME.matches(it) }
+
 /**
  * Spec §10.3/§10.4: the conformance examples that use ONLY ported components
  * must render with no fallback and no placeholder node, and their literal
@@ -45,11 +57,20 @@ class RenderFixturesTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun fallbackNodes() = rule.onAllNodes(SemanticsMatcher("fallback/placeholder") { n ->
-        val descs = n.config.getOrNull(SemanticsProperties.ContentDescription) ?: emptyList()
-        descs.any { d -> d.startsWith(Tags.FALLBACK) || d.startsWith(Tags.PLACEHOLDER) }
+        val tag = n.config.getOrNull(SemanticsProperties.TestTag) ?: ""
+        tag.startsWith(Tags.FALLBACK) || tag.startsWith(Tags.PLACEHOLDER)
     }, useUnmergedTree = true)
 
-    @Test fun portedOnlyExamplesRenderCleanly() {
+    /** A name or a text. The name of a tick box, or of the row around it, may be empty: a card can leave out the label, and then only the state is heard. */
+    private val hasWords = SemanticsMatcher("has words") { n ->
+        val c = n.config
+        val said: List<CharSequence> = c.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+            c.getOrNull(SemanticsProperties.Text).orEmpty() + listOfNotNull(c.getOrNull(SemanticsProperties.EditableText))
+        said.any { it.isNotBlank() } || (n.children + n).any { SemanticsProperties.ToggleableState in it.config && SemanticsProperties.ContentDescription in it.config }
+    }
+
+    /** Draws every example that uses only ported components, one after the other. */
+    private fun forEachExample(check: (f: File, store: SurfaceStore, id: String) -> Unit) {
         val files = File(root, "tests/fixtures/a2ui/examples").listFiles { f -> f.extension == "json" }!!.sortedBy { it.name }
         var checked = 0
         // setContent may run once per rule: the host is a state slot the loop swaps, so every fixture recomposes into one tree.
@@ -71,6 +92,19 @@ class RenderFixturesTest {
             doc["messages"]!!.jsonArray.forEachIndexed { i, m -> graph.store.apply((i + 1).toLong(), m.jsonObject) }
             rule.runOnIdle { current.value = SurfaceHost(graph, id) }
             rule.waitForIdle()
+            check(f, store, id)
+        }
+        assertTrue("no fixture used only ported components — the sweep proved nothing", checked >= 10)
+    }
+
+    @Test fun no_internal_name_is_spoken() = forEachExample { f, _, _ ->
+        assertEquals("${f.name}: internal names", emptyList<String>(), rule.internalNames())
+        // With the names gone, everything that can be pressed still has something to say.
+        assertEquals("${f.name}: controls without a word", 0, rule.onAllNodes(hasClickAction() and !hasWords).fetchSemanticsNodes().size)
+    }
+
+    @Test fun portedOnlyExamplesRenderCleanly() {
+        forEachExample { f, store, id ->
             assertEquals("${f.name}: fallback/placeholder nodes", 0, fallbackNodes().fetchSemanticsNodes().size)
             // Every literal Text `text` prop REACHABLE FROM ROOT must be visible. updateComponents merges by
             // id and never deletes (R7), so an incremental fixture (31) leaves replaced placeholders as
@@ -113,6 +147,5 @@ class RenderFixturesTest {
                     rule.onAllNodesWithText(probe, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
             }
         }
-        assertTrue("no fixture used only ported components — the sweep proved nothing", checked >= 10)
     }
 }

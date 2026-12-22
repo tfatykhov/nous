@@ -26,8 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,7 +93,7 @@ fun AppHeaderView(node: Node.Render) {
             else -> freshness.label to (if (freshness.stale) t.warn else t.muted)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(stamp, color = color, fontFamily = t.mono, fontSize = 12.sp, modifier = Modifier.semantics { contentDescription = "stamp" })
+            Text(stamp, color = color, fontFamily = t.mono, fontSize = 12.sp, modifier = Modifier.testTag("stamp"))
             if (note.isNotEmpty()) Text(note, color = t.muted, fontSize = 12.sp)
         }
     }

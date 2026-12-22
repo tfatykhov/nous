@@ -10,8 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,8 +40,8 @@ fun Render(componentId: String, scope: Scope?, depth: Int, ancestors: List<Strin
     val host = LocalSurfaceHost.current
     val walker = Walker(UiRegistry.names)
     when (val n = rememberShown(host, componentId, scope, depth, ancestors) { walker.resolve(host.surface, componentId, scope, depth, ancestors) }) {
-        is Node.Placeholder -> Text("⟳", modifier = Modifier.semantics { contentDescription = "${Tags.PLACEHOLDER}:${n.reason} at ${n.componentId}" }, color = LocalNousTheme.current.muted)
-        is Node.Dangling -> Text("…", modifier = Modifier.semantics { contentDescription = "${Tags.PLACEHOLDER}:waiting for ${n.componentId}" }, color = LocalNousTheme.current.muted)
+        is Node.Placeholder -> Text("⟳", modifier = Modifier.testTag("${Tags.PLACEHOLDER}:${n.reason} at ${n.componentId}"), color = LocalNousTheme.current.muted)
+        is Node.Dangling -> Text("…", modifier = Modifier.testTag("${Tags.PLACEHOLDER}:waiting for ${n.componentId}"), color = LocalNousTheme.current.muted)
         is Node.Unknown -> FallbackCard(n.component)
         is Node.Render -> UiRegistry.renderers[n.component]!!.invoke(n)
     }
@@ -56,7 +55,7 @@ fun FallbackCard(component: String) {
     Column(
         modifier = Modifier.fillMaxWidth()
             .border(1.dp, t.border, RoundedCornerShape(8.dp)).padding(12.dp)
-            .semantics { contentDescription = "${Tags.FALLBACK}:$component" },
+            .testTag("${Tags.FALLBACK}:$component"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(buildString { append(component); append(" isn't supported in the Android beta yet.") }, color = t.text, fontSize = 14.sp)

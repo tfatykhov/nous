@@ -11,7 +11,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -122,7 +122,7 @@ class OpenScreensTest {
         rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"/rows/1/name","value":"second"}}""") }
         rule.onNodeWithText("second").assertExists()
         assertEquals("one of three rows changed", 4, row.draws)
-        rule.onNodeWithContentDescription("textfield:name").performTextInput("Ada")
+        rule.onNodeWithTag("textfield:name").performTextInput("Ada")
         rule.runOnIdle { receive("""{"createSurface":{"surfaceId":"t","catalogId":"c","components":[],"dataModel":{}}}""") }
         rule.onNodeWithText("Ada").assertExists()
         assertEquals("typing and another card change no row", 4, row.draws)
@@ -134,7 +134,7 @@ class OpenScreensTest {
         val inside = Counted(parsed("""{"id":"inside","component":"Text","text":{"path":"/sum"}}"""))
         rule.runOnIdle { show(JsonObject(inside), """{"id":"note","component":"Section","child":"inside"}""") }
         rule.onAllNodesWithText("old sum").assertCountEquals(2)
-        rule.onNodeWithContentDescription("textfield:name").performTextInput("Ada")
+        rule.onNodeWithTag("textfield:name").performTextInput("Ada")
         rule.onNodeWithText("Ada").assertExists()
         assertEquals(1, inside.draws)
     }
@@ -156,7 +156,7 @@ class OpenScreensTest {
         painted()
         rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"/sum","value":"new sum"}}""") }
         assertEquals("a value changed in one of two sections", 1, painted())
-        rule.onNodeWithContentDescription("slider:size").performClick()
+        rule.onNodeWithTag("slider:size").performClick()
         assertEquals("a slider moved in one of two sections", 1, painted())
     }
 
@@ -214,7 +214,7 @@ class OpenScreensTest {
     }
 
     @Test fun text_typed_key_by_key_stays_whole() {
-        for (key in listOf("A", "d", "a")) rule.onNodeWithContentDescription("textfield:name").performTextInput(key)
+        for (key in listOf("A", "d", "a")) rule.onNodeWithTag("textfield:name").performTextInput(key)
         rule.onNodeWithText("Ada").assertExists()
         assertEquals(JsonPrimitive("Ada"), Pointer.get(graph.store.surfaces["s"]!!.dataModel, "/name"))
     }

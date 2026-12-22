@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -190,6 +191,10 @@ private val ICONS = mapOf(
 )
 private const val UNKNOWN_ICON = "M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z"
 
+/** "skipPrevious" or "skip_previous" as words: "Skip previous". */
+private fun iconWords(name: String): String =
+    name.replace(Regex("(?<=[a-z])(?=[A-Z])|_"), " ").lowercase().replaceFirstChar { it.uppercase() }
+
 @Composable
 fun IconView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
@@ -199,7 +204,9 @@ fun IconView(node: Node.Render) {
     val custom = (raw as? JsonObject)?.get("svgPath")?.let { host.resolve(it, node.scope) }?.stringOrNull
     val path = custom ?: raw?.stringOrNull?.let { ICONS[it] } ?: UNKNOWN_ICON
     val p = remember(path) { runCatching { PathParser().parsePathString(path).toPath() }.getOrNull() ?: Path() }
-    androidx.compose.foundation.Canvas(modifier = Modifier.size(20.dp).semantics { contentDescription = raw?.stringOrNull ?: "icon" }) {
+    // Its name is said as words: beside a text it may be the only sign of a state ("Error"), and TalkBack skips a button with nothing to say.
+    val name = raw?.stringOrNull ?: "icon"
+    androidx.compose.foundation.Canvas(modifier = Modifier.size(20.dp).testTag(name).semantics { contentDescription = iconWords(name) }) {
         val s = size.minDimension / 24f
         scale(s, s, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawPath(p, t.text) }
     }

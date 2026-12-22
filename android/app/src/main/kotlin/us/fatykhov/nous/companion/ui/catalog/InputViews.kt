@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -57,7 +58,7 @@ import java.util.Calendar
 private fun Failures(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     for (f in host.functions.runChecks(node.props["checks"] as? JsonArray, host.ctx(node.scope)))
-        Text(f.message ?: "Invalid.", color = t.crit, fontSize = 12.sp, modifier = Modifier.semantics { contentDescription = "check-failure" })
+        Text(f.message ?: "Invalid.", color = t.crit, fontSize = 12.sp, modifier = Modifier.testTag("check-failure"))
 }
 
 @Composable
@@ -87,7 +88,10 @@ fun TextFieldView(node: Node.Render) {
             minLines = if (variant == "longText") 3 else 1,
             visualTransformation = if (variant == "obscured") PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = when (variant) { "number" -> KeyboardType.Number; "obscured" -> KeyboardType.Password; else -> KeyboardType.Text }),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "textfield:${node.componentId}" },
+            // With typed text there is no name: TalkBack would step through the name instead of the text, and nobody could
+            // correct a word letter by letter. A password is never read out, so its field keeps the name.
+            modifier = Modifier.fillMaxWidth().testTag("textfield:${node.componentId}")
+                .semantics { if (current.isEmpty() || variant == "obscured") contentDescription = label },
             colors = us.fatykhov.nous.companion.ui.fieldColors(),
         )
         Failures(node)
@@ -100,11 +104,12 @@ fun TextFieldView(node: Node.Render) {
 fun CheckBoxView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val checked = Inputs.checkValue(Inputs.read(host.store, host.functions, host.surfaceId, node.props, node.scope))
+    val label = host.text(node.props["label"], node.scope)
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(!checked)) }) {
             Checkbox(checked = checked, onCheckedChange = { v -> Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(v)) },
-                colors = CheckboxDefaults.colors(checkedColor = t.accent), modifier = Modifier.semantics { contentDescription = "checkbox:${node.componentId}" })
-            Text(host.text(node.props["label"], node.scope), color = t.text, fontSize = 15.sp)
+                colors = CheckboxDefaults.colors(checkedColor = t.accent), modifier = Modifier.testTag("checkbox:${node.componentId}").semantics { contentDescription = label })
+            Text(label, color = t.text, fontSize = 15.sp)
         }
         Failures(node)
     }
@@ -134,11 +139,11 @@ fun ChoicePickerView(node: Node.Render) {
                 val on = o.value in selected
                 Text(o.label, color = if (on) t.onAccent else t.text, fontSize = 14.sp,
                     modifier = Modifier.background(if (on) t.accent else t.surfaceHover, RoundedCornerShape(999.dp)).border(1.dp, if (on) t.accent else t.border, RoundedCornerShape(999.dp))
-                        .clickable { choose(o.value, !on) }.padding(horizontal = 12.dp, vertical = 8.dp).semantics { contentDescription = "option:${o.value}" })
+                        .clickable { choose(o.value, !on) }.padding(horizontal = 12.dp, vertical = 8.dp).testTag("option:${o.value}"))
             }
         } else for (o in visible) {
             val on = o.value in selected
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { choose(o.value, !on) }.semantics { contentDescription = "option:${o.value}" }) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { choose(o.value, !on) }.testTag("option:${o.value}")) {
                 if (multiple) Checkbox(checked = on, onCheckedChange = { choose(o.value, it) }, colors = CheckboxDefaults.colors(checkedColor = t.accent))
                 else RadioButton(selected = on, onClick = { choose(o.value, true) }, colors = RadioButtonDefaults.colors(selectedColor = t.accent))
                 Text(o.label, color = t.text, fontSize = 15.sp)
@@ -156,16 +161,17 @@ fun SliderView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val spec = Inputs.sliderSpec(node.props)
     val value = Inputs.sliderValue(Inputs.read(host.store, host.functions, host.surfaceId, node.props, node.scope), spec)
+    val label = host.text(node.props["label"], node.scope)
     Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth()) {
-            FieldLabel(host.text(node.props["label"], node.scope)); Box(Modifier.weight(1f))
+            FieldLabel(label); Box(Modifier.weight(1f))
             Text(Functions.jsNumber(value), color = t.text, fontFamily = t.mono, fontSize = 13.sp)
         }
         Slider(
             value = value.toFloat(), valueRange = spec.min.toFloat()..spec.max.toFloat(),
             onValueChange = { v -> Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(Inputs.sliderSnap(v.toDouble(), spec))) },
             colors = SliderDefaults.colors(thumbColor = t.accent, activeTrackColor = t.accent, inactiveTrackColor = t.border),
-            modifier = Modifier.semantics { contentDescription = "slider:${node.componentId}" },
+            modifier = Modifier.testTag("slider:${node.componentId}").semantics { contentDescription = label },
         )
         Failures(node)
     }
@@ -179,6 +185,8 @@ fun DateTimeInputView(node: Node.Render) {
     val kind = Inputs.dateKind(node.props)
     val raw = Inputs.textValue(Inputs.read(host.store, host.functions, host.surfaceId, node.props, node.scope))
     val shown = Inputs.normalizeForControl(raw, kind)
+    val label = host.text(node.props["label"], node.scope)
+    val text = shown.ifEmpty { when (kind) { Inputs.DateKind.DATE -> "Pick a date"; Inputs.DateKind.TIME -> "Pick a time"; Inputs.DateKind.DATETIME -> "Pick date & time" } }
     fun write(v: String) = Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(v))
     fun pickDate(then: (String) -> Unit) {
         val c = Calendar.getInstance()
@@ -189,9 +197,8 @@ fun DateTimeInputView(node: Node.Render) {
         TimePickerDialog(ctx, { _, h, m -> then("%02d:%02d".format(h, m)) }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show()
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-        FieldLabel(host.text(node.props["label"], node.scope))
-        Text(shown.ifEmpty { when (kind) { Inputs.DateKind.DATE -> "Pick a date"; Inputs.DateKind.TIME -> "Pick a time"; Inputs.DateKind.DATETIME -> "Pick date & time" } },
-            color = if (shown.isEmpty()) t.muted else t.text, fontSize = 15.sp, fontFamily = t.mono,
+        FieldLabel(label)
+        Text(text, color = if (shown.isEmpty()) t.muted else t.text, fontSize = 15.sp, fontFamily = t.mono,
             modifier = Modifier.fillMaxWidth().background(t.surface, RoundedCornerShape(8.dp)).border(1.dp, t.border, RoundedCornerShape(8.dp))
                 .clickable {
                     when (kind) {
@@ -199,7 +206,7 @@ fun DateTimeInputView(node: Node.Render) {
                         Inputs.DateKind.TIME -> pickTime { write(it) }
                         Inputs.DateKind.DATETIME -> pickDate { d -> pickTime { tm -> write("${d}T$tm") } }
                     }
-                }.padding(12.dp).semantics { contentDescription = "datetime:${node.componentId}" })
+                }.padding(12.dp).testTag("datetime:${node.componentId}").semantics { if (label.isNotEmpty()) contentDescription = "$label, $text" })
         Failures(node)
     }
 }
@@ -210,7 +217,8 @@ fun DateTimeInputView(node: Node.Render) {
 fun ModalView(node: Node.Render) {
     val t = LocalNousTheme.current
     var open by remember { mutableStateOf(false) }   // open state is renderer-local: Modal has no bound value
-    Box(modifier = Modifier.clickable { open = true }.semantics { contentDescription = "modal-trigger:${node.componentId}" }) {
+    // Without words of its own, TalkBack skips a box that holds only a button. That button takes the tap itself, so nothing else would open the dialog.
+    Box(modifier = Modifier.clickable { open = true }.testTag("modal-trigger:${node.componentId}").semantics { contentDescription = "Show details" }) {
         node.props.str("trigger")?.let { Render(it, node.scope, node.depth, node.ancestors) }
     }
     if (open) Dialog(onDismissRequest = { open = false }) {
@@ -236,7 +244,7 @@ fun TabsView(node: Node.Render) {
                 val on = i == active
                 Text(tab.title, color = if (on) t.onAccent else t.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f).background(if (on) t.accent else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(6.dp))
-                        .clickable { requested = i }.padding(vertical = 8.dp, horizontal = 10.dp).semantics { contentDescription = "tab:$i" })
+                        .clickable { requested = i }.padding(vertical = 8.dp, horizontal = 10.dp).testTag("tab:$i"))
             }
         }
         // Only the ACTIVE panel is composed: an inactive subtree would run its bindings invisibly.

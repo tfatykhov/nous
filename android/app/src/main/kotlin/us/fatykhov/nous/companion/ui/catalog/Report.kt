@@ -65,14 +65,15 @@ fun MetricCardView(node: Node.Render) {
     val tone = Chart.normalizeTone(host.resolve(node.props["tone"], node.scope))   // literal or {path}
     val trendPath = node.props.str("trend")?.trim()?.takeIf { it.isNotEmpty() }
     val series = trendPath?.let { host.resolve(JsonObject(mapOf("path" to JsonPrimitive(it))), node.scope) }?.let { Chart.readSeries(it) }
+    val label = host.text(node.props["label"], node.scope)
     Column(modifier = Modifier.fillMaxWidth().background(t.surface, RoundedCornerShape(10.dp)).border(1.dp, t.border, RoundedCornerShape(10.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(host.text(node.props["label"], node.scope), color = t.soft, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(label, color = t.soft, fontSize = 12.sp, modifier = Modifier.weight(1f))
             host.text(node.props["delta"], node.scope).takeIf { it.isNotEmpty() }?.let { TonePill(it, tone) }
         }
         Text(unitJoin(host.text(node.props["value"], node.scope), host.text(node.props["unit"], node.scope)), color = t.text, fontFamily = t.mono, fontSize = 24.sp, fontWeight = FontWeight.Medium)
         host.text(node.props["caption"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, color = t.muted, fontSize = 12.sp) }
-        if (series != null) { if (series.ok && Chart.classify(Chart.seriesValues(series.points).map { it.v }) != us.fatykhov.nous.companion.core.Degenerate.EMPTY) SparkCanvas(series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true", height = 32) else Text(series.reason ?: "no trend data", color = t.muted, fontSize = 11.sp) }
+        if (series != null) { if (series.ok && Chart.classify(Chart.seriesValues(series.points).map { it.v }) != us.fatykhov.nous.companion.core.Degenerate.EMPTY) SparkCanvas(label, series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true", height = 32) else Text(series.reason ?: "no trend data", color = t.muted, fontSize = 11.sp) }
         host.text(node.props["footnote"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, color = t.muted, fontSize = 11.sp) }
     }
 }

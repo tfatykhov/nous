@@ -1,9 +1,13 @@
 package us.fatykhov.nous.companion
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -56,33 +60,37 @@ class InputBindingTest {
         // The email field is bound to /formData/email and carries an `email` check.
         val emailId = graph.store.surfaces[id]!!.components.entries.first { (_, c) -> c["component"]?.jsonPrimitive?.content == "TextField" && (c["value"]?.jsonObject?.get("path")?.jsonPrimitive?.content == "/formData/email") }.key
         val seqBefore = graph.store.lastSeq
-        rule.onNodeWithContentDescription("textfield:$emailId").performTextReplacement("not-an-email")
+        rule.onNodeWithTag("textfield:$emailId").assertContentDescriptionEquals("Email Address").performTextReplacement("not-an-email")
         rule.waitForIdle()
         assertEquals(JsonPrimitive("not-an-email"), Pointer.get(graph.store.surfaces[id]!!.dataModel, "/formData/email"))
         assertEquals("a local write is not an envelope", seqBefore, graph.store.lastSeq)
-        assertTrue("email check should fail inline", rule.onAllNodesWithContentDescription("check-failure").fetchSemanticsNodes().isNotEmpty())
+        assertTrue("email check should fail inline", rule.onAllNodesWithTag("check-failure").fetchSemanticsNodes().isNotEmpty())
 
-        rule.onNodeWithContentDescription("textfield:$emailId").performTextReplacement("a@b.co")
+        // What is typed stays readable letter by letter: no name stands in for it.
+        rule.onNodeWithTag("textfield:$emailId").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription)).performTextReplacement("a@b.co")
         rule.waitForIdle()
         assertEquals(JsonPrimitive("a@b.co"), Pointer.get(graph.store.surfaces[id]!!.dataModel, "/formData/email"))
 
         // The agree checkbox writes a real boolean.
         val agreeId = graph.store.surfaces[id]!!.components.entries.first { (_, c) -> c["component"]?.jsonPrimitive?.content == "CheckBox" }.key
-        rule.onNodeWithContentDescription("checkbox:$agreeId").performClick()
+        rule.onNodeWithTag("checkbox:$agreeId").assertContentDescriptionEquals("I agree to the terms and conditions").performClick()
         rule.waitForIdle()
         assertEquals(JsonPrimitive(true), Pointer.get(graph.store.surfaces[id]!!.dataModel, "/formData/agree"))
     }
 
     @Test fun choicePickerWritesArrayAndSliderSnaps() {
         val graph = AppGraph(ApplicationProvider.getApplicationContext())
-        graph.store.apply(null, json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{"where":[],"n":3},"components":[
-            {"id":"root","component":"Column","children":["pick","sl"]},
+        graph.store.apply(null, json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{"where":[],"n":3,"pw":"secret"},"components":[
+            {"id":"root","component":"Column","children":["pick","sl","pw"]},
             {"id":"pick","component":"ChoicePicker","label":"Where","variant":"mutuallyExclusive","options":[{"label":"Ballroom","value":"ballroom"},{"label":"Terrace","value":"terrace"}],"value":{"path":"/where"}},
-            {"id":"sl","component":"Slider","label":"N","min":0,"max":10,"steps":5,"value":{"path":"/n"}}]}}""").jsonObject)
+            {"id":"sl","component":"Slider","label":"N","min":0,"max":10,"steps":5,"value":{"path":"/n"}},
+            {"id":"pw","component":"TextField","label":"Password","variant":"obscured","value":{"path":"/pw"}}]}}""").jsonObject)
         val host = SurfaceHost(graph, "s")
         rule.setContent { NousThemed(Themes.nousDefault) { CompositionLocalProvider(LocalSurfaceHost provides host) { Render("root", null, 0, emptyList()) } } }
         rule.waitForIdle()
-        rule.onNodeWithContentDescription("option:terrace").performClick()
+        rule.onNodeWithTag("slider:sl").assertContentDescriptionEquals("N")
+        rule.onNodeWithTag("textfield:pw").assertContentDescriptionEquals("Password")   // a password is never read out, so its field keeps the name
+        rule.onNodeWithTag("option:terrace").performClick()
         rule.waitForIdle()
         assertEquals(listOf("terrace"), Pointer.get(graph.store.surfaces["s"]!!.dataModel, "/where")!!.jsonArray.map { it.jsonPrimitive.content })
         rule.onNodeWithText("Ballroom").assertExists()

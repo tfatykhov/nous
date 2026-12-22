@@ -43,7 +43,7 @@ class ReportAppTest {
     private val root = File(System.getProperty("nous.repoRoot") ?: "../..").canonicalFile
 
     private fun nodesTagged(prefix: String) = rule.onAllNodes(SemanticsMatcher(prefix) { n ->
-        (n.config.getOrNull(SemanticsProperties.ContentDescription) ?: emptyList()).any { it.startsWith(prefix) }
+        n.config.getOrNull(SemanticsProperties.TestTag)?.startsWith(prefix) == true
     }, useUnmergedTree = true).fetchSemanticsNodes()
 
     @Test fun f096ReportAppRendersCompletely() {
@@ -65,6 +65,7 @@ class ReportAppTest {
         assertEquals("bad series states", 0, nodesTagged("series-state").size)
         assertTrue("stamp rendered", nodesTagged("stamp").isNotEmpty())
         assertTrue("sparklines rendered", nodesTagged("sparkline").isNotEmpty())
+        assertEquals("internal names", emptyList<String>(), rule.internalNames())
         // Every literal Section title in the fixture reaches the screen.
         for (c in doc["components"]!!.let { it as kotlinx.serialization.json.JsonArray }) {
             val o = c.jsonObject
