@@ -74,6 +74,11 @@ class OpenScreensTest {
         rule.onNodeWithText("old sum").assertDoesNotExist()
     }
 
+    @Test fun a_numbered_list_starts_at_its_first_number() {
+        rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"s","components":[{"id":"note","component":"Text","text":"3. third\n4. fourth"}]}}""") }
+        for (number in listOf("3. ", "4. ")) rule.onNodeWithText(number).assertExists()
+    }
+
     @Test fun a_card_shows_changed_and_added_parts() {
         rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"s","components":[{"id":"note","component":"Text","text":"new note"}]}}""") }
         rule.onNodeWithText("new note").assertExists()

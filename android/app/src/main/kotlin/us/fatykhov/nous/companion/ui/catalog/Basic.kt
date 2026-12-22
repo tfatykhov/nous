@@ -85,7 +85,7 @@ fun TextView(node: Node.Render) {
             is Block.Paragraph -> InlineText(b.children, TextStyle(color = color, fontSize = base))
             is Block.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 b.items.forEachIndexed { i, item ->
-                    Row { Text(if (b.ordered) "${i + 1}. " else "• ", color = color, fontSize = base); InlineText(item, TextStyle(color = color, fontSize = base)) }
+                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", color = color, fontSize = base); InlineText(item, TextStyle(color = color, fontSize = base)) }
                 }
             }
             is Block.CodeBlock -> Text(b.value, color = t.text, fontFamily = t.mono, fontSize = 13.sp,

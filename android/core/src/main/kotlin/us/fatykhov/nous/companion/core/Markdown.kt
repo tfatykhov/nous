@@ -17,13 +17,13 @@ sealed interface Inline {
 sealed interface Block {
     data class Heading(val level: Int, val children: List<Inline>) : Block
     data class Paragraph(val children: List<Inline>) : Block
-    data class ListBlock(val ordered: Boolean, val items: List<List<Inline>>) : Block
+    data class ListBlock(val ordered: Boolean, val items: List<List<Inline>>, val start: Int = 1) : Block
     data class CodeBlock(val value: String, val lang: String? = null) : Block
 }
 
 object Markdown {
     private val UNORDERED = JsRegex.compile("""^\s*[-*+]\s+(.*)$""")
-    private val ORDERED = JsRegex.compile("""^\s*\d+[.)]\s+(.*)$""")
+    private val ORDERED = JsRegex.compile("""^\s*(\d+)[.)]\s+(.*)$""")
     private val HEADING = JsRegex.compile("""^(#{1,6})\s+(.*)$""")
     private val FENCE = JsRegex.compile("""^\s*```(.*)$""")
     private val LINK = JsRegex.compile("""^\[([^\]]*)\]\(([^)]*)\)""")
@@ -102,11 +102,14 @@ object Markdown {
                 flushParagraph()
                 val ordered = !UNORDERED.matches(line)
                 val items = mutableListOf<List<Inline>>()
+                var start = 1
                 while (i < lines.size) {
                     val m = (if (ordered) ORDERED else UNORDERED).find(lines[i]) ?: break
-                    items.add(parseInline(m.groupValues[1])); i += 1
+                    // The first number counts. One with more than 9 digits is ignored: counting on from it could overflow.
+                    if (ordered && items.isEmpty()) start = m.groupValues[1].toIntOrNull()?.takeIf { it < 1_000_000_000 } ?: 1
+                    items.add(parseInline(m.groupValues.last())); i += 1
                 }
-                blocks.add(Block.ListBlock(ordered, items))
+                blocks.add(Block.ListBlock(ordered, items, start))
                 continue
             }
             if (line.isBlank()) { flushParagraph(); i += 1; continue }

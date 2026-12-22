@@ -45,6 +45,13 @@ class MarkdownTest {
         assertEquals(listOf("ListBlock", "Paragraph"), Markdown.parse("- a\nplain").map { it::class.simpleName })
     }
 
+    @Test fun aNumberedListStartsAtItsFirstNumber() {
+        fun starts(src: String) = Markdown.parse(src).filterIsInstance<Block.ListBlock>().map { it.start }
+        assertEquals(listOf(3), starts("3. c"))
+        assertEquals(listOf(1, 2), starts("1. a\n\nmore about a\n\n2. b"))
+        for (tooLong in listOf("2147483647. a\n2. b", "99999999999. a")) assertEquals(listOf(1), starts(tooLong))
+    }
+
     @Test fun fences() {
         assertEquals(listOf(Block.CodeBlock("not **bold** here")), Markdown.parse("```\nnot **bold** here\n```"))
         assertEquals(listOf(Block.CodeBlock("x = 1", "python")), Markdown.parse("```python\nx = 1\n```"))
