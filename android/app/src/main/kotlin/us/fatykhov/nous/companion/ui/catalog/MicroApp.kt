@@ -39,6 +39,7 @@ import kotlinx.serialization.json.put
 import us.fatykhov.nous.companion.core.Activity
 import us.fatykhov.nous.companion.core.ActivityKind
 import us.fatykhov.nous.companion.core.ActivityRules
+import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.FreshnessFormatter
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Node
@@ -120,7 +121,8 @@ fun AppFooterView(node: Node.Render) {
     val actionError = (meta as? JsonObject)?.get("actionError")?.stringOrNull ?: ""
     val activity = host.store.activity[host.surfaceId]
     val inFlight = activity != null
-    val locked = inFlight || closing || pendingFresh
+    val live = host.store.connection == Connection.LIVE   // actions pause while not LIVE, as in ButtonView
+    val locked = !live || inFlight || closing || pendingFresh
     // The hold bound (web: the footer's own timeout): past HOLD_WAIT_MS the record releases without claiming success.
     LaunchedEffect(activity?.token, activity?.holdSince) {
         val a = activity ?: return@LaunchedEffect
@@ -149,7 +151,7 @@ fun AppFooterView(node: Node.Render) {
             for ((id, label) in actions) Ctl(label, pressed = (pendingFresh && pending?.id == id) || (activity?.kind == ActivityKind.ACT && activity.id == id), enabled = !locked, primary = true) { act(id) }
             for ((id, label) in refine) Ctl(label, pressed = activity?.kind == ActivityKind.REFINE && activity.id == id, enabled = !locked) { call("app.refine", buildJsonObject { put("id", id) }, ActivityKind.REFINE, id) }
             if (showRefresh) Ctl(if (activity?.kind == ActivityKind.REFRESH) "Refreshing" else "refresh", pressed = activity?.kind == ActivityKind.REFRESH, enabled = !locked) { call("app.refresh", JsonObject(emptyMap()), ActivityKind.REFRESH, "refresh") }
-            Ctl(if (armed && closeArm.armed) "sure? close" else "close", pressed = false, enabled = !inFlight && !closing) {
+            Ctl(if (armed && closeArm.armed) "sure? close" else "close", pressed = false, enabled = live && !inFlight && !closing) {
                 val ids = closeArm.tap(listOf(host.surfaceId)); armed = ids == null
                 if (ids != null) { closing = true; scope.launch { val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap())); if (!r.ok) { error = r.message; refusal = r.refusal; closing = false } } }
             }

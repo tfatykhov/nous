@@ -270,6 +270,20 @@ class OpenScreensTest {
         assertEquals(1, shadowOf(nm).size())
     }
 
+    @Test fun a_footer_pauses_when_the_connection_is_lost() {
+        rule.runOnIdle { receiveApp("a"); route = Route.Surface("a") }
+        for (label in listOf("close", "refresh")) rule.onNodeWithText(label).assertIsEnabled()
+        rule.runOnIdle { graph.store.connection = Connection.ERROR }
+        for (label in listOf("close", "refresh")) rule.onNodeWithText(label).assertIsNotEnabled()
+    }
+
+    @Test fun close_all_pauses_while_the_app_connects() {
+        rule.runOnIdle { receiveApp("x:y:micro_app:1"); receiveApp("x:y:micro_app:2"); route = Route.Inbox }
+        rule.onNodeWithText("close all apps (2)").assertIsEnabled()
+        rule.runOnIdle { graph.store.connection = Connection.CONNECTING }
+        rule.onNodeWithText("close all apps (2)").assertIsNotEnabled()
+    }
+
     @Test fun settings_show_a_lost_connection() {
         rule.runOnIdle { route = Route.Settings }
         rule.onNodeWithText("live").assertExists()

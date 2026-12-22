@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -51,7 +52,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CopyOnWriteArrayList
 
-/** The pairing screens against a scripted server: pair, unpair, the inbox when not paired, a refused tap. */
+/** The pairing screens against a scripted server: pair, unpair, the inbox when not paired, a refused tap. And a graph without a connection. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = TestApp::class, sdk = [34])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -324,6 +325,20 @@ class PairingScreenTest {
         val g = graph()
         assertTrue(g.credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), base))
         assertEquals(listOf("$base/companion", "$base/companion/a/s1"), webLinksOpen(g))
+    }
+
+    @Test fun a_graph_asks_nothing_while_the_app_connects() {
+        val g = graph()
+        g.store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{"nodes":[{"id":"n1","type":"fact","label":"One"}],"edges":[]},"components":[
+            {"id":"root","component":"MemoryGraph","nodes":{"path":"/nodes"},"edges":{"path":"/edges"}}]}}""").jsonObject)
+        g.store.connection = Connection.LIVE
+        rule.setContent { CompanionApp(g, Route.Surface("s")) { } }
+        rule.onNodeWithTag("memory graph").performClick()   // the only point is in the centre
+        waitForText("HTTP 404")
+        assertEquals("/a2ui/call", path(server.takeRequest()))
+        rule.runOnIdle { g.store.connection = Connection.CONNECTING }
+        rule.onNodeWithTag("memory graph").performClick()
+        assertNull(server.takeRequest(300, TimeUnit.MILLISECONDS))
     }
 
     @Test fun a_refused_tap_says_pair_and_offers_settings() {

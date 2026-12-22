@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,6 +40,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.GNode
 import us.fatykhov.nous.companion.core.Graphs
@@ -228,6 +230,7 @@ fun MemoryGraphView(node: Node.Render) {
     fun expand(n: GNode) {
         if (busy) return
         selected = n.id
+        if (host.store.connection != Connection.LIVE) return   // actions pause while not LIVE, as in ButtonView
         if (n.id in expanded) return
         busy = true; error = ""
         scope.launch {
@@ -249,7 +252,7 @@ fun MemoryGraphView(node: Node.Render) {
         }
     }
     Column(modifier = Modifier.fillMaxWidth().background(t.surface, RoundedCornerShape(8.dp)).border(1.dp, t.border, RoundedCornerShape(8.dp)).padding(6.dp)) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(with(density) { Graphs.GRAPH_H.toFloat().toDp() })
+        Canvas(modifier = Modifier.testTag("memory graph").fillMaxWidth().height(with(density) { Graphs.GRAPH_H.toFloat().toDp() })
             .pointerInput(nodes, pos) {
                 detectTapGestures { off ->
                     // Nearest node within a finger's radius; the layout is in GRAPH_W×GRAPH_H, x scaled to the canvas.

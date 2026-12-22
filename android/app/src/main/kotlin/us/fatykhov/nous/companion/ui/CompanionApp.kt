@@ -251,7 +251,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
                 closeAllArmed = ids == null
                 // One launch per app, on the app's scope: every request is made in this tap, and leaving the list stops none of them.
                 ids?.forEach { id -> if (graph.store.surfaces.containsKey(id)) graph.mainScope.launch { graph.engine.postAction(id, "app.close", "footer", JsonObject(emptyMap())) } }
-            }, modifier = Modifier.fillMaxWidth()) {
+            }, enabled = conn == Connection.LIVE, modifier = Modifier.fillMaxWidth()) {
                 Text(if (closeAllArmed && closeAll.armed) "sure? close ${closeAll.armedIds.size} apps" else "close all apps (${micro.size})", color = t.accent)
             }
             Spacer(Modifier.height(24.dp))
