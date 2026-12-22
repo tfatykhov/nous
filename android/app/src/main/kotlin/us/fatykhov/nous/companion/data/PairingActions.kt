@@ -15,7 +15,7 @@ import us.fatykhov.nous.companion.push.Notifications
  * Pair, Unpair and Disconnect, run on the app's scope rather than a screen's,
  * and one at a time.
  *
- * The app's scope: leaving Settings or turning the phone while the server
+ * The app's scope: leaving Settings or a change to dark mode while the server
  * answers would otherwise cancel the work halfway. A code the server already
  * redeemed would leave a live device whose token the phone never stored, and
  * an unpair stopped after the push row was deleted would leave the phone

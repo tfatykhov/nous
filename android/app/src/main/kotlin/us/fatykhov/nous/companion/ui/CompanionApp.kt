@@ -90,7 +90,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // stayed (on-device report). This state is what flips the shell.
     var configured by remember { mutableStateOf(graph.settings.configured) }
     // A Disconnect finishes on the app's scope, possibly after this screen was rebuilt
-    // (a rotation): read the settings again whenever that work changes state.
+    // (a change to dark mode): read the settings again whenever that work changes state.
     val pairingWork = graph.pairing.state
     LaunchedEffect(pairingWork) { if (configured && !graph.settings.configured) { configured = false; navigate(Route.Inbox) } }
     NousThemed(t) {

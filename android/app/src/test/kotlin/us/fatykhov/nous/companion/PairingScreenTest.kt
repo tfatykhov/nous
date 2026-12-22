@@ -131,7 +131,7 @@ class PairingScreenTest {
         assertTrue(what, done())
     }
 
-    /** Settings that the test can take away (Back, a rotation) and bring back. */
+    /** Settings that the test can take away (Back, a change to dark mode) and bring back. */
     private fun settingsThatCanLeave(g: AppGraph): androidx.compose.runtime.MutableState<Boolean> {
         val shown = mutableStateOf(true)
         rule.setContent { NousThemed(Themes.nousDefault) { if (shown.value) SettingsScreen(g) { } } }
