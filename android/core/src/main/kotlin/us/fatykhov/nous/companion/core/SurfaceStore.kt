@@ -21,6 +21,9 @@ data class SurfaceState(
     val title: String,
 )
 
+/** What stays of a card that was answered on this phone: its title, the answer in words, and when Nous took it. */
+data class Answered(val title: String, val answer: String, val at: String)
+
 enum class Connection { CONNECTING, LIVE, RESYNCING, ERROR }
 
 /**
@@ -40,6 +43,12 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     val doneAt = HashMap<String, Long>()
     val tappedAt = HashMap<String, Long>()
     val stampSeen = HashMap<String, String>()
+
+    /** Cards answered here, by id, in memory only: the screens show them in place until the person leaves. */
+    private val _answered = LinkedHashMap<String, Answered>()
+    val answered: Map<String, Answered> get() = _answered
+    fun keepAnswered(surfaceId: String, a: Answered) { _answered[surfaceId] = a; changed() }
+    fun forgetAnswered() { if (_answered.isNotEmpty()) { _answered.clear(); changed() } }
 
     /** Highest seq seen — the resume point, NOT the dedupe test. */
     var lastSeq: Long = 0; private set

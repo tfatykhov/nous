@@ -1,21 +1,23 @@
 package us.fatykhov.nous.companion.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -39,7 +41,7 @@ import androidx.compose.ui.unit.dp
  * answers three ways: a ripple, the surface easing down to 96 %, and the
  * border / fill shifting the way the web's `:hover` does.
  */
-enum class ButtonKind { Default, Primary, Borderless }
+enum class ButtonKind { Default, Primary, Borderless, Danger }
 
 /**
  * The ink a button asks its label to use. The catalog `Text` renderer paints
@@ -58,8 +60,8 @@ fun NousButton(
     enabled: Boolean = true,
     kind: ButtonKind = ButtonKind.Default,
     busy: Boolean = false,
-    shape: Shape = RoundedCornerShape(8.dp),
-    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+    shape: Shape = CircleShape,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val t = LocalNousTheme.current
@@ -68,13 +70,14 @@ fun NousButton(
     val active = pressed && enabled
     val scale by animateFloatAsState(
         targetValue = if (active) PRESSED_SCALE else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
         label = "press-scale",
     )
     val container by animateColorAsState(
         when (kind) {
             ButtonKind.Primary -> if (active) t.accentDim else t.accent
-            ButtonKind.Default -> if (active) t.border else t.surfaceHover
+            ButtonKind.Default -> if (active) t.surfaceHover else t.surface
+            ButtonKind.Danger -> if (active) t.critTint.copy(alpha = 0.7f) else t.critTint
             ButtonKind.Borderless -> if (active) t.surfaceHover else Color.Transparent
         },
         label = "press-fill",
@@ -82,12 +85,13 @@ fun NousButton(
     val ink = when (kind) {
         ButtonKind.Primary -> t.onAccent
         ButtonKind.Default -> t.text
+        ButtonKind.Danger -> t.crit
         ButtonKind.Borderless -> if (active) t.text else t.soft
     }
-    val border = if (kind == ButtonKind.Default) BorderStroke(1.dp, if (active) t.accent else t.border) else null
+    val border = if (kind == ButtonKind.Default) BorderStroke(1.dp, if (active) t.accent else t.ctl) else null
     Button(
         onClick = onClick,
-        modifier = modifier.graphicsLayer { scaleX = scale; scaleY = scale },
+        modifier = modifier.heightIn(min = Dimens.touch).graphicsLayer { scaleX = scale; scaleY = scale },
         enabled = enabled && !busy,
         shape = shape,
         colors = ButtonDefaults.buttonColors(
@@ -97,11 +101,11 @@ fun NousButton(
             disabledContentColor = ink.copy(alpha = 0.5f),
         ),
         border = border,
-        elevation = if (kind == ButtonKind.Borderless) null else ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 0.dp, disabledElevation = 0.dp),
+        elevation = null,
         interactionSource = interaction,
         contentPadding = contentPadding,
     ) {
-        CompositionLocalProvider(LocalButtonInk provides if (enabled && !busy) ink else ink.copy(alpha = 0.5f)) {
+        CompositionLocalProvider(LocalButtonInk provides if (enabled && !busy) ink else ink.copy(alpha = 0.5f), LocalTextStyle provides NousType.label) {
             if (busy) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(14.dp).testTag("busy"),

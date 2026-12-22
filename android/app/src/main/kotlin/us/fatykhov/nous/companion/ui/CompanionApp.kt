@@ -2,11 +2,20 @@ package us.fatykhov.nous.companion.ui
 
 import android.provider.Settings
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,9 +47,10 @@ sealed interface Route {
     data class Surface(val id: String) : Route
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
-    val t = Themes.nousDefault
+    val t = if (isSystemInDarkTheme()) Themes.night else Themes.day
     // `settings.configured` is a plain file-backed property, invisible to Compose: after a
     // successful Connect the base URL was saved but nothing recomposed, so the Connect screen
     // stayed (on-device report). This state is what flips the shell.
@@ -52,13 +62,17 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     NousThemed(t) {
         CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }) {
             // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
-            Box(Modifier.fillMaxSize().background(t.bg).safeDrawingPadding().semantics { testTagsAsResourceId = true }) {
-                if (!configured) ConnectScreen(graph) { configured = true; navigate(Route.Inbox) }
-                else when (route) {
-                    Route.Inbox -> InboxScreen(graph, navigate)
-                    Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Inbox) }) { navigate(Route.Inbox) }
-                    is Route.Surface -> key(route.id) { SurfaceScreen(graph, route.id) { navigate(Route.Inbox) } }
+            Column(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
+                val bar = configured && route !is Route.Surface && !WindowInsets.isImeVisible   // the keyboard needs the room more
+                Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)))) {
+                    if (!configured) ConnectScreen(graph) { configured = true; navigate(Route.Inbox) }
+                    else when (route) {
+                        Route.Inbox -> InboxScreen(graph, navigate)
+                        Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Inbox) }) { navigate(Route.Inbox) }
+                        is Route.Surface -> key(route.id) { SurfaceScreen(graph, route.id) { navigate(Route.Inbox) } }
+                    }
                 }
+                if (bar) BottomBar(route, graph.store.ordered().count { it.priority >= 2 }, navigate)
             }
         }
     }
@@ -79,7 +93,7 @@ fun fieldColors(): androidx.compose.material3.TextFieldColors {
     return androidx.compose.material3.OutlinedTextFieldDefaults.colors(
         focusedTextColor = t.text, unfocusedTextColor = t.text, disabledTextColor = t.muted,
         cursorColor = t.accent,
-        focusedBorderColor = t.accent, unfocusedBorderColor = t.border,
+        focusedBorderColor = t.accent, unfocusedBorderColor = t.field,
         focusedLabelColor = t.accent, unfocusedLabelColor = t.muted,
         focusedPlaceholderColor = t.muted, unfocusedPlaceholderColor = t.muted,
         focusedContainerColor = t.surface, unfocusedContainerColor = t.surface,

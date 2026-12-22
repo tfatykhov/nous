@@ -14,10 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,15 +28,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import us.fatykhov.nous.companion.core.Connection
-import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.SurfaceState
 import us.fatykhov.nous.companion.data.AppGraph
@@ -55,12 +51,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     // Disarm on a timer; the getter alone never recomposed, so "sure?" could stay up indefinitely (codex P2).
     LaunchedEffect(closeAllArmed) { if (closeAllArmed) { delay(Shell.CLOSE_ALL_ARM_MS); closeAllArmed = false; closeAll.disarm() } }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Nous", color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            ConnectionPill(conn, graph.engine.refused)
-            Spacer(Modifier.width(8.dp))
-            TextButton(onClick = { navigate(Route.Settings) }) { Text("Settings", color = t.accent) }
-        }
+        TopBar("Cards", conn, graph.engine.refused)
         // Read again whenever the window gets the focus back: the owner may come from the system's notification settings.
         val focused = LocalWindowInfo.current.isWindowFocused
         val rings = remember(focused) { graph.push.approvalsRing() }
@@ -71,7 +62,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
                 TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }, contentPadding = PaddingValues(0.dp)) { Text("Open notification settings", color = t.accent, fontSize = 13.sp) }
             }
         }
-        if (conn == Connection.ERROR) NotConnected(graph, rings) { navigate(Route.Settings) } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (conn == Connection.ERROR) NotConnected(graph, rings) { navigate(Route.Settings) } else Page(gap = 10.dp) {
             if (feed.isEmpty()) Text(if (conn == Connection.LIVE) "Nothing needs you right now. Surfaces Nous pushes — escalations, action reviews, triage — appear here." else "Connecting…", color = t.muted, fontSize = 15.sp, modifier = Modifier.padding(top = 24.dp))
             val micro = feed.filter { Shell.kindOf(it.surfaceId) == "micro_app" }
             for (s in feed) SurfaceRow(graph, s) { navigate(Route.Surface(s.surfaceId)) }
@@ -86,17 +77,6 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
             Spacer(Modifier.height(24.dp))
         }
     }
-}
-
-@Composable
-private fun ConnectionPill(conn: Connection, refused: Refusal?) {
-    val t = LocalNousTheme.current
-    val (label, color) = if (conn == Connection.ERROR && refused != null) "Not paired" to t.warn else when (conn) {
-        Connection.LIVE -> "Live" to t.ok; Connection.CONNECTING -> "Connecting" to t.muted
-        Connection.RESYNCING -> "Resyncing" to t.warn; Connection.ERROR -> "Not connected" to t.crit
-    }
-    Text(label, color = color, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.border(1.dp, color, RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 4.dp))
 }
 
 @Composable

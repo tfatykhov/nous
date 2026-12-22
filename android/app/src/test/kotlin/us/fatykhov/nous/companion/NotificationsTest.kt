@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -105,7 +106,7 @@ class NotificationsTest {
         g.settings.baseUrl = "https://nous.invalid"
         g.store.connection = connection
         rule.setContent { CompanionApp(g, Route.Inbox) { } }
-        rule.onNodeWithText("Nous").assertExists()
+        rule.onNodeWithContentDescription("Connection:", substring = true).assertExists()
     }
     private fun warning() = rule.onNodeWithText("won't alert you to approvals", substring = true)
     private fun promise() = rule.onNodeWithText("still arrive", substring = true)

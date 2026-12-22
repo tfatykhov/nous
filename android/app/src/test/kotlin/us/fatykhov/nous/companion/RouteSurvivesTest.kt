@@ -40,7 +40,7 @@ class RouteSurvivesTest {
         val tapOnA = Intent(app, MainActivity::class.java).setData(Uri.parse("nouscompanion://s/a"))
         ActivityScenario.launch<MainActivity>(tapOnA).use { scenario ->
             rule.onNodeWithText("Words of a").assertExists()
-            rule.onNodeWithText("← Inbox").performClick()
+            rule.onNodeWithText("Back").performClick()
             rule.onNodeWithText("Title b").performClick()
             rule.onNodeWithText("Words of b").assertExists()
             scenario.recreate()
