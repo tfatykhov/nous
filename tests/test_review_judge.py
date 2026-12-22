@@ -608,21 +608,102 @@ def test_the_first_review_of_a_fix_check_answers_each_earlier_finding_with_a_cit
 
 def test_a_fix_claimed_never_passes_on_the_reviewer_alone():
     state, nxt = fix_check(env("reviewer", 1, verdict="approve", responses=[FIXED]))
-    assert (nxt.role, nxt.exchange) == ("critic", 1) and j.to_judge(state) == ["approval"]
-    _, nxt = fix_check(
-        env("reviewer", 1, verdict="approve", responses=[FIXED]),
-        env("critic", 1, verdicts=[{"id": "approval", "verdict": "AGREE"}]),
-    )
-    assert nxt.kind == "pass"
+    assert (nxt.role, nxt.exchange) == ("critic", 1) and j.to_judge(state) == ["E1", "approval"]
+    agree = [{"id": "E1", "verdict": "AGREE"}, {"id": "approval", "verdict": "AGREE"}]
+    state, nxt = fix_check(env("reviewer", 1, verdict="approve", responses=[FIXED]), env("critic", 1, verdicts=agree))
+    assert nxt.kind == "pass" and state.dropped == ["E1"] and state.upheld == []
 
 
-def test_a_note_agreed_does_not_pass_a_fix_the_critic_has_not_audited():
+NEW_P1 = finding("F1", **GOOD)
+DOUBT = {"id": "E1", "verdict": "DISAGREE_CONCERN", "why": "still subtracts"}
+
+
+def test_the_critic_audits_a_fix_claimed_beside_new_findings():
+    """G-0031 gap: R withdrew E1 as fixed and also returned findings, so C never judged the withdrawal."""
     note = {**finding("F1", **GOOD), "severity": "P3"}
+    for new in (NEW_P1, note):
+        state, nxt = fix_check(env("reviewer", 1, verdict="findings", findings=[new], responses=[FIXED]))
+        assert (nxt.role, nxt.exchange) == ("critic", 1) and j.to_judge(state) == ["E1", "F1"]
+        assert "E1" not in state.dropped  # not taken as fixed before C agrees
     state, nxt = fix_check(
         env("reviewer", 1, verdict="findings", findings=[note], responses=[FIXED]),
-        env("critic", 1, verdicts=[{"id": "F1", "verdict": "AGREE"}]),
+        env("critic", 1, verdicts=[{"id": "E1", "verdict": "AGREE"}, {"id": "F1", "verdict": "AGREE"}]),
     )
-    assert j.outcome(state).kind == "unresolved" and (nxt.role, nxt.exchange) == ("reviewer", 2)
+    assert nxt.kind == "pass" and state.dropped == ["E1"] and state.upheld == ["F1"]
+
+
+def test_a_disputed_fix_goes_back_to_the_reviewer_and_stays_disputed_at_the_cap():
+    r1 = env("reviewer", 1, verdict="findings", findings=[NEW_P1], responses=[FIXED])
+    c1 = env("critic", 1, verdicts=[{"id": "F1", "verdict": "AGREE"}, DOUBT])
+    state, nxt = fix_check(r1, c1)
+    assert (nxt.role, nxt.exchange) == ("reviewer", 2) and list(state.disputed) == ["E1"]
+    bare = {"id": "E1", "action": "withdraw", "why": "fixed"}
+    with pytest.raises(j.Malformed, match="withdraw of E1 needs a citation"):  # even after DISAGREE_EVIDENCE
+        evidence = {"id": "E1", "verdict": "DISAGREE_EVIDENCE", "why": "no", "cite": BUG}
+        fix_check(
+            r1,
+            env("critic", 1, verdicts=[{"id": "F1", "verdict": "AGREE"}, evidence]),
+            env("reviewer", 2, verdict="findings", responses=[bare]),
+        )
+    again = env("reviewer", 2, verdict="findings", responses=[FIXED])
+    state, nxt = fix_check(r1, c1, again)
+    assert (nxt.role, nxt.exchange) == ("critic", 2) and j.to_judge(state) == ["E1"]
+    turns = [r1, c1]
+    for exchange in (2, 3):
+        turns += [
+            env("reviewer", exchange, verdict="findings", responses=[FIXED]),
+            env("critic", exchange, verdicts=[DOUBT]),
+        ]
+    state, nxt = fix_check(*turns)
+    # F1 blocks, so the review has findings; E1 is still disputed, never dropped as fixed, and is carried on.
+    assert nxt.kind == "findings" and list(state.disputed) == ["E1"] and "E1" not in state.dropped
+
+
+def test_a_disputed_fix_with_nothing_else_open_is_unresolved_at_the_cap():
+    agree_approval = {"id": "approval", "verdict": "AGREE"}
+    turns = [
+        env("reviewer", 1, verdict="approve", responses=[FIXED]),
+        env("critic", 1, verdicts=[DOUBT, agree_approval]),
+    ]
+    for exchange in (2, 3):
+        turns += [
+            env("reviewer", exchange, verdict="approve", responses=[FIXED]),
+            env("critic", exchange, verdicts=[DOUBT]),
+        ]
+    state, nxt = fix_check(*turns)
+    assert nxt.kind == "unresolved" and state.approval_agreed and "E1" not in state.dropped
+
+
+def test_a_fix_the_reviewer_concedes_is_judged_as_a_finding():
+    still = {"id": "E1", "action": "maintain", "why": "still", "cite": BUG}
+    state, nxt = fix_check(
+        env("reviewer", 1, verdict="approve", responses=[FIXED]),
+        env("critic", 1, verdicts=[DOUBT, {"id": "approval", "verdict": "AGREE"}]),
+        env("reviewer", 2, verdict="findings", responses=[still]),
+    )
+    assert j.to_judge(state) == ["E1"] and state.fixed == []
+    j.apply(
+        state,
+        j.parse(
+            env("critic", 2, verdicts=[{"id": "E1", "verdict": "AGREE"}]), role="critic", exchange=2, digest=DIGEST
+        ),
+        FROZEN,
+    )
+    assert j.outcome(state).kind == "findings" and state.upheld == ["E1"]
+
+
+def test_an_approval_kept_beside_a_fix_claimed_again_is_audited_with_it():
+    state, nxt = fix_check(
+        env("reviewer", 1, verdict="approve", responses=[FIXED]),
+        env("critic", 1, verdicts=[DOUBT, {"id": "approval", "verdict": "DISAGREE_CONCERN", "why": "E1"}]),
+        env(
+            "reviewer",
+            2,
+            verdict="approve",
+            responses=[FIXED, {"id": "approval", "action": "maintain", "why": "fixed", "cite": GOOD}],
+        ),
+    )
+    assert j.to_judge(state) == ["E1", "approval"]
 
 
 def test_an_earlier_finding_maintained_is_judged_and_blocks():

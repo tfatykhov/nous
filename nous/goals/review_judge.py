@@ -21,9 +21,11 @@ upheld whatever R and C say: it makes FINDINGS where there would be a PASS or UN
 
 A fix check (the review after one with findings in the same cycle, ``State.scope`` set) carries the earlier blocking
 findings in as ``E1``, ``E2``, … (``State.carried``). R1 answers each in its responses, with a citation: withdraw (the
-change fixed it) or maintain (it is still there, and C judges it as a finding). A fix R claims passes only once C has
-agreed with the approval. A new P1 blocks anywhere; a new P2 only in a file of ``scope`` (the files that changed, and
-those of the earlier findings), else it is a note.
+change fixed it) or maintain (it is still there, and C judges it as a finding). C audits each fix R claims, by its id,
+whatever R's verdict: AGREE settles it (dropped), a disagreement goes back to R, who claims it again with a citation
+or maintains it, and at the cap it stays disputed, a blocker. A fix passes only once C has agreed with it. A new P1
+blocks anywhere; a new P2 only in a file of ``scope`` (the files that changed, and those of the earlier findings),
+else it is a note.
 """
 
 from __future__ import annotations
@@ -341,7 +343,7 @@ class State:
     maintained: list[str] = field(default_factory=list)  # disputed findings now back with the critic
     scope: frozenset[str] | None = None  # a fix check: where a new P2 blocks; None, a full review
     carried: list[str] = field(default_factory=list)  # a fix check's earlier blocking findings (in ``findings``)
-    fixed: list[str] = field(default_factory=list)  # those R1 withdrew as fixed: C audits the approval
+    fixed: list[str] = field(default_factory=list)  # those R claims fixed: C audits each, and AGREE drops it
 
     def would_block(self, f: Finding) -> bool:
         """Whether ``f``, upheld, blocks: P1 and P2 do, but in a fix check a new P2 only in a file of ``scope``."""
@@ -449,9 +451,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         if state.carried:
             turn.responses = responses
             state.fixed = [fid for fid in state.carried if fid not in kept]
-            state.dropped.extend(state.fixed)
-            if state.fixed and turn.verdict == "approve" and APPROVAL not in state.to_audit:
-                state.to_audit.append(APPROVAL)  # C audits each fix R claims with the approval
+            state.to_audit = [*state.fixed, *state.to_audit]  # C audits each fix R claims, whatever R's verdict
         state.approved_by_r = turn.verdict == "approve"
         return
     finishing_read = _finishing_read(state)
@@ -470,6 +470,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
     if sorted(got) != sorted(owed):
         raise Malformed(f"the review must answer exactly {', '.join(owed) or 'nothing'}")
     maintained: list[str] = []
+    refixed: list[str] = []  # disputed fixes R claims again: C audits them again
     upgrades: dict[str, Finding] = {}
     withdrawn_approval = False
     # A severity that can raise nothing (on the approval, a finding that already blocks, or a withdraw) is dropped.
@@ -497,12 +498,15 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
                     raise Malformed("withdrawing the approval means raising the findings it was withdrawn for")
             continue
         concern = verdict.verdict == "DISAGREE_CONCERN"
-        if r.action == "maintain" or concern:
+        claimed = r.id in state.fixed  # a fix C disputed: withdraw claims it again, maintain says it is still there
+        if r.action == "maintain" or concern or claimed:
             _need_cite(r.cite, frozen, f"{r.action} of {r.id}")
         else:
             _check_cite(r.cite, frozen, f"withdraw of {r.id}")
         if r.action == "maintain":
             maintained.append(r.id)
+        elif claimed:
+            refixed.append(r.id)
     approves = turn.verdict == "approve"
     if approves and (new_blocker or upgrades or any(state.blocks(fid) for fid in maintained + state.upheld)):
         raise Malformed("approve means no P1 or P2 is maintained, raised or upheld")
@@ -511,8 +515,9 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
     turn.responses = responses
     turn.findings = findings
     for r in turn.responses:
-        if r.id != APPROVAL and r.action == "withdraw":
+        if r.id != APPROVAL and r.action == "withdraw" and r.id not in state.fixed:
             state.dropped.append(r.id)
+    state.fixed = [fid for fid in state.fixed if fid not in maintained]
     state.findings.update({f.id: f for f in turn.findings})
     state.findings.update(upgrades)
     state.maintained = maintained
@@ -521,7 +526,9 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         state.approval_agreed = False
     state.approval_withdrawn = withdrawn_approval
     state.approved_by_r = approves
-    state.to_audit = [*maintained, *raised]
+    state.to_audit = [*refixed, *maintained, *raised]
+    if refixed and approves and not state.approval_agreed:
+        state.to_audit.append(APPROVAL)  # an approval kept beside a fix claimed again: C audits both at once
     # A critic who upheld a note may have read only the cited lines. Audit the final approval too.
     if not finishing_read and not state.to_audit and not any(state.blocks(fid) for fid in state.upheld):
         state.to_audit = [APPROVAL]
@@ -572,6 +579,8 @@ def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]])
             state.approval_agreed = v.verdict == "AGREE"
             if not state.approval_agreed:
                 state.disputed[APPROVAL] = v
+        elif v.verdict == "AGREE" and v.id in state.fixed:
+            state.dropped.append(v.id)  # C agrees the change fixed it
         elif v.verdict == "AGREE":
             state.upheld.append(v.id)
         elif v.verdict == "OUT_OF_SCOPE":
@@ -597,8 +606,8 @@ def outcome(state: State) -> Next:
         return Next("findings")
     if any(state.pending_blocker(fid) for fid in (*state.disputed, *state.to_audit)):
         return Next("unresolved")
-    if state.fixed and not state.approval_agreed:
-        return Next("unresolved")  # a fix R claimed never passes without C's audit of the approval
+    if any(fid not in state.dropped for fid in state.fixed):
+        return Next("unresolved")  # a fix R claims never passes before C AGREEs with it
     return Next("pass" if state.upheld or state.approval_agreed or state.open_notes() else "unresolved")
 
 
@@ -609,11 +618,7 @@ def decide(state: State, done: Sequence[tuple[str, int]]) -> Next:
     role, exchange = done[-1]
     if role == "reviewer":
         return Next("run", "critic", exchange) if state.to_audit else outcome(state)
-    blocked = bool(state.forced) or any(state.blocks(fid) for fid in state.upheld)
-    unaudited = bool(state.fixed) and not state.approval_agreed and not blocked  # a fix R claimed: C audits it
-    if exchange < EXCHANGES and (
-        state.disputed or unaudited or not (state.upheld or state.forced or state.approval_agreed)
-    ):
+    if exchange < EXCHANGES and (state.disputed or not (state.upheld or state.forced or state.approval_agreed)):
         # Answer a dispute or explicitly approve after all findings were dropped.
         return Next("run", "reviewer", exchange + 1)
     return outcome(state)

@@ -787,12 +787,18 @@ def fix_words(basis: FixBasis, role: str, exchange: int, unchanged_read: int) ->
         text += (
             "\nAnswer each earlier finding first, in responses, with a citation: withdraw it when the change fixed it, "
             "citing the line that fixes it; maintain it when it is still there, citing where. The critic audits every "
-            "fix you claim. Then report new findings as usual."
+            "fix you claim, whatever your verdict. Then report new findings as usual."
         )
-    elif role == "critic":
+    elif role == "reviewer":
         text += (
-            "\nWhen R withdrew an earlier finding as fixed, its approval stands for that fix: AGREE on the approval "
-            "only once you checked each fix it claims; otherwise disagree, naming the finding still there."
+            "\nWhen the critic disputes a fix you claimed (an E<n>), withdraw it again only with a citation of the "
+            "line that fixes it, or maintain it when it is still there, citing where."
+        )
+    else:
+        text += (
+            "\nEach earlier finding R withdrew as fixed is among the ids you judge, whatever R's verdict: AGREE only "
+            "once you checked that the cited line fixes it; otherwise disagree, citing where it is still there, or "
+            "with your doubt. A fix you dispute is not taken as fixed."
         )
     return text
 
@@ -2291,6 +2297,13 @@ async def _outcome(
             f"The review of candidate {generation} stopped: {HOLD_WORDS[hold]}. The goal waits for the owner. Do not "
             "claim done." + (f"\nWhy: {verdict['why']}" if verdict.get("why") else "")
         )
+    if disputed and state and reader(row) == READER:
+        claimed = [
+            line + (" (a fix the reviewer claims and the critic disputes)" if fid in state.fixed else "")
+            for fid in disputed
+            for line in _finding_lines(state, [fid])
+        ]
+        body += "\nStill disputed when the review ended, so not settled and not taken as fixed:\n" + "\n".join(claimed)
     if notes and state:
         body += "\nNotes (non-blocking):\n" + "\n".join(_finding_lines(state, notes))
     row.verdict, row.decided_at, row.updated_at = verdict, now, now

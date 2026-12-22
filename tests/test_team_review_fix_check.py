@@ -14,7 +14,7 @@ from test_team_review_runs import BUG, SKILL_TEXT, TEXT, answer, received, turns
 from nous import team_task
 from nous.goals import review_runs
 from nous.heart.schemas import ProcedureInput
-from nous.storage.models import Goal, GoalReview, Subtask, TeamTask
+from nous.storage.models import Goal, GoalReview, ResultInbox, Subtask, TeamTask
 
 pytestmark = pytest.mark.postgres_only
 
@@ -68,6 +68,13 @@ async def fix(w, *, prices: str | None = FIXED, arrival: int = 3) -> str:
     return said
 
 
+async def told(w, row) -> str:
+    """The outcome of review ``row`` as the lead is told it."""
+    async with w.db.session() as s:
+        [body] = await s.scalars(select(ResultInbox.body).where(ResultInbox.correlation_id == str(row.id)))
+    return body
+
+
 async def running(w):
     return next(t for t in await turns(w) if t.state == "running")
 
@@ -105,9 +112,10 @@ async def test_a_fix_check_reads_only_the_changed_file_and_the_critic_audits_the
     said = await answer(w, {"verdict": "approve", "responses": [fixed_e1(w)]}, read=False)
     assert said == "started the critic, exchange 1"  # never a pass on the reviewer alone: a fix it claims is audited
     c1 = await running(w)
-    assert "## FIX CHECK" in (critic := await brief_of(w, c1)) and "Judge exactly these: approval" in critic
+    assert "## FIX CHECK" in (critic := await brief_of(w, c1)) and "Judge exactly these: E1, approval" in critic
     await received(w, c1, {w.rel: [[0, len(FIXED)]]})
-    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}, read=False) == "pass"
+    agree = [{"id": fid, "verdict": "AGREE"} for fid in ("E1", "approval")]
+    assert await answer(w, {"verdicts": agree}, read=False) == "pass"
     [_, row] = await reviews(w)
     assert row.verdict["dropped"] == ["E1"]
 
@@ -129,15 +137,19 @@ async def test_a_disputed_fix_goes_back_to_the_reviewer_for_three_exchanges(runn
     w = await ready_two(runner_env, tmp_path)
     await fix(w)
     assert await answer(w, {"verdict": "approve", "responses": [fixed_e1(w)]}) == "started the critic, exchange 1"
-    doubt = {"verdicts": [{"id": "approval", "verdict": "DISAGREE_CONCERN", "why": "E1 still there"}]}
-    keep = {"id": "approval", "action": "maintain", "why": "Fixed", "cite": {**FIXED_CITE, "file": w.rel}}
+    doubt = {"id": "E1", "verdict": "DISAGREE_CONCERN", "why": "E1 still there"}
+    first = {"verdicts": [doubt, {"id": "approval", "verdict": "AGREE"}]}
     for exchange in (2, 3):
-        assert await answer(w, doubt) == f"started the reviewer, exchange {exchange}"
-        assert (
-            await answer(w, {"verdict": "approve", "responses": [keep]}) == f"started the critic, exchange {exchange}"
+        assert await answer(w, first if exchange == 2 else {"verdicts": [doubt]}) == (
+            f"started the reviewer, exchange {exchange}"
         )
-    assert await answer(w, doubt) == "unresolved"
-    assert [(t.role, t.exchange) for t in await turns(w) if t.review_id == (await reviews(w))[-1].id] == [
+        assert (
+            await answer(w, {"verdict": "approve", "responses": [fixed_e1(w)]})
+            == f"started the critic, exchange {exchange}"
+        )
+    assert await answer(w, {"verdicts": [doubt]}) == "unresolved"
+    [_, row] = await reviews(w)
+    assert [(t.role, t.exchange) for t in await turns(w) if t.review_id == row.id] == [
         ("reviewer", 1),
         ("critic", 1),
         ("reviewer", 2),
@@ -145,6 +157,35 @@ async def test_a_disputed_fix_goes_back_to_the_reviewer_for_three_exchanges(runn
         ("reviewer", 3),
         ("critic", 3),
     ]
+    assert [f["id"] for f in row.verdict["unresolved"]] == ["E1"] and "E1" not in row.verdict["dropped"]
+
+
+async def test_a_fix_claimed_beside_a_new_finding_is_audited_and_a_dispute_is_carried(runner_env, tmp_path):  # noqa: F811
+    """R withdrew E1 as fixed and raised a new P1: C judges both, and the fix C disputes to the cap is neither dropped
+    nor silent: the outcome names it, and it is what a next fix check carries."""
+    w = await ready_two(runner_env, tmp_path)
+    await fix(w)
+    new = {"id": "F1", "severity": "P1", "claim": "the kettle price is wrong", **KETTLE, "file": w.rel}
+    body = {"verdict": "findings", "findings": [new], "responses": [fixed_e1(w)]}
+    assert await answer(w, body) == "started the critic, exchange 1"
+    assert "Judge exactly these: E1, F1" in await brief_of(w, await running(w))
+    doubt = {"id": "E1", "verdict": "DISAGREE_CONCERN", "why": "E1 still there"}
+    assert (
+        await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}, doubt]}) == "started the reviewer, exchange 2"
+    )
+    assert "withdraw it again only with a citation" in await brief_of(w, await running(w))
+    for exchange in (2, 3):
+        assert await answer(w, {"verdict": "findings", "responses": [fixed_e1(w)]}) == (
+            f"started the critic, exchange {exchange}"
+        )
+        nxt = "findings" if exchange == 3 else f"started the reviewer, exchange {exchange + 1}"
+        assert await answer(w, {"verdicts": [doubt]}) == nxt
+    [_, row] = await reviews(w)
+    assert [f["id"] for f in row.verdict["upheld"]] == ["F1"] and "E1" not in row.verdict["dropped"]
+    assert [(f["id"], f["severity"]) for f in row.verdict["unresolved"]] == [("E1", "P1")]
+    assert [(f["id"], f["severity"]) for f in review_runs.still_open(row.verdict)] == [("F1", "P1"), ("E1", "P1")]
+    said = await told(w, row)
+    assert "Still disputed when the review ended" in said and "the critic disputes" in said
 
 
 async def test_an_earlier_finding_still_there_blocks_and_holds_after_two_failures(runner_env, tmp_path):  # noqa: F811
@@ -178,7 +219,7 @@ async def test_what_a_new_finding_blocks_in_a_fix_check(runner_env, tmp_path, se
     verdict = "findings" if outcome == "findings" else "approve"
     body = {"verdict": verdict, "findings": [new], "responses": [fixed_e1(w)]}
     assert await answer(w, body) == "started the critic, exchange 1"
-    judged = ["F1"] + (["approval"] if verdict == "approve" else [])
+    judged = ["E1", "F1"]  # the fix is audited by its id; an approve with a finding audits no approval
     assert await answer(w, {"verdicts": [{"id": fid, "verdict": "AGREE"} for fid in judged]}) == outcome
     [_, row] = await reviews(w)
     if outcome == "pass":
