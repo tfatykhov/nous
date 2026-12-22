@@ -132,17 +132,21 @@ class TaskView:
         return now < run.started_at + timedelta(seconds=(run.timeout_seconds or 0) + REPORT_GRACE_SECONDS)
 
 
+def never_done(views: Sequence[TaskView], after: Sequence[int]) -> int | None:
+    """The first of the tasks ``after`` names that will never be done, or None."""
+    by_n = {view.task.n: view for view in views}
+    return next(
+        (n for n in after if not (by_n[n].open or by_n[n].task.not_started == WAITING or by_n[n].state == DONE)), None
+    )
+
+
 def waits_on(views: Sequence[TaskView], after: Sequence[int]) -> tuple[str | None, list[int]]:
     """Of the tasks ``after`` names: why one will never be done ("task 2 failed"), or None; and those not done yet."""
     by_n = {view.task.n: view for view in views}
-    pending: list[int] = []
-    for n in after:
-        view = by_n[n]
-        if view.open or view.task.not_started == WAITING:
-            pending.append(n)
-        elif view.state != DONE:
-            return f"task {n} {_ENDED.get(view.state, 'was not started')}", pending
-    return None, pending
+    dead = never_done(views, after)
+    before = after if dead is None else after[: after.index(dead)]
+    why = None if dead is None else f"task {dead} {_ENDED.get(by_n[dead].state, 'was not started')}"
+    return why, [n for n in before if by_n[n].state != DONE]
 
 
 def waiting_words(views: Sequence[TaskView], after: Sequence[int]) -> str:

@@ -312,9 +312,9 @@ describe('tasks, messages, members and the picture', () => {
     await open();
     const tasks = await card('Tasks');
     const rows = [...tasks.querySelectorAll('tr.task')].map((r) => [...r.querySelectorAll('td')].map((td) => td.textContent!.trim()));
-    expect(rows[2]).toEqual(['3. Write the page', 'Writer', 'Sonnet 5.5', 'Done', '118,000 of 150,000', 'nothing']);
-    expect(rows[4].slice(3)).toEqual(['Working', 'not known yet', 'nothing']);
-    expect(rows[5].slice(3)).toEqual(['Not started', '0 of 150,000', 'a brief without what the check found']);
+    expect(rows[2]).toEqual(['3. Write the page', 'Writer', 'Sonnet 5.5', 'Done', '118,000 of 150,000']);
+    expect(rows[4].slice(3)).toEqual(['Working', 'not known yet']);
+    expect(rows[5].slice(3)).toEqual(['Check found a problem', '0 of 150,000']);
     const button = within(tasks).getByRole('button', { name: '3. Write the page' });
     await fireEvent.click(button);
     expect(button.getAttribute('aria-expanded')).toBe('true');
@@ -334,6 +334,14 @@ describe('tasks, messages, members and the picture', () => {
     expect(within(tasks).getByText('The check found details it does not need. It may be tried once more.')).toBeTruthy();
     await fireEvent.click(within(tasks).getByRole('button', { name: /^4\./ }));
     expect(within(tasks).getByText('Started again after a restart.')).toBeTruthy();
+  });
+
+  it('says how many tasks were dropped or replaced, beside the count without them', async () => {
+    answer = teamAnswer({ tasks: TASKS.map((t) => (t.n === 4 ? { ...t, dropped: true } : t)) });
+    const box = await open();
+    expect(box.querySelector('.say')!.textContent).toContain('3 of 5 tasks done, 1 more dropped or replaced');
+    expect(within(box).getByText('1 more dropped or replaced, at most 8 in a session')).toBeTruthy();
+    expect((await card('Tasks')).textContent).toContain('Failed, dropped');
   });
 
   it('messages, the newest first, narrowed by kind', async () => {

@@ -39,7 +39,7 @@ from nous.api import tool_classes
 from nous.autonomy import tool_guard
 from nous.autonomy.tool_guard import ToolGuard
 from nous.brain import continuation
-from nous.goals import team_log, team_work
+from nous.goals import team_log, team_view, team_work
 from nous.goals.awaiting import waiting_items
 from nous.goals.team_work import clear_quotes, task_loader
 from nous.handlers.continuation_publisher import OwnerPublisher, proposal_keyboard, render_proposal_html
@@ -122,6 +122,20 @@ async def test_a_task_stopped_twice_is_asked_about_and_waits(runner_env, tmp_pat
     assert row.proposal_id == proposal.id and "Start a task the check stopped twice?" in row.body
     said = str(w.model.calls[2]["messages"][-1])
     assert "The owner is asked whether to start task 1 as it is: end this step with decision=" in said
+
+
+async def test_the_screen_says_that_the_task_waits_for_the_owner_until_the_answer(runner_env, tmp_path):  # noqa: F811
+    w, proposal = await asked(runner_env, tmp_path)
+
+    async def shown() -> tuple:
+        async with w.db.session() as s:
+            goal = await w.store.get(w.goal.id)
+            [task] = (await team_view.read_team(s, w.agent, goal, settings=w.env.settings))["tasks"]
+        return task["not_started"], task["asked"]
+
+    assert await shown() == ("found_twice", True)
+    await w.cont.decide_proposal(proposal.id, approve=False, actor="owner")
+    assert await shown() == ("found_twice", False)
 
 
 async def test_the_step_then_ends_with_ask_and_nothing_else(runner_env, tmp_path):  # noqa: F811

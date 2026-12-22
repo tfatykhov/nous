@@ -9,7 +9,7 @@ from f099_support import env_factory, runner_env  # noqa: F401
 from team_support import team_task
 from test_goal_teams_assign import PRIVATE, assign, tools, world
 
-from nous.goals import review_flow, team_tools
+from nous.goals import review_flow, team_tools, team_view
 from nous.goals.team_work import TaskView
 from nous.storage.models import Subtask, TeamTask
 
@@ -154,6 +154,40 @@ def test_model_source(allowed, pick, floor, override, stored, expected):
     typed = override[1] if override and override[0] == "type" else None
     previous = TeamTask(model=stored[0], model_source=stored[1]) if stored else None
     assert team_tools._pick_model(settings, "standard", explicit, typed, floor, previous) == expected
+
+
+PLAIN = {"pending": [], "blocked_by": None, "dropped": False, "replaced_by": None, "asked": False}
+
+
+@pytest.mark.parametrize(
+    ("views", "n", "shown"),
+    [
+        ([view(1), view(2, "failed")], 2, {}),
+        ([view(1), view(2, "working"), view(3, "waiting", after=(1, 2))], 3, {"pending": [2]}),
+        ([view(1, "waiting"), view(2, "waiting", after=(1,))], 2, {"pending": [1]}),
+        ([view(1), view(2, "waiting", after=(1,))], 2, {}),  # ready, and waits for room
+        ([view(1), view(2, "failed"), view(3, "blocked", after=(1, 2))], 3, {"blocked_by": 2}),
+        ([view(1, "cancelled"), view(2, "blocked", after=(1,)), view(3, "blocked", after=(2,))], 3, {"blocked_by": 2}),
+        ([view(1), view(2, "blocked", after=(1,))], 2, {}),  # its start was refused, or its session ended
+        ([view(1, "stopped_once"), view(2, "working", 1)], 1, {"replaced_by": 2}),
+        (
+            [view(1, "failed"), view(2, "blocked", after=(1,)), view(3, "failed", 2), view(4, "waiting", 3)],
+            2,
+            {"blocked_by": 1, "replaced_by": 4},
+        ),
+        ([view(1, "stopped_twice", dropped="lead"), view(2, "failed", 1)], 1, {"dropped": True}),
+        ([view(1, "failed", dropped="lead"), view(2, "done", 1)], 1, {"dropped": True, "replaced_by": 2}),
+        ([view(1, "failed"), view(2, "done", 1)], 1, {}),  # it ran: its own state says how it ended
+    ],
+)
+def test_what_the_screen_is_told_of_a_task(views, n, shown):
+    assert team_view.standing(views)[n - 1] == {**PLAIN, **shown}
+
+
+def test_a_task_is_asked_about_only_with_the_text_the_owner_was_shown():
+    views = [view(1, "stopped_twice"), view(2, "stopped_twice"), view(3)]
+    asked = {(1, "h"), (2, "another text"), (3, "h")}
+    assert [row["asked"] for row in team_view.standing(views, asked)] == [True, False, False]
 
 
 def test_waiting_on_a_done_parent_is_not_a_follow_up():

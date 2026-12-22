@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLEARED, COORDINATOR, FILTERS, MESSAGES_PAGE, RESTARTED_TEXT, TASK_WORDS, barsOf, cursorOf, factsOf, lineText, lineTime, listLine,
   givenText, memberRows, mergeMessages, modelText, notStartedText, readTeam, rowNames, rowOf, shownMessages, spanOf, statusSentence, teamPath, teamWord,
-  ticksOf, tokensText, waitsFor, type TeamAnswer, type TeamMessage,
+  taskState, ticksOf, tokensText, type TeamAnswer, type TeamMessage,
 } from './teams';
 import { heldText, nextSessionText } from './goals';
 import { ASK, MESSAGES, TASKS, TEAM_LIMITS, TEAM_NOW, endedAnswer, notStartedAnswer, teamAnswer, teamRow, teamTask } from './testing/teamsFixtures';
@@ -133,24 +133,47 @@ describe('words', () => {
     for (const id of ['gpt-x', 'claude-background', 'CLAUDE-opus-5-5', 'claude-opus-5-5-extra']) expect(modelText(id)).toBe(id);
   });
 
-  it('what a task waits for, and why one was not started', () => {
-    expect(waitsFor(teamTask(), false)).toBe('');
-    expect(waitsFor(teamTask({ state: 'queued' }), false)).toBe('a free worker');
+  it("a task's state says why it was not started", () => {
+    const off = teamTask({ state: 'not started', run_id: null, not_started: 'waiting', after: [2, 6], pending: [6] });
+    expect(taskState(teamTask())).toEqual({ text: 'Done', tone: 'ok' });
+    expect(taskState(off)).toEqual({ text: 'Waiting for task 6', tone: 'neutral' });
+    expect(taskState({ ...off, pending: [2, 6] }).text).toBe('Waiting for tasks 2, 6');
+    expect(taskState({ ...off, pending: [] }).text).toBe('Waiting to start');
+    expect(taskState({ ...off, not_started: 'blocked', blocked_by: 1 })).toEqual({ text: 'Blocked by task 1', tone: 'warn' });
+    expect(taskState({ ...off, not_started: 'blocked' })).toEqual({ text: 'Could not start', tone: 'warn' });
+    expect(taskState({ ...off, not_started: 'blocked', blocked_by: 1, replaced_by: 7 })).toEqual({ text: 'Replaced by task 7', tone: 'neutral' });
+    expect(taskState({ ...off, not_started: 'blocked', blocked_by: 1, dropped: true }).text).toBe('Dropped');
+    expect(taskState({ ...off, not_started: 'dropped', dropped: true })).toEqual({ text: 'Dropped', tone: 'neutral' });
+    expect(taskState({ ...off, not_started: 'found' })).toEqual({ text: 'Check found a problem', tone: 'warn' });
+    expect(taskState({ ...off, not_started: 'found_twice' }).text).toBe('Check found a problem');
+    expect(taskState({ ...off, not_started: 'found_twice', asked: true })).toEqual({ text: 'Waiting for your answer', tone: 'wait' });
+    const failed = teamTask({ state: 'failed', dropped: true });
+    expect(taskState(failed)).toEqual({ text: 'Failed, dropped', tone: 'neutral' });
+    expect(taskState({ ...failed, replaced_by: 7 }).text).toBe('Failed, replaced by task 7');
+  });
+
+  it('a task that was dropped or replaced leaves the count, which says so', () => {
+    const goal = goalDetail({ ...teamRow() });
+    const off = { state: 'not started', run_id: null } as const;
+    const tasks = [teamTask(), teamTask({ n: 2, state: 'failed', dropped: true }), teamTask({ n: 3, ...off, not_started: 'blocked', replaced_by: 4 }), teamTask({ n: 4, state: 'working' })];
+    expect(factsOf(tasks)).toMatchObject({ done: 1, given: 2, aside: 2 });
+    expect(statusSentence(teamAnswer({ tasks }), goal).rest).toMatch(/^1 of 2 tasks done, 2 more dropped or replaced, 41%/);
+  });
+
+  it('the opened row says why a task was not started, and what became of it', () => {
     const found = teamTask({ state: 'not started', not_started: 'found' });
-    expect(waitsFor(found, false)).toBe('a brief without what the check found');
     expect(notStartedText(found, false)).toContain('once more');
-    expect(waitsFor(found, true)).toBe('');
     expect(notStartedText(found, true)).toBe('The check found details it does not need. It was not tried again.');
+    expect(notStartedText({ ...found, replaced_by: 7 }, false)).toBe('The check found details it does not need. Task 7 does its work instead.');
     expect(notStartedText({ ...found, not_started: 'found_twice' }, false)).toContain('It starts only if you say so.');
     expect(notStartedText({ ...found, not_started: 'found_twice' }, true)).toContain('It was not started.');
-    expect(waitsFor({ ...found, not_started: 'found_twice' }, false)).toBe('');
-    expect(notStartedText({ ...found, not_started: 'dropped' }, false)).toBe('It was dropped, so your request for it is withdrawn.');
+    expect(notStartedText({ ...found, not_started: 'dropped', dropped: true }, false)).toBe('It was dropped, so your request for it is withdrawn.');
     expect(notStartedText(teamTask(), false)).toBeNull();
-    const waiting = { ...found, not_started: 'waiting' as const, after: [2, 3] };
-    expect(waitsFor(waiting, false)).toBe('tasks 2, 3');
-    expect(waitsFor({ ...waiting, after: [2] }, false)).toBe('task 2');
-    expect(notStartedText(waiting, false)).toBe('It waits for tasks 2, 3. It starts by itself when they are done.');
-    expect(notStartedText({ ...waiting, not_started: 'blocked' }, false)).toContain('did not finish');
+    expect(notStartedText({ ...found, not_started: 'waiting', after: [2, 3] }, false)).toBe('It waits for tasks 2, 3. It starts by itself when they are done.');
+    const blocked = { ...found, not_started: 'blocked' as const };
+    expect(notStartedText({ ...blocked, blocked_by: 1 }, false)).toBe('It was not started: task 1, which it waited for, did not finish. The coordinator decides what to do instead.');
+    expect(notStartedText({ ...blocked, blocked_by: 1, dropped: true }, false)).toMatch(/The coordinator dropped it\.$/);
+    expect(notStartedText(blocked, false)).toContain('it could no longer start as it was given, or the session ended first');
   });
 
   it('a text that was removed says when', () => {
@@ -168,7 +191,7 @@ describe('words', () => {
 
 describe('members and filters', () => {
   it('counts the members that were given a task, and the ones at work', () => {
-    expect(factsOf(TASKS)).toEqual({ done: 3, given: 6, members: ['Researcher 1', 'Researcher 2', 'Writer'], working: 1 });
+    expect(factsOf(TASKS)).toEqual({ done: 3, given: 6, aside: 0, members: ['Researcher 1', 'Researcher 2', 'Writer'], working: 1 });
     expect(factsOf([teamTask({ run_id: null, state: 'not started' })]).members).toEqual([]);
     const twice = [teamTask({ member: 'Researcher 1', state: 'working' }), teamTask({ n: 2, member: 'researcher  1', state: 'working' })];
     expect(factsOf(twice)).toMatchObject({ members: ['Researcher 1'], working: 1 });

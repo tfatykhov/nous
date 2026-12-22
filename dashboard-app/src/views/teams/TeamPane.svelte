@@ -15,7 +15,7 @@
   import {
     ADD_BUDGET_LABEL, ASKS_TITLE, CHECK_REFUSES_TEXT, GOAL_OF_TEAM_LABEL, MESSAGE_HINT, MESSAGE_LABEL, MESSAGE_SENT,
     NOT_STARTED_TEXT, NO_LABEL, NO_TASKS_ENDED_TEXT, NO_TASKS_TEXT, PAUSE_NOTE, TEAM_SETTINGS_LABEL,
-    WHOLE_GOAL_NOTE, YES_LABEL, budgetNote, endedText, factsOf, offText, sessionLabel, statusSentence,
+    WHOLE_GOAL_NOTE, YES_LABEL, asideText, budgetNote, endedText, factsOf, offText, sessionLabel, statusSentence,
     type TeamAnswer,
   } from '../../lib/teams';
 
@@ -237,7 +237,7 @@
       <div class="fact">
         <dd>{facts.done} of {facts.given}</dd><dt>tasks done</dt>
         <span class="bar" aria-hidden="true"><i style:width="{facts.given ? Math.round((facts.done / facts.given) * 100) : 0}%"></i></span>
-        <span class="hint">at most {answer.limits.tasks} in a session</span>
+        <span class="hint">{facts.aside ? `${asideText(facts.aside)}, ` : ''}at most {answer.limits.tasks} in a session</span>
       </div>
       <div class="fact">
         <dd>{facts.working} of {facts.members.length}</dd><dt>members working now</dt>
