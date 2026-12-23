@@ -66,7 +66,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Chat
-import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.ui.ChatClosed
 import us.fatykhov.nous.companion.ui.ChatNotice
@@ -74,6 +73,7 @@ import us.fatykhov.nous.companion.ui.Composer
 import us.fatykhov.nous.companion.ui.EntryRow
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.Themes
+import us.fatykhov.nous.companion.ui.open
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -127,22 +127,25 @@ class ChatComposerTest {
     private val server = Server()
     private val changes = mutableIntStateOf(0)
     private val file get() = File(folder.root, "chat.json")
-    private fun open() = Chat(server, file, CoroutineScope(UnconfinedTestDispatcher(time)), UnconfinedTestDispatcher(time), { START + time.currentTime }, { true })
+    private fun start() = Chat(server, file, CoroutineScope(UnconfinedTestDispatcher(time)), UnconfinedTestDispatcher(time), { START + time.currentTime }, { true })
         .apply { onChange { changes.intValue++ } }
-    private val held by lazy { open() }
+    private val held by lazy { start() }
     private val chat = { changes.intValue; held }
     private var view: View? = null
 
     /** The rule lets the clock run out at the end of a test; a chat that still asks every 30 s would never let it. */
     @After fun leave() = held.onScreen(false)
 
-    /** The parts in the order they have on the screen, without the messages between them. */
+    private var cards = 0
+    private var settings = 0
+
+    /** The parts as they are on the screen, without the messages between them. */
     @Composable private fun Parts() {
         view = LocalView.current
         Column {
             for (e in chat().entries) EntryRow(chat, e)
             ChatNotice(chat)
-            Composer(chat)
+            if (chat().state.open) Composer(chat) else ChatClosed(chat, { cards++ }, { settings++ })
         }
     }
 
@@ -262,7 +265,7 @@ class ChatComposerTest {
         rule.waitForIdle()
         field().performTextInput(" tickets")
         assertEquals("Add the tickets", held.draft)
-        assertEquals("also in a new start of the app", "Add the tickets", open().draft)
+        assertEquals("also in a new start of the app", "Add the tickets", start().draft)
         assertEquals("nothing goes out by itself", emptyList<String>(), server.sent)
     }
 
@@ -424,7 +427,7 @@ class ChatComposerTest {
             button("Try again").assertHeightIsAtLeast(48.dp).performClick()
             rule.onNodeWithText("Checking").assertIsDisplayed()
             pass(600)
-            rule.onNodeWithText("Still not connected. Checked Dec 22 14:05 UTC.").assertIsDisplayed()
+            rule.onNodeWithText("Still not connected. Checked 14:05.").assertIsDisplayed()
         }
 
         server.read = { awaitCancellation() }
@@ -449,30 +452,19 @@ class ChatComposerTest {
         button("Try again").performClick()
         assertEquals("it says what changes in a part it knows", quiet.id, polite().single().id)
         pass(600)
-        assertEquals("Still not connected. Checked Dec 22 14:05 UTC.", polite().single().config[SemanticsProperties.Text].single().text)
+        assertEquals("Still not connected. Checked 14:05.", polite().single().config[SemanticsProperties.Text].single().text)
         repeat(9) { pass(30_000); server.news(null); rule.waitForIdle() }   // the checks the app makes on its own
-        rule.onNodeWithText("Still not connected. Checked Dec 22 14:09 UTC.").assertIsDisplayed()
+        rule.onNodeWithText("Still not connected. Checked 14:09.").assertIsDisplayed()
         assertEquals(0, polite().size)
     }
 
     // Chat off, not allowed, pair, sign in
 
-    private var cards = 0
-    private var settings = 0
-    private fun showClosed(answer: Http.Response, light: Boolean = true) {
-        server.read = { answer }
-        show(light) {
-            when (chat().state) {
-                ChatState.LOADING, ChatState.LIVE, ChatState.NOT_CONNECTED -> Parts()
-                else -> ChatClosed(chat, { cards++ }, { settings++ })
-            }
-        }
-    }
-
     @Test fun not_allowed_shows_the_way_to_switch_it_on() {
         held.draft = "Add the tickets"
         val sentence = "In the dashboard, open Integrations, scroll to Devices and switch on Chat with Nous for this device."
-        showClosed(refused(403, "DEVICE_CHAT_NOT_ALLOWED", sentence))
+        server.read = { refused(403, "DEVICE_CHAT_NOT_ALLOWED", sentence) }
+        show()
         rule.onNodeWithText("Chat is off for this phone").assertIsDisplayed()
         rule.onNodeWithText(sentence).assertIsDisplayed()
         rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
@@ -482,7 +474,7 @@ class ChatComposerTest {
             button("Check again").assertHeightIsAtLeast(48.dp).performClick()
             rule.onNodeWithText("Checking").assertIsDisplayed()
             pass(600)
-            rule.onNodeWithText("Still off. Checked Dec 22 14:05 UTC.").assertIsDisplayed()
+            rule.onNodeWithText("Still off. Checked 14:05.").assertIsDisplayed()
         }
         button("Go to cards").performClick()
         assertEquals(1, cards)
@@ -500,10 +492,10 @@ class ChatComposerTest {
             res(404, """{"error":{"code":"CHAT_OFF"}}""") to listOf("Chat is off", "The chat is not available on this device.", "Check again"),
             refused(403, "OWNER_PROOF_REQUIRED", "Pair this phone in the app's settings to chat.") to listOf("This phone is not paired", "Pair this phone in the app's settings to chat.", "Open Settings"),
             res(200, "<html>Sign in</html>") to listOf("Sign in again", "The server asks you to sign in again.", "Check again"),
-            res(404, "Not Found") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this phone.", "Check again"),
-            refused(404, "NOT_FOUND", "No such page.") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this phone.", "Check again"),
+            res(404, "Not Found") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this phone.", "Check again", "Go to cards"),
+            refused(404, "NOT_FOUND", "No such page.") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this phone.", "Check again", "Go to cards"),
         )
-        showClosed(answers[0].first)
+        show()
         for ((answer, words) in answers) {
             server.read = { answer }
             held.retry()
@@ -519,7 +511,7 @@ class ChatComposerTest {
 
     @Test fun what_was_not_sent_outlives_a_chat_that_is_off() {
         server.send = { null }
-        show { if (chat().state == ChatState.OFF) Column { for (e in chat().entries) EntryRow(chat, e); ChatClosed(chat, {}, {}) } else Parts() }
+        show()
         send("Add the tickets")
         server.read = { refused(404, "CHAT_OFF", "Chat in the companion app is switched off.") }
         held.retry()
@@ -529,6 +521,21 @@ class ChatComposerTest {
         pass(600)
         assertEquals("Add the tickets", held.entries.single().text)
         assertFalse(server.sent.any { it.startsWith("DELETE") })
+    }
+
+    @Test fun a_refused_message_is_not_taken_back_while_there_is_no_field() {
+        server.send = { refused(413, "TOO_LONG", "Too long.") }
+        show()
+        send("A long story")
+        server.read = { refused(404, "CHAT_OFF", "Chat in the companion app is switched off.") }
+        held.retry()
+        rule.onNodeWithText("Chat is off").assertIsDisplayed()
+        rule.onNodeWithText("Too long.").assertIsDisplayed().assertHasNoClickAction()
+
+        server.read = { page(QUESTION) }
+        button("Check again").performClick()
+        rule.onNodeWithText("Too long.\nTap to change it").performClick()
+        field().assertTextEquals("A long story", includeEditableText = true)
     }
 
     @Test @Config(qualifiers = "w360dp-h640dp-xxhdpi") fun at_200_percent_the_buttons_go_one_under_another() {

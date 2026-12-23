@@ -108,7 +108,8 @@ internal fun EntryRow(chat: () -> Chat, entry: ChatEntry) {
         entry.waits && now.busy -> "Not sent, Nous is busy. Tap to try again"
         else -> "Not sent. Tap to try again"
     }
-    val takesBack = entry.refusal != null && now.draft.isBlank()   // else what is typed in the field would be lost
+    // Only into a field that is there and empty: else the text would be out of sight, or what is typed would be lost.
+    val takesBack = entry.refusal != null && now.state.open && now.draft.isBlank()
     val tap: Pair<String, () -> Unit>? = when {
         takesBack -> "change it" to { chat().takeBack(entry.clientId) }
         entry.refusal != null || entry.accepted || sending -> null

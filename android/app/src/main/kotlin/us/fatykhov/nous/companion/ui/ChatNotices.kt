@@ -103,7 +103,7 @@ internal fun ChatClosed(chat: () -> Chat, openCards: () -> Unit, openSettings: (
                 val half = Modifier.weight(1f).width(IntrinsicSize.Max)
                 if (state == ChatState.NOT_PAIRED) NousButton(openSettings, half, kind = ButtonKind.Primary) { Text("Open Settings") }
                 else NousButton({ asked = chat().checkedAt; chat().retry() }, half, kind = ButtonKind.Primary) { Text("Check again") }
-                if (state == ChatState.NOT_ALLOWED) NousButton(openCards, half) { Text("Go to cards") }
+                if (state == ChatState.NOT_ALLOWED || state == ChatState.NO_CHAT) NousButton(openCards, half) { Text("Go to cards") }
             }
             Answer(chat, asked, if (state == ChatState.SIGN_IN) "Still not signed in." else "Still off.")
         }
@@ -133,7 +133,7 @@ private fun Answer(chat: () -> Chat, asked: Long?, still: String) {
     val checking = soon || checked == asked
     val answer = remember(checking) { checked }   // the checks that the app makes on its own move the time without a word
     Said(
-        if (asked == null) null else if (checking) "Checking" else "$still Checked ${Words.time(checked)}.",
+        if (asked == null) null else if (checking) "Checking" else "$still Checked ${Words.clock(checked)}.",
         aloud = checking || checked == answer,
     )
 }
