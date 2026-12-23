@@ -4,16 +4,21 @@ import android.app.NotificationManager
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import com.google.firebase.messaging.RemoteMessage
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import us.fatykhov.nous.companion.data.Settings
+import us.fatykhov.nous.companion.push.NoAlerts
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.NousMessagingService
 import us.fatykhov.nous.companion.push.PushManager
+import us.fatykhov.nous.companion.push.TokenState
 
 /** Which alerts reach the owner, and how often. A cancelled notification stands for one that was swiped away. */
 @RunWith(RobolectricTestRunner::class)
@@ -28,6 +33,51 @@ class AlertsTest {
     private fun later(ms: Long) = SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + ms)
 
     @Before fun configure() { app.graph.settings.baseUrl = "https://nous.invalid" }
+
+    private val options = mapOf("project_id" to "p", "application_id" to "1:2:android:3", "api_key" to "A" + "b".repeat(38), "sender_id" to "123")
+    private val notPaired = """{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}"""
+    private val push get() = app.graph.push
+
+    @After fun forget() { app.graph.settings.clear(); TokenState.lastError = null; TokenState.registeredAt = null }
+
+    @Test fun without_firebase_options_nothing_is_sent() {
+        assertEquals(NoAlerts.NOT_SENT, push.noAlerts(rings = true))
+        assertEquals("Android first", NoAlerts.BLOCKED, push.noAlerts(rings = false))
+    }
+
+    @Test fun a_refused_registration_is_told_with_its_cause_until_one_succeeds() {
+        app.graph.settings.firebaseOptions = options
+        assertNull("not known yet", push.noAlerts(rings = true))
+        push.answered(403, notPaired)
+        assertEquals(NoAlerts.NOT_PAIRED, push.noAlerts(rings = true))
+        push.answered(404, "Not Found")
+        push.answered(503, "")
+        assertEquals("neither settles anything", NoAlerts.NOT_PAIRED, push.noAlerts(rings = true))
+        push.answered(409, "")
+        assertEquals(NoAlerts.NOT_SENT, push.noAlerts(rings = true))
+        push.answered(200, "{}")
+        assertNull(push.noAlerts(rings = true))
+    }
+
+    @Test fun a_try_that_is_repeated_leaves_the_registration_before_it() {
+        app.graph.settings.firebaseOptions = options
+        push.answered(200, "{}")
+        push.answered(502, "")
+        push.noToken()
+        assertNull(push.noAlerts(rings = true))
+    }
+
+    @Test fun without_a_token_from_google_a_new_phone_gets_nothing() {
+        app.graph.settings.firebaseOptions = options
+        push.noToken()
+        assertEquals(NoAlerts.NOT_SENT, push.noAlerts(rings = true))
+    }
+
+    @Test fun a_refusal_is_still_known_after_a_restart() {
+        app.graph.settings.firebaseOptions = options
+        push.answered(403, notPaired)
+        assertEquals(NoAlerts.NOT_PAIRED, PushManager(app, Settings(app), app.graph.http).noAlerts(rings = true))
+    }
 
     @Test fun a_priority_above_two_is_an_approval_too() {
         assertEquals(PushManager.CHANNEL_APPROVALS, PushManager.channelFor(3))

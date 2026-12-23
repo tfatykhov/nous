@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationManagerCompat
@@ -16,7 +17,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import us.fatykhov.nous.companion.core.Http
+import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.Settings
+
+/** Why approvals do not alert: Android blocks or silences them, Nous does not know this phone, or nothing is sent to it. */
+enum class NoAlerts { BLOCKED, NOT_PAIRED, NOT_SENT }
 
 /**
  * Push plumbing (spec §6.2, §6.6). Everything here is a no-op until the
@@ -88,6 +93,37 @@ class PushManager(private val context: Context, private val settings: Settings, 
     fun approvalsRing(): Boolean {
         val ch = NotificationManagerCompat.from(context).getNotificationChannel(CHANNEL_APPROVALS)
         return notificationsEnabled() && (ch == null || ch.importance >= NotificationManager.IMPORTANCE_DEFAULT)
+    }
+
+    private var settled by mutableIntStateOf(0)
+
+    /** A registration ended: Nous has it (null), or alerts cannot come because of [failed]. */
+    fun settle(failed: NoAlerts?) { settings.registration = failed?.name ?: "DONE"; settled++ }
+
+    /** Google gave no token. Nous still has the registration before, if there was one. */
+    fun noToken() { if (settings.registration == null) settle(NoAlerts.NOT_SENT) }
+
+    /** Takes Nous's answer to a registration. A try that will be repeated settles nothing, nor does a server without push. */
+    fun answered(status: Int, body: String): Registration {
+        val (outcome, error) = registrationOutcome(status, body)
+        TokenState.lastError = error
+        if (outcome == Registration.DONE) TokenState.registeredAt = System.currentTimeMillis()
+        if (outcome == Registration.DONE && status != 404) settle(null)
+        if (outcome == Registration.STOP) settle(if (Refusal.of(status, body) == null) NoAlerts.NOT_SENT else NoAlerts.NOT_PAIRED)
+        return outcome
+    }
+
+    /**
+     * Why a new approval does not alert the owner on this phone, as far as the phone knows; null when it does. [rings] is
+     * [approvalsRing], asked again when the window gets the focus. The rest changes by itself: read it while drawing.
+     */
+    fun noAlerts(rings: Boolean): NoAlerts? {
+        settled; status   // the settings are in a file, which Compose cannot watch
+        return when {
+            !rings -> NoAlerts.BLOCKED
+            settings.firebaseOptions == null -> NoAlerts.NOT_SENT
+            else -> NoAlerts.entries.find { it.name == settings.registration }
+        }
     }
 
     private fun ensureChannels() {
