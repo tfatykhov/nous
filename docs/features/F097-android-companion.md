@@ -293,6 +293,11 @@ Every screen has a bar at the top with a title and, after Connect and Pair, the 
 5. **Settings** — this phone (name, address, "Remove this phone"), whether it may answer cards and chat, notifications with "Send a test", "Connection details" (last problem, reconnects, last seq, installation, push status, registration, and the last crash, which stays on the phone until the owner presses "Send"), "Open web companion", "Licences", the version.
 6. **Chat** (`ChatScreen`) — where the app opens (§7.6): the messages, the field with its one button, and "New chat" in the bar. A card opened from a reply leads back to it.
 
+In all of them a card behaves the same:
+
+- **A button that sends rests for half a second** after it moved without the reader scrolling, for example because a reply above it grew. A press in that time sends nothing and says "This card just moved or changed. Check it and press again."
+- **What a person typed or ticked in a card comes back** when the card is loaded again, for example after a look at another app: only on the same card (same nonce), only where the server left the field as it was, and for ten minutes after the last key. It is held in memory only, never for an obscured field, and it is forgotten once Nous has taken a press on that card.
+
 ### 7.3 Lifecycle and networking
 
 - The SSE stream runs only in the foreground. It disconnects on `ON_STOP` with no extra grace: `ProcessLifecycleOwner` already debounces by 700 ms, and a longer timer would race the Android 14+ cached-apps freezer.
