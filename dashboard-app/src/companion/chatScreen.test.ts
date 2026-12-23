@@ -860,6 +860,102 @@ describe('Chat steps', () => {
   });
 });
 
+describe('the still sign at the end of the newest reply', () => {
+  const signs = (root: ParentNode) => [...root.querySelectorAll('.reply')].map((reply) => reply.querySelectorAll('svg.still').length);
+
+  it('stands beside the time, only at the newest reply, until the next message of the owner', async () => {
+    const { container } = await show([message(), message()]);
+    expect(signs(container)).toEqual([0, 1]);
+    const line = container.querySelector('svg.still')!.parentElement!;
+    expect(line.querySelector('.meta time')).toBeTruthy();
+    expect(container.querySelectorAll('.reply .meta')).toHaveLength(2);
+
+    chat.messages.push(message({ role: 'new', parts: [] }));
+    await tick();
+    expect(signs(container)).toEqual([0, 1]);
+    chat.pending = [{ clientId: 'c', text: 'Next', state: 'sending' } as (typeof chat.pending)[number]];
+    await tick();
+    expect(signs(container)).toEqual([0, 0]);
+    chat.pending = [];
+    // A message of the owner with a file and no words.
+    const file = { type: 'file', id: 'f', name: 'plan.pdf', size: 9, media_type: 'application/pdf' } as Part;
+    chat.messages.push(message({ role: 'user', parts: [file] }));
+    await tick();
+    expect(container.querySelector('svg.still')).toBeNull();
+    chat.messages.push(running('thinking'));
+    await tick();
+    expect(signs(container)).toEqual([0, 0, 0]);
+    expect(container.querySelectorAll('.reply svg')).toHaveLength(1);
+  });
+
+  it.each([['failed', 'Failed'], ['stopped', 'Stopped']])('stands at a reply that %s, on the line that says so', async (status, words) => {
+    const { container } = await show([message({ status: status as Message['status'], parts: [] })]);
+    expect(container.querySelector('svg.still')!.parentElement!.textContent).toContain(words);
+  });
+});
+
+describe('Copy on a block of a reply', () => {
+  const draft = 'Hello Alex,\n\nthe **plan** for next week <b>stands</b>.';
+  const reply = () => show([message({ parts: [{ type: 'text', text: '```text\n' + draft + '\n```\n\n```bash\nnpm test\n```' }] })]);
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(navigator, 'clipboard'); // jsdom has none
+  });
+
+  it('copies the exact words, says so for two seconds and names the language of code', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const { container } = await reply();
+    const [words, code] = [...container.querySelectorAll('.block')];
+    expect(words.querySelector('pre')?.textContent).toBe(draft);
+    expect(words.querySelector('code, strong, b')).toBeNull();
+    expect(code.querySelector('.lang')?.textContent).toBe('bash');
+    expect(code.querySelector('code')?.textContent).toBe('npm test');
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await fireEvent.click(words.querySelector('button')!);
+    await tick();
+    expect(writeText).toHaveBeenCalledWith(draft);
+    expect(words.querySelector('button')?.textContent).toBe('Copied');
+    expect(words.querySelector('[role=status]')?.textContent).toBe('Copied');
+    expect(code.querySelector('button')?.textContent).toBe('Copy');
+    vi.advanceTimersByTime(1999);
+    await tick();
+    expect(words.querySelector('button')?.textContent).toBe('Copied');
+    vi.advanceTimersByTime(1);
+    await tick();
+    expect(words.querySelector('button')?.textContent).toBe('Copy');
+    expect(words.querySelector('[role=status]')?.textContent).toBe('');
+  });
+
+  it('waits while the block is still being written', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const text = '```bash\nnpm test\n```\n\n```text\nHello Al';
+    const { container } = await show([running('writing', { parts: [{ type: 'text', text }] })]);
+    const [ready, growing] = [...container.querySelectorAll('.block button')];
+    expect(ready.getAttribute('aria-disabled')).toBe('false');
+    expect(growing.getAttribute('aria-disabled')).toBe('true');
+    await fireEvent.click(growing);
+    expect(writeText).not.toHaveBeenCalled();
+    chat.messages[0].status = 'stopped';
+    await tick();
+    await fireEvent.click(growing);
+    expect(writeText).toHaveBeenCalledWith('Hello Al');
+  });
+
+  it('selects the words and says so where there is no clipboard', async () => {
+    const { container } = await reply();
+    const words = container.querySelector('.block')!;
+    await fireEvent.click(words.querySelector('button')!);
+    await tick();
+    expect(getSelection()?.toString()).toBe(draft);
+    expect(words.querySelector('button')?.textContent).toBe('Copy');
+    expect(words.querySelector('.lang')?.textContent).toMatch(/^Selected\./);
+    expect(words.querySelector('[role=status]')?.textContent).toMatch(/^Selected\./);
+  });
+});
+
 describe('Chat tables', () => {
   for (const { name, markdown, streaming, visible, table } of tables) {
     it(name, () => {
