@@ -43,6 +43,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -346,7 +347,7 @@ class LookBaseTest {
         val graph = graph()
         val buttons = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 96, 0)).build()   // 48 dp
         rule.setContent { DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(buttons)) { CompanionApp(graph, Route.Settings) { } } }
-        assertEquals("16 dp beside them, and 10 in the pill", 844f - 48 - 16 - 10, bounds("Live").right.value, 0.6f)
+        assertTrue("the rail stands at the other side", bounds("Live").right < 112.dp)
         for (node in rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes())
             assertTrue("${node.config.getOrNull(SemanticsProperties.Text)}", node.boundsInRoot.right <= (844 - 48) * 2f)
     }
@@ -533,7 +534,7 @@ class LookBaseTest {
             {"id":"chips","component":"ChipRow","items":[{"label":"Open pull requests","value":"12","detail":"3 new"}]},
             {"id":"table","component":"DataTable","columns":[{"key":"use","label":"Use"},{"key":"kwh","label":"kWh","align":"end"},{"key":"change","label":"Change","align":"end"}],"rows":{"path":"/rows"}}]}}""")
         show { Shown(graph) }
-        rule.onNodeWithText("Entertainment").assertExists()   // the charts are drawn, not a word about broken data
+        assertEquals(2, rule.onAllNodes(hasText("Entertainment")).fetchSemanticsNodes().size)   // the charts are drawn, not a word about broken data
         rule.onNodeWithText("250 to 310").assertExists()
         for (size in listOf(1f, 2f)) { resize(size); assertAllTextIsWhole("a report at $size") }
         resize(1f)

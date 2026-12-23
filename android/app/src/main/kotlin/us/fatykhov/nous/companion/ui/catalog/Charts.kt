@@ -211,6 +211,9 @@ private fun LinePlot(points: List<JsonObject>, lines: List<Pair<String, List<IV>
     }
 }
 
+/** Of a day under an upright bar the year is left out; every other name stands whole. */
+private val ISO_DAY = Regex("^\\d{4}-(?=\\d{2}-\\d{2}$)")
+
 @Composable
 fun BarChartView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
@@ -235,9 +238,9 @@ fun BarChartView(node: Node.Render) {
                 if (v < 0) m.background(t.tone(tone).copy(alpha = 0.25f), RoundedCornerShape(4.dp)).border(1.dp, t.tone(tone), RoundedCornerShape(4.dp))
                 else m.background(t.tone(tone), RoundedCornerShape(4.dp)),
             )
-            val numbers = bars.map { Figure.withUnit(Chart.formatTick(it.second), series.unit) }; val ends = bars.map { it.first.takeLast(5) }
+            val numbers = bars.map { Figure.withUnit(Chart.formatTick(it.second), series.unit) }; val below = bars.map { it.first.replace(ISO_DAY, "") }
             // Upright only while every number and every name has its room at its bar.
-            if (node.props.str("orientation") == "horizontal" || (widest(numbers + ends, NousType.small) + 4.dp) * bars.size > room) {
+            if (node.props.str("orientation") == "horizontal" || (widest(numbers + below, NousType.small) + 4.dp) * bars.size > room) {
                 val names = maxOf(76.dp, widest(bars.map { it.first }, NousType.row)); val values = maxOf(52.dp, widest(numbers, NousType.rowValue))
                 val beside = names + values <= room * 0.6f   // else the bar goes under its name
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { bars.forEachIndexed { i, (cat, v) ->
@@ -253,7 +256,7 @@ fun BarChartView(node: Node.Render) {
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(numbers[i], style = NousType.small, color = t.text)
                     bar(v, Modifier.fillMaxWidth().height((100 * Math.abs(v) / maxAbs).toFloat().coerceIn(0f, 100f).dp))
-                    Text(ends[i], style = NousType.small, color = t.chartAxis)
+                    Text(below[i], style = NousType.small, color = t.chartAxis)
                 }
             } }
         }

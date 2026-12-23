@@ -535,10 +535,21 @@ A card that needs nothing any more is `wash` by day and has the colour of the pa
 Archivo is part of the app, so it is there without a network. Code is set in the phone's own monospace font, because Red Hat Mono is not part of the app. Sizes are in sp, so they grow with the phone's text size: body text is 16, a card's title 18, the title in the bar 20, the value of a tile 22, a button 15, a hint or a time 14. Nothing is smaller than 13. `NousType` in `Theme.kt` has every style. At 200% nothing is cut: what no longer fits beside something goes below it. The bar at the top takes at most about two fifths of the height; a title too long for that scrolls inside the bar.
 
 ### Distances and shapes
-`Dimens` in `Theme.kt` names the five sizes that all screens share, in dp. A page keeps 16 from the edge, and its text never runs wider than 640. There is one column, also on a tablet. A card has the 18 radius. A tile and a field have 12 (a field on the web has 8). Everything one can press is at least 48 high (in the web companion 44); only a link inside a text and a point of the memory graph can be smaller.
+`Dimens` in `Theme.kt` names the five sizes that all screens share, in dp. A page keeps 16 from the edge, and its text never runs wider than 640. Two messages are 16 apart, and 24 in a window from 600 wide. A card has the 18 radius. A tile and a field have 12 (a field on the web has 8). Everything one can press is at least 48 high (in the web companion 44); only a link inside a text and a point of the memory graph can be smaller.
+
+### Columns
+The width of the app's window decides, not the kind of device.
+
+| Window | What stands there |
+|---|---|
+| Under 600 dp wide | One column, the bar at the bottom |
+| 600 to 959 wide, or under 480 high | An Atlantic rail at the left, 112 wide, and one column |
+| From 960 wide and 480 high | The rail, the chat, and a column beside the chat |
+
+The chat gets 40% of the room beside the rail, at least 360 and at most 520. The column beside it has pages of at most 688 and is never empty: it shows the open card, else Settings, else the cards. A line of 1 dp stands between them. The rail then lists only what can stand beside the chat. With a rail, a screen's title stands on the page itself, and the state of the connection at the lower end of the rail. An open card has "Hide" at the right in place of "Back", and its place in the chat is a quiet card that says "Shown beside this chat". Without a chat there is one column at every width.
 
 ### Parts
-- **Bar at the top:** on every screen, in Atlantic, also behind the phone's status bar. It has the title and, after Connect and Pair, the state of the connection as a word on a light pill: Live, Connecting, Resyncing, Not connected, Not paired. A screen opened from another one also has "Back", and an open app a second line with the time of its last update.
+- **Bar at the top:** on every screen of a phone, in Atlantic, also behind the phone's status bar. It has the title and, after Connect and Pair, the state of the connection as a word on a light pill: Live, Connecting, Resyncing, Not connected, Not paired. A screen opened from another one also has "Back", and an open app a second line with the time of its last update.
 - **Bar at the bottom:** "Chat", "Cards" and "Settings" in equal parts; the current one is a pill drawn like a card. The number of cards that need the owner is a round badge beside "Cards" and is read out with it ("Cards, 2 need you"). The bar is not there on an open card, during Connect and Pair, and while the keyboard is open.
 - **Card:** by day it has Android's own shadow, tinted Atlantic from Android 9 on. In the dark, and when it needs nothing any more, it has a line of 1 dp instead.
 - **Tile:** flat `wash`, as on the web, with 12 at its sides and 10 above and below. Up to three figures stand in a row, in equal columns; one that does not fit there gets a row of its own.
