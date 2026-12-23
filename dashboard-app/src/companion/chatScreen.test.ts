@@ -827,6 +827,19 @@ describe('Chat steps', () => {
     expect(screen.queryByRole('region', { name: 'Reply steps' })).toBeNull();
   });
 
+  it('suggests Stop only on the reply the button will end', async () => {
+    const steps = replies[1].steps;
+    const old = running('tool', { steps });
+    const current = running('tool', { steps });
+    const stop = vi.spyOn(chat, 'stop').mockResolvedValue(true);
+    await show([old, current]);
+    const regions = screen.getAllByRole('region', { name: 'Reply steps' });
+    expect(regions[0].textContent).not.toContain('press Stop');
+    expect(regions[1].textContent).toContain('press Stop');
+    await fireEvent.click(button('Stop'));
+    expect(stop).toHaveBeenCalledWith(current.id);
+  });
+
   it('counts from the last read, says the new step once and omits Stop for Telegram', async () => {
     const steps = structuredClone(replies[1].steps);
     steps.items.at(-1)!.seconds = 59;
@@ -936,6 +949,38 @@ describe('charts in the chat', () => {
       expect(table.querySelectorAll('tbody tr')).toHaveLength(chart ? numbers(chart).cells.length : 13);
     });
   }
+
+  it.each([[5, 360], [12, 360], [12, 560]])('fits %i bars in a %i px plot and responds to resizing', async (count, width) => {
+    let resize!: (width: number) => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: () => void) {}
+      observe(node: HTMLElement) {
+        if (node.classList.contains('bars')) resize = (width) => {
+          Object.defineProperty(node, 'clientWidth', { configurable: true, value: width });
+          this.callback();
+        };
+      }
+      disconnect() {}
+    });
+    const labels = Array.from({ length: count }, (_, i) => 'Shelf ' + i);
+    const values = labels.map((_, i) => i === 1 ? null : i - 2);
+    const chart: Chart = { kind: 'bar', title: 'Stock', unit: 'kg', labels, series: [{ name: 'Clay', values }] };
+    const {container} = await show([message({parts: [{type: 'chart', chart}]})]);
+    resize(width);
+    await tick();
+    const rows = () => [...container.querySelectorAll('.bars .hrow .val')].map((el) => el.textContent);
+    expect(rows()).toEqual(values.map((v) => String(v ?? '–')));
+    expect(container.querySelectorAll('.hrow i.neg')).toHaveLength(1);
+    expect(screen.getByRole('img', {name: sentence(chart)})).toBeTruthy();
+    if (count === 5) {
+      resize(560);
+      await tick();
+      expect(container.querySelectorAll('.vcol')).toHaveLength(5);
+      resize(width);
+      await tick();
+      expect(rows()).toHaveLength(5);
+    }
+  });
 
   it('moves the rule to earlier and later dates and reads every series', async () => {
     const {container} = await show([message({parts: [charts.find((c) => c.name === 'Four')!.part!]})]);

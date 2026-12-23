@@ -9,7 +9,7 @@ from nous.api import chat_chart
 from nous.api.tool_classes import tool_class
 from nous.api.tool_loading import PINNED
 
-CASES = json.loads((Path(__file__).parent / "fixtures/chat/charts.json").read_text())
+CASES = json.loads((Path(__file__).parent / "fixtures/chat/charts.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
@@ -28,7 +28,7 @@ def test_shared_chart(case):
 def test_chart_is_pinned_and_neither_reads_private_data_nor_sends_anything():
     cls = tool_class("show_chart")
     assert cls.side_effect == "none" and cls.reads_private is False and cls.sends_out is False
-    assert "show_chart" in PINNED
+    assert "owner chat" in PINNED["show_chart"]
 
 
 def test_limits_and_only_checked_fields_in_output():

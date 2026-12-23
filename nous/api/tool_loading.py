@@ -119,6 +119,7 @@ PINNED: MappingProxyType[str, str] = MappingProxyType(
         **dict.fromkeys(sorted(PROMPT_TOOLS), "The instructions tell the model to call it by name."),
         **dict.fromkeys(sorted(FORCED_TOOLS), "A harness step can require it."),
         **dict.fromkeys(sorted(HARNESS_TOOLS), "The harness adds it to a turn to end or record that turn."),
+        "show_chart": "The owner chat uses it to display numbers in a reply.",
     }
 )
 # The core set when the owner has chosen none: the tools used in at least 3 percent of the sessions that used a tool,

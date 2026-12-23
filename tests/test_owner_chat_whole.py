@@ -158,7 +158,9 @@ class World:
 
     async def rows(self) -> list[ChatMessage]:
         async with self.db.session() as s:
-            found = await s.execute(select(ChatMessage).where(ChatMessage.agent_id == self.settings.agent_id))
+            found = await s.execute(
+                select(ChatMessage).where(ChatMessage.agent_id == self.settings.agent_id).order_by(ChatMessage.id)
+            )
             return list(found.scalars())
 
 

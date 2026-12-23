@@ -1,6 +1,13 @@
 import { isFiniteNumber, niceTicks, yDomain } from './chart';
 import type { TableBlock } from './markdown';
 
+export function measureWidth(node: HTMLElement, setWidth: (width: number) => void) {
+  if (typeof ResizeObserver !== 'function') return;
+  const observer = new ResizeObserver(() => setWidth(node.clientWidth));
+  observer.observe(node);
+  return { destroy: () => observer.disconnect() };
+}
+
 export interface Plot {
   kind: 'bar' | 'line';
   title: string;

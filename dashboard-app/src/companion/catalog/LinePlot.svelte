@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatTick, isFiniteNumber, lineSegments, seriesVar } from '../chart';
-  import { axis, day, reading, sentence, type Plot } from '../chartData';
+  import { axis, day, measureWidth, reading, sentence, type Plot } from '../chartData';
 
   let { chart, strokes, yLabel = '', xLabel = '', emptyText = '', chat = false }: {
     chart: Plot; strokes?: string[]; yLabel?: string; xLabel?: string; emptyText?: string; chat?: boolean;
@@ -29,14 +29,6 @@
   const selected = $derived(cursor === null ? last : Math.min(cursor, last));
   const readout = $derived(day(chart.labels[selected] ?? '') + ': ' + chart.series.map((s) =>
     (chart.series.length > 1 ? s.name + ' ' : '') + reading(s.values[selected], chart.unit)).join(', '));
-
-  // Match SVG coordinates to CSS pixels so the axis stays at 12px even inside a narrow card.
-  function measure(node: HTMLElement) {
-    if (typeof ResizeObserver !== 'function') return;
-    const observer = new ResizeObserver(() => width = node.clientWidth);
-    observer.observe(node);
-    return { destroy: () => observer.disconnect() };
-  }
 
   function x(i: number) {
     return left + (right - left) * (last > 0 ? i / last : 0.5);
@@ -77,7 +69,7 @@
         <text x={left - 6} y={y(t) + 4} text-anchor="end">{formatTick(t)}</text>
       {/each}
       {#if scale.domain.zeroBreak}
-        <text x={left - 6} y={bottom + 16} text-anchor="end">~</text>
+        <text x={left - 14} y={bottom + 16} text-anchor="end">~</text>
       {/if}
       {#each lines as line}
         {#each line.segments as segment}
@@ -112,7 +104,7 @@
   {/if}
 {/snippet}
 
-<div class="line" use:measure>
+<div class="line" use:measureWidth={(w) => width = w}>
   {#if !chat && chart.title}<div class="label">{chart.title}</div>{/if}
   {#if !scale}
     <div class="state">{emptyText}</div>

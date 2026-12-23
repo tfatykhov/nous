@@ -1,15 +1,18 @@
 <script lang="ts">
   import { formatTick, isFiniteNumber, seriesVar, yDomain } from '../chart';
-  import { axis, sentence, type Plot } from '../chartData';
+  import { axis, measureWidth, sentence, type Plot } from '../chartData';
 
   let { chart, horizontal = false, color = seriesVar(0), emptyText = '', chat = false }: {
     chart: Plot; horizontal?: boolean; color?: string; emptyText?: string; chat?: boolean;
   } = $props();
-  const bars = $derived(chart.series[0].values.flatMap((v, i) =>
-    isFiniteNumber(v) ? [{ cat: chart.labels[i], v }] : []));
+  let width = $state(320);
+  const points = $derived(chart.series[0].values.map((v, i) => ({ cat: chart.labels[i], v })));
+  const bars = $derived(chat ? points : points.filter((bar) => isFiniteNumber(bar.v)));
+  // Reserve the axis and gaps before giving each column at least 56px.
+  const rows = $derived(chat ? width < 56 + bars.length * 56 + (bars.length - 1) * 8 : horizontal);
   const scale = $derived(chat ? axis(chart) : null);
   // Keep the cards' magnitude tracks and hatching. In chat both signs share a zero line.
-  const domain = $derived(scale?.domain ?? yDomain(bars.map((b) => b.v), true));
+  const domain = $derived(scale?.domain ?? yDomain(chart.series[0].values.filter(isFiniteNumber), true));
   const zero = $derived(position(0));
   function position(v: number): number {
     return 100 * ((v - domain.min) / (domain.max - domain.min || 1));
@@ -20,20 +23,24 @@
   }
 </script>
 
-<div class="bars" style:--tone={color}>
+<div class="bars" style:--tone={color} use:measureWidth={(w) => width = w}>
   {#if !chat && chart.title}<div class="label">{chart.title}</div>{/if}
   {#if !bars.length}
     <div class="state">{emptyText}</div>
   {:else}
     <div role="img" aria-label={sentence(chart)}>
       {#if chart.unit}<div class="unit">{chart.unit}</div>{/if}
-      {#if horizontal}
-        <div class="hlist">
+      {#if rows}
+        <div class="hlist" class:chat>
           {#each bars as bar, i (i)}
             <div class="hrow">
               <span class="cat" title={bar.cat}>{bar.cat}</span>
-              <span class="track"><i class:neg={bar.v < 0} style:width="{frac(bar.v)}%"></i></span>
-              <span class="val">{formatTick(bar.v)}</span>
+              <span class="track">
+                {#if bar.v !== null}
+                  <i class:neg={bar.v < 0} style:width="{frac(bar.v)}%"></i>
+                {/if}
+              </span>
+              <span class="val">{bar.v === null ? '–' : chat ? bar.v : formatTick(bar.v)}</span>
             </div>
           {/each}
         </div>
@@ -46,7 +53,7 @@
               {/each}
             </div>
           {/if}
-          {#each chat ? chart.series[0].values.map((v, i) => ({cat: chart.labels[i], v})) : bars as bar}
+          {#each bars as bar}
             <div class="vcol">
               <span class="val">{bar.v === null ? '–' : chat ? bar.v : formatTick(bar.v)}</span>
               <span class="vtrack">
@@ -74,17 +81,18 @@
   @media (max-width: 480px) {
     .chat { --plot-height: 120px; }
   }
-  .chat .vcol { min-width: 3.4rem; flex-basis: auto; }
-  .chat .vcol .cat { max-width: 6rem; font-size: 12px; }
-  .chat .val { min-width: 0; text-align: center; }
+  .chat .hrow { min-height: 24px; }
+  .chat .hrow .val { font-size: 12px; max-width: 38%; overflow-wrap: anywhere; }
+  .chat .vcol { min-width: 0; }
+  .chat .vcol .val { min-width: 0; max-width: 100%; text-align: center; }
   .chat .vtrack, .axis { height: var(--plot-height); }
   .chat .vtrack { position: relative; background: none; }
   .chat .vtrack i { position: absolute; }
-  .chat.vwrap { width: max-content; min-width: 100%; padding-left: 3.5rem; box-sizing: border-box; }
+  .chat.vwrap { gap: 8px; padding-left: 56px; }
   .axis {
     position: absolute;
     bottom: calc(0.25rem + 16px);
-    left: 3.5rem;
+    left: 56px;
     right: 0;
     z-index: -1;
     color: var(--chart-axis);

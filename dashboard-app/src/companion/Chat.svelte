@@ -410,7 +410,7 @@
               {/if}
             {/each}
             {#if m.steps?.items.length}
-              <Steps steps={m.steps} live={m.status === 'running'} canStop={m.origin !== 'telegram'} now={nowMs} />
+              <Steps steps={m.steps} live={m.status === 'running'} canStop={stopKey === `Stop ${m.id}`} now={nowMs} />
             {/if}
             {#if m.status === 'running'}
               {#if !m.steps?.items.length}
