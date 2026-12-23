@@ -218,14 +218,14 @@ class CardsScreenTest {
     /** Whole cards stand side by side here, and every letter changes the store that all of them read. */
     @Test fun typing_in_one_card_draws_no_text_of_the_others_again() {
         var draws = 0
-        val words = Json.parseToJsonElement(text("panel", "The page waits for it.")).jsonObject
+        val words = Json.parseToJsonElement("""{"id":"panel","component":"Text","text":{"path":"/summary"}}""").jsonObject
         val counted = object : Map<String, JsonElement> by words {
             override fun get(key: String): JsonElement? { if (key == "variant") draws++; return words[key] }   // it has none, and only a text that is drawn asks for it
             override fun equals(other: Any?) = words == other
             override fun hashCode() = words.hashCode()
         }
         question("1", "Which evening suits the dinner?")
-        approval("2", "Which story should lead the page?", "Harbour at night")
+        approval("2", "Which story should lead the page?", "Harbour at night", summary = "The page waits for it.")
         graph.store.apply(null, JsonObject(mapOf("updateComponents" to JsonObject(mapOf("surfaceId" to JsonPrimitive(gate("2")), "components" to JsonArray(listOf(JsonObject(counted))))))))
         show()
         words("The page waits for it.").assertExists()
@@ -615,7 +615,8 @@ class CardsScreenTest {
 
     private fun Color.contrast(other: Color): Float { val (dark, light) = listOf(luminance(), other.luminance()).sorted(); return (light + 0.05f) / (dark + 0.05f) }
 
-    /** Every text of the list against what is really drawn beneath it. */
+    /** Every text of the list against what is really drawn beneath it. The screen is as high as the list. */
+    @Config(qualifiers = "+h2000dp")
     @Test fun every_text_can_be_read_by_day_and_in_the_dark() {
         approval("1", "Send the December newsletter?", "Send it (recommended)", "Don't send", summary = "It is ready for 214 readers.", risk = "Sending cannot be undone.")
         question("2", "Which evening suits the dinner?")
@@ -627,8 +628,8 @@ class CardsScreenTest {
             rule.runOnIdle { dark = night }
             val texts = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and hasAnyAncestor(hasScrollAction()), useUnmergedTree = true)
             val picture = rule.onRoot().captureToImage().toPixelMap()
-            val shown = texts.fetchSemanticsNodes().indices.map { texts[it] }.filter { it.layout().layoutInput.text.isNotEmpty() && it.fetchSemanticsNode().boundsInRoot.run { !isEmpty && bottom < picture.height } }
-            assertTrue("only ${shown.size} texts are on the screen", shown.size > 15)
+            val shown = texts.fetchSemanticsNodes().indices.map { texts[it] }.filter { it.layout().layoutInput.text.isNotEmpty() }
+            assertTrue("only ${shown.size} texts", shown.size > 20)
             shown.map { text ->
                 val style = text.layout().layoutInput; val place = text.fetchSemanticsNode().boundsInRoot
                 val ground = picture[place.left.toInt() + 1, place.top.toInt() + 1]
