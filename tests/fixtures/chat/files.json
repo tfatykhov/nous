@@ -1,0 +1,272 @@
+[
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "vase.png",
+      "media_type": "image/png",
+      "size": 85000,
+      "width": 320,
+      "height": 200,
+      "caption": "Blue vase"
+    },
+    "part": {
+      "type": "image",
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "vase.png",
+      "media_type": "image/png",
+      "size": 85000,
+      "width": 320,
+      "height": 200,
+      "caption": "Blue vase"
+    },
+    "fallback": {
+      "type": "text",
+      "text": "Picture: vase.png"
+    },
+    "meta": "PNG, 85 KB",
+    "description": "Blue vase"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "tower.jpg",
+      "media_type": "image/jpeg",
+      "size": 320000,
+      "width": 300,
+      "height": 1200,
+      "caption": null
+    },
+    "part": {
+      "type": "image",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "tower.jpg",
+      "media_type": "image/jpeg",
+      "size": 320000,
+      "width": 300,
+      "height": 1200,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "Picture: tower.jpg"
+    },
+    "meta": "JPEG, 320 KB",
+    "description": "tower.jpg"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "horizon.webp",
+      "media_type": "image/webp",
+      "size": 200000,
+      "width": 1800,
+      "height": 300,
+      "caption": "Across the valley"
+    },
+    "part": {
+      "type": "image",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "horizon.webp",
+      "media_type": "image/webp",
+      "size": 200000,
+      "width": 1800,
+      "height": 300,
+      "caption": "Across the valley"
+    },
+    "fallback": {
+      "type": "text",
+      "text": "Picture: horizon.webp"
+    },
+    "meta": "WebP, 200 KB",
+    "description": "Across the valley"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "stamp.gif",
+      "media_type": "image/gif",
+      "size": 400,
+      "width": 32,
+      "height": 32,
+      "caption": null
+    },
+    "part": {
+      "type": "image",
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "stamp.gif",
+      "media_type": "image/gif",
+      "size": 400,
+      "width": 32,
+      "height": 32,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "Picture: stamp.gif"
+    },
+    "meta": "GIF, 400 bytes",
+    "description": "stamp.gif"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "name": "November workshop inventory and packing notes.pdf",
+      "media_type": "application/pdf",
+      "size": 1200000,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "part": {
+      "type": "file",
+      "id": "00000000-0000-4000-8000-000000000005",
+      "name": "November workshop inventory and packing notes.pdf",
+      "media_type": "application/pdf",
+      "size": 1200000,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "File: November workshop inventory and packing notes.pdf"
+    },
+    "meta": "PDF, 1.2 MB",
+    "description": "November workshop inventory and packing notes.pdf"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "café \"bleu\".txt",
+      "media_type": "application/octet-stream",
+      "size": 1,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "part": {
+      "type": "file",
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "café \"bleu\".txt",
+      "media_type": "application/octet-stream",
+      "size": 1,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "File: café \"bleu\".txt"
+    },
+    "meta": "File, 1 byte",
+    "description": "café \"bleu\".txt"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "unknown.png",
+      "media_type": "application/octet-stream",
+      "size": 0,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "part": {
+      "type": "file",
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "unknown.png",
+      "media_type": "application/octet-stream",
+      "size": 0,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "File: unknown.png"
+    },
+    "meta": "File, 0 bytes",
+    "description": "unknown.png"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "drawing.svg",
+      "media_type": "application/octet-stream",
+      "size": 1500,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "part": {
+      "type": "file",
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "drawing.svg",
+      "media_type": "application/octet-stream",
+      "size": 1500,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "File: drawing.svg"
+    },
+    "meta": "File, 1.5 KB",
+    "description": "drawing.svg"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000009",
+      "name": "paper boat.mp4",
+      "media_type": "video/mp4",
+      "size": 2500000,
+      "width": 640,
+      "height": 480,
+      "caption": "Folding the sail."
+    },
+    "part": {
+      "type": "video",
+      "id": "00000000-0000-4000-8000-000000000009",
+      "name": "paper boat.mp4",
+      "media_type": "video/mp4",
+      "size": 2500000,
+      "width": 640,
+      "height": 480,
+      "caption": "Folding the sail."
+    },
+    "fallback": {
+      "type": "text",
+      "text": "Video: paper boat.mp4"
+    },
+    "meta": "MP4, 2.5 MB",
+    "description": "Folding the sail."
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "name": "clouds.webm",
+      "media_type": "video/webm",
+      "size": 2500000,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "part": {
+      "type": "video",
+      "id": "00000000-0000-4000-8000-000000000010",
+      "name": "clouds.webm",
+      "media_type": "video/webm",
+      "size": 2500000,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "Video: clouds.webm"
+    },
+    "meta": "WebM, 2.5 MB",
+    "description": "clouds.webm"
+  }
+]

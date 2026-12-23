@@ -65,6 +65,8 @@ Parts, each with a `type`:
 
 - `{"type": "text", "text": string}`
 - `{"type": "chart", "chart": object}` for clients that request [charts](#charts).
+- `{"type": "image" | "video" | "file", "id", "name", "media_type", "size", "width", "height", "caption"}`
+  for clients that request [files](#files).
 - `{"type": "surface", "surface_id", "title", "kind", "state", "message"?}`: a card or app the reply showed.
   `title` may be empty. `kind` is an open list: `micro_app` is an app, any other value, also an unknown one, is a card.
   `state` is `open`, or `closed` with `message`, a plain sentence to show in its place.
@@ -96,9 +98,30 @@ examples](../../tests/fixtures/chat/tables.json). A numbered list starts with th
 can still occur (quotes, nested lists): show them as written, never drop them. The text of a `user` message is not
 Markdown: show it as it was typed.
 
-A file Nous sends goes to Telegram only; the text of the reply then has the line `Sent to Telegram: <name>` (not in a
-reply to `POST /chat`, which is not streamed).
+## Files
+
+Send `files=1` on every read of `/conversation/messages`, including older pages. Without that exact value, each
+attachment becomes a single text part saying `Picture: <name>`, `Video: <name>` or `File: <name>`.
+The server saves the part as soon as it keeps a copy. An app turn attaches the file here by default, even without a
+Telegram bot. For a Telegram send in the owner's chat, Telegram receives the original delivery first. If only the
+copy fails, the reply says `Sent to Telegram: <name>` and the original stays in place.
 What the owner attached in Telegram is a line of their text, `Picture` or `File: <name>`, without the file itself.
+
+The `id` is a random UUID string. Use `name` for display and `size` in bytes for the size label. `media_type`
+comes from the bytes. Use the caption for the description, or the name when the caption is null. Reserve the
+picture's width and height in pixels. For a video with null dimensions reserve 16:9 and use the browser's controls.
+Documents have null dimensions. See the [shared cases](../../tests/fixtures/chat/files.json).
+
+Fetch `GET /conversation/files/{id}` with the same proof as for messages. Chat must be on. PNG, JPEG, GIF,
+WebP, MP4 and WebM open inline. Byte ranges allow seeking. Use `?download=1` to save a copy. Downloads always
+use `application/octet-stream`, including PDF, SVG and HTML. The server sends a UTF-8 filename, `nosniff`,
+`Content-Security-Policy: sandbox; default-src 'none'` and `Cache-Control: private, max-age=31536000, immutable`.
+An unknown, expired or other agent's file returns 404. Show “No longer kept” in place of the attachment.
+
+Migration 163 adds `heart.chat_files`. The `nous` service stores immutable copies under their ids in
+`/var/lib/nous/chat-files` on the private `nous-chat-files` volume. Keep this volume with the database when
+moving the installation. The daily message sweep removes copies after 365 days and trims each agent's files
+oldest first to 2 GiB, skipping running replies. It gives unmatched rows and files a day before removal.
 
 ## Newer servers and older clients
 
@@ -116,7 +139,7 @@ them:
 ## Charts
 
 Send `charts=1` on every read to receive charts, including in older messages and replies made for Telegram. The web
-client sends both `charts=1` and `tables=1`. Without exactly `charts=1`, a chart becomes a text part with its title
+client sends `charts=1`, `tables=1` and `files=1`. Without exactly `charts=1`, a chart becomes a text part with its title
 and a Markdown table. Only `tables=1` keeps that table. A client that sends neither option sees a list.
 
 ```json

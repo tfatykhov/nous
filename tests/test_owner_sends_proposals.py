@@ -67,7 +67,7 @@ def world(tmp_path):
     workspace = (tmp_path / "ws").resolve()
     (workspace / "report.txt").write_text("r")
     runner, settings = build(str(workspace))
-    for name, value in {"email_tool_enabled": True, "email_max_attachment_mb": 1}.items():
+    for name, value in {"email_tool_enabled": True, "email_max_attachment_mb": 1, "telegram_bot_token": "test"}.items():
         object.__setattr__(settings, name, value)
     dispatcher = ToolDispatcher()
     register_email_tools(dispatcher, settings)

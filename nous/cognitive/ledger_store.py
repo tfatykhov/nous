@@ -747,8 +747,8 @@ class LedgerStore:
 
         Pass ``output_of`` (the tool name) when ``result_summary`` is the
         tool's raw output, so it is stored in the form that tool allows.
-        ``external_ref`` is the provider's id (SMTP Message-ID, Telegram
-        message_id); ``keyed`` waits the keyed-send timeout.
+        ``external_ref`` identifies the delivery (SMTP Message-ID, Telegram
+        message_id or chat:<file id>). ``keyed`` waits the keyed-send timeout.
         """
         if status not in _TERMINAL:
             raise ValueError(f"cannot close a ledger row as {status!r}")

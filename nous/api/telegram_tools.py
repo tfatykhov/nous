@@ -1,8 +1,4 @@
-"""Telegram file delivery tool (Issue #220 Phase 1).
-
-Provides send_file tool for delivering generated files to Telegram
-via sendPhoto (images) and sendDocument (everything else).
-"""
+"""Deliver files to an owner reply or to Telegram."""
 
 from __future__ import annotations
 
@@ -16,17 +12,19 @@ import httpx
 
 from nous.api import telegram_delivery
 from nous.api.call_outcome import CallOutcome, TelegramDelivery, current_outcome
+from nous.api.execution_context import ChatDelivery
 from nous.api.tools import _tool_error
 from nous.api.video_inspection import VideoRefused, inspect_video
+from nous.cognitive.execution_ledger import CHAT_FILE_SHOWN
 from nous.config import Settings
 
 logger = logging.getLogger(__name__)
 
 
-def _read_bytes(path: str) -> bytes:
+def _read_bytes(path: str, limit: int = -1) -> bytes:
     """Read a file's bytes (run off-loop via asyncio.to_thread — AS-6)."""
     with open(path, "rb") as f:
-        return f.read()
+        return f.read(limit)
 
 # Telegram Bot API base URL
 _TG_API = "https://api.telegram.org/bot{token}/{method}"
@@ -92,8 +90,9 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         cleanup: bool = False,
         send_label: str | None = None,  # harness 2b: read by the idempotency key, not by the send
         step_id: str | None = None,
+        _chat_delivery: ChatDelivery | None = None,
     ) -> dict[str, Any]:
-        """Send a file to Telegram via sendPhoto or sendDocument.
+        """Attach a file to the app reply, or use Telegram's sendPhoto or sendDocument.
 
         Args:
             file_path: Path to the file to send.
@@ -104,13 +103,21 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         Returns:
             MCP-compliant response with send confirmation or error.
         """
-        # Validate configuration
+        outcome = current_outcome()
+        designated = outcome is not None and outcome.telegram_delivery is not None
+        app = _chat_delivery is not None and _chat_delivery.app and not designated and step_id is None
+        local = app and chat_id is None
+        if app and chat_id is not None and (
+            not settings.telegram_chat_id or str(chat_id) != str(settings.telegram_chat_id)
+        ):
+            return _error("chat_id not permitted; files may only be sent to the configured chat.")
+
         token = settings.telegram_bot_token
-        if not token:
+        if not local and not token:
             return _error("Telegram bot token not configured. Set NOUS_TELEGRAM_BOT_TOKEN.")
 
         target_chat = chat_id or settings.telegram_chat_id
-        if not target_chat:
+        if not local and not target_chat:
             return _error("No chat_id provided and NOUS_TELEGRAM_CHAT_ID not configured.")
         # AS-3: outbound recipient allowlist. When a default chat is configured,
         # an explicit chat_id must match it — prevents file exfiltration to an
@@ -121,7 +128,6 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         ):
             return _error("chat_id not permitted; files may only be sent to the configured chat.")
 
-        outcome = current_outcome()
         if outcome is not None and outcome.telegram_delivery is not None:
             return await _send_designated(
                 outcome,
@@ -144,7 +150,24 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         # Validate size
         ok, size_msg = _validate_file_size(file_path)
         if not ok:
-            return _error(size_msg)
+            return _error("File too large. The limit is 50MB." if local else size_msg)
+
+        if local:
+            try:
+                content = await asyncio.to_thread(_read_bytes, file_path, _MAX_FILE_SIZE + 1)
+                if len(content) > _MAX_FILE_SIZE:
+                    return _error("File too large. The limit is 50MB.")
+                kept = await _chat_delivery.save(os.path.basename(file_path), content, caption)
+            except Exception as exc:
+                logger.warning("Cannot attach a chat file (%s)", type(exc).__name__)
+                kept = None
+            if not kept:
+                return _error("Could not store the file in the reply.")
+            if outcome is not None:
+                outcome.external_ref = f"chat:{kept}"
+            if cleanup:
+                _cleanup(file_path)
+            return _ok(CHAT_FILE_SHOWN)
 
         # Determine send method
         method = _detect_send_method(file_path)
@@ -196,12 +219,15 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
                 sent = result.get("result")
                 message_id = sent.get("message_id") if isinstance(sent, dict) else None
                 outcome.external_ref = str(message_id) if message_id not in (None, "") else None
-            if cleanup:
-                try:
-                    os.remove(file_path)
-                except OSError:
-                    logger.warning("Failed to clean up file: %s", file_path)
             filename = os.path.basename(file_path)
+            copied = _chat_delivery is None
+            if _chat_delivery is not None:
+                try:
+                    copied = bool(await _chat_delivery.save(filename, content, caption))
+                except Exception as exc:
+                    logger.warning("Cannot keep a delivered file (%s)", type(exc).__name__)
+            if cleanup and copied:
+                _cleanup(file_path)
             warning = f" (Note: {size_msg})" if size_msg else ""
             return _ok(
                 f"File sent successfully: {filename} via {method} to chat {target_chat}.{warning}"
@@ -217,6 +243,13 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         return _error(f"Telegram API error: {desc}")
 
     return send_file
+
+
+def _cleanup(file_path: str) -> None:
+    try:
+        os.remove(file_path)
+    except OSError:
+        logger.warning("Failed to clean up file: %s", file_path)
 
 
 # Errors raised before the request leaves the client: nothing reached Telegram.
@@ -365,8 +398,9 @@ def _error(text: str) -> dict[str, Any]:
 
 _SEND_FILE_SCHEMA = {
     "description": (
-        "Send a file to Telegram. Images (png, jpg, gif, webp) are sent as photos; "
-        "all other files as documents. "
+        "Put a picture, video or file in the owner's reply without a card or app. "
+        "In companion chat, omit chat_id to attach it here. "
+        "Other sends go to Telegram as photos or documents. "
         "Use after generating a file with write_file, bash, or run_python."
     ),
     "type": "object",
@@ -385,7 +419,7 @@ _SEND_FILE_SCHEMA = {
         },
         "chat_id": {
             "type": "string",
-            "description": "Telegram chat ID. Default: the owner's chat.",
+            "description": "For a Telegram send, the configured chat ID. Usually omit this.",
         },
         "cleanup": {
             "type": "boolean",
@@ -406,6 +440,7 @@ _SEND_FILE_SCHEMA = {
 def register_telegram_tools(
     dispatcher, settings: Settings, http_client: httpx.AsyncClient,
 ) -> None:
-    """Register Telegram tools with the dispatcher."""
+    """Keep the normal dispatcher and policy path even for a tokenless app."""
+    dispatcher.chat_file_only = not settings.telegram_bot_token
     handler = create_send_file_tool(settings, http_client)
     dispatcher.register("send_file", handler, _SEND_FILE_SCHEMA, dry_check=_file_problem)

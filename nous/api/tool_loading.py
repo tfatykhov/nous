@@ -104,6 +104,7 @@ PROMPT_TOOLS: frozenset[str] = frozenset(
         "recall_deep",
         "record_decision",
         "run_python",
+        "send_file",
         "web_fetch",
         "web_search",
         "write_file",
