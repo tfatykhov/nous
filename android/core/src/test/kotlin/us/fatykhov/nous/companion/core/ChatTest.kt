@@ -742,7 +742,7 @@ class ChatTest {
         val chat = chat(server)
         chat.onScreen(true); runCurrent()
         chat.newChat(); runCurrent()
-        val marker = sample("new-chat-1-tapped").replace(Regex(""""client_id": null,(\s+"parts": \[])"""), """"client_id": "${chat.entries.single().clientId}",$1""")
+        val marker = sample("new-chat-1-tapped").replace("0d9b6c38-41e7-4f2a-9c85-b7e3a1f4d620", chat.entries.single().clientId)
         server.answer("$LIST?after=218&seen=k7-152", res(200, marker)); runCurrent()
         assertEquals("new", chat.messages.last().role)
         assertEquals(emptyList(), chat.entries)
@@ -1335,6 +1335,15 @@ class ChatTest {
             assertEquals(ChatState.NO_CHAT to listOf(true), chat.state to chat.entries.map { it.setAside })
             advanceTimeBy(3_600_000); runCurrent()
             assertEquals(listOf(LIST), server.log.filter { it.startsWith(LIST) })
+        }
+    }
+
+    @Test fun a_reply_can_be_stopped_whatever_its_origin_unless_it_is_telegrams() = runTest {
+        for (origin in listOf("phone", "companion", "watch", "telegram")) {
+            val chat = chat(ChatServer(LIST to res(200, sample("sent-2-comes-back").replace("\"phone\"", "\"$origin\""))))
+            chat.onScreen(true); runCurrent()
+            assertEquals(if (origin == "telegram") ChatButton.SEND_OFF else ChatButton.STOP, chat.button, origin)
+            chat.onScreen(false)
         }
     }
 }

@@ -2,6 +2,7 @@
   "rev": "k7-33",
   "reset": false,
   "more": false,
+  "open_surfaces": [],
   "messages": [
     {
       "id": 104,

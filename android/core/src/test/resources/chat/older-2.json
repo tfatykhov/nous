@@ -2,6 +2,7 @@
   "rev": "k7-152",
   "reset": false,
   "more": false,
+  "open_surfaces": [],
   "messages": [
     {"id": 101, "role": "user", "origin": "telegram", "status": "done", "reply_to": null, "session": "s-1", "at": "2026-12-22T13:20:05+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "What is still open for Lisbon?"}]},
     {"id": 102, "role": "assistant", "origin": "telegram", "status": "done", "reply_to": 101, "session": "s-1", "at": "2026-12-22T13:20:05+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Three things are still open:\n\n**Item — State**\n- **Airport transfer** — not booked, about €25\n- **Castle tickets** — sold out on Sunday, free on Monday\n- **Dinner on Friday** — table for two at 20:00, not confirmed\n\nBook the transfer first."}]},

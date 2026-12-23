@@ -2,6 +2,9 @@
   "rev": "k7-36",
   "reset": false,
   "more": false,
+  "open_surfaces": [
+    "nous:chat:micro_app:4e1b9c"
+  ],
   "messages": [
     {
       "id": 105,

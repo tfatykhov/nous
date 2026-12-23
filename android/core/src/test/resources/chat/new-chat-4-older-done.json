@@ -2,11 +2,12 @@
   "rev": "k7-160",
   "reset": false,
   "more": false,
+  "open_surfaces": [],
   "messages": [
     {
       "id": 220,
       "role": "assistant",
-      "origin": "phone",
+      "origin": "companion",
       "status": "done",
       "reply_to": 219,
       "session": "s-4",
@@ -23,19 +24,19 @@
     {
       "id": 221,
       "role": "new",
-      "origin": "phone",
+      "origin": "companion",
       "status": "done",
       "reply_to": null,
       "session": null,
       "at": "2026-12-22T18:11:30+00:00",
       "activity": null,
-      "client_id": null,
+      "client_id": "0d9b6c38-41e7-4f2a-9c85-b7e3a1f4d620",
       "parts": []
     },
     {
       "id": 222,
       "role": "user",
-      "origin": "phone",
+      "origin": "companion",
       "status": "done",
       "reply_to": null,
       "session": "s-5",
@@ -52,7 +53,7 @@
     {
       "id": 223,
       "role": "assistant",
-      "origin": "phone",
+      "origin": "companion",
       "status": "done",
       "reply_to": 222,
       "session": "s-5",

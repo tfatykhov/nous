@@ -2,6 +2,7 @@
   "rev": "k7-152",
   "reset": false,
   "more": true,
+  "open_surfaces": [],
   "messages": [
     {"id": 158, "role": "assistant", "origin": "telegram", "status": "done", "reply_to": 157, "session": "s-3", "at": "2026-12-22T16:15:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Noted. That makes €191."}]},
     {"id": 159, "role": "user", "origin": "telegram", "status": "done", "reply_to": null, "session": "s-3", "at": "2026-12-22T16:18:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Pastries, €5"}]},

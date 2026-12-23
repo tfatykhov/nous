@@ -2,6 +2,7 @@
   "rev": "k7-152",
   "reset": false,
   "more": true,
+  "open_surfaces": [],
   "messages": [
     {"id": 169, "role": "new", "origin": "telegram", "status": "done", "reply_to": null, "session": null, "at": "2026-12-22T16:33:00+00:00", "activity": null, "client_id": null, "parts": []},
     {"id": 170, "role": "user", "origin": "telegram", "status": "done", "reply_to": null, "session": "s-4", "at": "2026-12-22T16:33:00+00:00", "activity": null, "client_id": null, "parts": [{"type": "text", "text": "Museum, €12"}]},
