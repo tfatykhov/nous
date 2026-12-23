@@ -49,6 +49,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -65,6 +67,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.core.PairingWords
@@ -363,6 +366,25 @@ class ConnectScreensTest {
         lastCrash(ctx).writeText("report")
         remove()
         assertTrue(!lastCrash(ctx).exists())
+    }
+
+    /** The next Nous must not show what was answered to this one, also when a reply comes after the phone was removed. */
+    @Test fun removing_the_phone_forgets_the_cards_and_the_answers() {
+        graph(base, paired = true); show()
+        val answered = Answered("Water the plants?", "Yes", "2026-12-22T14:05:59Z")
+        rule.runOnIdle {
+            listOf("kept", "waiting").forEach {
+                graph.store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"$it","catalogId":"c","components":[],"dataModel":{}}}""").jsonObject)
+                graph.store.awaitReply(it)
+            }
+            graph.store.replied("kept", answered)
+        }
+        remove()
+        rule.runOnIdle {
+            graph.store.replied("waiting", answered)
+            assertEquals(emptyMap<String, Answered>(), graph.store.answered)
+            assertEquals(0, graph.store.ordered().size)
+        }
     }
 
     @Test fun remove_pressed_twice_still_says_that_nous_did_not_confirm() {

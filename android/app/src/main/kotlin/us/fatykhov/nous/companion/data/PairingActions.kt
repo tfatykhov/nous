@@ -78,6 +78,7 @@ class PairingActions(private val graph: AppGraph) {
     fun disconnect(onDone: () -> Unit) = enqueue(Op.DISCONNECT) {
         if (!graph.settings.configured) { onDone(); return@enqueue null }   // asked twice: the first one's sentence stays
         graph.engine.stop()
+        graph.store.reset()
         graph.push.cancelRegistration()   // a registration still waiting must not put the row back
         val paired = graph.credential.pairedFor(graph.settings.baseUrl) != null
         val report = Pairing.unpair(graph.http, graph.settings.installationId, paired, forget = { graph.credential.clear() })
