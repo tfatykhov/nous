@@ -45,8 +45,9 @@ def _app(tmp_path, on: bool, runner: _Runner | None = None):
     chat.kept = []  # what _begin was asked to keep
     chat.lookups = []  # session ids asked about
 
-    async def begin(origin: str, text: str, client_id: str | None = None) -> Turn:
+    async def begin(origin: str, text: str, client_id: str | None = None, *, telegram=None) -> Turn:
         chat.kept.append(text)
+        chat.received = telegram
         chat._turns[7] = Turn(id=7, origin=origin, session_id=SHARED)
         return chat._turns[7]
 
@@ -83,7 +84,7 @@ async def test_a_picture_without_a_caption_is_not_kept_as_a_question(tmp_path) -
     app, chat, runner = _app(tmp_path, on=True)
     picture = {"filename": "photo_u.jpg", "media_type": "image/jpeg", "data_base64": "aGk="}
     await _call(app, "POST", "/chat", "owner", {**OWNER_CHAT, "message": "", "attachments": [picture]})
-    assert chat.kept == ["Picture"]
+    assert chat.kept == [""] and chat.received[0].content_type == "image"
     assert runner.run_turn.await_args.args[1] == "What can you tell me about this?"
 
 
@@ -93,7 +94,7 @@ async def test_a_proven_telegram_call_joins_and_is_kept(tmp_path) -> None:
     response = await _call(app, "POST", "/chat", "owner", body)
     assert response.json()["session_id"] == SHARED
     assert runner.run_turn.await_args.args[0] == SHARED
-    assert chat.kept == [f"{MESSAGE}\nFile: a.txt"]
+    assert chat.kept == [MESSAGE] and chat.received[0].filename == "a.txt"
     saved = chat._save.await_args.args
     assert saved[1] == "done" and saved[0].parts == [{"type": "text", "text": "hello"}]
 
