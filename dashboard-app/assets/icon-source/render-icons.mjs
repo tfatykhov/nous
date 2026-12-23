@@ -3,7 +3,7 @@
 //   node assets/icon-source/render-icons.mjs
 // Then embed each printed recipe in its PNG as provenance:
 //   .claude/skills/impeccable/scripts/impeccable embed-prompt <png> --prompt "<recipe>"
-// EDGE overrides the browser path. Nothing here is generated imagery: the mark is the Archivo Bold N, outlined.
+// EDGE overrides the browser path. The mark is drawn by hand: see the <desc> of nous-mark.svg.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,31 +14,24 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, '..', '..');
 const EDGE = process.env.EDGE ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const MASTER = readFileSync(join(HERE, 'nous-mark.svg'), 'utf-8');
-const N_PATH = /<path id="n"[^>]* d="([^"]+)"/.exec(MASTER)?.[1];
-if (!N_PATH) throw new Error('nous-mark.svg has no <path id="n">');
+const MARK = MASTER.match(/<path id="(?:n|ribbon)"[^>]*>/g)?.join('');
+if (!MARK || !MARK.includes('id="n"') || !MARK.includes('id="ribbon"')) throw new Error('nous-mark.svg needs <path id="n"> and <path id="ribbon">');
 
 const PLATE = '#12304f';
-const INK = '#eef2f3';
-/** The N's glyph box in font units (Archivo Bold, 1000 per em). */
-const GLYPH = { x0: 76, x1: 678, h: 686 };
-const FONT = 'https://fonts.gstatic.com/s/archivo/v25/k3k6o8UDI-1M0wlSV9XAw6lQkqWY8Q82sJaRE-NWIDdgffTT0zRp8A.ttf';
 
-/** The mark on a 512 plate: corner radius `rx` (0 = full bleed) and the N `frac` of the plate high, centred. */
-function compose(rx, frac, size) {
-  const s = (frac * 512) / GLYPH.h;
-  const tx = (512 - (GLYPH.x1 - GLYPH.x0) * s) / 2 - GLYPH.x0 * s;
-  const ty = (512 - frac * 512) / 2 + frac * 512;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="${size}" height="${size}" style="display:block">` +
-    `<rect width="512" height="512" rx="${rx}" fill="${PLATE}"/>` +
-    `<path fill="${INK}" transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${s.toFixed(5)} ${(-s).toFixed(5)})" d="${N_PATH}"/></svg>`;
+/** The mark on its plate: `view` units of the 108-unit canvas round its centre (54, 54), corner radius `rx` (0 = full bleed). */
+function compose(rx, view, size) {
+  const at = 54 - view / 2;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${at} ${at} ${view} ${view}" width="${size}" height="${size}" style="display:block">` +
+    `<rect x="${at}" y="${at}" width="${view}" height="${view}" rx="${rx}" fill="${PLATE}"/>${MARK}</svg>`;
 }
 
-/** any: the master (rounded plate, transparent corners, RGBA). maskable: full bleed, the N inside the 80% safe circle,
+/** any: the master (rounded plate, transparent corners, RGBA). maskable: full bleed, the mark inside the 80% safe circle,
  * opaque RGBA. apple: full bleed, opaque RGB (iOS fills transparency with black and rounds the corners itself). */
 const KINDS = {
-  any: { rx: 96, frac: 0.56, mode: 'RGBA', note: 'rounded plate (96/512 corners), transparent corners, the N 56% of the side' },
-  maskable: { rx: 0, frac: 0.40, mode: 'RGBA-opaque', note: 'full-bleed plate, the N 40% of the side inside the 80% safe circle' },
-  'apple-touch': { rx: 0, frac: 0.50, mode: 'RGB', note: 'full-bleed opaque plate, the N 50% of the side' },
+  any: { rx: 13.5, view: 72, mode: 'RGBA', note: 'rounded plate (13.5/72 corners), transparent corners, the mark 45/72 of the side' },
+  maskable: { rx: 0, view: 90, mode: 'RGBA-opaque', note: 'full-bleed plate, the mark 45/90 of the side inside the 80% safe circle' },
+  'apple-touch': { rx: 0, view: 80, mode: 'RGB', note: 'full-bleed opaque plate, the mark 45/80 of the side' },
 };
 export const TARGETS = [
   { file: 'public/icons/companion-192.png', size: 192, kind: 'any' },
@@ -74,16 +67,15 @@ function main() {
     const k = KINDS[t.kind];
     const html = join(work, `${t.size}-${t.kind}.html`);
     const shot = join(work, `${t.size}-${t.kind}.png`);
-    writeFileSync(html, `<!doctype html><html style="background:transparent"><body style="margin:0;background:transparent">${compose(k.rx, k.frac, t.size)}</body></html>`);
+    writeFileSync(html, `<!doctype html><html style="background:transparent"><body style="margin:0;background:transparent">${compose(k.rx, k.view, t.size)}</body></html>`);
     execFileSync(EDGE, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--default-background-color=00000000',
       '--force-device-scale-factor=1', `--user-data-dir=${join(work, 'edge-profile')}`, `--window-size=${t.size},${t.size}`,
       `--screenshot=${shot}`, pathToFileURL(html).href], { stdio: 'ignore' });
     execFileSync('py', ['-I', '-c', PILLOW, shot, join(APP, t.file), String(t.size), k.mode], { stdio: 'inherit' });
     const recipe = `Rendered by headless ${edgeVersion} from dashboard-app/assets/icon-source/nous-mark.svg at ${t.size}x${t.size} ` +
-      `(${t.kind}: ${k.note}; cropped and saved as ${k.mode === 'RGB' ? 'RGB' : 'RGBA'} with Pillow). Mark: the letter N in ` +
-      `Archivo Bold (wght 700, wdth 100, SIL OFL 1.1, ${FONT}), outlined with fontTools, ${INK} on ${PLATE}. No generated ` +
-      'imagery; brief: PRODUCT.md and .impeccable/surfaces/dashboard-app.md (own world: chart paper, Atlantic blue; no ' +
-      'invented symbol).';
+      `(${t.kind}: ${k.note}; cropped and saved as ${k.mode === 'RGB' ? 'RGB' : 'RGBA'} with Pillow). Mark: a capital N ` +
+      `whose right leg is a bookmark ribbon, #eef2f3 and #f2b84b on ${PLATE}, drawn by hand after generated drafts, chosen by ` +
+      'the owner on 2026-12-22; no font outline.';
     console.log(`${t.file}\t${recipe}`);
   }
 }

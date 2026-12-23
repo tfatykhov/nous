@@ -1,7 +1,9 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
 import ImageView from './ImageView.svelte';
+import Renderer from '../Renderer.svelte';
 import { store } from '../store.svelte';
+import { transport } from '../transport';
 
 // A picture from Nous's own address loads at once; one from any other host
 // loads nothing until its button is pressed, once per address.
@@ -59,8 +61,33 @@ describe('ImageView', () => {
     const img = container.querySelector('img')!;
     expect(img.getAttribute('src')).toBe('https://example.com/a.png');
     expect(img.getAttribute('alt')).toBe('A trip');
+    expect(img.getAttribute('referrerpolicy')).toBe('no-referrer');
     expect(container.querySelector('button')).toBeNull();
     expect(document.activeElement).toBe(img);
+  });
+
+  it('the press shows the picture and leaves the Button around it alone', async () => {
+    const post = vi.spyOn(transport, 'postAction').mockResolvedValue({ ok: true, message: 'sent' });
+    store.apply(null, {
+      version: 'v1.0',
+      createSurface: {
+        surfaceId: SURFACE,
+        catalogId: 'basic',
+        components: [
+          { id: 'root', component: 'Button', child: 'pic', action: { event: { name: 'send' } } },
+          { id: 'pic', component: 'Image', url: 'https://example.com/a.png' },
+        ],
+        dataModel: {},
+      },
+    } as never);
+    const { container } = render(Renderer, { props: { surfaceId: SURFACE, componentId: 'root' } });
+    await fireEvent.click(container.querySelector('button.gate')!);
+    expect(container.querySelector('img')).not.toBeNull();
+    expect(post).not.toHaveBeenCalled();
+
+    await fireEvent.click(container.querySelector('img')!);
+    expect(post).toHaveBeenCalledTimes(1);
+    post.mockRestore();
   });
 
   it('a bound address that changes asks again', async () => {

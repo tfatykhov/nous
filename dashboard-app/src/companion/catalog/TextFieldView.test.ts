@@ -41,6 +41,16 @@ describe('TextField — typed text across a reload of the card', () => {
     expect(await typeThenReload('n1')).toBe('half a sentence');
   });
 
+  it('keeps the text of an obscured field out of the storage', async () => {
+    const secret = card('n1');
+    Object.assign(secret.createSurface.components[1], { variant: 'obscured' });
+    store.apply(null, secret);
+    const { container } = render(Renderer, { props: { surfaceId: 'tf', componentId: 'root' } });
+    await fireEvent.input(container.querySelector('input')!, { target: { value: 'hush' } });
+    expect(store.surfaces.tf.dataModel.answer).toBe('hush');
+    expect(JSON.stringify({ ...sessionStorage })).not.toContain('hush');
+  });
+
   it('starts empty when the card was replaced', async () => {
     expect(await typeThenReload('n2')).toBe('');
   });

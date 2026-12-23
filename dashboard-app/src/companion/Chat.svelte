@@ -1,0 +1,716 @@
+<script module lang="ts">
+  /** Where the reader was when the chat left the screen; null at its end. A card opened on its own comes back here. */
+  let place: number | null = null;
+</script>
+
+<script lang="ts">
+  // F127: the owner's chat, one conversation with the private Telegram chat. Reading and sending are in
+  // talk.svelte.ts; this is the screen. The rules of the format are in docs/reference/companion-chat.md.
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import Text from './catalog/Text.svelte';
+  import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
+  import { store } from './store.svelte';
+
+  /** `card` draws one live card in its own frame: the frame's style belongs to the shell. */
+  let { card }: { card: Snippet<[string]> } = $props();
+
+  const MAX = 32000;
+  const NEAR = 30000;
+  const DRAFT = 'nous.chat.draft';
+
+  const ACTIVITY: Record<string, string> = {
+    waiting: 'Waiting its turn',
+    thinking: 'Thinking',
+    tool: 'Using a tool',
+    writing: 'Writing',
+  };
+  const ENDED: Record<string, string> = { stopped: 'Stopped', failed: 'Failed', interrupted: 'Cut off' };
+  const SAID: Record<string, string> = {
+    stopped: 'Reply stopped',
+    failed: 'Reply failed',
+    interrupted: 'Reply was cut off',
+  };
+
+  /** The page's word for a value of the server, which may be one this page does not know. */
+  const word = (words: Record<string, string>, value: string | undefined, other: string) =>
+    value !== undefined && Object.hasOwn(words, value) ? words[value] : other;
+
+  let text = $state('');
+  let note = $state(''); // what went wrong with Stop or New chat
+  let said = $state(''); // for a screen reader, one sentence at a time
+  let root: HTMLElement | null = $state(null);
+  let field: HTMLTextAreaElement | null = $state(null);
+  let loadingOlder = $state(false);
+
+  // ---- what is going on ----
+  const running = $derived(chat.messages.filter((m) => m.role === 'assistant' && m.status === 'running'));
+  /** The reply being made, as opposed to those that wait behind it. After New chat an older one can still be ending
+   * beside it: the newer one counts. */
+  const current = $derived(running.findLast((m) => m.activity?.state !== 'waiting'));
+  const full = $derived(running.filter((m) => m.origin !== 'telegram').length >= 4);
+  const length = $derived(text.length < NEAR ? 0 : [...text].length);
+  const blank = $derived(text.trim() === '');
+  /** What a Stop button does now, by the reply it ends; empty when no reply can be stopped from here. */
+  const stopKey = $derived(current && current.origin !== 'telegram' ? `Stop ${current.id}` : '');
+  /** The filled button, and the Stop beside it that is there while there is a draft. */
+  const mainDoes = $derived(blank && stopKey ? stopKey : 'Send');
+  const asideDoes = $derived(blank ? '' : stopKey);
+  const label = $derived(mainDoes === 'Send' ? 'Send' : 'Stop');
+  const canSend = $derived(!blank && !full && length <= MAX);
+
+  const line = $derived.by(() => {
+    if (note) return note;
+    const count = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'character' : 'characters'}`;
+    if (length > MAX) return `${count(length - MAX)} too many.`;
+    if (length >= NEAR) return `${count(MAX - length)} left`;
+    if (chat.status === 'offline') return 'No connection. Trying again.';
+    if (full) return 'Four replies are waiting. Send when one has ended.';
+    if (current?.origin === 'telegram') return 'This reply is for Telegram. It cannot be stopped here.';
+    return '';
+  });
+
+  /** Each card is drawn live once: in the newest message that shows it. */
+  const newest = $derived.by(() => {
+    const at: Record<string, number> = {};
+    for (const m of chat.messages) for (const p of m.parts) if (p.type === 'surface') at[String(p.surface_id)] = m.id;
+    return at;
+  });
+
+  // ---- the buttons ----
+  // After Send the field is empty, so the button turns into Stop under the same finger, and the next reply can begin
+  // under it. A tap counts only when what the button does has not changed for half a second and was the same when the
+  // finger went down.
+  const changedAt = { main: 0, aside: 0 };
+  const downOn: { main: string | null; aside: string | null } = { main: null, aside: null };
+  $effect(() => {
+    void mainDoes;
+    changedAt.main = performance.now();
+  });
+  $effect(() => {
+    void asideDoes;
+    changedAt.aside = performance.now();
+  });
+
+  function meant(button: 'main' | 'aside', now: string): boolean {
+    const same = downOn[button] === null || downOn[button] === now;
+    downOn[button] = null;
+    return same && performance.now() - changedAt[button] >= 500;
+  }
+
+  /** The press ended without a click. A finger's leaves the button also just before its click, so only a mouse counts. */
+  function dropped(button: 'main' | 'aside', e: PointerEvent) {
+    if (e.type === 'pointercancel' || e.pointerType === 'mouse') downOn[button] = null;
+  }
+
+  function press() {
+    if (!meant('main', mainDoes)) return;
+    if (label === 'Send') send();
+    else void stop();
+  }
+
+  function pressAside(e: MouseEvent) {
+    if (!meant('aside', asideDoes)) return;
+    void stop();
+    refocus(e);
+  }
+
+  async function stop() {
+    note = '';
+    const id = current!.id;
+    if (!(await chat.stop(id)) && current?.id === id) note = 'Could not stop the reply. Try again.';
+  }
+  // It is about the reply that was there: another one, or none, makes it untrue, and it would hide the other lines.
+  $effect(() => {
+    void current?.id;
+    note = '';
+  });
+
+  function send() {
+    if (!canSend) return;
+    note = '';
+    chat.send(text);
+    text = '';
+    keepDraft();
+    field?.focus();
+    void tick().then(toEnd); // once the message is in the list
+  }
+
+  const canStart = $derived(
+    !chat.starting && !chat.pending.some((p, i) => p.state === 'sending' && (stuck < 0 || i < stuck)),
+  );
+
+  async function startNew() {
+    if (!canStart) return;
+    note = '';
+    if (!(await chat.startNew())) note = 'Could not start a new chat. Try again.';
+  }
+
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    // On a touch screen Enter is a new line and the button sends.
+    const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+    if (touch && !e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    send();
+  }
+
+  // A browser without `field-sizing` (style below): the field gets the height of its text; the style keeps the limit.
+  $effect(() => {
+    void text;
+    if (!field || globalThis.CSS?.supports?.('field-sizing', 'content')) return;
+    field.style.height = 'auto';
+    field.style.height = `${field.scrollHeight + 2}px`; // 2: its border
+  });
+
+  // The draft survives the reload that signing in needs.
+  function keepDraft() {
+    try {
+      if (text) sessionStorage.setItem(DRAFT, text);
+      else sessionStorage.removeItem(DRAFT);
+    } catch {
+      // no storage: a reload loses the draft
+    }
+  }
+
+  // ---- the list ----
+  let atEnd = $state(true);
+  let lastTop = 0;
+  /** Only a reader who moves up leaves the end: when a reply grows fast, the page is behind for a moment by itself. */
+  function onScroll() {
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 80) atEnd = true;
+    else if (scrollY < lastTop) atEnd = false;
+    lastTop = scrollY;
+  }
+  // At the end this page holds the place; the browser would move it up when the text above is drawn again.
+  $effect(() => {
+    document.documentElement.style.overflowAnchor = atEnd ? 'none' : '';
+    return () => void (document.documentElement.style.overflowAnchor = '');
+  });
+
+  function toEnd() {
+    atEnd = true;
+    scrollTo?.(0, document.documentElement.scrollHeight);
+    lastTop = scrollY;
+  }
+
+  // What makes the page longer (new text, a card that has loaded, the field growing, a notice above the chat) moves it
+  // only for a reader who is at its end.
+  $effect(() => {
+    if (typeof ResizeObserver !== 'function') return;
+    const grown = new ResizeObserver(() => {
+      if (atEnd) toEnd();
+    });
+    grown.observe(document.body);
+    return () => grown.disconnect();
+  });
+
+  function remove(clientId: string) {
+    chat.discard(clientId);
+    field?.focus(); // the button that had it is gone
+  }
+
+  /** The pressed button is about to go: a press by keyboard, screen reader (detail 0) or mouse goes on in the field. A
+   * finger's does not, since the field would open the keyboard. */
+  function refocus(e: MouseEvent) {
+    if (e.detail === 0 || (e as PointerEvent).pointerType === 'mouse') void tick().then(() => field?.focus({ preventScroll: true }));
+  }
+
+  // The field goes when the login has run out or the chat is switched off: who was in it goes on at the button there.
+  let inComposer = false;
+  $effect.pre(() => {
+    void chat.status;
+    inComposer = !!document.activeElement?.closest('.composer');
+  });
+  $effect(() => {
+    if (chat.status !== 'signin' && chat.status !== 'off') return;
+    if (inComposer) root?.querySelector<HTMLElement>(chat.status === 'off' ? '.older' : '.composer .btn')?.focus();
+  });
+
+  async function older(e: MouseEvent) {
+    if (loadingOlder) return;
+    loadingOlder = true;
+    const height = document.documentElement.scrollHeight;
+    const top = scrollY;
+    await chat.loadOlder();
+    await tick();
+    loadingOlder = false;
+    if (!root) return; // the chat has left the screen
+    if (!chat.hasOlder) refocus(e);
+    // Hold the place, unless the browser has done so itself (it does not at the very top).
+    const grown = document.documentElement.scrollHeight - height;
+    if (scrollY === top && grown > 0) scrollBy(0, grown);
+  }
+
+  // ---- said once to a screen reader; the growing text is not a live region ----
+  let replying: number | null = null;
+  $effect(() => {
+    const now = current?.id ?? null;
+    const messages = chat.messages;
+    untrack(() => {
+      if (now === replying) return;
+      const ended = messages.find((m) => m.id === replying && m.status !== 'running');
+      const words = [ended && word(SAID, ended.status, 'Reply finished'), now !== null && 'Nous is replying'];
+      const next = words.filter(Boolean).join('. ');
+      if (next) said = next === said ? `${next}\u00a0` : next; // the same words twice are heard only when the text differs
+      replying = now;
+    });
+  });
+  /** The first message that did not get through; those behind it wait for it. */
+  const stuck = $derived(chat.pending.findIndex(blocks));
+  const unsent = $derived(chat.pending.filter((p) => p.state === 'failed').length);
+  $effect(() => {
+    say(unsent > 0 ? 'Message not sent' : '', 'unsent');
+  });
+  /** What stands beside the button, but not every step of the count. */
+  const spoken = $derived(chat.status === 'signin' ? 'Sign in again to chat.' : chat.status === 'off' ? 'The chat is switched off.' : length > MAX && !note ? 'The message is too long.' : note || length < NEAR ? line : '');
+  $effect(() => {
+    say(spoken, 'line');
+  });
+
+  /** Says a sentence, and takes it back when it no longer holds, so that it is said again the next time. */
+  const last: Record<string, string> = {};
+  function say(words: string, about: string) {
+    untrack(() => {
+      if (words) said = words;
+      else if (said === last[about]) said = '';
+      last[about] = words;
+    });
+  }
+
+  onMount(() => {
+    try {
+      text = sessionStorage.getItem(DRAFT) ?? '';
+    } catch {
+      // no storage
+    }
+    chat.open();
+    if (place !== null) {
+      atEnd = false;
+      void tick().then(() => scrollTo?.(0, place ?? 0));
+    }
+    return () => {
+      place = atEnd ? null : scrollY;
+      chat.close();
+    };
+  });
+
+  const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+  const dated = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  function when(at: string): string {
+    const d = new Date(at);
+    if (Number.isNaN(d.getTime())) return '';
+    return (d.toDateString() === new Date().toDateString() ? clock : dated).format(d);
+  }
+
+  function plain(m: Message | Pending): string {
+    return 'clientId' in m ? m.text : m.parts.map((p) => (p.type === 'text' ? (p.text ?? '') : '')).join('');
+  }
+</script>
+
+<svelte:window onscroll={onScroll} onresize={() => atEnd && toEnd()} />
+
+{#snippet closed(part: Part, words: string)}
+  <p class="gone">
+    {#if part.title}<strong>{part.title}</strong>{/if}
+    {words}
+  </p>
+{/snippet}
+
+<div class="chat" bind:this={root}>
+  <h1 class="sr">Chat</h1>
+  {#if chat.status === 'off'}
+    <p class="state">The chat is switched off. <a href="#/">Back to the cards</a></p>
+    <button class="btn older" onclick={(e) => (chat.open(), refocus(e))}>Check again</button>
+  {:else}
+    {#if chat.hasOlder}
+      <button class="btn older" aria-disabled={loadingOlder} onclick={older}>Show older messages</button>
+    {/if}
+
+    {#if chat.shown.length === 0}
+      <p class="state">
+        {#if chat.status === 'live'}
+          No messages yet. What you write here and in Telegram is one conversation.
+        {:else if chat.status === 'loading'}
+          Loading the chat.
+        {/if}
+      </p>
+    {/if}
+
+    <ol class="list" aria-label="Messages">
+      {#each chat.shown as m ('clientId' in m ? m.clientId : (m.client_id ?? m.id))}
+        {#if 'clientId' in m || m.role === 'user'}
+          <li class="mine">
+            <span class="sr">You</span>
+            <p class="bubble" dir="auto">{plain(m)}</p>
+            <p class="meta">
+              {#if !('clientId' in m)}
+                {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
+                <time datetime={m.at}>{when(m.at)}</time>
+              {:else if m.state === 'failed'}
+                <span class="bad">Not sent{m.error ? `. ${m.error}` : ''}</span>
+                {#if !m.final}<button class="link" onclick={(e) => (chat.retry(m.clientId), refocus(e))}>Send again</button>{/if}
+                <button class="link" onclick={() => remove(m.clientId)}>Remove</button>
+              {:else if stuck >= 0 && m.state === 'sending' && chat.pending.indexOf(m) > stuck}
+                <span>Waits for the message above</span>
+              {:else}
+                <span>Sending</span>
+              {/if}
+            </p>
+          </li>
+        {:else if m.role === 'new'}
+          <li class="divider"><span>New chat</span></li>
+        {:else}
+          <li class="reply" aria-busy={m.status === 'running'}>
+            <span class="sr">Nous</span>
+            {#each m.parts as part, i (i)}
+              {#if part.type === 'text'}
+                <Text surfaceId="" comp={{ id: `m${m.id}-${i}`, component: 'Text', text: part.text ?? '' }} />
+              {:else if part.type === 'surface'}
+                {@const id = String(part.surface_id)}
+                {#if newest[id] !== m.id}
+                  {@render closed(part, 'Shown again further down.')}
+                {:else if part.state === 'closed' || chat.openCards?.has(id) === false}
+                  <!-- The chat's word comes first: the card stream can be interrupted and still hold a closed card. -->
+                  {@render closed(part, String(part.message ?? 'This is no longer available.'))}
+                {:else if store.find(id)}
+                  {@render card(id)}
+                {:else}
+                  {@render closed(part, store.skipped > 0 || store.connection === 'error' || store.connection === 'refused' ? 'This card cannot be shown right now.' : 'Loading this card.')}
+                {/if}
+              {:else}
+                <p class="gone">This part cannot be shown here.</p>
+              {/if}
+            {/each}
+            <p class="meta">
+              {#if m.status === 'running'}
+                <span class="now">{word(ACTIVITY, m.activity?.state, 'Working')}</span>
+              {:else}
+                {#if word(ENDED, m.status, '')}<span class={m.status === 'failed' ? 'bad' : 'ended'}>{word(ENDED, m.status, '')}</span>{/if}
+                {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
+                <time datetime={m.at}>{when(m.at)}</time>
+              {/if}
+            </p>
+          </li>
+        {/if}
+      {/each}
+    </ol>
+
+    <div class="composer">
+      {#if chat.status === 'signin'}
+        <p class="line">Sign in again to chat.</p>
+        <div class="row"><button class="btn primary" onclick={() => location.reload()}>Sign in</button></div>
+      {:else}
+        <label class="sr" for="chat-field">Message</label>
+        <textarea
+          id="chat-field"
+          rows="1"
+          dir="auto"
+          placeholder="Write to Nous"
+          bind:this={field}
+          bind:value={text}
+          oninput={() => ((note = ''), keepDraft())}
+          onkeydown={onKeydown}
+          aria-describedby="chat-line"
+        ></textarea>
+        <div class="row">
+          <button class="btn quiet" aria-disabled={!canStart} onclick={startNew}>New chat</button>
+          <p id="chat-line" class="line" class:bad={length > MAX || !!note}>{line}</p>
+          <div class="acts">
+            {#if asideDoes}
+              <button
+                class="btn"
+                onpointerdown={() => (downOn.aside = asideDoes)}
+                onpointercancel={(e) => dropped('aside', e)}
+                onpointerleave={(e) => dropped('aside', e)}
+                onclick={pressAside}>Stop</button
+              >
+            {/if}
+            <button
+              class="btn primary"
+              aria-disabled={label === 'Send' && !canSend}
+              onpointerdown={() => (downOn.main = mainDoes)}
+              onpointercancel={(e) => dropped('main', e)}
+              onpointerleave={(e) => dropped('main', e)}
+              onclick={press}>{label}</button
+            >
+          </div>
+        </div>
+      {/if}
+    </div>
+  {/if}
+  <p class="sr" role="status">{said}</p>
+</div>
+
+<style>
+  .chat {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-height: calc(100dvh - var(--bar-h, 3.5rem) - 1rem);
+  }
+  .list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+  /* The owner's words are a card at the right; what Nous says is set on the page itself, so a card it
+     shows is never a card inside a card. */
+  .mine {
+    align-self: flex-end;
+    max-width: min(85%, 34rem);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+  .bubble {
+    margin: 0;
+    padding: 0.65rem 0.9rem;
+    background: var(--surface);
+    border: var(--card-border);
+    border-radius: var(--radius);
+    box-shadow: var(--card-shadow);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  /* What the keyboard reaches is not left under the bar above or the field below. */
+  .list :global(:is(a, button, input, select, textarea, summary, pre, [tabindex])) {
+    scroll-margin-block: 4.5rem 9rem;
+  }
+  .reply {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+  .reply :global(.md) {
+    max-width: 72ch;
+  }
+  .reply :global(ul) {
+    list-style: disc; /* the messages are a list themselves */
+  }
+  .meta {
+    margin: 0;
+    min-height: 1.25rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 0.6rem;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .mine .meta {
+    max-width: 100%;
+    padding-top: 0.25rem;
+    justify-content: flex-end;
+  }
+  .mine .meta span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .ended {
+    color: var(--text);
+    font-weight: 600;
+  }
+  /* What Nous is doing stands where the reply will be, in the reply's own size. */
+  .now {
+    color: var(--text);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    animation: waiting 2s ease-in-out infinite;
+  }
+  @keyframes waiting {
+    50% {
+      opacity: 0.55;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .now {
+      animation: none;
+    }
+  }
+  .bad {
+    color: var(--crit);
+    font-weight: 600;
+  }
+  .gone {
+    margin: 0;
+    padding: 0.7rem 0.9rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    color: var(--muted);
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+  }
+  .gone strong {
+    display: block;
+    color: var(--text);
+    font-weight: 600;
+  }
+  .divider {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+  .divider::before,
+  .divider::after {
+    content: '';
+    flex: 1;
+    border-top: 1px solid var(--ctl-border);
+  }
+  .state {
+    margin: 0;
+    padding: 3rem 1rem;
+    text-align: center;
+    color: var(--muted);
+  }
+  .state a {
+    color: var(--accent);
+  }
+  .composer {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    margin: auto -1rem 0; /* over the shadows of the messages that pass under it */
+    padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
+    background: var(--bg);
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  /* A phone on its side with the keyboard open: the messages need the room. */
+  @media (max-height: 480px) {
+    .composer {
+      position: static;
+    }
+  }
+  textarea {
+    font: inherit;
+    font-size: 1rem; /* below 16px a phone zooms into the field */
+    line-height: 1.5;
+    color: var(--text);
+    background: var(--field-bg);
+    border: 1px solid var(--field-border);
+    border-radius: var(--radius-sm);
+    padding: 0.6rem 0.75rem;
+    min-height: var(--tap-min);
+    max-height: calc(6 * 1.5rem + 1.2rem);
+    box-sizing: border-box;
+    resize: none;
+    field-sizing: content;
+    overflow-y: auto;
+    caret-color: var(--accent);
+  }
+  textarea::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+  textarea:focus {
+    outline: var(--field-focus);
+    outline-offset: 1px;
+    border-color: var(--accent);
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap; /* at twice the text size on a small phone */
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+  }
+  .line {
+    margin: 0;
+    flex: 1 1 12rem; /* with large text it gets a row of its own */
+    min-width: 0;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    line-height: 1.35;
+  }
+  .line.bad {
+    color: var(--crit);
+  }
+  .line:empty {
+    flex-basis: 0;
+  }
+  .acts {
+    display: flex;
+    flex-wrap: wrap; /* twice the text size at 320px */
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-left: auto; /* also in a row of its own: Send does not move */
+  }
+  .btn {
+    flex: none;
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text);
+    background: var(--ctl-bg);
+    border: 1px solid var(--ctl-border);
+    border-radius: var(--ctl-radius);
+    padding: 0.45rem 1.1rem;
+    min-height: var(--tap-min);
+    cursor: pointer;
+    transition: background var(--transition);
+  }
+  .btn:hover:not([aria-disabled='true']) {
+    border-color: var(--accent);
+  }
+  .btn:focus-visible,
+  .link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .btn[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .btn.primary {
+    min-width: 5.5rem; /* Send and Stop keep one width */
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+  .btn.primary:hover:not([aria-disabled='true']) {
+    background: var(--accent-dim);
+  }
+  .btn.quiet {
+    background: none;
+    border-color: transparent;
+    color: var(--muted);
+    padding-inline: 0.25rem;
+  }
+  .btn.quiet:hover:not([aria-disabled='true']) {
+    color: var(--text);
+  }
+  .older {
+    align-self: center;
+  }
+  .link {
+    font: inherit;
+    font-weight: 600;
+    color: var(--accent);
+    background: none;
+    border: 0;
+    padding: 0 0.25rem;
+    min-height: var(--tap-min);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+</style>

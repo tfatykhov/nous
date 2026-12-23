@@ -51,6 +51,7 @@
         style:object-fit={fit}
         style:flex-grow={flexGrow(comp.weight)}
         loading="lazy"
+        referrerpolicy="no-referrer"
         {@attach focusAfterPress}
       />
     {/snippet}

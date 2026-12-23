@@ -20,7 +20,7 @@ The dashboard (`dashboard-app/`, 19 screens at `/dashboard/v2/`) and the compani
   - delivery in staged PRs;
   - propose before implementation.
 - Owner redirects after the first prototype (2026-11-10):
-  - **No invented symbols or glyphs:** the weather glyphs and fronts were rejected, then four symbol options (orbit, route, bloom, pulse) were dropped as too complicated. Plain words and colour carry the meaning.
+  - **No invented symbols or glyphs:** the weather glyphs and fronts were rejected, then four symbol options (orbit, route, bloom, pulse) were dropped as too complicated. Plain words and colour carry the meaning. This holds for the screens; the app icon is, since 2026-12-22, the owner's choice of a capital N whose right leg is an amber bookmark ribbon.
   - **Smooth and polished:** rounded corners, rounded cards, pills.
   - **A compact Overview timeline:** it must not dominate the page.
 - Light ground: an assumption from the scene (a desk under room light, a phone in daylight). The owner did not object.

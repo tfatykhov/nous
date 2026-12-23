@@ -10,7 +10,7 @@
 
 import { pendingActionOf, recomposedAfter } from './activity';
 import type { Activity, ActivityKind } from './activity';
-import { getPointer, setPointer } from './pointer';
+import { absolute, getPointer, setPointer } from './pointer';
 
 export interface A2uiComponent {
   id: string;
@@ -49,6 +49,20 @@ interface Envelope {
   deleteSurface?: { surfaceId: string };
 }
 
+/** What was typed on one card. A `secret` field (an obscured one) stays in memory only. */
+type Typed = { nonce: string; fields: Record<string, { base: string; value: string; secret?: boolean }> };
+
+// Signing in again reloads the page, so what was typed is kept for this tab.
+const TYPED = 'nous.cards.typed';
+
+function loadTyped(): Record<string, Typed> {
+  try {
+    return JSON.parse(sessionStorage.getItem(TYPED) ?? '{}');
+  } catch {
+    return {};
+  }
+}
+
 export class SurfaceStore {
   surfaces = $state<Record<string, SurfaceState>>({});
   connection = $state<Connection>('connecting');
@@ -84,10 +98,11 @@ export class SurfaceStore {
    * Resolve on one finding does not leave two contradictory notices. */
   noticeOwner = $state<Record<string, string>>({});
   /** What the person changed on each card, as JSON, kept across a reload of
-   * the card: `base` is the server's value when the first edit began, so a
-   * field the server changed meanwhile is not overwritten. Valid only for
-   * the nonce it was typed under (a new or replaced card has a new one). */
-  private typed: Record<string, { nonce: string; fields: Record<string, { base: string; value: string }> }> = {};
+   * the card and of the page: `base` is the server's value when the first
+   * edit began, so a field the server changed meanwhile is not overwritten.
+   * Valid only for the nonce it was typed under (a new or replaced card has
+   * a new one). */
+  private typed = loadTyped();
   /** Highest seq seen — the resume point, NOT the dedupe test. */
   lastSeq = 0;
   /** Membership dedupe: seqs can legitimately arrive OUT OF ORDER (two
@@ -131,20 +146,37 @@ export class SurfaceStore {
     this.settleModelHold(surfaceId);
   }
 
-  /** A person's edit of a field: write it, and note it for a reload. */
-  edit(surfaceId: string, path: string, value: unknown): void {
+  private keepTyped(): void {
+    const kept: Record<string, Typed> = {};
+    for (const [id, { nonce, fields }] of Object.entries(this.typed)) {
+      const open = Object.entries(fields).filter(([, f]) => !f.secret);
+      if (open.length) kept[id] = { nonce, fields: Object.fromEntries(open) };
+    }
+    try {
+      if (Object.keys(kept).length) sessionStorage.setItem(TYPED, JSON.stringify(kept));
+      else sessionStorage.removeItem(TYPED);
+    } catch {
+      // no storage: a reload of the page loses it
+    }
+  }
+
+  /** A person's edit of a field: write it, and note it for a reload. `secret`: never leaves the memory of this page. */
+  edit(surfaceId: string, path: string, value: unknown, secret = false): void {
     const surface = this.surfaces[surfaceId];
     if (!surface) return;
     let t = this.typed[surfaceId];
     if (t?.nonce !== surface.nonce) t = this.typed[surfaceId] = { nonce: surface.nonce, fields: {} };
     const base = JSON.stringify(getPointer(surface.dataModel, path) ?? null);
-    t.fields[path] = { base: t.fields[path]?.base ?? base, value: JSON.stringify(value) };
+    const before = t.fields[path];
+    t.fields[path] = { base: before?.base ?? base, value: JSON.stringify(value), secret: secret || before?.secret };
+    this.keepTyped();
     setPointer(surface.dataModel, path, value);
   }
 
   /** A card is answered: what was typed has been sent, do not bring it back. */
   clearTyped(surfaceId: string): void {
     delete this.typed[surfaceId];
+    this.keepTyped();
   }
 
   private targetOf(envelope: Envelope): string | null {
@@ -180,8 +212,10 @@ export class SurfaceStore {
       if (t && nonce !== '' && t.nonce === nonce) {
         for (const [path, f] of Object.entries(t.fields)) {
           if (JSON.stringify(getPointer(dataModel, path) ?? null) === f.base) setPointer(dataModel, path, JSON.parse(f.value));
+          else delete t.fields[path]; // the server's value stands: the next edit starts from it
         }
-      } else delete this.typed[cs.surfaceId];
+        this.keepTyped();
+      } else this.clearTyped(cs.surfaceId);
       this.surfaces[cs.surfaceId] = {
         surfaceId: cs.surfaceId,
         catalogId: cs.catalogId ?? '',
@@ -207,10 +241,17 @@ export class SurfaceStore {
       } else {
         setPointer(surface.dataModel, ud.path, ud.value);
       }
+      // A typed field that this wrote over: as above, the next edit starts from the server's value.
+      const t = this.typed[ud.surfaceId];
+      const written = absolute(ud.path ?? '', null) + '/';
+      for (const path of Object.keys(t?.fields ?? {})) {
+        if (written === '//' || written.startsWith(path + '/') || (path + '/').startsWith(written)) delete t.fields[path];
+      }
+      if (t) this.keepTyped();
       this.observe(ud.surfaceId, seq);
     } else if (envelope.deleteSurface) {
       delete this.surfaces[envelope.deleteSurface.surfaceId];
-      delete this.typed[envelope.deleteSurface.surfaceId];
+      this.clearTyped(envelope.deleteSurface.surfaceId);
       // A removed surface has nothing in flight any more: the record ends
       // HERE, not in a footer's teardown — the deletion can arrive while
       // the user is on another surface and no footer is mounted, and a
@@ -272,16 +313,17 @@ export class SurfaceStore {
     }
   }
 
-  /** Hydration-first reconnect: drop local surfaces the index no longer lists. */
-  pruneAbsent(liveIds: Set<string>): void {
+  /** Hydration-first reconnect: drop local surfaces the index no longer lists. What was typed on one stays while the
+   * index is `partial`: such a one does not say that a card is gone. */
+  pruneAbsent(liveIds: Set<string>, partial = false): void {
     for (const id of Object.keys(this.surfaces)) {
       if (!liveIds.has(id)) {
         delete this.surfaces[id];
         delete this.surfaceUpto[id];
-        delete this.typed[id];
         delete this.activity[id];
       }
     }
+    for (const id of partial ? [] : Object.keys(this.typed)) if (!liveIds.has(id)) this.clearTyped(id);
   }
 
   /**
@@ -396,6 +438,7 @@ export class SurfaceStore {
     this.stampSeen = {};
     this.noticeOwner = {};
     this.typed = {};
+    this.keepTyped();
   }
 
   /** A server-forced resync (control: resync) or reconnect: the surfaces
@@ -411,6 +454,12 @@ export class SurfaceStore {
     this.seenFloor = 0;
     this.seen = new Set();
     this.surfaceUpto = {};
+  }
+
+  /** The live surface of that id. Ids come from the server, so one that an object has by birth finds nothing. */
+  find(id: string): SurfaceState | undefined {
+    const found = this.surfaces[id]; // read first: this is what a view follows, also for a card that is not there yet
+    return Object.hasOwn(this.surfaces, id) ? found : undefined;
   }
 
   /** Feed order: priority desc, then surface age via insertion order. */
