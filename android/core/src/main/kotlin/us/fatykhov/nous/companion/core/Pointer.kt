@@ -50,7 +50,8 @@ object Pointer {
         val nextIsIndex = !last && isIndex(toks[i + 1])
         return when {
             node is JsonArray && isIndex(tok) -> {
-                val idx = tok.toInt()
+                // The gap is filled with nulls. No card is large enough for more of them than this.
+                val idx = tok.toIntOrNull()?.takeIf { it < node.size + 10_000 } ?: return node
                 val list = node.toMutableList()
                 if (last) {
                     if (value == null) { if (idx < list.size) list.removeAt(idx) }

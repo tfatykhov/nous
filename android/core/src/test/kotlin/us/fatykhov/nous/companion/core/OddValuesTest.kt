@@ -44,4 +44,13 @@ class OddValuesTest {
         val chain = (0 until 50).associate { "t$it" to JsonPrimitive("\${formatString(value: /t${it + 1})}") } + ("t50" to JsonPrimitive("end"))
         assertEquals("end, end", Functions().formatString("\${formatString(value: /t0)}, \${formatString(value: /t0)}", EvalContext(JsonObject(chain))))
     }
+
+    @Test fun anIndexFarPastTheEndLeavesTheListAsItIs() {
+        val model = j("""{"rows":["a"]}""")
+        for (far in listOf("2000000000", "99999999999999999999")) {
+            assertEquals(model, Pointer.set(model, "/rows/$far", JsonPrimitive("x")))
+            assertEquals(model, Pointer.set(model, "/rows/$far/name", JsonPrimitive("x")))
+        }
+        assertEquals(j("""{"rows":["a",null,null,"x"]}"""), Pointer.set(model, "/rows/3", JsonPrimitive("x")))
+    }
 }
