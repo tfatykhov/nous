@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
@@ -292,6 +293,7 @@ class OpenScreensTest {
 
     @Test fun settings_show_a_new_push_error() {
         rule.runOnIdle { route = Route.Settings }
+        rule.onNodeWithText("Connection details").performScrollTo().performClick()
         try {
             rule.runOnIdle { TokenState.lastError = "boom" }
             rule.onNodeWithText("boom").assertExists()
@@ -300,8 +302,8 @@ class OpenScreensTest {
 
     @Test fun settings_show_a_lost_connection() {
         rule.runOnIdle { route = Route.Settings }
-        rule.onNodeWithText("live").assertExists()
+        rule.onNodeWithText("Live").assertExists()
         rule.runOnIdle { graph.store.connection = Connection.ERROR }
-        rule.onNodeWithText("error").assertExists()
+        rule.onNodeWithText("Not connected").assertExists()
     }
 }

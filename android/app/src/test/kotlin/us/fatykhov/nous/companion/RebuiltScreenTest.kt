@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
@@ -46,6 +47,7 @@ class RebuiltScreenTest {
 
     @Test fun a_typed_pairing_code_stays() {
         show(Route.Settings)
+        rule.onNodeWithText("Pair this phone").performScrollTo().performClick()
         rule.onNode(hasSetTextAction()).performTextInput("K7QM2XRD")
         screen.emulateSavedInstanceStateRestore()
         rule.onNodeWithText("K7QM2XRD").assertExists()

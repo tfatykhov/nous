@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -42,6 +43,7 @@ import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.LocalOpenPairing
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousThemed
+import us.fatykhov.nous.companion.ui.PairScreen
 import us.fatykhov.nous.companion.ui.Render
 import us.fatykhov.nous.companion.ui.Route
 import us.fatykhov.nous.companion.ui.SettingsScreen
@@ -84,6 +86,25 @@ class PairingScreenTest {
     private fun waitForText(text: String) = rule.waitUntil(5_000) { rule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
     private fun path(r: RecordedRequest) = r.url.encodedPath
 
+    /** Types [code] on the Pair screen and sends it. */
+    private fun typeCode(code: String) {
+        rule.onNode(hasSetTextAction()).performTextInput(code)
+        rule.onNode(hasText("Pair this phone") and hasClickAction()).performClick()
+    }
+
+    /** From Settings to the Pair screen, and back once the phone is paired. */
+    private fun pairIn(g: AppGraph, code: String = "K7QM2XRD") {
+        rule.setContent { CompanionApp(g, Route.Settings) { } }
+        rule.onNodeWithText("Not allowed").assertExists()
+        rule.onNodeWithText("Pair this phone").performScrollTo().performClick()
+        typeCode(code)
+    }
+
+    private fun assertStillNotPaired() {
+        rule.onNodeWithText("Back").performClick()
+        rule.onNodeWithText("Not allowed").assertExists()
+    }
+
     @Test fun settings_pairs_with_a_typed_code_and_unpairs() {
         answers = { r ->
             when (path(r)) {
@@ -95,16 +116,11 @@ class PairingScreenTest {
         }
         val box = FakeBox()
         val g = graph(box)
-        rule.setContent { NousThemed(Themes.nousDefault) { SettingsScreen(g) { } } }
-        rule.onNodeWithText("Not paired").assertExists()
-        rule.onNodeWithText("Open web companion").assertExists()
-
-        rule.onNode(hasSetTextAction()).performTextInput("k7qm-2xrd")
-        rule.onNodeWithText("Pair this device").performClick()
-        waitForText("Paired as")
+        pairIn(g, "k7qm-2xrd")
+        waitForText("Allowed")
 
         rule.onNodeWithText("Pixel").assertExists()
-        rule.onNodeWithText(PairingWords.paired("Pixel")).assertExists()
+        assertEquals(PairingWords.paired("Pixel"), g.pairing.state.note)
         rule.onNodeWithText("Open web companion").assertExists()
         assertNotNull(g.credential.pairedFor(base))
         assertEquals("a working key is not replaced", 0, box.resets)
@@ -114,9 +130,9 @@ class PairingScreenTest {
         assertNull(redeem.headers[DeviceToken.HEADER])
 
         seen.clear()
-        rule.onNodeWithText("Unpair").performClick()
-        waitForText(PairingWords.UNPAIRED)
-        rule.onNodeWithText("Not paired").assertExists()
+        rule.runOnIdle { g.pairing.unpair() }
+        waitForText("Not allowed")
+        idleMainUntil("its sentence") { g.pairing.state.note == PairingWords.UNPAIRED }
         assertNull(g.credential.pairedFor(base))
         val order = seen.filter { it.method != "GET" }.map { "${it.method} ${path(it)} ${it.headers[DeviceToken.HEADER] == SAMPLE_TOKEN}" }
         assertEquals(listOf("DELETE /a2ui/push/tokens/${g.settings.installationId} true", "POST /a2ui/devices/unpair true"), order.take(2))
@@ -131,10 +147,10 @@ class PairingScreenTest {
         assertTrue(what, done())
     }
 
-    /** Settings that the test can take away (Back, a change to dark mode) and bring back. */
-    private fun settingsThatCanLeave(g: AppGraph): androidx.compose.runtime.MutableState<Boolean> {
+    /** Settings, or the Pair screen until the phone is paired, that the test can take away (Back, a change to dark mode) and bring back. */
+    private fun settingsThatCanLeave(g: AppGraph, onPair: androidx.compose.runtime.MutableState<Boolean> = mutableStateOf(false)): androidx.compose.runtime.MutableState<Boolean> {
         val shown = mutableStateOf(true)
-        rule.setContent { NousThemed(Themes.nousDefault) { if (shown.value) SettingsScreen(g) { } } }
+        rule.setContent { NousThemed(Themes.nousDefault) { if (shown.value) { if (onPair.value) PairScreen(g, onBack = { }) { onPair.value = false } else SettingsScreen(g) { } } } }
         return shown
     }
 
@@ -148,17 +164,17 @@ class PairingScreenTest {
             }
         }
         val g = graph()
-        val shown = settingsThatCanLeave(g)
-        rule.onNode(hasSetTextAction()).performTextInput("K7QM2XRD")
-        rule.onNodeWithText("Pair this device").performClick()
+        val onPair = mutableStateOf(true)
+        val shown = settingsThatCanLeave(g, onPair)
+        typeCode("K7QM2XRD")
         idleMainUntil("the redeem is in flight") { arrived.count == 0L }
-        rule.runOnIdle { shown.value = false }   // Settings goes away; its scope is cancelled
+        rule.runOnIdle { shown.value = false }   // the screen goes away; its scope is cancelled
         rule.waitForIdle()
         release.countDown()
         idleMainUntil("the token is kept") { g.credential.pairedFor(base) != null }
         rule.runOnIdle { shown.value = true }    // and comes back
-        waitForText(PairingWords.paired("Pixel"))
-        rule.onNodeWithText("Paired as").assertExists()
+        waitForText("Allowed")
+        assertEquals(PairingWords.paired("Pixel"), g.pairing.state.note)
     }
 
     @Test fun unpair_finishes_when_settings_is_left_while_the_server_answers() {
@@ -173,42 +189,35 @@ class PairingScreenTest {
         val g = graph()
         assertTrue(g.credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), base))
         val shown = settingsThatCanLeave(g)
-        rule.onNodeWithText("Unpair").performClick()
+        rule.runOnIdle { g.pairing.unpair() }
         idleMainUntil("the unpair is in flight") { arrived.count == 0L }
         rule.runOnIdle { shown.value = false }
         rule.waitForIdle()
         release.countDown()
         idleMainUntil("the token is forgotten") { g.credential.pairedFor(base) == null && !g.pairing.state.busy }
         rule.runOnIdle { shown.value = true }
-        waitForText(PairingWords.UNPAIRED)
-        rule.onNodeWithText("Not paired").assertExists()
+        waitForText("Not allowed")
+        assertEquals(PairingWords.UNPAIRED, g.pairing.state.note)
         assertEquals(listOf("DELETE", "POST"), seen.filter { it.method != "GET" }.map { it.method }.take(2))
     }
 
     @Test fun each_refused_code_shows_its_sentence() {
         answers = { r -> if (path(r) == "/a2ui/devices/redeem") json(404, """{"error":"that code is not valid"}""") else json(404, "Not Found") }
         val g = graph()
-        rule.setContent { NousThemed(Themes.nousDefault) { SettingsScreen(g) { } } }
-        rule.onNode(hasSetTextAction()).performTextInput("K7QM2XRD")
-        rule.onNodeWithText("Pair this device").performClick()
+        pairIn(g)
         waitForText("That code is not valid or has run out. Show a new one in the dashboard.")
         assertNull(g.credential.pairedFor(base))
     }
 
     private val redeemed = """{"device_id":"d-1","name":"Pixel","token":"$SAMPLE_TOKEN"}"""
 
-    private fun pairIn(g: AppGraph) {
-        rule.setContent { NousThemed(Themes.nousDefault) { SettingsScreen(g) { } } }
-        rule.onNode(hasSetTextAction()).performTextInput("K7QM2XRD")
-        rule.onNodeWithText("Pair this device").performClick()
-    }
-
     @Test fun a_key_that_stopped_working_is_made_again_once_and_pairing_goes_on() {
         answers = { r -> if (path(r) == "/a2ui/devices/redeem") json(200, redeemed) else json(200, "{}") }
         val box = FakeBox(failSeal = true, resetFixes = true)
         val g = graph(box)
         pairIn(g)
-        waitForText(PairingWords.paired("Pixel"))
+        waitForText("Allowed")
+        assertEquals(PairingWords.paired("Pixel"), g.pairing.state.note)
         assertEquals(1, box.resets)
         assertNotNull(g.credential.pairedFor(base))
     }
@@ -221,7 +230,7 @@ class PairingScreenTest {
         waitForText(PairingWords.NO_KEY)
         assertEquals(1, box.resets)
         assertTrue(seen.none { path(it) == "/a2ui/devices/redeem" })
-        rule.onNodeWithText("Not paired").assertExists()
+        assertStillNotPaired()
     }
 
     @Test fun a_token_that_cannot_be_stored_after_the_redeem_says_to_revoke_it() {
@@ -229,7 +238,7 @@ class PairingScreenTest {
         val g = graph(FakeBox(failSealFrom = 2))   // the trial seal works, the real one does not
         pairIn(g)
         waitForText(PairingWords.NOT_STORED)
-        rule.onNodeWithText("Not paired").assertExists()
+        assertStillNotPaired()
     }
 
     @Test fun an_inbox_refused_for_the_proof_says_not_paired_and_offers_pairing() {

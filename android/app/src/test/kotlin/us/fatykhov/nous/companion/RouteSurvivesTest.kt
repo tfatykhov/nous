@@ -53,7 +53,7 @@ class RouteSurvivesTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             rule.onNodeWithText("Settings").performClick()
             scenario.recreate()
-            rule.onNodeWithText("Disconnect this phone").assertExists()
+            rule.onNodeWithText("Remove this phone").assertExists()
         }
     }
 }

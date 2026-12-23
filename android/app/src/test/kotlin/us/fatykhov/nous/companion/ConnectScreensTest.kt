@@ -270,9 +270,115 @@ class ConnectScreensTest {
         rule.onNodeWithText(sentence).assertDoesNotExist()   // a new code is not refused yet
     }
 
+    @Test fun a_removal_that_ends_behind_the_pair_screen_leads_to_connect() {
+        val release = CountDownLatch(1)
+        answer = { if (it == "/a2ui/devices/unpair") release.await(5, TimeUnit.SECONDS); null }
+        graph(base, paired = true); route = Route.Settings; show()
+        button("Remove this phone").performClick()
+        button("Remove").performClick()
+        waitFor { graph.credential.pairedFor(base) == null || seen.any { it.url.encodedPath == "/a2ui/devices/unpair" } }
+        rule.runOnIdle { graph.credential.clear() }   // Settings now offers to pair
+        button("Pair this phone").performClick()
+        release.countDown()
+        waitForText("Connect this phone")
+        rule.onNodeWithText("Code from the dashboard").assertDoesNotExist()
+    }
+
     // --------------------------------------------------------------- Settings
 
+    @Test fun remove_asks_first_and_reports_unconfirmed() {
+        answer = { if (it == "/a2ui/devices/unpair") json(500, "") else null }
+        graph(base, paired = true); show()
+        button("Settings").performClick()
+        button("Remove this phone").performClick()
+        heading("Remove this phone from Nous?").assertExists()
+        button("Keep it").performClick()
+        rule.onNodeWithText("Remove this phone from Nous?").assertDoesNotExist()
+        assertNotNull(graph.credential.pairedFor(base))
+        assertTrue("nothing is sent before the answer", seen.isEmpty())
+
+        remove()
+        val sentence = rule.onNodeWithText(PairingWords.UNPAIRED_UNCONFIRMED).assertIsDisplayed()
+        assertEquals("said when the screen appears", PairingWords.UNPAIRED_UNCONFIRMED, sentence.fetchSemanticsNode().config[SemanticsProperties.PaneTitle])
+        assertNull(graph.credential.pairedFor(base))
+        assertTrue(!graph.settings.configured)
+
+        answer = { null }
+        connect()
+        pair()
+        remove()   // this time Nous confirms
+        rule.onNodeWithText(PairingWords.UNPAIRED_UNCONFIRMED).assertDoesNotExist()
+    }
+
+    @Test fun settings_offer_pairing_when_answering_is_not_allowed() {
+        graph(base, paired = true); route = Route.Settings; show()
+        rule.onNode(hasText("Answer cards") and hasText("Allowed")).assertExists()   // one stop for a screen reader
+        rule.onNodeWithText("Pair this phone").assertDoesNotExist()
+
+        rule.runOnIdle { graph.credential.clear() }
+        rule.onNode(hasText("Answer cards") and hasText("Not allowed")).assertExists()
+        rule.onNodeWithText(PairingWords.NOT_PAIRED).assertExists()
+        button("Pair this phone").performClick()
+        pair()
+        rule.onNode(hasText("Answer cards") and hasText("Allowed")).assertExists()   // back in Settings
+
+        answer = { if (it == "/a2ui/surfaces") json(403, rejected) else null }
+        rule.runOnIdle { graph.engine.connect() }
+        waitForText(PairingWords.TOKEN_REJECTED)
+        button("Pair this phone").assertExists()
+    }
+
     private val options = mapOf("project_id" to "p", "application_id" to "1:2:android:3", "api_key" to "A" + "x".repeat(38), "sender_id" to "2")
+
+    @Test fun a_test_notification_says_what_came_of_it() {
+        graph(base, paired = true); graph.settings.firebaseOptions = options; route = Route.Settings; show()
+        rule.onNodeWithText("On when Nous needs you").assertExists()
+        val before = speaking()
+        fun sent(answered: (String) -> MockResponse?, expected: Regex) {
+            answer = answered
+            button("Send a test").performClick()
+            waitFor { expected.matches(speaking().words()) }
+            assertEquals("the part that was there says it", before.id, speaking().id)
+        }
+        sent({ null }, Regex("""Test sent [A-Z][a-z]{2} \d{1,2} \d\d:\d\d UTC\."""))
+        sent({ if (it == "/a2ui/push/test") json(503, "") else null }, Regex("""Not sent: Nous could not send it \(HTTP 503\)\."""))
+        sent({ if (it == "/a2ui/push/test") json(403, notPaired) else null }, Regex("Not sent: this phone is not paired\\."))
+        server.close()
+        sent({ null }, Regex("Not sent: no connection to Nous\\."))
+    }
+
+    @Test fun notifications_that_are_off_say_why() {
+        graph(base, paired = true); route = Route.Settings; show()
+        val cannot = "Off, because Nous cannot send them right now."
+        rule.onNodeWithText(cannot).assertExists()   // Nous never gave the app what it needs for them
+        rule.runOnIdle { graph.settings.firebaseOptions = options; graph.push.initialiseIfConfigured() }
+        rule.onNodeWithText("On when Nous needs you").assertExists()
+        rule.runOnIdle { TokenState.lastError = "register: HTTP 409"; graph.store.connection = Connection.ERROR }
+        rule.onNodeWithText("On when Nous needs you").assertExists()   // no connection: Nous still has the registration before this one
+        rule.runOnIdle { graph.store.connection = Connection.LIVE }
+        rule.onNodeWithText(cannot).assertExists()
+    }
+
+    @Test fun notifications_that_android_blocks_lead_to_its_settings() {
+        shadowOf(ctx.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(false)
+        graph(base, paired = true); route = Route.Settings; show()
+        rule.onNodeWithText("Off, because Android blocks them. Allow notifications for Nous in Android's settings.").assertExists()
+        rule.onNodeWithText("Send a test").assertDoesNotExist()
+        button("Open notification settings").performClick()
+        assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, shadowOf(ctx as Application).nextStartedActivity.action)
+    }
+
+    @Test fun connection_details_open_over_settings_and_back_returns() {
+        graph(base, paired = true); route = Route.Settings; show()
+        rule.runOnIdle { graph.engine.connect() }
+        waitFor { graph.engine.lastError != null }
+        button("Connection details").performClick()
+        heading("Connection details").assertExists()
+        rule.onNode(hasText("Last problem") and hasText("stream ended")).assertExists()
+        rule.onNode(hasText("Installation") and hasText(graph.settings.installationId.take(8))).assertExists()
+        button("Back").performClick()
+        heading("Settings").assertExists()
+    }
 
     // ------------------------------------------- large text, sideways, in the dark
 
@@ -283,6 +389,20 @@ class ConnectScreensTest {
         val shown = mutableListOf<TextLayoutResult>().also { rule.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
         assertEquals("the whole address can be read", 2, shown.lineCount)
         button("Connect").performScrollTo().assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test fun settings_value_goes_under_its_label_at_200() {
+        graph("https://nous.example.ts.net", paired = true); graph.settings.firebaseOptions = options; route = Route.Settings
+        var size by mutableStateOf(1f)
+        rule.setContent { DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(size)) { CompanionApp(graph, route) { route = it } } }
+        fun under(below: String, above: String) = bounds(below).top >= bounds(above).bottom
+        val pairs = listOf("nous.example.ts.net" to "Address of Nous", "Send a test" to "On when Nous needs you", "Open web companion" to "Connection details")
+        for ((right, left) in pairs) assertTrue("$right beside $left", bounds(right).left >= bounds(left).right && !under(right, left))
+        rule.runOnIdle { size = 2f }
+        for ((right, left) in pairs) assertTrue("$right under $left", under(right, left))
+        val wide = listOf("Connection details", "Open web companion").map { button(it).getUnclippedBoundsInRoot().width }
+        assertEquals("as wide as the page", listOf(358f, 358f), wide.map { it.value })
+        rule.onNodeWithText("Version", substring = true).performScrollTo().assertIsDisplayed()
     }
 
     /** On a phone held sideways, in large text, the button starts below the window: only a notice that scrolls lets one reach it. */
@@ -327,4 +447,35 @@ class ConnectScreensTest {
         }
     }
 
+    @Test fun every_word_can_be_read_in_the_dark() {
+        answer = { if (it == "/health") json(502, "") else null }
+        graph(); show(DeviceConfigurationOverride.DarkMode(true))
+        field("Address of Nous").performTextReplacement(base)
+        button("Connect").performClick()
+        waitForText("HTTP 502")
+        assertReadable("Connect, not answered")
+        field("Address of Nous").performTextReplacement("nous")
+        assertReadable("Connect, wrong address")
+        answer = { if (it == "/a2ui/devices/redeem") json(404, """{"error":"that code is not valid"}""") else null }
+        rule.onAllNodes(hasSetTextAction())[0].performTextReplacement("https://")
+        connect()
+        field("Code from the dashboard").performTextInput("K7QM-2XRD")
+        button("Pair this phone").performClick()
+        waitFor { graph.pairing.state.isError }
+        assertReadable("Pair, refused")
+        answer = { null }
+        rule.onNode(hasSetTextAction()).performTextReplacement("K7QM-2XRD")
+        button("Pair this phone").performClick()
+        waitForText("Settings")
+        button("Settings").performClick()
+        assertReadable("Settings")
+        rule.runOnIdle { graph.credential.clear() }
+        assertReadable("Settings, not paired")
+        button("Connection details").performScrollTo().performClick()
+        assertReadable("Connection details")
+        answer = { if (it == "/a2ui/surfaces") json(503, "") else null }
+        rule.runOnIdle { route = Route.Inbox; graph.engine.connect() }
+        waitForText("Can't reach Nous")
+        assertReadable("Not connected")
+    }
 }

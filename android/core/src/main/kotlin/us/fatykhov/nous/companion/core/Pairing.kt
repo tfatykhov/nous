@@ -142,7 +142,6 @@ data class UnpairReport(val pushDeleted: Boolean, val revoked: Boolean)
 object PairingWords {
     const val PAIRED_PREFIX = "Paired as "
     const val NOT_PAIRED = "This phone is not paired. Pair it with a code from the dashboard."
-    const val NOT_PAIRED_HINT = "Pairing lets this phone approve and answer cards. In the dashboard open Integrations, Devices, Show a code, then type the code here."
     const val TAP_NOT_PAIRED = "Pair this phone to use this button."
     const val TOKEN_REJECTED = "This phone is no longer paired. Pair it again with a new code from the dashboard."
     const val NOT_CHECKED = "Nous could not check this phone. Try again."
