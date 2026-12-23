@@ -33,6 +33,19 @@ class FunctionsTest {
         assertFalse(Functions.isFunctionCall(o("""{"path":"/a"}""")))
     }
 
+    @Test fun onlyAPressOpensAnAddress() {
+        val opened = mutableListOf<String>()
+        val f = Functions(opener = { opened += it })
+        val link = o("""{"call":"openUrl","args":{"url":"https://example.com/link"}}""")
+        val text = "\${openUrl(url:'https://example.com/text')}"
+        val drawing = ctx("{}")
+        f.resolveDynamic(link, drawing); f.formatString(text, drawing)
+        assertEquals(emptyList(), opened)
+        val press = drawing.copy(pressed = true)
+        f.resolveDynamic(link, press); f.formatString(text, press)
+        assertEquals(listOf("https://example.com/link", "https://example.com/text"), opened)
+    }
+
     @Test fun displayString() {
         assertEquals("", toDisplayString(null)); assertEquals("", toDisplayString(JsonNull))
         assertEquals("hi", toDisplayString(JsonPrimitive("hi")))

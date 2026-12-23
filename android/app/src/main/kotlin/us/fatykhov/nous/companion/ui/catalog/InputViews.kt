@@ -74,7 +74,7 @@ fun TextFieldView(node: Node.Render) {
     val label = host.text(node.props["label"], node.scope)
     val placeholder = host.text(node.props["placeholder"], node.scope)
     val bound = Inputs.boundPath(node.props, node.scope) != null
-    // The model is the source of truth; the field re-reads it on every recomposition (store version bumps).
+    // The model is the source of truth; the field re-reads it on every store change.
     val current = Inputs.textValue(Inputs.read(host.store, host.functions, host.surfaceId, node.props, node.scope))
     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
         FieldLabel(label)

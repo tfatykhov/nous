@@ -227,10 +227,10 @@ fun ButtonView(node: Node.Render) {
         val fc = action?.get("functionCall") as? JsonObject
         val ev = action?.get("event") as? JsonObject
         if (fc != null) {
-            try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope)) } catch (_: Exception) { error = "action failed" }
+            try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { error = "action failed" }
         } else if (ev != null) {
             val name = ev.str("name") ?: ""
-            val ctxObj = buildJsonObject { ((ev["context"] as? JsonObject) ?: JsonObject(emptyMap())).forEach { (k, v) -> host.resolve(v, node.scope)?.let { put(k, it) } } }
+            val ctxObj = buildJsonObject { ((ev["context"] as? JsonObject) ?: JsonObject(emptyMap())).forEach { (k, v) -> host.resolve(v, node.scope, pressed = true)?.let { put(k, it) } } }
             busy = true
             scope.launch {
                 val r = host.engine.postAction(host.surfaceId, name, node.componentId, ctxObj)
