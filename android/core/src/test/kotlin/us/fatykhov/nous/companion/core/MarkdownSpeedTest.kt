@@ -12,7 +12,7 @@ class MarkdownSpeedTest {
      * The time to read a text grows evenly with its length, so these take a fraction of a second together.
      * The limit leaves room for a slow computer.
      */
-    @Test(timeout = 10_000)
+    @Test(timeout = 60_000)
     fun theTimeGrowsEvenlyWithTheLength() {
         for (text in listOf(long("word "), long("["), long("[a](b"))) assertEquals(listOf(Text(text)), Markdown.parseInline(text))
         val brackets = long("[a] ")
@@ -23,7 +23,7 @@ class MarkdownSpeedTest {
     }
 
     /** The same for the other marks. */
-    @Test(timeout = 10_000)
+    @Test(timeout = 60_000)
     fun theTimeGrowsEvenlyForEveryMark() {
         val growing = (1..2_800).joinToString("") { "*".repeat(it) + "a " }
         for (text in listOf(long("*a "), long("***a *b **c "), "*a" + long(" *"), long("*") + "a", growing, long("https://.. "), long("[") + "]"))

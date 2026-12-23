@@ -291,7 +291,7 @@ class ChatScreenTest {
     }
 
     @Test fun only_work_that_goes_on_shows_the_time_since_the_question() {
-        val asked = Instant.ofEpochMilli(System.currentTimeMillis() - 45_000).toString()
+        val asked = Instant.ofEpochMilli(System.currentTimeMillis() - 41_000).toString()
         open()
         hold(listOf(reply(2, status = "running", activity = "tool", at = asked)))
         rule.onNodeWithText("40 seconds since you asked").assertExists()

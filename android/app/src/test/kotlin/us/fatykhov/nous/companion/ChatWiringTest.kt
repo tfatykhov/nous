@@ -135,7 +135,7 @@ class ChatWiringTest {
         idleMainUntil("a read waits for news") { WAITING in asked }
         for (text in listOf("Yes", "And this")) { it.chat.draft = text; it.chat.send() }
         it.chat.draft = "Als"
-        idleMainForNow()   // what goes out at once is on its way
+        idleMainUntil("the first of the two is on its way") { asked.any { it.startsWith("POST") } }   // the second waits for its answer
         assertEquals(1, it.chat.messages.size); assertEquals(2, it.chat.entries.size); assertEquals(listOf("chat.json"), chatFiles)
     }
 
@@ -366,7 +366,7 @@ class ChatWiringTest {
         thread { g.credential.clear(onlyIf = SAMPLE_TOKEN) }.join()   // a refused token is dropped off the main thread
         assertTrue(g.credential.save(Paired(SAMPLE_TOKEN, "d-2", "Pixel", null), base))
         g.engine.connect()   // as Pair does
-        idleMainForNow()
+        idleMainUntil("the new cards are live") { g.store.connection == Connection.LIVE }
         assertNoChat(g, "paired again at once")
         assertEquals("the cards of the new one are read and stay", listOf(null, Connection.LIVE, 1), listOf(g.engine.refused, g.store.connection, g.store.surfaces.size))
         assertEquals("the chat belongs to the main thread", setOf(Looper.getMainLooper().thread), changedOn.toSet())
