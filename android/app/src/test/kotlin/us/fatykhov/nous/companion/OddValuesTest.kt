@@ -52,11 +52,13 @@ import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Pointer
 import us.fatykhov.nous.companion.core.SurfaceStore
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.ui.InboxScreen
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.Render
 import us.fatykhov.nous.companion.ui.SurfaceHost
+import us.fatykhov.nous.companion.ui.SurfaceScreen
 import us.fatykhov.nous.companion.ui.Themes
 import java.io.File
 
@@ -64,8 +66,10 @@ private const val CHECKS = """"checks":[{"condition":{"path":"/ok"},"message":"N
 private const val CUT = """{"_truncated":true,"omitted":3}"""   // how the server says that a list was shortened
 private const val META = """{"meta":{"composedAt":"2026-12-22T10:00:00Z","actionError":"It failed.","pendingAction":{"id":"act","label":"Do it","at":"2026-12-22T10:00:00Z","timeout_s":1000000000,"subtask_id":"t"}}}"""
 private const val SERIES = """{"series":{"kind":"series","unit":"%","points":[{"t":"2026-12-20","v":1,"w":3},{"t":"2026-12-21","v":-2},{"t":"2026-12-22","v":3}],"meta":{"reason":"r","downsampled_from":9,"focus_from":"2026-12-21"}}}"""
-/** The parts inside a part. "row" and "field" are drawn once for each entry of a list. */
-private const val OTHERS = """[{"id":"first","component":"Text","text":"First"},{"id":"second","component":"Text","text":"Second"},{"id":"open","component":"Text","text":"Open"},{"id":"detail","component":"Text","text":{"path":"/detail"}},{"id":"row","component":"Text","text":{"path":"name"}},{"id":"field","component":"TextField","value":{"path":"name"}}]"""
+/** The parts inside a part. "row" and "field" are drawn once for each entry of a list. The last four are an app. */
+private const val OTHERS = """[{"id":"first","component":"Text","text":"First"},{"id":"second","component":"Text","text":"Second"},{"id":"open","component":"Text","text":"Open"},{"id":"detail","component":"Text","text":{"path":"/detail"}},{"id":"row","component":"Text","text":{"path":"name"}},{"id":"field","component":"TextField","value":{"path":"name"}},{"id":"root","component":"Column","children":["head","body","foot"]},{"id":"head","component":"AppHeader"},{"id":"body","component":"Section","child":"first"},{"id":"foot","component":"AppFooter"}]"""
+/** These parts take their place in the app, which is shown in the list of cards and opened: both screens read more of an app than its parts show. */
+private val IN_APP = mapOf("AppHeader" to "head", "Section" to "body", "AppFooter" to "foot")
 
 /** Whatever value arrives while a card is open, the app stays open. Every kind of part gets every odd value in every place, in its data and in its own properties. */
 @RunWith(RobolectricTestRunner::class)
@@ -133,12 +137,12 @@ class OddValuesTest {
         val graph = AppGraph(ApplicationProvider.getApplicationContext())
         // As in SyncEngine.cycle: a message that the store cannot take ends the connection, and the card stays on the screen.
         fun receive(message: String) { try { graph.store.apply(null, json(message)) } catch (_: Exception) { graph.store.connection = Connection.ERROR } }
-        val (at, why) = firstCrash(steps.size + 1, { Cards(graph, count) }) { i ->
+        val (at, why) = firstCrash(steps.size + 1, { Cards(graph, name, count) }) { i ->
             val cards = if (i == 0) List(count) { harmless } else steps[i - 1].second
             runOnIdle {
                 graph.store.connection = Connection.LIVE
-                if (i == 0) repeat(count) { receive(opening("s$it")) }
-                cards.forEachIndexed { n, card -> messages(name, "s$n", card).forEach(::receive) }
+                if (i == 0) repeat(count) { receive(opening(idOf(it))) }
+                cards.forEachIndexed { n, card -> messages(name, idOf(n), card).forEach(::receive) }
             }
             if (i == 0 && name == "Modal") repeat(count) { onAllNodesWithText("Open")[it].performSemanticsAction(SemanticsActions.OnClick) }   // the dialog of every card
         } ?: return emptyList()
@@ -164,16 +168,21 @@ class OddValuesTest {
         waitForIdle()   // throws what went wrong while drawing
     }
 
-    @Composable private fun Cards(graph: AppGraph, count: Int) = NousThemed(Themes.nousDefault) {
+    @Composable private fun Cards(graph: AppGraph, name: String, count: Int) = NousThemed(Themes.nousDefault) {
         Column(Modifier.fillMaxSize().background(LocalNousTheme.current.bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
-            repeat(count) { n -> CompositionLocalProvider(LocalSurfaceHost provides remember { SurfaceHost(graph, "s$n") }) { Render("root", null, 0, emptyList()) } }
+            if (name in IN_APP) Box(Modifier.height(400.dp)) { InboxScreen(graph) {} }
+            repeat(count) { n ->
+                if (name in IN_APP) Box(Modifier.height(400.dp)) { SurfaceScreen(graph, idOf(n)) {} }
+                else CompositionLocalProvider(LocalSurfaceHost provides remember { SurfaceHost(graph, idOf(n)) }) { Render("root", null, 0, emptyList()) }
+            }
         }
     }
 
+    private fun idOf(card: Int) = "nous:chat:micro_app:$card"
     private fun opening(id: String) = """{"createSurface":{"surfaceId":"$id","catalogId":"c","dataModel":{},"components":$OTHERS}}"""
     private fun messages(name: String, id: String, card: JsonObject): List<String> {
         val inList = "list" in card
-        val part = (card["part"] as? JsonObject).orEmpty() + mapOf("id" to JsonPrimitive(if (inList) "inside" else "root"), "component" to JsonPrimitive(name.substringBefore(' ')))
+        val part = (card["part"] as? JsonObject).orEmpty() + mapOf("id" to JsonPrimitive(if (inList) "inside" else IN_APP[name] ?: "root"), "component" to JsonPrimitive(name.substringBefore(' ')))
         val list = if (inList) """,{"id":"root","component":"List","direction":"horizontal","children":["inside"]}""" else ""
         return listOf("""{"updateDataModel":{"surfaceId":"$id","path":"/","value":${card["data"]}}}""", """{"updateComponents":{"surfaceId":"$id","components":[${JsonObject(part)}$list]}}""")
     }
