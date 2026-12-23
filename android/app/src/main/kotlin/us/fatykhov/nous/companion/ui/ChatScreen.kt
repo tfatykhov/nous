@@ -56,6 +56,7 @@ import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.PairingActions
 import java.time.ZoneId
+import kotlin.math.roundToInt
 
 /** Where the reader is in the conversation. Kept above the route, so the place survives a look at the cards. */
 class ChatPlace {
@@ -65,7 +66,11 @@ class ChatPlace {
     var following by mutableStateOf(true)
     /** The card that "Shown again further down" leads to, once its reply is on the screen and until the card is too. */
     var goTo by mutableStateOf<String?>(null)
+    /** The row at the top and how much of it has gone by, in a list of this width. */
+    internal var reading: Reading? = null
 }
+
+internal class Reading(val width: Int, val index: Int, val key: Any, val part: Float)
 
 @Composable
 fun ChatScreen(graph: AppGraph, place: ChatPlace, openCard: (String) -> Unit, openCards: () -> Unit, openSettings: () -> Unit) =
@@ -124,6 +129,22 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
                 cards.movedAt = SystemClock.uptimeMillis()
                 list.requestScrollToItem(list.layoutInfo.totalItemsCount - 1, END)
             }
+        }
+    }
+    // In another width a reply has another height, and the list keeps only how many pixels of it have gone by.
+    LaunchedEffect(place) {
+        var asked = false
+        snapshotFlow { list.layoutInfo }.collect { info ->
+            val was = place.reading; val width = info.viewportSize.width
+            val turned = was != null && was.width != width && !place.following
+            val top = info.visibleItemsInfo.find { if (turned) it.key == was.key else it.index == list.firstVisibleItemIndex }
+            if (turned && top == null && !asked) { asked = true; list.requestScrollToItem(was.index); return@collect }   // it has left the screen: first it has to be measured
+            asked = false
+            if (turned && top != null) {
+                cards.movedAt = SystemClock.uptimeMillis()
+                list.requestScrollToItem(top.index, (was.part * top.size).roundToInt())
+                place.reading = Reading(width, top.index, was.key, was.part)
+            } else place.reading = top?.let { Reading(width, it.index, it.key, list.firstVisibleItemScrollOffset / it.size.coerceAtLeast(1).toFloat()) }
         }
     }
     // With every step the reader scrolls, so text that grows under a resting finger does not count as having left the end.

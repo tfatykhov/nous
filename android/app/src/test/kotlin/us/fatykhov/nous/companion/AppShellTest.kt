@@ -124,7 +124,7 @@ class AppShellTest {
     /** What the chat's first read gets: forty messages, the second last a reply with the app in it. */
     @Volatile private var talk = MockResponse.Builder().body("""{"rev":"r1","reset":false,"more":false,"messages":[${(1..40).joinToString { """
         {"id":$it,"role":"${if (it % 2 == 1) "user" else "assistant"}","origin":"companion","status":"done","reply_to":null,"client_id":null,"session":"s","at":"2126-12-22T14:00:00+00:00","activity":null,
-        "parts":[{"type":"text","text":"message $it"}${if (it == 38) """,{"type":"surface","surface_id":"$TRIP","title":"$TITLE","kind":"micro_app","state":"open"}""" else ""}]}""" }}]}""").build()
+        "parts":[{"type":"text","text":"message $it${if (it == 20) (1..900).joinToString(" ", " ") { n -> "word $n" } else ""}"}${if (it == 38) """,{"type":"surface","surface_id":"$TRIP","title":"$TITLE","kind":"micro_app","state":"open"}""" else ""}]}""" }}]}""").build()
     /** Every action fails, and a read that waits for news gets none. */
     private val nous = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -308,6 +308,8 @@ class AppShellTest {
         rule.onNodeWithContentDescription("Connection: connecting").assertExists()
         turn(UPRIGHT)
         rule.onNodeWithContentDescription("Connection: live").assertExists()   // the chat alone
+        go(Route.Surface(TRIP, Route.Chat))
+        rule.onNodeWithContentDescription("Connection: connecting").assertExists()   // the card alone
     }
 
     // ------------------------------------------------------------ what stays
@@ -353,6 +355,22 @@ class AppShellTest {
             rule.onNode(hasText("Als") and hasSetTextAction()).assertIsFocused()
             assertEquals("$size: the place", before.toFloat(), first().toFloat(), 1f)
         }
+    }
+
+    /** In a wider pane a reply is lower: what counts is the part of it that has gone by. */
+    @Test fun a_reader_inside_a_long_reply_is_at_the_same_words_when_the_tablet_is_turned() {
+        route = Route.Chat
+        show()
+        awaitTalk()
+        val long = hasText("message 20 word", substring = true)
+        rule.waitUntil(20_000) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(100f, 700f, 2_000) }; nodes(long).isNotEmpty() }
+        repeat(2) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(100f, 700f, 2_000) } }
+        fun gone() = nodes(long).single().let { (100 - it.positionInRoot.y) / it.size.height }
+        val before = gone()
+        assertTrue("in the middle of it: $before", before in 0.1f..0.95f)
+        for (size in listOf(UPRIGHT, SIDEWAYS, ON_A_PHONE, UPRIGHT, SIDEWAYS)) { turn(size); assertEquals("$size", before, gone(), 0.05f) }
+        go(Route.Surface(TRIP, Route.Chat)); turn(UPRIGHT); press()
+        assertEquals("also when a card covered the chat meanwhile", before, gone(), 0.05f)
     }
 
     // ------------------------------------------------------------ Hide, Back

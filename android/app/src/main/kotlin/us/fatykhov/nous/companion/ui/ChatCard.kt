@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,7 +76,8 @@ internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, 
         answered != null -> AnsweredCard(answered, Modifier.semantics(mergeDescendants = true) {})   // one stop, as a [QuietCard]
         part.state == "closed" && !replyToCome -> QuietCard(title, part.message.orEmpty())
         newerBelow -> QuietCard(title, "Shown again further down", Modifier.clip(RoundedCornerShape(Dimens.card)).clickable(onClickLabel = "go there", role = Role.Button, onClick = toNewest))
-        here && id == LocalShownBeside.current -> QuietCard(title, "Shown beside this chat")
+        // At the lower end of the height that is kept for it: there the reader has just pressed "Open".
+        here && id == LocalShownBeside.current -> QuietCard(title, "Shown beside this chat", Modifier.wrapContentHeight(Alignment.Bottom))
         here -> kept.SaveableStateProvider(id) {
             KeepRowUnderPopUp()
             CompositionLocalProvider(LocalSurfaceHost provides remember(graph, id) { SurfaceHost(graph, id) }) {

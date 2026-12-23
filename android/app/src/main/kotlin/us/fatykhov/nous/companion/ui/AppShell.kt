@@ -121,7 +121,7 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
     val waiting = graph.store.ordered().count(::needsYou)
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-        if (wide) Rail(graph, card?.from ?: route, two, waiting, navigate)
+        if (wide) Rail(graph, card?.from ?: route, two, chatAlone = route == Route.Chat, waiting, navigate)
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             val direction = LocalLayoutDirection.current; val end = covered.only(WindowInsetsSides.End)
             val room = maxWidth - with(LocalDensity.current) { (end.getLeft(this, direction) + end.getRight(this, direction)).toDp() }
@@ -177,7 +177,7 @@ internal fun Count(count: Int, ground: Color, ink: Color) =
  * With [two] panes the chat is always there, so the items are what can stand beside it.
  */
 @Composable
-private fun Rail(graph: AppGraph, current: Route, two: Boolean, needsYou: Int, navigate: (Route) -> Unit) {
+private fun Rail(graph: AppGraph, current: Route, two: Boolean, chatAlone: Boolean, needsYou: Int, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
     // Room for the longest word of any state. Else the rail, and every pane with it, would get wider and narrower with the connection.
     val word = rememberTextMeasurer().measure("Connecting", NousType.pill).size.width
@@ -198,7 +198,7 @@ private fun Rail(graph: AppGraph, current: Route, two: Boolean, needsYou: Int, n
         Box(Modifier.padding(start = 20.dp, top = Dimens.edge).width(least - 22.dp)) {
             // The chat has a connection of its own. Where both can be seen, the one that is not live speaks.
             val state = rememberShown(graph) { graph.chat.state }
-            if (if (two) connectionOf(state) != Connection.LIVE else current == Route.Chat) LivePill(connectionOf(state), Refusal.NOT_PAIRED.takeIf { state == ChatState.NOT_PAIRED })
+            if (if (two) connectionOf(state) != Connection.LIVE else chatAlone) LivePill(connectionOf(state), Refusal.NOT_PAIRED.takeIf { state == ChatState.NOT_PAIRED })
             else LivePill(graph.store.connection, graph.engine.refused)
         }
     }
