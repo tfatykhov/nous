@@ -49,7 +49,12 @@ class MarkdownTest {
         fun starts(src: String) = Markdown.parse(src).filterIsInstance<Block.ListBlock>().map { it.start }
         assertEquals(listOf(3), starts("3. c"))
         assertEquals(listOf(1, 2), starts("1. a\n\nmore about a\n\n2. b"))
-        for (tooLong in listOf("2147483647. a\n2. b", "99999999999. a")) assertEquals(listOf(1), starts(tooLong))
+        assertEquals(listOf(999_999_999), starts("999999999. a"))
+    }
+
+    @Test fun aLineWithALongNumberIsNoListItem() {
+        assertEquals(listOf(Block.Paragraph(listOf(Text("20261222101500. a time")))), Markdown.parse("20261222101500. a time"))
+        assertEquals(listOf("ListBlock", "Paragraph", "ListBlock"), Markdown.parse("1. a\n1000000000. b\n2. c").map { it::class.simpleName })
     }
 
     @Test fun fences() {

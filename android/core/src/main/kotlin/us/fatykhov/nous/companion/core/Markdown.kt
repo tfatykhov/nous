@@ -24,7 +24,8 @@ sealed interface Block {
 object Markdown {
     // `(?!\s)`: the spaces are taken whole, so the time grows evenly with the length.
     private val UNORDERED = JsRegex.compile("""^\s*[-*+]\s+(?!\s)(.*)$""")
-    private val ORDERED = JsRegex.compile("""^\s*(\d+)[.)]\s+(?!\s)(.*)$""")
+    // Ten digits or more are no number of a list: such a line is shown as it is.
+    private val ORDERED = JsRegex.compile("""^\s*(\d{1,9})[.)]\s+(?!\s)(.*)$""")
     private val HEADING = JsRegex.compile("""^(#{1,6})\s+(?!\s)(.*)$""")
     private val FENCE = JsRegex.compile("""^\s*```(.*)$""")
 
@@ -158,8 +159,7 @@ object Markdown {
                 var start = 1
                 while (i < lines.size) {
                     val m = (if (ordered) ORDERED else UNORDERED).find(lines[i]) ?: break
-                    // The first number counts. One with more than 9 digits is ignored: counting on from it could overflow.
-                    if (ordered && items.isEmpty()) start = m.groupValues[1].toIntOrNull()?.takeIf { it < 1_000_000_000 } ?: 1
+                    if (ordered && items.isEmpty()) start = m.groupValues[1].toInt()
                     items.add(parseInline(m.groupValues.last())); i += 1
                 }
                 blocks.add(Block.ListBlock(ordered, items, start))
