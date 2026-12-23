@@ -64,6 +64,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Chat
+import us.fatykhov.nous.companion.core.ChatChart
 import us.fatykhov.nous.companion.core.ChatMessage
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.ChatState
@@ -256,7 +257,7 @@ class ChatScreenTest {
         of("running", "something new", some); says("Nous is working on it")
         of("running", null); says("Nous is working on it")
         of("running", "writing", text(" ")); says("Nous is writing")
-        of("running", "writing", some); says()
+        of("running", "writing", some); says("Nous is writing")
         of("stopped", null, some); says("Stopped")
         of("failed", null, some); says("Nous could not finish this reply")
         of("interrupted", null, some); says("This reply was cut off")
@@ -269,7 +270,7 @@ class ChatScreenTest {
     @Test fun a_reply_that_waits_is_named_under_its_question() {
         hold(listOf(yours(1, "first"), growing(2, text("so far")), yours(3, "second"), growing(4, activity = "waiting")))
         open()
-        says("Waits its turn")
+        says("Waits its turn", "Nous is writing")
         rule.onNode(hasContentDescription("You: second")).assert(hasText("Waits its turn"))
         hold(listOf(yours(1, "first"), reply(2, text("so far")), yours(3, "second"), growing(4, activity = "waiting")))
         says("Nous is thinking")
@@ -304,7 +305,7 @@ class ChatScreenTest {
         hold(listOf(reply(2, status = "running", activity = "tool", at = asked)))
         rule.onNodeWithText("40 seconds since you asked").assertExists()
         hold(listOf(reply(2, text("some text"), status = "running", activity = "writing", at = asked)))
-        rule.onAllNodesWithText("since you asked", substring = true).assertCountEquals(0)
+        rule.onNodeWithText("40 seconds since you asked").assertExists()
         hold(listOf(reply(2, status = "stopped", at = asked)))
         rule.onAllNodesWithText("since you asked", substring = true).assertCountEquals(0)
     }
@@ -557,6 +558,29 @@ class ChatScreenTest {
         staysPut("answer 28") { hold(talk + growing(32, lines(60))) }
     }
 
+    private val plot = ChatPart.Chart(ChatChart.Plot("Workshop energy", false, "kWh", List(40) { "reading $it" }, listOf(ChatChart.Series("Meter", List(40) { it + 100.0 }))))
+
+    private fun opensWhereOneReads(show: String, hide: String, reply: ChatMessage) {
+        hold(talk(1L..19L) + reply)
+        open()
+        atTheEnd()
+        val before = top(show)
+        rule.onNodeWithText(show).performClick()
+        rule.waitForIdle()
+        assertEquals(before.value, top(hide).value, 1f)
+        assertTrue("it goes on below", place.list.canScrollForward && !place.following)
+        rule.onNodeWithText(hide).performClick()
+        rule.waitForIdle()
+        assertTrue("the end is in view again, and followed", place.following)
+        atTheEnd()
+    }
+
+    @Test fun the_numbers_of_the_last_chart_open_where_one_reads() = opensWhereOneReads("Show numbers", "Hide numbers", reply(20, plot))
+
+    @Test fun the_steps_of_the_last_reply_open_where_one_reads() = opensWhereOneReads(
+        "Show steps", "Hide steps", reply(20, text("some text")).copy(steps = Steps(74.0, List(30) { Step("page", "Read page $it", null, "done", 2.0, 1) }, 0)),
+    )
+
     @Test fun a_finger_that_rests_at_the_end_does_not_stop_the_following() {
         val talk = talk(1L..30L) + yours(31, "a long one")
         hold(talk + growing(32, lines(3)))
@@ -647,7 +671,7 @@ class ChatScreenTest {
     @Test fun older_messages_are_asked_for_near_the_top() {
         hold(talk(51L..100L), hasOlder = true)
         open()
-        fun olderPages() = asked.count { it.endsWith("?before=51&tables=1") }
+        fun olderPages() = asked.count { it.endsWith("?before=51&tables=1&charts=1") }
         assertEquals(0, olderPages())
         repeat(12) { list.performTouchInput { swipeDown() }; rule.waitForIdle() }
         assertEquals("one at a time", 1, olderPages())
@@ -959,6 +983,14 @@ class ChatScreenTest {
         assertEquals("only once", emptyList<String>(), aloud())
     }
 
+    @Test fun a_chart_is_said_with_the_reply() {
+        open()
+        hold(listOf(yours(1, "q"), growing(2)))
+        aMomentLater()
+        hold(listOf(yours(1, "q"), reply(2, text("Here."), ChatPart.Chart(ChatChart.Figures("Week", listOf(ChatChart.Item("Fired", "42", "", "")))), text("Done."))))
+        assertEquals(listOf("Nous has answered. Here.\nWeek, Fired 42.\nDone."), aloud())
+    }
+
     @Test fun a_long_reply_and_one_that_broke_off_are_said_in_short() {
         open()
         hold(listOf(yours(1, "q"), growing(2)))
@@ -1011,7 +1043,7 @@ class ChatScreenTest {
         hold(talk(1L..2L), ChatState.NOT_CONNECTED)
         rule.onNodeWithText("cards may be switched off", substring = true).assertIsDisplayed()
         rule.onAllNodesWithText("No connection to Nous").assertCountEquals(0)
-        assertEquals(listOf("Nous can't check this phone"), aloud())
+        assertEquals(listOf("Nous can't check this device"), aloud())
     }
 
     @Test fun an_old_reply_is_no_news_when_the_connection_comes_late() {

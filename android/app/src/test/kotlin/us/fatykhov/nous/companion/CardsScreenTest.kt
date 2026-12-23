@@ -454,7 +454,7 @@ class CardsScreenTest {
         card(gate("1"), "Open the map", 2, "{}", """{"id":"root","component":"Button","child":"l","action":{"functionCall":{"call":"@index","args":{}}}}""", text("l", "Open it"))
         show()
         words("Open it").performClick()
-        words("This phone could not do that.").assertExists()
+        words("This device could not do that.").assertExists()
     }
 
     /** The person has gone on before Nous replies. The next look at the list says how it went, once. */

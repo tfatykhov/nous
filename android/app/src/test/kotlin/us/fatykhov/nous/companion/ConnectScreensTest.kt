@@ -150,16 +150,16 @@ class ConnectScreensTest {
 
     private fun pair() {
         field("Code from the dashboard").performTextInput("K7QM-2XRD")
-        button("Pair this phone").performClick()
+        button("Pair this device").performClick()
         waitFor { graph.credential.pairedFor(base) != null && !graph.pairing.state.busy }
         rule.waitForIdle()
     }
 
     private fun remove() {
         button("Settings").performClick()
-        button("Remove this phone").performClick()
+        button("Remove this device").performClick()
         button("Remove").performClick()
-        waitForText("Connect this phone")
+        waitForText("Connect this device")
     }
 
     /** The one part that speaks by itself. Android leaves a part without a size out, and then says nothing when it gets its words. */
@@ -175,9 +175,9 @@ class ConnectScreensTest {
 
     @Test fun pair_screen_after_connect_and_when_refused() {
         graph(); show()
-        heading("Connect this phone").assertExists()
+        heading("Connect this device").assertExists()
         connect()
-        heading("Pair this phone").assertExists()
+        heading("Pair this device").assertExists()
         rule.onNodeWithText("Settings").assertDoesNotExist()   // no bar below: there is no way past this screen
         button("Back").performClick()
         field("Address of Nous").assertTextContains(base)
@@ -190,11 +190,11 @@ class ConnectScreensTest {
         answer = { if (it == "/a2ui/surfaces") json(403, notPaired) else null }
         rule.runOnIdle { graph.credential.clear(); graph.engine.connect() }
         waitForText(PairingWords.INBOX_NOT_PAIRED_TITLE)
-        button("Pair this phone").performClick()
+        button("Pair this device").performClick()
         rule.onNodeWithText("Settings").assertDoesNotExist()
         button("Back").performClick()
         heading(PairingWords.INBOX_NOT_PAIRED_TITLE).assertExists()
-        button("Pair this phone").performClick()
+        button("Pair this device").performClick()
         answer = { null }
         pair()
         heading("Cards").assertExists()
@@ -211,7 +211,7 @@ class ConnectScreensTest {
         rule.onNodeWithText("Code from the dashboard").assertExists()
         button("Back").performClick()
         screen.emulateSavedInstanceStateRestore()
-        heading("Connect this phone").assertExists()
+        heading("Connect this device").assertExists()
     }
 
     @Test fun a_pairing_that_ends_after_back_is_not_asked_for_again() {
@@ -220,11 +220,11 @@ class ConnectScreensTest {
         graph(); show()
         connect()
         field("Code from the dashboard").performTextInput("K7QM-2XRD")
-        button("Pair this phone").performClick()
+        button("Pair this device").performClick()
         button("Back").performClick()
         release.countDown()
         waitFor { graph.credential.pairedFor(base) != null && !graph.pairing.state.busy }
-        heading("Connect this phone").assertExists()
+        heading("Connect this device").assertExists()
         button("Connect").performClick()
         waitForText("Settings")
         heading("Chat").assertExists()
@@ -294,7 +294,7 @@ class ConnectScreensTest {
         for (key in listOf(Key.Tab, Key.Enter)) {
             field("Address of Nous").requestFocus()
             field("Address of Nous").performKeyInput { pressKey(key) }
-            field("Name of this phone").assertIsFocused()
+            field("Name of this device").assertIsFocused()
         }
         field("Address of Nous").assertTextContains("https://")
     }
@@ -313,7 +313,7 @@ class ConnectScreensTest {
         graph(); show()
         connect()
         field("Code from the dashboard").performTextInput("K7QM-2XRD")
-        button("Pair this phone").performClick()
+        button("Pair this device").performClick()
         val sentence = "Ten devices are paired already. Revoke one in the dashboard, then show a new code there."
         waitForText(sentence)
         assertEquals(sentence, speaking().words())
@@ -326,13 +326,13 @@ class ConnectScreensTest {
         val release = CountDownLatch(1)
         answer = { if (it == "/a2ui/devices/unpair") release.await(5, TimeUnit.SECONDS); null }
         graph(base, paired = true); route = Route.Settings; show()
-        button("Remove this phone").performClick()
+        button("Remove this device").performClick()
         button("Remove").performClick()
         waitFor { graph.credential.pairedFor(base) == null || seen.any { it.url.encodedPath == "/a2ui/devices/unpair" } }
         rule.runOnIdle { graph.credential.clear() }   // Settings now offers to pair
-        button("Pair this phone").performClick()
+        button("Pair this device").performClick()
         release.countDown()
-        waitForText("Connect this phone")
+        waitForText("Connect this device")
         rule.onNodeWithText("Code from the dashboard").assertDoesNotExist()
     }
 
@@ -342,10 +342,10 @@ class ConnectScreensTest {
         answer = { if (it == "/a2ui/devices/unpair") json(500, "") else null }
         graph(base, paired = true); show()
         button("Settings").performClick()
-        button("Remove this phone").performClick()
-        heading("Remove this phone from Nous?").assertExists()
+        button("Remove this device").performClick()
+        heading("Remove this device from Nous?").assertExists()
         button("Keep it").performClick()
-        rule.onNodeWithText("Remove this phone from Nous?").assertDoesNotExist()
+        rule.onNodeWithText("Remove this device from Nous?").assertDoesNotExist()
         assertNotNull(graph.credential.pairedFor(base))
         assertTrue("nothing is sent before the answer", seen.isEmpty())
 
@@ -402,19 +402,19 @@ class ConnectScreensTest {
     @Test fun settings_offer_pairing_when_answering_is_not_allowed() {
         graph(base, paired = true); route = Route.Settings; show()
         rule.onNode(hasText("Answer cards") and hasText("Allowed")).assertExists()   // one stop for a screen reader
-        rule.onNodeWithText("Pair this phone").assertDoesNotExist()
+        rule.onNodeWithText("Pair this device").assertDoesNotExist()
 
         rule.runOnIdle { graph.credential.clear() }
         rule.onNode(hasText("Answer cards") and hasText("Not allowed")).assertExists()
         rule.onNodeWithText(PairingWords.NOT_PAIRED).assertExists()
-        button("Pair this phone").performClick()
+        button("Pair this device").performClick()
         pair()
         rule.onNode(hasText("Answer cards") and hasText("Allowed")).assertExists()   // back in Settings
 
         answer = { if (it == "/a2ui/surfaces") json(403, rejected) else null }
         rule.runOnIdle { graph.engine.connect() }
         waitForText(PairingWords.TOKEN_REJECTED)
-        button("Pair this phone").assertExists()
+        button("Pair this device").assertExists()
     }
 
     private val options = mapOf("project_id" to "p", "application_id" to "1:2:android:3", "api_key" to "A" + "x".repeat(38), "sender_id" to "2")
@@ -431,7 +431,7 @@ class ConnectScreensTest {
         }
         sent({ null }, Regex("""Test sent [A-Z][a-z]{2} \d{1,2} \d\d:\d\d\."""))
         sent({ if (it == "/a2ui/push/test") json(503, "") else null }, Regex("""Not sent: Nous could not send it\. Try again later\."""))
-        sent({ if (it == "/a2ui/push/test") json(403, notPaired) else null }, Regex("Not sent: this phone is not paired\\."))
+        sent({ if (it == "/a2ui/push/test") json(403, notPaired) else null }, Regex("Not sent: this device is not paired\\."))
         server.close()
         sent({ null }, Regex("Not sent: no connection to Nous\\."))
     }
@@ -447,7 +447,7 @@ class ConnectScreensTest {
         rule.runOnIdle { graph.push.settle(null); graph.store.connection = Connection.ERROR }
         rule.onNodeWithText("On when Nous needs you").assertExists()   // no connection: Nous still has the registration
         rule.runOnIdle { graph.push.settle(NoAlerts.NOT_PAIRED) }
-        rule.onNodeWithText("Off, because this phone is not paired.").assertExists()
+        rule.onNodeWithText("Off, because this device is not paired.").assertExists()
     }
 
     @Test fun a_phone_that_may_not_answer_is_not_told_that_alerts_come() {
@@ -457,7 +457,7 @@ class ConnectScreensTest {
         rule.runOnIdle { graph.engine.connect() }
         waitForText("Not allowed")
         rule.onNodeWithText("On when Nous needs you").assertDoesNotExist()
-        rule.onNodeWithText("Off, because this phone is not paired.").assertExists()
+        rule.onNodeWithText("Off, because this device is not paired.").assertExists()
         rule.onNodeWithText("Send a test").assertDoesNotExist()   // nothing to send it to
     }
 
@@ -566,15 +566,15 @@ class ConnectScreensTest {
     @Test fun the_distances_of_the_forms_are_the_drawn_ones() {
         graph(); show()
         fun gap(above: String, below: String) = (bounds(below).top - bounds(above).bottom).value
-        assertEquals("the page's name to the fields", 24f, gap("The phone reaches Nous through Tailscale. Keep Tailscale on while you use the app.", "Address of Nous") - 2f, 0.6f)
-        assertEquals("from field to field", 20f, gap("Tailscale shows it. It ends in ts.net.", "Name of this phone") - 2f, 0.6f)
+        assertEquals("the page's name to the fields", 24f, gap("The device reaches Nous through Tailscale. Keep Tailscale on while you use the app.", "Address of Nous") - 2f, 0.6f)
+        assertEquals("from field to field", 20f, gap("Tailscale shows it. It ends in ts.net.", "Name of this device") - 2f, 0.6f)
     }
 
     /** A dialog is a window of its own and takes the text size from the phone, not from the screen below it. */
     @Test fun the_question_before_removing_fits_at_200() {
         org.robolectric.RuntimeEnvironment.setFontScale(2f)
         graph(base, paired = true); route = Route.Settings; show()
-        button("Remove this phone").performScrollTo().performClick()
+        button("Remove this device").performScrollTo().performClick()
         for (answer in listOf("Remove", "Keep it")) {
             assertTrue("$answer is in large text", button(answer).assertIsDisplayed().getUnclippedBoundsInRoot().height.value > 52f)
         }
@@ -610,10 +610,10 @@ class ConnectScreensTest {
         }
         answer = { if (it == "/a2ui/surfaces") json(403, notPaired) else null }
         rule.runOnIdle { graph.engine.connect() }
-        reach(PairingWords.INBOX_NOT_PAIRED_TITLE, "Pair this phone")
+        reach(PairingWords.INBOX_NOT_PAIRED_TITLE, "Pair this device")
         answer = { if (it == "/a2ui/surfaces") json(403, rejected) else null }
         rule.runOnIdle { graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "My phone", null), base); graph.engine.connect() }
-        reach(PairingWords.INBOX_UNPAIRED_TITLE, "Pair this phone")
+        reach(PairingWords.INBOX_UNPAIRED_TITLE, "Pair this device")
         answer = { if (it == "/a2ui/surfaces") json(403, notPaired) else null }   // as when cards are switched off
         rule.runOnIdle { graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "My phone", null), base); graph.engine.connect() }
         reach(PairingWords.UNCHECKED_TITLE, "Try again")
@@ -652,12 +652,12 @@ class ConnectScreensTest {
         rule.onAllNodes(hasSetTextAction())[0].performTextReplacement("https://")
         connect()
         field("Code from the dashboard").performTextInput("K7QM-2XRD")
-        button("Pair this phone").performClick()
+        button("Pair this device").performClick()
         waitFor { graph.pairing.state.isError }
         assertReadable("Pair, refused")
         answer = { null }
         rule.onNode(hasSetTextAction()).performTextReplacement("K7QM-2XRD")
-        button("Pair this phone").performClick()
+        button("Pair this device").performClick()
         waitForText("Settings")
         button("Settings").performClick()
         rule.runOnIdle { graph.engine.stop() }   // Connect started it; a change between picture and texts would compare two states

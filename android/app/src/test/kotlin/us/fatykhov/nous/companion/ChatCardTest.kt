@@ -274,7 +274,7 @@ class ChatCardTest {
         answers = { res(403, """{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}""") }
         show(place(APP))
         rule.runOnIdle { graph.engine.connect() }
-        until("the stream is refused") { says("Open cards are not shown on this phone") }
+        until("the stream is refused") { says("Open cards are not shown on this device") }
         shown(TITLE)
         notShown("Loading", "Not connected")
     }
@@ -505,7 +505,7 @@ class ChatCardTest {
 
     // ------------------------------------------------------------------ not "Loading" for good
 
-    private val readAgain = "GET /conversation/messages?after=6&limit=1&tables=1"
+    private val readAgain = "GET /conversation/messages?after=6&limit=1&tables=1&charts=1"
     private val fetch = "GET /a2ui/surfaces/" + encodeURIComponent(APP)
     private fun times(request: String) = asked.count { it == request }
 

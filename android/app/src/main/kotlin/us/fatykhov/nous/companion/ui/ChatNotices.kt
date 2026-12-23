@@ -65,7 +65,7 @@ internal fun ChatNotice(chat: () -> Chat) {
         // Read last, after what to do first.
         NousButton({ asked = chat().checkedAt; chat().retry() }, Modifier.semantics { traversalIndex = 1f }) { Text("Try again") }
         Text((if (unchecked) PairingWords.UNCHECKED else "Check that Tailscale is on, then try again.") + " What you typed stays in the field below.", Modifier.fillMaxWidth())
-        Answer(chat, asked, if (unchecked) "This phone still can't be checked." else "Still not connected.")
+        Answer(chat, asked, if (unchecked) "This device still can't be checked." else "Still not connected.")
     }
 }
 
@@ -84,7 +84,7 @@ internal fun ChatClosed(chat: () -> Chat, openCards: () -> Unit, openSettings: (
         ) {
             Text(
                 when (state) {
-                    ChatState.NOT_ALLOWED -> "Chat is off for this phone"
+                    ChatState.NOT_ALLOWED -> "Chat is off for this device"
                     ChatState.NOT_PAIRED -> PairingWords.INBOX_NOT_PAIRED_TITLE
                     ChatState.SIGN_IN -> "Sign in again"
                     else -> "Chat is off"
@@ -94,9 +94,9 @@ internal fun ChatClosed(chat: () -> Chat, openCards: () -> Unit, openSettings: (
             Text(
                 when (state) {
                     // The sentence of such an answer is about the address, not about the chat.
-                    ChatState.NO_CHAT -> "Nous has no chat right now. What you have not sent stays on this phone."
+                    ChatState.NO_CHAT -> "Nous has no chat right now. What you have not sent stays on this device."
                     // The server's sentence is about signing in on the web, which does not help here.
-                    ChatState.NOT_PAIRED -> "Pair this phone in the app's settings to chat."
+                    ChatState.NOT_PAIRED -> "Pair this device in the app's settings to chat."
                     ChatState.SIGN_IN -> now.reason ?: "The server asks you to sign in again."
                     else -> now.reason ?: "The chat is not available on this device."
                 },

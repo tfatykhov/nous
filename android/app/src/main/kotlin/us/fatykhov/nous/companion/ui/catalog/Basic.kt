@@ -442,7 +442,7 @@ fun ButtonView(node: Node.Render) {
         val ev = action?.get("event") as? JsonObject
         if (steady?.tooSoon() == true) tell(Pressed("This card just moved or changed. Check it and press again.", held = true))
         else if (fc != null) {
-            try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { tell(Pressed("This phone could not do that.")) }
+            try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { tell(Pressed("This device could not do that.")) }
         } else if (ev != null && !paused()) {   // asked again: a second finger can be faster than the drawing of the pause
             val name = ev.str("name") ?: ""
             val context = (ev["context"] as? JsonObject) ?: JsonObject(emptyMap())

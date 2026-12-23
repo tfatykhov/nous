@@ -450,7 +450,7 @@ class LookBaseTest {
     /** Two quick presses reach the buttons before the screen is drawn without the question. */
     @Test fun only_the_first_answer_to_a_question_counts() {
         val answers = mutableListOf<String>()
-        show { AskFirst("Remove this phone?", "Cards stop here.", "Remove", "Keep it", onConfirm = { answers += "remove" }, onDismiss = { answers += "keep" }) }
+        show { AskFirst("Remove this device?", "Cards stop here.", "Remove", "Keep it", onConfirm = { answers += "remove" }, onDismiss = { answers += "keep" }) }
         val (remove, keep) = listOf("Remove", "Keep it").map { rule.onNodeWithText(it).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
         rule.runOnUiThread { remove(); remove(); keep() }
         assertEquals(listOf("remove"), answers)

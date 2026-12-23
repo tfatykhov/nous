@@ -274,6 +274,10 @@ class AppShellTest {
         go(Route.Surface(TRIP))
         button("Plan").performClick()
         rule.onNode(hasSetTextAction()).performScrollTo().performClick().performTextInput("Ada")
+        talk = MockResponse.Builder().code(500).build()
+        rule.mainClock.advanceTimeBy(61_000)
+        rule.waitUntil(5_000) { rule.runOnIdle { graph.chat.state } == ChatState.NOT_CONNECTED }
+        assertEquals("a lost answer does not bring its column", 0, nodes(hasText("Chat") and isHeading).size)
         talk = conversation
         rule.mainClock.advanceTimeBy(61_000)
         awaitTalk()
