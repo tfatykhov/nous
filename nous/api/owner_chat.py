@@ -32,7 +32,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
-from uuid import uuid4
+from urllib.parse import unquote
+from uuid import UUID, uuid4
 
 from sqlalchemy import String, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,6 +46,7 @@ from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
 from nous.api.chat_steps import Steps, activity_name, interrupted
 from nous.api.execution_context import ChatDelivery
+from nous.api.models import Attachment
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
 from nous.heart.result_inbox import derive_channel
 from nous.storage.models import A2uiSurface, ChatFile, ChatMessage
@@ -86,6 +88,7 @@ class Turn:
     session_id: str
     device_id: Any = None  # the paired phone that sent it: taking its permission back ends the reply
     parts: list[dict[str, Any]] = field(default_factory=list)
+    attachments: list[Attachment] = field(default_factory=list)
     steps: Steps = field(default_factory=Steps)
     activity: str = "waiting"
     tool: str = ""
@@ -134,7 +137,7 @@ class Busy(Exception):
 
 
 class BadId(Exception):
-    """A ``client_id`` that cannot be used. The text says why."""
+    """A client or upload id that cannot be used. The text says why."""
 
 
 def _clean(text: str) -> str:
@@ -185,7 +188,9 @@ class OwnerChat:
     def _channel(self) -> str | None:
         return f"telegram:{self._owner_id}" if self._owner_id else None
 
-    async def admit(self, request: Request, body: dict[str, Any], message: str) -> Entry:
+    async def admit(
+        self, request: Request, body: dict[str, Any], message: str, attachments: list[Attachment] | None = None
+    ) -> Entry:
         """The session, the channel and, for the owner's own Telegram message, the reply a chat call runs with."""
         session_id = body.get("session_id") or str(uuid4())
         channel = derive_channel(body, self._settings.telegram_chat_id)
@@ -202,7 +207,7 @@ class OwnerChat:
             return Entry(await self.guest_session(session_id), None if ours else channel, None)
         if ours and body.get("platform") == "telegram":
             try:
-                turn = await self._begin("telegram", message)
+                turn = await self._begin("telegram", message, telegram=attachments)
             except NotSaved:
                 turn = None  # the message is still answered, without being kept
             if isinstance(turn, Turn):
@@ -250,6 +255,7 @@ class OwnerChat:
         client_id: str | None,
         *,
         origin: str = "companion",
+        files: list[UUID] | None = None,
         device_id: Any = None,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> int:
@@ -257,7 +263,7 @@ class OwnerChat:
         first one's. ``device_id``: the paired phone it came from (``origin`` ``phone``). ``recheck`` is awaited
         once the message is kept and before its reply takes a step: what a reply has done cannot be undone. When it
         raises, a reply this call has made ends without having run, never an earlier one."""
-        turn = await self._begin(origin, text, client_id, device_id)
+        turn = await self._begin(origin, text, client_id, device_id, files=files)
         try:
             if recheck is not None:
                 await recheck()
@@ -271,7 +277,16 @@ class OwnerChat:
                 turn.task = asyncio.create_task(self._drive(turn, text), name=f"owner-chat-{turn.id}")
         return turn.id if isinstance(turn, Turn) else turn
 
-    async def _begin(self, origin: str, text: str, client_id: str | None = None, device_id: Any = None) -> Turn | int:
+    async def _begin(
+        self,
+        origin: str,
+        text: str,
+        client_id: str | None = None,
+        device_id: Any = None,
+        *,
+        files: list[UUID] | None = None,
+        telegram: list[Attachment] | None = None,
+    ) -> Turn | int:
         """Keep the message and open its reply. The id of the reply it already has when ``client_id`` is known."""
         self._listen()
         async with self._accept:
@@ -290,15 +305,20 @@ class OwnerChat:
                         raise Busy
                     session_id = await self._current_session(s) or str(uuid4())
                     row = {"agent_id": self._settings.agent_id, "origin": origin, "session_id": session_id}
-                    asked = ChatMessage(role="user", parts=_text(text), client_key=client_id, **row)
+                    asked = ChatMessage(role="user", parts=_text(text) if text else [], client_key=client_id, **row)
                     s.add(asked)
                     await s.flush()
+                    attachments = await self.files.claim(s, asked, files) if files else []
+                    if telegram:
+                        await self.files.keep_telegram(s, asked, telegram)
                     reply = ChatMessage(role="assistant", status="running", reply_to=asked.id, **row)
                     s.add(reply)
                     await s.flush()
-                    turn = Turn(id=reply.id, origin=origin, session_id=session_id, device_id=device_id)
+                    turn = Turn(
+                        id=reply.id, origin=origin, session_id=session_id, device_id=device_id, attachments=attachments
+                    )
                     await s.commit()
-            except (Busy, BadId):
+            except (Busy, BadId, chat_files.UploadError):
                 raise
             except Exception as exc:
                 # The class only: a database error's text can carry the message.
@@ -346,8 +366,9 @@ class OwnerChat:
         try:
             stream = self._runner.stream_chat(
                 turn.session_id,
-                text,
+                text or self._settings.attachments_default_prompt,
                 platform="companion",
+                **({"attachments": turn.attachments} if turn.attachments else {}),
                 extra_tools={"show_chart": (chat_chart.SCHEMA, chat_chart.for_app)},
                 chat_delivery=self.delivery(turn),
                 user_id=self._owner_id,
@@ -762,6 +783,8 @@ def _shown_part(
     role: str, part: dict[str, Any], states: dict[str, str], tables: bool, charts: bool, files: bool
 ) -> dict[str, Any]:
     if part["type"] in ("file", "image", "video") and not files:
+        if role == "user" and part["type"] == "image":
+            return {"type": "text", "text": "Picture"}
         label = {"image": "Picture", "video": "Video", "file": "File"}[part["type"]]
         return {"type": "text", "text": f"{label}: {' '.join(part['name'].splitlines())}"}
     if part["type"] == "chart" and not charts:
@@ -794,6 +817,9 @@ def _message(
             activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
+    shown = [_shown_part(row.role, part, states, tables, charts, files) for part in parts]
+    if row.role == "user" and not files and len(shown) > 1:
+        shown = _text("\n".join(part["text"] for part in shown))
     return {
         "id": row.id,
         "role": row.role,
@@ -805,7 +831,7 @@ def _message(
         "activity": activity,
         "steps": steps,
         "client_id": row.client_key if row.role in ("user", "new") else None,
-        "parts": [_shown_part(row.role, part, states, tables, charts, files) for part in parts],
+        "parts": shown,
     }
 
 
@@ -871,10 +897,31 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 return refused.answer
             except NotSaved:
                 return _refuse(503, "NOT_SAVED", "Nous could not save this. Try again.")
+            except chat_files.UploadError as exc:
+                return _refuse(exc.status, exc.code, str(exc))
             except BadId as exc:
                 return _refuse(400, "BAD_REQUEST", str(exc))
 
         return checked
+
+    async def upload(request: Request) -> JSONResponse:
+        if not chat._settings.attachments_enabled:
+            return _refuse(404, "ATTACHMENTS_OFF", "Attachments are switched off.")
+        name = request.headers.get("x-nous-filename")
+        if not name or not request.headers.get("content-type"):
+            return _refuse(400, "BAD_REQUEST", "Include X-Nous-Filename and Content-Type.")
+        try:
+            data = await chat_files.read_upload(request)
+        finally:
+            await recheck(request, "/conversation/files")
+        try:
+            saved = await chat.files.upload(unquote(name), data, request.headers.get("x-nous-draft-files", ""))
+        except chat_files.UploadError:
+            raise
+        except Exception as exc:
+            logger.warning("Could not save a chat upload (%s)", type(exc).__name__)
+            raise NotSaved from None
+        return JSONResponse(saved, status_code=201)
 
     async def file(request: Request) -> Response:
         return await chat.files.serve(request.path_params["id"], request.query_params.get("download") == "1")
@@ -914,13 +961,16 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         """POST /conversation/messages"""
         body = await _body(request)
         await recheck(request, "/conversation/messages")  # the body can arrive long after the check of the call
-        text = body.get("text")
-        if not isinstance(text, str) or not text.strip():
+        files = chat_files.upload_ids(body, chat._settings)
+        text = body.get("text", "")
+        if not isinstance(text, str) or not (text.strip() or files):
             return _refuse(400, "BAD_REQUEST", "Write a message first.")
         client_id = _client_id(body)
         if len(text) > TEXT_MAX_CHARS:
             return _refuse(413, "TOO_LONG", f"This message is too long. The limit is {TEXT_MAX_CHARS:,} characters.")
         if text.strip().lower() == "/new":
+            if files:
+                raise BadId("Send the files separately from /new.")
             await chat.start_new(origin(request), client_id)
             return JSONResponse({"new": True}, status_code=202)
         if _BOT_COMMAND.match(text.strip()):
@@ -929,6 +979,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             reply = await chat.send(
                 text.strip(),
                 client_id,
+                **({"files": files} if files else {}),
                 origin=origin(request),
                 device_id=_phone(request),
                 recheck=lambda: recheck(request, "/conversation/messages"),
@@ -963,6 +1014,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         return JSONResponse({"ok": True}, status_code=202)
 
     return [
+        guard.chat_route("/conversation/files", while_on(upload), methods=["POST"]),
         guard.chat_route("/conversation/files/{id}", while_on(file), methods=["GET"]),
         guard.chat_route("/conversation/views/{run_id}/{n}", while_on(view), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(read), methods=["GET"]),

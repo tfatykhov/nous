@@ -1140,3 +1140,18 @@ describe('a message that was not sent, after the tab was closed', () => {
     expect(new Chat().pending).toMatchObject([{ text: 'hi', final: false, error: '' }]); // the line beside the button names the login
   });
 });
+
+it('retries the same files alone with the same client id and stores no file data', async () => {
+  const { s, c } = await live();
+  s.failNext.push(503);
+  const file = { type: 'file' as const, id: 'notes', name: 'report.txt', media_type: 'text/plain', size: 12, width: null, height: null };
+  c.send('', [file]);
+  await until(() => c.pending[0]?.state === 'failed');
+  expect(c.pending[0].files).toEqual([file]);
+  expect(localStorage.length).toBe(0);
+  const clientId = c.pending[0].clientId;
+  c.retry(clientId);
+  await until(() => c.pending.length === 0);
+  const sent = { client_id: clientId, text: '', files: ['notes'] };
+  expect(s.posts).toEqual([sent, sent]);
+});

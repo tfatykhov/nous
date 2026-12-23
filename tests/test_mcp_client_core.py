@@ -84,6 +84,7 @@ def test_nothing_else_imports_the_client_and_only_transport_and_oauth_import_the
     sealing_only = {
         "nous/judge/second_settings.py": "nous.mcp_client.secrets",
         "nous/api/builtin_tools.py": "nous.mcp_client.images",
+        "nous/api/attachments.py": "nous.mcp_client.images",  # bounds and transparency for the model copy only
         "nous/team_task.py": "nous.mcp_client.images",
         "nous/goals/attachments.py": "nous.mcp_client.images",  # the image bound at upload, imported for an image
     }

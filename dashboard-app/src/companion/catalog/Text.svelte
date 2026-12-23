@@ -3,11 +3,12 @@
   // paragraphs, lists, fenced code, and inline strong/em/code/link). The
   // parser — not this component — enforces the link scheme allowlist, so
   // nothing here has to be trusted with a raw href. No {@html} anywhere.
+  import ChatBlock from '../ChatBlock.svelte';
   import ChatTable from '../ChatTable.svelte';
   import MarkdownInline from '../MarkdownInline.svelte';
   import { store } from '../store.svelte';
   import { flexGrow, resolveDynamic, toDisplayString } from '../functions';
-  import { parseMarkdown } from '../markdown';
+  import { parseMarkdown, type BlockNode } from '../markdown';
   import type { Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
 
@@ -33,7 +34,7 @@
   const variant = $derived(typeof comp.variant === 'string' ? comp.variant : 'body');
 </script>
 
-<div class="md" class:caption={variant === 'caption'} style:flex-grow={flexGrow(comp.weight)}>
+{#snippet draw(blocks: BlockNode[])}
   {#each blocks as block, i (i)}
     {#if block.type === 'heading'}
       {#if block.level === 1}
@@ -64,18 +65,33 @@
       {/if}
     {:else if block.type === 'table'}
       <ChatTable table={block} />
+    {:else if block.type === 'quote'}
+      <blockquote>{@render draw(block.children)}</blockquote>
+    {:else if block.type === 'codeblock' && tables}
+      <ChatBlock value={block.value} lang={block.lang} text={block.text} open={block.open} />
     {:else if block.type === 'codeblock'}
       <pre><code>{block.value}</code></pre>
     {/if}
   {/each}
+{/snippet}
+
+<div class="md" class:caption={variant === 'caption'} style:flex-grow={flexGrow(comp.weight)}>
+  {@render draw(blocks)}
 </div>
 
 <style>
-  .md {
+  .md,
+  blockquote {
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
     min-width: 0;
+  }
+  blockquote {
+    margin: 0;
+    padding-inline-start: 0.875rem;
+    border-inline-start: 2px solid var(--ctl-border);
+    color: var(--muted);
   }
   .md.caption {
     color: var(--muted);

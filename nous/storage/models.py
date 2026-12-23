@@ -2000,14 +2000,14 @@ class ChatMessage(Base):
 
 
 class ChatFile(Base):
-    """One immutable attachment of an owner chat reply."""
+    """An immutable chat file, pending until linked to a message."""
 
     __tablename__ = "chat_files"
     __table_args__ = {"schema": "heart"}
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     agent_id: Mapped[str] = mapped_column(Text, nullable=False)
-    message_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("heart.chat_messages.id", ondelete="CASCADE"))
+    message_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("heart.chat_messages.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(Text, nullable=False)
     media_type: Mapped[str] = mapped_column(Text, nullable=False)
     size: Mapped[int] = mapped_column(BigInteger, nullable=False)

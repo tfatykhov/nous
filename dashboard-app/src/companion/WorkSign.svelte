@@ -32,7 +32,7 @@
     const timer = setTimeout(() => {
       shown = next;
       since = performance.now();
-    }, Math.max(0, since + HOLD - performance.now()));
+    }, still ? 0 : Math.max(0, since + HOLD - performance.now()));
     return () => clearTimeout(timer);
   });
 
@@ -116,6 +116,7 @@
 
   /* Without motion every picture stands complete. */
   @media (prefers-reduced-motion: no-preference) {
+    svg { transition: 0.2s cubic-bezier(0.16, 1, 0.3, 1); transition-property: width, height; }
     g:not(.lens) { transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
     .sway { transform-box: fill-box; transform-origin: 50% 0; animation: sway 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
     .lens { animation: lens 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate; }

@@ -192,12 +192,6 @@ def create_app(
         clen = request.headers.get("content-length")
         return bool(clen and clen.isdigit() and int(clen) > max_body)
 
-    def _kept_text(message: Any, attachments: list[Attachment]) -> str:
-        """What the owner's chat keeps of a message: their text, and a line for each thing they attached."""
-        lines = [str(message)] if message else []
-        lines += ["Picture" if a.content_type == "image" else f"File: {a.filename}" for a in attachments]
-        return "\n".join(lines)
-
     async def chat(request: Request) -> JSONResponse:
         """POST /chat - Send a message, get a response."""
         if settings.attachments_enabled and _body_too_large(request):
@@ -212,11 +206,11 @@ def create_app(
         attachments = _parse_attachments(body) if settings.attachments_enabled else []
         if not message and not attachments:
             return JSONResponse({"error": "Missing required field: message"}, status_code=400)
-        kept = _kept_text(message, attachments)
+        kept = str(message) if message else ""
         if not message:
             message = settings.attachments_default_prompt
 
-        session_id, channel, turn = await owner_chat.admit(request, body, kept)
+        session_id, channel, turn = await owner_chat.admit(request, body, kept, attachments)
         if turn is not None:
             turn.activity = "thinking"  # no event will say so, and a card goes only to a reply that has begun
 
@@ -291,7 +285,7 @@ def create_app(
         attachments = _parse_attachments(body) if settings.attachments_enabled else []
         if not message and not attachments:
             return JSONResponse({"error": "Missing required field: message"}, status_code=400)
-        kept = _kept_text(message, attachments)
+        kept = str(message) if message else ""
         if not message:
             message = settings.attachments_default_prompt
 
@@ -302,7 +296,7 @@ def create_app(
 
         async def event_generator():
             # Inside the generator, so a reply that was never started cannot stay open.
-            session_id, channel, turn = await owner_chat.admit(request, body, kept)  # F098: the channel
+            session_id, channel, turn = await owner_chat.admit(request, body, kept, attachments)  # F098: the channel
             stream = runner.stream_chat(
                 session_id, message, platform=platform,
                 user_id=user_id, user_display_name=user_display_name,

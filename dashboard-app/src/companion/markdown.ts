@@ -36,7 +36,10 @@ export type BlockNode =
   | { type: 'paragraph'; children: InlineNode[] }
   // `start`: the number of the first item, when it is not 1.
   | { type: 'list'; ordered: boolean; items: InlineNode[][]; start?: number }
-  | { type: 'codeblock'; value: string; lang?: string };
+  // `text`: words to be used elsewhere, such as a drafted message; only where the chat asks.
+  // `open`: the end of the block is still to come.
+  | { type: 'codeblock'; value: string; lang?: string; text?: true; open?: true }
+  | { type: 'quote'; children: BlockNode[] };
 
 // Reading time stays in step with the length of the text: `(?!\s)` keeps
 // `\s+` from scanning the same spaces again.
@@ -59,6 +62,23 @@ function fenceOf(line: string): RegExpExecArray | null {
   const match = FENCE.exec(line);
   return match && !/[^`]`/.test(match[1]) ? match : null;
 }
+
+// The last line of a growing text that may become the mark of a fence.
+const HALF_FENCE = /^\s*(?:`{1,2}|~{1,2})$/;
+const TEXT_LANG = /^(?:text|txt|plain|plaintext|markdown|md|email)$/i;
+// A tab, a line of a drawing, or a gap between words that does not follow a sentence: the columns need
+// one width for every sign, and lines that do not wrap.
+export const ALIGNED = /\t|[\u2500-\u257f]|[^\s.!?:] {2,}\S/;
+
+// `open`: the block is still being written. Without a language it is text until something in it says
+// code, so that it changes its look once at most.
+function isText(lang: string, value: string, open: boolean): boolean {
+  if (ALIGNED.test(value)) return false;
+  return lang ? TEXT_LANG.test(lang) : open || /[^\n]{81}/.test(value);
+}
+
+// A line of a quote; ">=" is a limit. The same rules as in the app's reader (Markdown.kt).
+const QUOTE = /^ {0,3}>(?!=) ?(.*)$/;
 
 function starsEnd(s: string, from: number): number {
   let at = from;
@@ -277,8 +297,14 @@ function tableAt(lines: string[], index: number): { block: TableBlock; next: num
   return { block: { type: 'table', header, alignment, cells }, next };
 }
 
-export function parseMarkdown(src: string, { tables = false, streaming = false } = {}): BlockNode[] {
+// `tables`: a reply of the chat, with tables, text blocks and quotes. `quotes`: how many may stand in one
+// another; beyond that the mark is text, as in a card, where "> 90 % for five minutes" is a limit.
+export function parseMarkdown(
+  src: string,
+  { tables = false, streaming = false, quotes = tables ? 4 : 0 }: { tables?: boolean; streaming?: boolean; quotes?: number } = {},
+): BlockNode[] {
   const lines = src.split(/\r?\n/);
+  if (streaming && HALF_FENCE.test(lines.at(-1)!)) lines.pop();
   const blocks: BlockNode[] = [];
   // Locate the unfinished tail once. A real table or code block below still consumes its own lines.
   let tail = lines.length;
@@ -304,6 +330,7 @@ export function parseMarkdown(src: string, { tables = false, streaming = false }
     const fence = (tables && /^\s*~~~(.*)$/.exec(line)) || fenceOf(line);
     if (fence) {
       flushParagraph();
+      if (streaming && i === lines.length - 1) break; // its language is still being written
       const body: string[] = [];
       const ticks = /^(`+|~+)/.exec(line.trim())![0];
       // Only the same marks end it, at least as many as began it: "```bash" in
@@ -314,10 +341,28 @@ export function parseMarkdown(src: string, { tables = false, streaming = false }
         body.push(lines[i]);
         i += 1;
       }
-      i += 1; // consume the closing fence (or run off the end unterminated)
       const lang = fence[1].trim();
-      blocks.push({ type: 'codeblock', value: body.join('\n'), ...(lang ? { lang } : {}) });
+      const value = body.join('\n');
+      const open = streaming && i === lines.length;
+      const text = tables && isText(lang, value, open);
+      i += 1; // consume the closing fence (or run off the end unterminated)
+      blocks.push({ type: 'codeblock', value, ...(lang ? { lang } : {}), ...(text ? { text } : {}), ...(open ? { open } : {}) });
       continue;
+    }
+
+    if (quotes > 0 && QUOTE.test(line)) {
+      const inside: string[] = [];
+      let next = i;
+      for (let m; next < lines.length && (m = QUOTE.exec(lines[next])); next += 1) inside.push(m[1]);
+      const open = streaming && (next === lines.length || (next === lines.length - 1 && lines[next] === ''));
+      // A figure alone is a limit, not a quote: "> 100", "> 5 %".
+      if (open || inside.length > 1 || !NUMBER.test(inside[0].trim())) {
+        flushParagraph();
+        const children = parseMarkdown(inside.join('\n'), { tables, streaming: open, quotes: quotes - 1 });
+        blocks.push({ type: 'quote', children });
+        i = next;
+        continue;
+      }
     }
 
     if (tables) {

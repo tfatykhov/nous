@@ -192,6 +192,13 @@ class OwnerGuard:
 
     @staticmethod
     def _proxy_media_ok(request: Request) -> bool:
+        # Raw chat uploads require a header a cross-origin form cannot set. Other writes remain JSON-only.
+        if (
+            request.method == "POST"
+            and request.url.path == "/conversation/files"
+            and request.headers.get("x-nous-filename")
+        ):
+            return True
         return request.method in _READS or json_media_type(request.headers.get("content-type"))
 
     async def decide(self, request: Request, capability: str) -> tuple[bool, str | None]:
@@ -206,7 +213,7 @@ class OwnerGuard:
     async def resolve(self, request: Request, capability: str) -> Caller:
         """Who the request proved to be, and whether that holds ``capability``.
 
-        The owner's or the proxy's secret first (``proof``; a proxy-only call that is not a read must be JSON). Then:
+        The owner's or the proxy's secret first (``proof``; proxy writes require JSON or the upload header). Then:
         a request that sent either secret header and matched neither is refused with no device lookup, even when it
         also carries a valid device token. Otherwise a device token, for a capability a device holds: one longer than
         200 characters is a plain refusal and one that is not token-shaped is ``DEVICE_TOKEN_REJECTED``, both with no
@@ -269,7 +276,7 @@ class OwnerGuard:
         """``handler`` behind the ``chat`` capability: the owner's or the proxy's secret, or the token of a device the
         owner has allowed. Before the body is read: 403 ``OWNER_PROOF_REQUIRED`` without a proof, 403
         ``DEVICE_TOKEN_REJECTED`` for a token no live device holds, 403 ``DEVICE_CHAT_NOT_ALLOWED`` for a live device
-        not allowed, 415 for a proxy-only call that is not JSON, 503 ``PROOF_NOT_CHECKED`` when the device store failed.
+        not allowed, 415 for missing proxy write headers, 503 ``PROOF_NOT_CHECKED`` when the device store failed.
         The caller is left in ``request.state.caller`` for the handler. A device call needs no JSON type. ``path`` is
         the route's template, as for ``protect``."""
 

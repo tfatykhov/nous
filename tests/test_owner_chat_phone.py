@@ -1,4 +1,4 @@
-"""F127: a paired phone and the owner's chat. A phone may use the five /conversation routes only when the owner has
+"""F127: a paired phone and the owner's chat. A phone may use the /conversation routes only when the owner has
 allowed it (``chat_allowed``): off by default, set only by the owner's or the proxy's secret, ended at once when taken
 back. Real ``OwnerChat`` and routes over the shared test database; the device store is a stand-in, except in the last
 tests, which use the real one."""
@@ -102,6 +102,7 @@ ROUTES = [
     ("GET", "/conversation/files/00000000-0000-4000-8000-000000000001", None),
     ("GET", "/conversation/views/0123456789ab/1", None),
     ("GET", "/conversation/messages", None),
+    ("POST", "/conversation/files", {"text": "hello"}),
     ("POST", "/conversation/messages", {"text": "hello"}),
     ("POST", "/conversation/messages/5/stop", {}),
     ("POST", "/conversation/new", {}),
@@ -673,3 +674,25 @@ async def test_turning_the_permission_on_sends_one_telegram_line_and_off_sends_n
         "If you did not just do this, open Devices in the dashboard and revoke it."
     )
     assert TOKEN not in sent[0]
+
+
+async def test_upload_rechecks_device_after_stream_and_requires_proxy_header(world, tmp_path):
+    world.settings.attachments_enabled = True
+    world.chat.files.root = tmp_path
+    device = world.devices.add(allowed=True)
+    path = "/conversation/files"
+
+    async def slow():
+        yield b"part one"
+        await world.devices.set_chat_allowed(device.id, False)
+        yield b"part two"
+
+    raw = {"content-type": "text/plain", "X-Nous-Filename": "hello.txt"}
+    answer = await world.client.post(path, headers={**phone(), **raw}, content=slow())
+    assert (answer.status_code, code_of(answer)) == (403, "DEVICE_CHAT_NOT_ALLOWED")
+    simple = {**PROXY, "content-type": "text/plain"}
+    assert (await world.client.post(path, headers=simple, content=b"hello")).status_code == 415
+    assert not list(tmp_path.iterdir())
+    authorized = {**PROXY, **raw}
+    assert (await world.client.post(path, headers=authorized, content=b"hello")).status_code == 201
+    assert (await world.client.post("/conversation/messages", headers=authorized, content=b"{}")).status_code == 415
