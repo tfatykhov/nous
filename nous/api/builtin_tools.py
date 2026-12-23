@@ -26,6 +26,7 @@ from typing import Any
 from nous import undo_journal, worker_options
 from nous.api import tool_policy
 from nous.api.attachment_store import MIN_PDF_TEXT_CHARS
+from nous.api.attachments import sniff_media
 from nous.api.call_outcome import current_outcome
 from nous.api.execution_context import BACKGROUND_BASH_TIMEOUT
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
@@ -313,22 +314,6 @@ async def bash_tool(
         return _tool_error(f"Error executing command: {e}")
 
 
-def _sniff(head: bytes) -> str | None:
-    """What a file's first bytes say it is: a media type read_file shows, a name of an image kind it does not, or
-    None (read as text)."""
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if head.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if head.startswith(b"%PDF-"):
-        return "application/pdf"
-    if head.startswith((b"GIF87a", b"GIF89a")):
-        return "GIF"
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "WebP"
-    return None
-
-
 def _image_result(target: Path, media_type: str) -> dict[str, Any]:
     """The image as F112 sends one: its line as the text (all that logs and records keep) and the block after it.
     Runs in a thread: the decode is bounded by prepare_image, at most two at a time."""
@@ -495,8 +480,9 @@ async def read_file_tool(
         file_size = target.stat().st_size
         pages = read = 0  # a PDF's pages and how many were read
         with target.open("rb") as f:
-            kind = _sniff(f.read(12))
-        if kind in ("GIF", "WebP"):
+            kind = sniff_media(f.read(12))
+        if kind in ("image/gif", "image/webp"):
+            kind = "GIF" if kind == "image/gif" else "WebP"
             return _tool_error(
                 f"{path} is a {kind} image: read_file shows PNG and JPEG images only. "
                 "Convert it to PNG (Pillow is installed) and read that."

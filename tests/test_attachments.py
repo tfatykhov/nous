@@ -98,9 +98,12 @@ def test_validate_attachment_rejects_corrupt_base64():
     assert validate_attachment(bad) is not None
 
 
+_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII="
+
+
 def test_build_content_blocks_orders_media_then_text():
     img = _att(filename="a.png", media_type="image/png",
-               data_base64=base64.b64encode(b"\x89PNG").decode(), size_bytes=4)
+               data_base64=_PNG, size_bytes=len(base64.b64decode(_PNG)))
     blocks = build_content_blocks("describe this", [img])
     assert blocks[0]["type"] == "image"
     assert blocks[0]["source"]["media_type"] == "image/png"
@@ -111,7 +114,7 @@ def test_build_content_blocks_last_block_is_text_when_no_caption():
     # F11: with no caption + single image, the LAST block must be text
     # (else cache_control lands on the base64 image block).
     img = _att(filename="a.png", media_type="image/png",
-               data_base64=base64.b64encode(b"\x89PNG").decode(), size_bytes=4)
+               data_base64=_PNG, size_bytes=len(base64.b64decode(_PNG)))
     blocks = build_content_blocks("", [img])
     assert blocks[-1]["type"] == "text"
 

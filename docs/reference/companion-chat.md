@@ -20,7 +20,7 @@ refusal is `{"error": {"code", "message"}}`:
   cards, and show the `message`;
 - the token could not be looked up: 503 `PROOF_NOT_CHECKED`, no `Retry-After`: as any 5xx, try again after a moment.
 
-A POST with only the proxy's secret also needs `Content-Type: application/json`, even with no body (Stop, New chat):
+Except for raw uploads, a POST with only the proxy's secret also needs `Content-Type: application/json`, even with no body (Stop, New chat):
 else 415 with a text in `error` (the one refusal that is not coded; a phone never gets it).
 
 After these checks, with the switch off, every `/conversation` route answers 404 `CHAT_OFF` and keeps no new message. On,
@@ -95,17 +95,32 @@ alignment colons. Outside pipes are optional. A backslash before a pipe makes it
 empty positions, and draw a short row to the end of the header. While streaming, hold back only a final group of
 pipe-led lines that has yet to form a table. Show all remaining text at the end. See [table
 examples](../../tests/fixtures/chat/tables.json). A numbered list starts with the number of its first line. Other marks
-can still occur (quotes, nested lists): show them as written, never drop them. The text of a `user` message is not
+can still occur (nested lists): show them as written, never drop them. The text of a `user` message is not
 Markdown: show it as it was typed.
+
+**Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
+row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
+A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the
+start, and a single line that is only a figure (`> 100`, `> 5 %`). Only the chat has quotes: on a card `>` stays as written.
+
+**Text blocks.** A code block is words to use elsewhere, such as a drafted message, when its language is `text`, `txt`,
+`plain`, `plaintext`, `markdown`, `md` or `email`, or when it has none and a line is longer than 80 characters. A tab, a
+box-drawing character or two spaces between words in any line make it code, but not two spaces after `.`, `!`, `?` or
+`:`. The web chat draws it in the reading font with no Markdown read inside. Lines wrap in both kinds, except in a block
+with such aligned content. Both have a Copy button, which waits until the block is complete. While a block without a language is
+still being written it is drawn as text until something in it says code, so it changes its look once at most.
 
 ## Files
 
 Send `files=1` on every read of `/conversation/messages`, including older pages. Without that exact value, each
-attachment becomes a single text part saying `Picture: <name>`, `Video: <name>` or `File: <name>`.
+attachment from Nous becomes a single text part saying `Picture: <name>`, `Video: <name>` or `File: <name>`.
 The server saves the part as soon as it keeps a copy. An app turn attaches the file here by default, even without a
 Telegram bot. For a Telegram send in the owner's chat, Telegram receives the original delivery first. If only the
 copy fails, the reply says `Sent to Telegram: <name>` and the original stays in place.
-What the owner attached in Telegram is a line of their text, `Picture` or `File: <name>`, without the file itself.
+With `files=1` a user message has the owner's text, if any, followed by the pictures and documents in the order sent.
+This includes attachments received from the owner's Telegram chat. A failed Telegram copy leaves the old line
+in its place. Without `files=1`, the owner's message stays one text part with a line for each attachment
+(`Picture` or `File: <name>`).
 
 The `id` is a random UUID string. Use `name` for display and `size` in bytes for the size label. `media_type`
 comes from the bytes. Use the caption for the description, or the name when the caption is null. Reserve the
@@ -122,6 +137,26 @@ Migration 163 adds `heart.chat_files`. The `nous` service stores immutable copie
 `/var/lib/nous/chat-files` on the private `nous-chat-files` volume. Keep this volume with the database when
 moving the installation. The daily message sweep removes copies after 365 days and trims each agent's files
 oldest first to 2 GiB, skipping running replies. It gives unmatched rows and files a day before removal.
+
+### Uploading
+
+1. Send one raw file per `POST /conversation/files` using the same proof as for messages. Set `Content-Type`
+   (use `application/octet-stream` if unknown) and `X-Nous-Filename` (UTF-8, percent-encoded as by
+   `encodeURIComponent`, spaces as `%20`). This header is required even through the login proxy. Use the bytes
+   directly, without multipart or base64. A phone's permission is checked again after the body arrives.
+2. A 201 returns `{"id","type","name","media_type","size","width","height"}` as in the file part. The name is
+   cleaned and the server identifies the content from the bytes. Use the returned id in the message. Migration
+   164 lets the row wait without a message. The daily sweep removes unused uploads over a day old.
+3. Keep the other files and draft on failure. Empty files or missing headers return 400. The byte limits
+   are 20 MiB per JPEG, PNG, GIF or WebP, 32 MiB per PDF and 1 MiB per UTF-8 text or code file.
+   Oversized files return 413 `TOO_LONG` and unsupported types return 415 `UNSUPPORTED`. Each agent can have
+   20 waiting uploads. At capacity a successful upload replaces the oldest waiting file. To protect other files
+   in the same draft, send their ids in `X-Nous-Draft-Files` (up to four ids, comma-separated without spaces).
+   Files already linked to messages are never replaced. With `NOUS_ATTACHMENTS_ENABLED` off, uploading or sending attachments
+   returns 404 `ATTACHMENTS_OFF`.
+4. Only the model receives a reduced, upright picture when needed. The longest edge is at most 1,568 pixels.
+   Baseline JPEG input is capped at 210 million pixels and decoded at reduced resolution. Progressive JPEG
+   and the other formats are capped at 50 million pixels. Stored copies retain the original bytes.
 
 ## Newer servers and older clients
 
@@ -245,7 +280,14 @@ in step 2). If a `reset` emptied your list after you asked for the page, throw t
 
 ## Sending
 
-`POST /conversation/messages` with `{"text": string, "client_id"?: string}`. `client_id` is a string of 1 to 64
+`POST /conversation/messages` with `{"text"?: string, "files"?: [id, ...], "client_id"?: string}`.
+Send up to five different upload ids, respecting any lower configured limit. Text files together may occupy
+up to 2 MiB. A file must belong to this agent, be less than a day old and still be waiting. A 400 for a bad
+list or unavailable file consumes none of them. A successful send claims all files together. Preserve the ids
+and their order on retry. Omit `files` or send `[]` for text alone. Without text, at least one file is required.
+Only the model sees `NOUS_ATTACHMENTS_DEFAULT_PROMPT` in that case. Send `/new` separately.
+
+`client_id` is a string of 1 to 64
 characters, without a NUL or half of a surrogate pair, that the client makes up for each message (a UUID is fine), never
 used before on any device. Store it with the message before the first try. A repeated send with the same `client_id` is
 the same message and gets the same answer, for as long as the message is kept. It never runs a reply again, however that

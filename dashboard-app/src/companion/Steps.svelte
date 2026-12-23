@@ -1,10 +1,11 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type { Message, Step } from './talk.svelte';
   import WorkSign from './WorkSign.svelte';
 
-  /** `word` stands beside the sign until the first step is there. */
-  let { steps, live, word, writing, canStop, now }: {
-    steps: Message['steps']; live: boolean; word: string; writing: boolean; canStop: boolean; now: number;
+  /** `word` stands beside the sign until the first step is there, `meta` once a reply without steps has ended. */
+  let { steps, live, word, writing, canStop, now, meta }: {
+    steps: Message['steps']; live: boolean; word: string; writing: boolean; canStop: boolean; now: number; meta?: Snippet;
   } = $props();
 
   let expanded = $state(false);
@@ -48,25 +49,25 @@
 {/snippet}
 
 <section aria-label={items.length ? 'Reply steps' : undefined} class:live>
-  {#if live}
-    <div class="head">
-      <WorkSign kind={items.findLast((item) => item.state === 'running')?.kind} {writing} />
+  <!-- One sign for the whole reply, so that the moving one can become the still one. -->
+  <div class="head">
+    <WorkSign kind={items.findLast((item) => item.state === 'running')?.kind} {writing} still={!live} />
+    {#if live}
       <strong>{items.length ? 'Nous is working' : word}</strong>
       {#if items.length}<span class="time">{duration(total + elapsed)}</span>{/if}
-    </div>
-    {#if hidden}
-      <button aria-expanded={earlier} onclick={() => earlier = !earlier}>
-        {earlier ? 'Hide' : 'Show'} {hidden} earlier {hidden === 1 ? 'step' : 'steps'}
-      </button>
-    {/if}
-  {:else}
-    <div class="head">
-      <WorkSign still />
+    {:else if items.length}
       <span class="summary">{summary}</span>
       <button aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? 'Hide steps' : 'Show steps'}</button>
-    </div>
+    {:else}
+      {@render meta?.()}
+    {/if}
+  </div>
+  {#if live && hidden}
+    <button aria-expanded={earlier} onclick={() => earlier = !earlier}>
+      {earlier ? 'Hide' : 'Show'} {hidden} earlier {hidden === 1 ? 'step' : 'steps'}
+    </button>
   {/if}
-  {#if live || expanded}
+  {#if live || (expanded && items.length)}
     <ol>
       {#each items.slice(live && !earlier ? hidden : 0) as step}
         {@const active = step.state === 'running'}
@@ -104,6 +105,7 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 0 0.7rem;
+    min-height: 44px; /* while Nous works and after: the sign keeps its centre line */
   }
   .head strong, .summary { flex: 1 1 8em; }
   strong, .active { color: var(--text); font-weight: 600; }

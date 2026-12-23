@@ -9,13 +9,13 @@
     media_type: string;
     width: number | null;
     height: number | null;
-    caption: string | null;
+    caption?: string | null;
   }
 
-  export function fileInfo(file: FilePart) {
+  export function fileInfo(file: Pick<FilePart, 'size' | 'media_type'>) {
     const kinds: Record<string, string> = {
       'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP', 'image/gif': 'GIF', 'application/pdf': 'PDF',
-      'video/mp4': 'MP4', 'video/webm': 'WebM',
+      'text/plain': 'Text', 'video/mp4': 'MP4', 'video/webm': 'WebM',
     };
     const n = file.size;
     const size = n < 1000 ? n + (n === 1 ? ' byte' : ' bytes') :
