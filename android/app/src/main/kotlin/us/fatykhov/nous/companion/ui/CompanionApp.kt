@@ -62,11 +62,14 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // Above the screens, so that a look at the cards changes nothing in the chat. A new connection begins at its end.
     val place = remember(configured) { ChatPlace() }
     val chatState = rememberShown(graph) { graph.chat.state }
+    // A lost answer says nothing about whether there is a chat: what the last one said still holds.
+    val said = remember(configured) { arrayOf(chatState) }
+    if (chatState != ChatState.NOT_CONNECTED) said[0] = chatState
     // A phone that is not paired or may not chat yet is not meant: the chat tells it what to do.
-    val noChat = chatState == ChatState.OFF || chatState == ChatState.NO_CHAT
+    val noChat = said[0] == ChatState.OFF || said[0] == ChatState.NO_CHAT
     val home = if (noChat) Route.Inbox else Route.Chat
     // Then the cards have the whole window: a pane that only says so would lead to the pane beside it.
-    val chat = !noChat && chatState != ChatState.NOT_ALLOWED
+    val chat = !noChat && said[0] != ChatState.NOT_ALLOWED
     // Without a chat the app opens on the cards: once, at the first answer, and only while the person has not gone anywhere yet.
     var opened by rememberSaveable(configured) { mutableStateOf(false) }
     LaunchedEffect(configured, route, chatState) {
