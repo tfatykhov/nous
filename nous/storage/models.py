@@ -1991,6 +1991,7 @@ class ChatMessage(Base):
     origin: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="done")
     parts: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    steps: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     session_id: Mapped[str | None] = mapped_column(Text)
     reply_to: Mapped[int | None] = mapped_column(BigInteger)
     client_key: Mapped[str | None] = mapped_column(Text)
