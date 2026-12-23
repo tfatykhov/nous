@@ -29,8 +29,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,6 +52,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -66,24 +69,24 @@ import us.fatykhov.nous.companion.core.Refusal
 
 /**
  * The navy bar every screen begins with. It lies under the status bar and keeps its own distance from it.
- * [second] is the line under the title: "Updated Dec 22 14:02 UTC" on an open card.
+ * [second] is the line under the title: "Updated Dec 22 14:02" on an open card. [action] is a [BarButton] at the end, null when there is none.
  * In large text, what does not fit beside goes below: on an open card the title, since Back and the state keep the
  * first row, on a list the state; the second line gets the whole width.
  */
 @Composable
-fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = null, onBack: (() -> Unit)? = null, second: @Composable () -> Unit = {}) {
+fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = null, onBack: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null, second: @Composable () -> Unit = {}) {
     val t = LocalNousTheme.current
     CompositionLocalProvider(LocalContentColor provides t.barInk) {
         Layout(
             listOf(
-                {
-                    if (onBack != null) Box(
-                        Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onBack).heightIn(min = Dimens.touch).padding(horizontal = 13.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { Text("Back", style = NousType.label) }
-                },
+                { if (onBack != null) BarButton("Back", onClick = onBack) },
                 { Text(title, style = NousType.screenTitle, modifier = Modifier.semantics { heading() }) },
-                { if (connection != null) LivePill(connection, refused) },
+                {
+                    if (connection != null || action != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                        if (connection != null) LivePill(connection, refused)
+                        action?.invoke()
+                    }
+                },
                 { CompositionLocalProvider(LocalContentColor provides t.barSoft, LocalTextStyle provides NousType.small) { Column { second() } } },
             ),
             Modifier.fillMaxWidth().background(t.bar)
@@ -96,14 +99,15 @@ fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = nu
             val back = backs.firstOrNull()?.measure(Constraints(maxWidth = whole))
             val state = states.firstOrNull()?.measure(Constraints(maxWidth = whole))
             val left = if (back == null) edge else small + back.width + gap
-            val column = (c.maxWidth - left - edge).coerceAtLeast(0)
+            val end = if (action == null) edge else small   // a button's own padding makes up for the rest
+            val column = (c.maxWidth - left - end).coerceAtLeast(0)
             val room = (column - if (state == null) 0 else state.width + gap).coerceAtLeast(0)
             // Beside Back and the state a long title may wrap, but only where a few words fit on a line.
             val beside = titles.single().fits(room) || room > 7 * NousType.screenTitle.fontSize.toPx()
             val name = titles.single().measure(Constraints(maxWidth = if (beside) room else whole))
             val under = beside && seconds.single().fits(column)
             val line = seconds.single().measure(Constraints(maxWidth = if (under) column else whole))
-            val right = c.maxWidth - edge - (state?.width ?: 0)
+            val right = c.maxWidth - end - (state?.width ?: 0)
             if (beside) {
                 val row = maxOf(name.height, state?.height ?: 0)
                 val block = if (under) row + line.height else row
@@ -126,6 +130,19 @@ fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = nu
                 }
             }
         }
+    }
+}
+
+/** What one presses in the navy bar. Paused like a [NousButton]: it keeps the keyboard's focus. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BarButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    CompositionLocalProvider(LocalRippleConfiguration provides pressLook(pressed = enabled)) {
+        Box(
+            Modifier.clip(CircleShape).clickable(role = Role.Button) { if (enabled) onClick() }.semantics { if (!enabled) disabled() }
+                .heightIn(min = Dimens.touch).padding(horizontal = 13.dp).alpha(if (enabled) 1f else PAUSED),
+            contentAlignment = Alignment.Center,
+        ) { Text(label, style = NousType.label, color = LocalNousTheme.current.barInk) }
     }
 }
 

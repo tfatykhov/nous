@@ -83,6 +83,7 @@ import org.robolectric.shadows.ShadowDialog
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.AskFirst
+import us.fatykhov.nous.companion.ui.BarButton
 import us.fatykhov.nous.companion.ui.BottomBar
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.LabelledField
@@ -286,6 +287,29 @@ class LookBaseTest {
             assertEquals("both at the edge", 16f to 16f, title.left.value to below.left.value)
             assertAllTextIsWhole("card at 200%, $narrow")
         }
+    }
+
+    /** Drawn as title, state, button. What does not fit goes into the next row, and nothing lies over anything. */
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun a_screens_own_button_has_its_place_in_the_bar() {
+        var on by mutableStateOf(true); var presses = 0
+        lateinit var input: InputModeManager
+        show { input = LocalInputModeManager.current; Column { TopBar("Chat", Connection.ERROR, action = { BarButton("New chat", enabled = on) { presses++ } }); Text("page") } }
+        assertEquals("one height for every screen", 56f, bounds("page").top.value, 0.5f)
+        assertTrue("title, state, button", bounds("Chat").right < bounds("Not connected").left && bounds("Not connected").right < bounds("New chat").left)
+        for (narrow in listOf(390.dp, 320.dp)) {
+            resize(2f, narrow)
+            val parts = listOf("Chat", "Not connected", "New chat", "page").map(::bounds)
+            for ((i, a) in parts.withIndex()) for (b in parts.drop(i + 1)) assertTrue("$narrow: $a lies over $b", a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
+            assertAllTextIsWhole("the bar with a button at 200%, $narrow")
+        }
+        rule.runOnIdle { assertTrue(input.requestInputMode(InputMode.Keyboard)) }
+        val button = rule.onNodeWithText("New chat").assertHeightIsAtLeast(48.dp).requestFocus()
+        button.performKeyInput { pressKey(Key.Enter) }
+        rule.runOnIdle { on = false }
+        button.assertIsNotEnabled().assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        button.performClick()
+        assertEquals("a paused button does nothing", 1, presses)
     }
 
     /** With three buttons they stand at the side of a phone held sideways. */
