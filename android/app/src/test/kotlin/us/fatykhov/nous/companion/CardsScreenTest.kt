@@ -8,6 +8,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
@@ -29,6 +32,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
@@ -56,7 +60,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.Dispatcher
@@ -76,6 +83,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.PushManager
@@ -204,6 +212,26 @@ class CardsScreenTest {
         assertAllTextIsWhole()
         words(name).performClick()
         rule.runOnIdle { assertEquals(Route.Surface("nous:refine:micro_app:1"), route) }
+    }
+
+    /** Whole cards stand side by side here, and every letter changes the store that all of them read. */
+    @Test fun typing_in_one_card_draws_no_text_of_the_others_again() {
+        var draws = 0
+        val words = Json.parseToJsonElement(text("panel", "The page waits for it.")).jsonObject
+        val counted = object : Map<String, JsonElement> by words {
+            override fun get(key: String): JsonElement? { if (key == "variant") draws++; return words[key] }   // it has none, and only a text that is drawn asks for it
+            override fun equals(other: Any?) = words == other
+            override fun hashCode() = words.hashCode()
+        }
+        question("1", "Which evening suits the dinner?")
+        approval("2", "Which story should lead the page?", "Harbour at night")
+        graph.store.apply(null, JsonObject(mapOf("updateComponents" to JsonObject(mapOf("surfaceId" to JsonPrimitive(gate("2")), "components" to JsonArray(listOf(JsonObject(counted))))))))
+        show()
+        words("The page waits for it.").assertExists()
+        assertEquals(1, draws)
+        rule.onNode(hasSetTextAction()).performTextInput("Friday")
+        words("Friday").assertExists()
+        assertEquals(1, draws)
     }
 
     @Test fun a_group_without_cards_is_not_there_and_an_empty_list_says_so() {
@@ -580,6 +608,34 @@ class CardsScreenTest {
         nous.enqueue(MockResponse.Builder().body("""{"ok":true,"message":"recorded","resolved":true}""").build())
         await { "Nous has your answer: Yes 1" in rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
         words("No 2").assertIsDisplayed()
+    }
+
+    // ------------------------------------------------------------- how it looks
+
+    private fun Color.contrast(other: Color): Float { val (dark, light) = listOf(luminance(), other.luminance()).sorted(); return (light + 0.05f) / (dark + 0.05f) }
+
+    /** Every text of the list against what is really drawn beneath it. */
+    @Test fun every_text_can_be_read_by_day_and_in_the_dark() {
+        approval("1", "Send the December newsletter?", "Send it (recommended)", "Don't send", summary = "It is ready for 214 readers.", risk = "Sending cannot be undone.")
+        question("2", "Which evening suits the dinner?")
+        for (id in listOf("1", "2")) app(id, "App $id")
+        graph.store.createdAt[gate("1")] = "2026-12-22T13:40:00Z"
+        graph.store.keepAnswered(gate("3"), Answered("Which story should lead the page?", "Harbour at night", "2026-12-22T14:05:00Z"))
+        show()
+        val grounds = listOf(false, true).map { night ->
+            rule.runOnIdle { dark = night }
+            val texts = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and hasAnyAncestor(hasScrollAction()), useUnmergedTree = true)
+            val picture = rule.onRoot().captureToImage().toPixelMap()
+            val shown = texts.fetchSemanticsNodes().indices.map { texts[it] }.filter { it.layout().layoutInput.text.isNotEmpty() && it.fetchSemanticsNode().boundsInRoot.run { !isEmpty && bottom < picture.height } }
+            assertTrue("only ${shown.size} texts are on the screen", shown.size > 15)
+            shown.map { text ->
+                val style = text.layout().layoutInput; val place = text.fetchSemanticsNode().boundsInRoot
+                val ground = picture[place.left.toInt() + 1, place.top.toInt() + 1]
+                assertTrue("'${style.text}' is ${style.style.color} on $ground, night: $night", style.style.color.contrast(ground) >= 4.5f)
+                ground
+            }
+        }
+        assertTrue("dark by night", grounds[1].first().luminance() < 0.1f && grounds[0].first().luminance() > 0.7f)
     }
 
     // ------------------------------------------------------- the parts of a card
