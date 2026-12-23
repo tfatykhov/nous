@@ -348,6 +348,19 @@ class ChatScreenTest {
         assertEquals(1, count("1 step, 20 sec."))
     }
 
+    @Test fun only_the_reply_that_stop_ends_speaks_of_stop() {
+        val slow = searching.copy(seconds = 70.0)
+        val old = reply(2, status = "running").copy(steps = steps(slow))
+        hold(listOf(yours(1, "q"), old))
+        open()
+        assertEquals(1, count("This step is taking long. You can wait or press Stop."))
+        hold(listOf(yours(1, "q"), old, newChat(3), yours(4, "next"), reply(5, status = "running").copy(session = "s-2", steps = steps(searching))))
+        assertEquals(0, count("This step is taking long. You can wait or press Stop."))
+        assertEquals(1, count("This step is taking long."))
+        hold(listOf(yours(1, "q"), old.copy(origin = "telegram")))
+        assertEquals(1, count("This step is taking long."))
+    }
+
     // ------------------------------------------------------------------ New chat
 
     @Test fun old_reply_grows_above_the_new_chat_line() {

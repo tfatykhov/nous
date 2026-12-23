@@ -67,6 +67,8 @@ internal data class ChatRow(
     val working: Boolean = false,
     /** What the reply has done. While Nous is at it, this stands in place of [status]. */
     val steps: Steps? = null,
+    /** This is the reply that Stop ends. */
+    val canStop: Boolean = false,
     /** The reply to this question broke off without a word. */
     val again: Boolean = false,
     /** The cards of this message that live on in a newer one. */
@@ -81,6 +83,7 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
     val messages = chat.messages
     val replies = messages.associateBy { it.replyTo }
     val newest = buildMap { for (m in messages) for (p in m.parts) if (p is ChatPart.Surface) put(p.surfaceId, m.id) }
+    val written = chat.beingWritten()
     val rows = messages.filterNot(chat::waitsItsTurn).map { m ->
         val reply = replies[m.id]
         // Without a chat there is no news of a reply that still runs, so its times would go on for nothing.
@@ -93,7 +96,7 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
         ChatRow(
             m.id, ActivityRules.parseIsoMs(m.at), m, status = status,
             working = m.running && status != null && chat.state.open,
-            steps = steps,
+            steps = steps, canStop = m === written,
             again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty(),
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
         )
@@ -214,7 +217,7 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, place: Ch
             }
         }
         if (row.status != null && parts.lastOrNull()?.value !is ChatPart.Text) Status(row.status, since, Modifier.semantics(mergeDescendants = true) {})
-        if (row.steps != null) if (message.running) StepsNow(row.steps, canStop = message.origin != "telegram") else StepsDone(row.steps)
+        if (row.steps != null) if (message.running) StepsNow(row.steps, row.canStop) else StepsDone(row.steps)
     }
 }
 

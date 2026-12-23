@@ -268,7 +268,7 @@ class Chat(
         messages.any { it.running && it.id < reply.id && it.session == reply.session }
 
     /** The newest reply that Stop can end. */
-    private fun beingWritten() = messages.lastOrNull { it.running && it.origin != "telegram" && !waitsItsTurn(it) }
+    fun beingWritten() = messages.lastOrNull { it.running && it.origin != "telegram" && !waitsItsTurn(it) }
 
     /** Stops the reply that is being written at the moment of the tap. A lost Stop goes to the same reply again. */
     fun stop() {

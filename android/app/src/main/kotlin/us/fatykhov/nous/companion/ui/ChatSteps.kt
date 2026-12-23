@@ -66,7 +66,7 @@ internal fun StepsNow(steps: Steps, canStop: Boolean) {
         if (now != null) Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Mark { Ring() }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Line(now.words, NousType.rowValue, t.text, t.text, Modifier) { now.seconds + since() }
+                Line(now.words, NousType.rowValue, t.text, t.text, oneStop = false) { now.seconds + since() }
                 now.detail?.takeIf { it.isNotBlank() }?.let { Text(it, style = NousType.small, color = t.muted) }
                 val slow by remember(now, since) { derivedStateOf { now.seconds + since() >= 60 } }
                 if (slow) Text("This step is taking long." + if (canStop) " You can wait or press Stop." else "", style = NousType.small, color = t.text)
@@ -104,8 +104,8 @@ private fun Timed(words: String, ink: Color, seconds: Double, longest: Double, b
 
 /** Words at the left and their time at the right, or below when both do not fit. Only the time reads the clock, so nothing else is drawn again as it goes on. */
 @Composable
-private fun Line(words: String, style: TextStyle, ink: Color, timeInk: Color, modifier: Modifier = Modifier.semantics(mergeDescendants = true) {}, seconds: () -> Double) = FlowRow(
-    modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+private fun Line(words: String, style: TextStyle, ink: Color, timeInk: Color, oneStop: Boolean = true, seconds: () -> Double) = FlowRow(
+    (if (oneStop) Modifier.semantics(mergeDescendants = true) {} else Modifier).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
 ) {
     Text(words, Modifier.padding(end = 12.dp), style = style, color = ink)
     Time(style, timeInk, seconds)

@@ -65,7 +65,7 @@ internal fun ChatNotice(chat: () -> Chat) {
         // Read last, after what to do first.
         NousButton({ asked = chat().checkedAt; chat().retry() }, Modifier.semantics { traversalIndex = 1f }) { Text("Try again") }
         Text((if (unchecked) PairingWords.UNCHECKED else "Check that Tailscale is on, then try again.") + " What you typed stays in the field below.", Modifier.fillMaxWidth())
-        Answer(chat, asked, "Still not connected.")
+        Answer(chat, asked, if (unchecked) "This phone still can't be checked." else "Still not connected.")
     }
 }
 

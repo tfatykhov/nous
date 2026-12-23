@@ -416,6 +416,17 @@ class ChatComposerTest {
 
     // No connection
 
+    @Test fun a_paired_phone_that_is_not_checked_is_not_told_to_look_at_the_connection() {
+        show()
+        server.read = { refused(403, "OWNER_PROOF_REQUIRED", "No.") }
+        server.news(refused(403, "OWNER_PROOF_REQUIRED", "No."))
+        rule.onNodeWithText("Nous can't check this phone").assertIsDisplayed()
+        rule.onNodeWithText("Check that Tailscale is on", substring = true).assertDoesNotExist()
+        button("Try again").performClick()
+        pass(600)
+        rule.onNodeWithText("This phone still can't be checked. Checked 14:05.").assertIsDisplayed()
+    }
+
     @Test fun not_connected_keeps_typing_and_try_again_always_answers() {
         show()
         rule.onNodeWithText("No connection to Nous").assertDoesNotExist()

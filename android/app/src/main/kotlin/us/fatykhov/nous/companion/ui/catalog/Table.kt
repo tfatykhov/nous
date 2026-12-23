@@ -76,9 +76,9 @@ internal fun tableWidths(columns: Int, rows: List<List<Cell>>, available: Dp, mo
     return TableWidths(above, List(above) { available } + if (total.value > 0f && total < available) beside.map { it * (available / total) } else beside)
 }
 
-/** The table of a card and of a reply. [ends]: where the texts of a column stand. [row] goes on every row, [foot] below the last one. */
+/** The table of a card and of a reply. [ends]: where the texts of a column stand. [oneStop]: a screen reader reads a row as a whole. [foot] stands below the last one. */
 @Composable
-internal fun TableLayout(header: List<Cell>, ends: List<TextAlign>, rows: List<List<Cell>>, available: Dp, row: Modifier = Modifier, foot: @Composable ColumnScope.() -> Unit = {}) {
+internal fun TableLayout(header: List<Cell>, ends: List<TextAlign>, rows: List<List<Cell>>, available: Dp, oneStop: Boolean = false, foot: @Composable ColumnScope.() -> Unit = {}) {
     val measurer = rememberTextMeasurer(); val density = LocalDensity.current
     val known = remember(measurer, density) { HashMap<Pair<Boolean, AnnotatedString>, Dp>() }
     val columns = maxOf(header.size, rows.maxOfOrNull { it.size } ?: 0)
@@ -98,7 +98,7 @@ internal fun TableLayout(header: List<Cell>, ends: List<TextAlign>, rows: List<L
             modifier = Modifier.width(widths[i]).padding(start = if (i <= above) 0.dp else CELL_PAD, end = if (i < above || i == widths.lastIndex) 0.dp else CELL_PAD).then(modifier),
         )
     }
-    @Composable fun Line(cells: List<Cell>, style: TextStyle, modifier: Modifier, inCell: Modifier = Modifier) = Column(modifier.then(row)) {
+    @Composable fun Line(cells: List<Cell>, style: TextStyle, modifier: Modifier, inCell: Modifier = Modifier) = Column(if (oneStop) modifier.semantics(mergeDescendants = true) {} else modifier) {
         for (i in 0 until above) One(cells, i, style, inCell)
         Row { for (i in above until minOf(widths.size, cells.size)) One(cells, i, style, inCell) }
     }
@@ -129,5 +129,5 @@ internal fun ReplyTable(table: Block.Table, onLink: (String) -> Unit) {
     val header = remember(made, table) { table.header.map { cell(it, t.muted, false) } }
     val rows = remember(made, table) { table.cells.map { row -> row.mapIndexed { i, words -> cell(words, t.text, table.alignment.getOrNull(i) == Block.Align.RIGHT) } } }
     val ends = table.alignment.map { when (it) { Block.Align.LEFT -> TextAlign.Start; Block.Align.CENTER -> TextAlign.Center; Block.Align.RIGHT -> TextAlign.End } }
-    BoxWithConstraints { TableLayout(header, ends, rows, maxWidth, Modifier.semantics(mergeDescendants = true) {}) }
+    BoxWithConstraints { TableLayout(header, ends, rows, maxWidth, oneStop = true) }
 }
