@@ -52,6 +52,7 @@ class Model:
 
     def __init__(self) -> None:
         self.calls: list[list[tuple[str, str]]] = []
+        self.payloads: list[dict] = []
         self.running = self.peak = 0
         self.held: set[str] = set()
         self.release = asyncio.Event()
@@ -61,6 +62,7 @@ class Model:
         def text(content: Any) -> str:
             return content if isinstance(content, str) else "".join(b.get("text", "") for b in content)
 
+        self.payloads.append(copy.deepcopy(payload))
         messages = copy.deepcopy(payload["messages"])
         self.calls.append([(m["role"], text(m["content"])) for m in messages])
         last = next(t for r, t in reversed(self.calls[-1]) if r == "user")
@@ -156,7 +158,9 @@ class World:
 
     async def rows(self) -> list[ChatMessage]:
         async with self.db.session() as s:
-            found = await s.execute(select(ChatMessage).where(ChatMessage.agent_id == self.settings.agent_id))
+            found = await s.execute(
+                select(ChatMessage).where(ChatMessage.agent_id == self.settings.agent_id).order_by(ChatMessage.id)
+            )
             return list(found.scalars())
 
 
@@ -388,3 +392,97 @@ async def test_switch_turned_off_during_an_app_reply_still_ends_and_saves_it(wor
     assert world.sessions()[-1] == "bot-own-7"
     assert world.model.seen(1) == ["later"]
     assert len(await world.rows()) == 2  # nothing more is kept
+
+
+CHART = {
+    "kind": "bar",
+    "title": "Orders",
+    "unit": "pcs",
+    "labels": ["Bowls", "Plates"],
+    "series": [{"name": "Count", "values": [4, 5]}],
+}
+
+
+def chart_script(data):
+    async def script(model, last):
+        if len(model.calls) % 2:
+            yield ev("tool_start", tool_name="show_chart", tool_id="t1", block_index=0)
+            yield ev("tool_input_delta", json.dumps(data), block_index=0)
+            yield ev("block_stop", block_index=0)
+            yield ev("done", stop_reason="tool_use")
+        else:
+            yield ev("text_delta", "Plates led.")
+            yield ev("done", stop_reason="end_turn")
+
+    return script
+
+
+@pytest.mark.asyncio
+async def test_charts_share_a_cache_prefix_and_persist_in_both_origins(world):
+    from nous.api.execution_context import ExecutionContext
+
+    world.settings.cache_split_system_prompt = True
+    world.cognitive.pre_turn.return_value.sections_by_tier = {"static": "Stable", "dynamic": "Here"}
+    world.model.script = chart_script(dict(CHART, color="discard"))
+    await world.telegram("Compare the rows", "s")
+    await world.say("Compare again")
+    await world.settled()
+    tg, tg_result, app, app_result = world.model.payloads
+    assert json.dumps(tg["tools"]) == json.dumps(app["tools"])
+    assert json.dumps(tg["system"][:-1]) == json.dumps(app["system"][:-1])
+    assert "Stable" in str(tg["system"][:-1])
+    [schema] = [t for t in app["tools"] if t["name"] == "show_chart"]
+    assert schema["description"] and not schema.get("defer_loading")
+    assert "Bowls: 4 pcs" in str(tg_result["messages"][-1])
+    assert "Shown in the reply." in str(app_result["messages"][-1])
+    for kind in ("background", "heartbeat_check", "subtask"):
+        tools = world.runner._offered_tools(
+            ExecutionContext(kind=kind, session_id="s"),
+            "task",
+            is_subtask=kind == "subtask",
+            tool_filter=None,
+            refuse_active=False,
+        )
+        assert all(t["name"] != "show_chart" for t in tools)
+    replies = [row for row in await world.rows() if row.role == "assistant"]
+    assert [row.origin for row in replies] == ["telegram", "companion"]
+    for row in replies:
+        assert row.parts == [{"type": "chart", "chart": CHART}, {"type": "text", "text": "Plates led."}]
+        assert row.steps["items"][0]["label"] == "Drew a chart"
+
+    async def first(query):
+        response = await _send(world.app, "GET", "/conversation/messages" + query, headers=HEADERS)
+        return [m["parts"][0] for m in response.json()["messages"] if m["role"] == "assistant"]
+
+    assert await first("?charts=1") == [{"type": "chart", "chart": CHART}] * 2
+    assert all("| Bowls | 4 |" in p["text"] for p in await first("?tables=1"))
+    assert all("- Bowls — 4" in p["text"] for p in await first(""))
+    assert await first("?charts=true") == await first("")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"kind": "pie"},
+        {"title": "x" * 81},
+        {"labels": ["A"]},
+        {"series": [{"name": "A", "values": ["four", 3]}]},
+        {"series": [{"name": "A", "values": [float("inf"), 3]}]},
+    ],
+)
+async def test_bad_chart_is_a_tool_error_and_a_failed_step(world, change):
+    world.model.script = chart_script(dict(CHART, **change))
+    await world.say("Draw")
+    await world.settled()
+    result = world.model.payloads[1]["messages"][-1]["content"][0]
+    assert result["is_error"] and result["content"]
+    row = (await world.rows())[-1]
+    assert row.parts == [{"type": "text", "text": "Plates led."}]
+    assert row.steps["items"][0]["state"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_platform_name_does_not_enable_charts_for_a_guest(world):
+    await _send(world.app, "POST", "/chat/stream", json={"message": "Hi", "platform": "companion"})
+    assert "show_chart" not in str(world.model.payloads[0]["tools"])

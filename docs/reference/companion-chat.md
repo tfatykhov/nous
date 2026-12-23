@@ -64,6 +64,7 @@ card that was closed since:
 Parts, each with a `type`:
 
 - `{"type": "text", "text": string}`
+- `{"type": "chart", "chart": object}` for clients that request [charts](#charts).
 - `{"type": "surface", "surface_id", "title", "kind", "state", "message"?}`: a card or app the reply showed.
   `title` may be empty. `kind` is an open list: `micro_app` is an app, any other value, also an unknown one, is a card.
   `state` is `open`, or `closed` with `message`, a plain sentence to show in its place.
@@ -112,6 +113,32 @@ them:
   Only `CHAT_OFF` means switched off. A client that has never had an answer of the chat may keep the way to it hidden
   (the server can be older than the chat), but asks again from time to time.
 
+## Charts
+
+Send `charts=1` on every read to receive charts, including in older messages and replies made for Telegram. The web
+client sends both `charts=1` and `tables=1`. Without exactly `charts=1`, a chart becomes a text part with its title
+and a Markdown table. Only `tables=1` keeps that table. A client that sends neither option sees a list.
+
+```json
+{"type":"chart","chart":{"kind":"line","title":"Drying time","unit":"h",
+ "labels":["2026-12-09","2026-12-10","2026-12-11"],"series":[{"name":"Hours","values":[6,null,7]}]}}
+```
+
+Each chart has a title of up to 80 characters. Treat labels and values as plain text. The renderer chooses the
+scale, dimensions and colours. A chart stays at its position in the reply, even when the owner stops the reply.
+
+- `line` and `bar` share `labels`, one `unit` (up to 12 characters, possibly empty) and `series`. Each series has a
+  `name` and as many `values` as there are labels. Names and labels allow 24 characters. A finite number is a
+  reading. A null is a gap. Show an isolated reading as a point. Display ISO dates as local calendar dates without
+  shifting time zones.
+- A line chart has 2 to 60 labels and 1 to 4 series. Bars use one series, 1 to 12 labels and a zero baseline.
+  Express a share as a percentage. Larger datasets arrive as text tables with up to 60 rows and the omitted count.
+- `figures` has 1 to 4 `items`, each with a `label` and a formatted string `value` (up to 16 characters). Optional
+  fields are a `delta` string (up to 24 characters) and `tone` (`neutral`, `good`, `bad` or `warn`).
+- Offer a numeric table for each chart. Show it immediately if a plot cannot be drawn. The
+  [shared cases](../../tests/fixtures/chat/charts.json) include the expected part or input error, text table,
+  Telegram result, English screen reader sentence and rounded axis values in ascending order.
+
 ## Reply progress
 
 The optional timeline sits beside `parts`. Continue to use `activity` when the timeline is absent. For example,
@@ -149,7 +176,7 @@ highest id you hold is a safe place to read on from.
 
 The loop, while the chat is on the screen:
 
-1. Fetch the newest page (50 messages), sending only `tables=1` if supported. Keep its `rev` as `seen`. When `more`
+1. Fetch the newest page (50 messages), sending the supported display options. Keep its `rev` as `seen`. When `more`
    is true, older messages exist. If this read fails as in step 7, wait and do it again.
 2. Next read: `seen`, and `after` = the highest `id` you hold (0 for an empty chat), or one below the lowest `id` of a
    message you hold as `running`, whichever is lower. Put each message in its place by `id`, replacing one you hold.

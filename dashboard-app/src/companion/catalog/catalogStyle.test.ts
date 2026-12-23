@@ -136,7 +136,7 @@ describe('containers, inputs and media take the paper shape through tokens (sour
 
 describe('tiles, cards, tables and the timeline take the paper shape through tokens (source contract, PR 6 T6)', () => {
   it('a stat tile is a soft tile; its tone rule is --tile-rule-width wide (none on paper, 3px in a legacy theme)', () => {
-    const css = style('StatTileView');
+    const css = style('StatTile');
     expect(css).toMatch(/\.tile \{[^}]*background: var\(--nested-bg\);[^}]*border: var\(--card-border\);[^}]*border-left: var\(--tile-rule-width\) solid var\(--border\);[^}]*border-radius: var\(--radius-md\)/);
     expect(css).toMatch(/\.label \{[^}]*text-transform: var\(--label-transform\);[^}]*letter-spacing: var\(--label-tracking\)/);
   });
@@ -344,7 +344,7 @@ describe('figures are condensed through --figure-stretch (source contract, fix r
     ['DeltaListView', '.r'],
     ['DataTableView', 'td.end'],
     ['AppHeaderView', '.elapsed'],
-    ['StatTileView', '.value'],
+    ['StatTile', '.value'],
   ])('%s %s', (name, sel) => {
     const at = style(name).indexOf(`${sel} {`);
     expect(at, `${name} ${sel}`).toBeGreaterThan(-1);
@@ -387,7 +387,7 @@ describe('charts and graphs read the paper ramp and node colours (source contrac
   });
 
   it('chart lines are --line-width wide with --line-cap ends and --line-join corners', () => {
-    expect(style('LineChartView')).toMatch(/\.ln \{[^}]*stroke-width: var\(--line-width\);[^}]*stroke-linecap: var\(--line-cap\);[^}]*stroke-linejoin: var\(--line-join\)/);
+    expect(style('LinePlot')).toMatch(/\.ln \{[^}]*stroke-width: var\(--line-width\);[^}]*stroke-linecap: var\(--line-cap\);[^}]*stroke-linejoin: var\(--line-join\)/);
   });
 
   it('the sparkline end dot is ringed in the card colour (no area wash: F096 keeps a non-zero-based line unfilled)', () => {

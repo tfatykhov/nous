@@ -1,0 +1,111 @@
+[
+  {
+    "name": "Daily",
+    "input": {"kind": "line", "title": "Workshop energy", "unit": "kWh", "labels": ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22"], "series": [{"name": "Meter", "values": [21, 19, 20, 22, 24, 27, 23, 21, 20, 19, 21, 24, 26, 22]}]},
+    "part": {"type": "chart", "chart": {"kind": "line", "title": "Workshop energy", "unit": "kWh", "labels": ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22"], "series": [{"name": "Meter", "values": [21, 19, 20, 22, 24, 27, 23, 21, 20, 19, 21, 24, 26, 22]}]}},
+    "table": "Workshop energy\n\n| Label | Meter (kWh) |\n| --- | ---: |\n| 2026-12-09 | 21 |\n| 2026-12-10 | 19 |\n| 2026-12-11 | 20 |\n| 2026-12-12 | 22 |\n| 2026-12-13 | 24 |\n| 2026-12-14 | 27 |\n| 2026-12-15 | 23 |\n| 2026-12-16 | 21 |\n| 2026-12-17 | 20 |\n| 2026-12-18 | 19 |\n| 2026-12-19 | 21 |\n| 2026-12-20 | 24 |\n| 2026-12-21 | 26 |\n| 2026-12-22 | 22 |",
+    "telegram": "Workshop energy\n2026-12-09: 21 kWh\n2026-12-10: 19 kWh\n2026-12-14: 27 kWh\n2026-12-22: 22 kWh",
+    "sentence": "Workshop energy, Dec 9 to Dec 22, from 21 to 22 kWh, lowest 19, highest 27.",
+    "axis": [10, 20, 30]
+  },
+  {
+    "name": "Gap",
+    "input": {"kind": "line", "title": "Kiln time", "unit": "h", "labels": ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"], "series": [{"name": "Kiln", "values": [7.2, 5.9, null, 8.1, 7.4]}]},
+    "part": {"type": "chart", "chart": {"kind": "line", "title": "Kiln time", "unit": "h", "labels": ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"], "series": [{"name": "Kiln", "values": [7.2, 5.9, null, 8.1, 7.4]}]}},
+    "table": "Kiln time\n\n| Label | Kiln (h) |\n| --- | ---: |\n| 2026-12-09 | 7.2 |\n| 2026-12-10 | 5.9 |\n| 2026-12-11 | – |\n| 2026-12-12 | 8.1 |\n| 2026-12-13 | 7.4 |",
+    "telegram": "Kiln time\n2026-12-09: 7.2 h\n2026-12-10: 5.9 h\n2026-12-11: –\n2026-12-12: 8.1 h\n2026-12-13: 7.4 h",
+    "sentence": "Kiln time, Dec 9 to Dec 13, from 7.2 to 7.4 h, lowest 5.9, highest 8.1.",
+    "axis": [5, 7.5, 10]
+  },
+  {
+    "name": "Four",
+    "input": {"kind": "line", "title": "Weekly output", "unit": "pcs", "labels": ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"], "series": [{"name": "Cups", "values": [4, 9, 5, 8]}, {"name": "Bowls", "values": [6, 7, 8, 9]}, {"name": "Plates", "values": [3, 5, 6, 4]}, {"name": "Jugs", "values": [1, 3, 4, 2]}]},
+    "part": {"type": "chart", "chart": {"kind": "line", "title": "Weekly output", "unit": "pcs", "labels": ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"], "series": [{"name": "Cups", "values": [4, 9, 5, 8]}, {"name": "Bowls", "values": [6, 7, 8, 9]}, {"name": "Plates", "values": [3, 5, 6, 4]}, {"name": "Jugs", "values": [1, 3, 4, 2]}]}},
+    "table": "Weekly output\n\n| Label | Cups (pcs) | Bowls (pcs) | Plates (pcs) | Jugs (pcs) |\n| --- | ---: | ---: | ---: | ---: |\n| 2026-12-09 | 4 | 6 | 3 | 1 |\n| 2026-12-10 | 9 | 7 | 5 | 3 |\n| 2026-12-11 | 5 | 8 | 6 | 4 |\n| 2026-12-12 | 8 | 9 | 4 | 2 |",
+    "telegram": "Weekly output\n2026-12-09: Cups 4 pcs, Bowls 6 pcs, Plates 3 pcs, Jugs 1 pcs\n2026-12-10: Cups 9 pcs, Bowls 7 pcs, Plates 5 pcs, Jugs 3 pcs\n2026-12-11: Cups 5 pcs, Bowls 8 pcs, Plates 6 pcs, Jugs 4 pcs\n2026-12-12: Cups 8 pcs, Bowls 9 pcs, Plates 4 pcs, Jugs 2 pcs",
+    "sentence": "Weekly output, Dec 9 to Dec 12, Cups from 4 to 8 pcs, lowest 4, highest 9, Bowls from 6 to 9 pcs, lowest 6, highest 9, Plates from 3 to 4 pcs, lowest 3, highest 6, Jugs from 1 to 2 pcs, lowest 1, highest 4.",
+    "axis": [0, 5, 10]
+  },
+  {
+    "name": "Flat",
+    "input": {"kind": "line", "title": " Batch length  ", "unit": "min", "labels": ["A", "B", "C"], "series": [{"name": "Minutes", "values": [10, 10, 10]}]},
+    "part": {"type": "chart", "chart": {"kind": "line", "title": "Batch length", "unit": "min", "labels": ["A", "B", "C"], "series": [{"name": "Minutes", "values": [10, 10, 10]}]}},
+    "table": "Batch length\n\n| Label | Minutes (min) |\n| --- | ---: |\n| A | 10 |\n| B | 10 |\n| C | 10 |",
+    "telegram": "Batch length\nA: 10 min\nB: 10 min\nC: 10 min",
+    "sentence": "Batch length, A to C, from 10 to 10 min, lowest 10, highest 10.",
+    "axis": [9, 10, 11]
+  },
+  {
+    "name": "Isolated",
+    "input": {"kind": "line", "title": "Glaze test", "unit": "g", "labels": ["2026-12-09", "2026-12-10", "2026-12-11"], "series": [{"name": "Weight", "values": [null, 4, null]}]},
+    "part": {"type": "chart", "chart": {"kind": "line", "title": "Glaze test", "unit": "g", "labels": ["2026-12-09", "2026-12-10", "2026-12-11"], "series": [{"name": "Weight", "values": [null, 4, null]}]}},
+    "table": "Glaze test\n\n| Label | Weight (g) |\n| --- | ---: |\n| 2026-12-09 | – |\n| 2026-12-10 | 4 |\n| 2026-12-11 | – |",
+    "telegram": "Glaze test\n2026-12-09: –\n2026-12-10: 4 g\n2026-12-11: –",
+    "sentence": "Glaze test, Dec 10, 4 g.",
+    "axis": [3.5, 4, 4.5]
+  },
+  {
+    "name": "Empty",
+    "input": {"kind": "line", "title": "Drying time", "unit": "h", "labels": ["2026-12-09", "2026-12-10"], "series": [{"name": "Time", "values": [null, null]}]},
+    "part": {"type": "chart", "chart": {"kind": "line", "title": "Drying time", "unit": "h", "labels": ["2026-12-09", "2026-12-10"], "series": [{"name": "Time", "values": [null, null]}]}},
+    "table": "Drying time\n\n| Label | Time (h) |\n| --- | ---: |\n| 2026-12-09 | – |\n| 2026-12-10 | – |",
+    "telegram": "Drying time\n2026-12-09: –\n2026-12-10: –",
+    "sentence": "Drying time, no readings.",
+    "axis": []
+  },
+  {
+    "name": "Mixed",
+    "input": {"kind": "bar", "title": "Stock change", "unit": "kg", "labels": ["Red clay", "Slip", "Glaze"], "series": [{"name": "Change", "values": [-5, 8, 0]}]},
+    "part": {"type": "chart", "chart": {"kind": "bar", "title": "Stock change", "unit": "kg", "labels": ["Red clay", "Slip", "Glaze"], "series": [{"name": "Change", "values": [-5, 8, 0]}]}},
+    "table": "Stock change\n\n| Label | Change (kg) |\n| --- | ---: |\n| Red clay | -5 |\n| Slip | 8 |\n| Glaze | 0 |",
+    "telegram": "Stock change\nRed clay: -5 kg\nSlip: 8 kg\nGlaze: 0 kg",
+    "sentence": "Stock change, Red clay -5 kg, Slip 8 kg, Glaze 0 kg.",
+    "axis": [-10, 0, 10]
+  },
+  {
+    "name": "Single",
+    "input": {"kind": "bar", "title": "Clay remaining", "unit": "kg", "labels": ["White"], "series": [{"name": "Clay", "values": [12]}]},
+    "part": {"type": "chart", "chart": {"kind": "bar", "title": "Clay remaining", "unit": "kg", "labels": ["White"], "series": [{"name": "Clay", "values": [12]}]}},
+    "table": "Clay remaining\n\n| Label | Clay (kg) |\n| --- | ---: |\n| White | 12 |",
+    "telegram": "Clay remaining\nWhite: 12 kg",
+    "sentence": "Clay remaining, White 12 kg.",
+    "axis": [0, 10, 20]
+  },
+  {
+    "name": "Share",
+    "input": {"kind": "bar", "title": "Orders by finish", "unit": "%", "labels": ["Matte", "Satin", "Gloss"], "series": [{"name": "Orders", "values": [55, 30, 15]}]},
+    "part": {"type": "chart", "chart": {"kind": "bar", "title": "Orders by finish", "unit": "%", "labels": ["Matte", "Satin", "Gloss"], "series": [{"name": "Orders", "values": [55, 30, 15]}]}},
+    "table": "Orders by finish\n\n| Label | Orders (%) |\n| --- | ---: |\n| Matte | 55 |\n| Satin | 30 |\n| Gloss | 15 |",
+    "telegram": "Orders by finish\nMatte: 55 %\nSatin: 30 %\nGloss: 15 %",
+    "sentence": "Orders by finish, Matte 55 %, Satin 30 %, Gloss 15 %.",
+    "axis": [0, 50, 100]
+  },
+  {
+    "name": "Figures",
+    "input": {"kind": "figures", "title": "This week", "items": [{"label": "Fired", "value": "42", "delta": "+6", "tone": "good"}, {"label": "Shipped", "value": "28"}, {"label": "Cracked", "value": "2", "delta": "+1", "tone": "warn"}]},
+    "part": {"type": "chart", "chart": {"kind": "figures", "title": "This week", "items": [{"label": "Fired", "value": "42", "delta": "+6", "tone": "good"}, {"label": "Shipped", "value": "28"}, {"label": "Cracked", "value": "2", "delta": "+1", "tone": "warn"}]}},
+    "table": "This week\n\n| Figure | Value | Change |\n| --- | ---: | ---: |\n| Fired | 42 | +6 |\n| Shipped | 28 |  |\n| Cracked | 2 | +1 |",
+    "telegram": "This week\nFired: 42 (+6)\nShipped: 28\nCracked: 2 (+1)",
+    "sentence": "This week, Fired 42 (+6), Shipped 28, Cracked 2 (+1).",
+    "axis": []
+  },
+  {
+    "name": "Overflow",
+    "input": {"kind": "bar", "title": "Orders", "unit": "pcs", "labels": ["Lot 1", "Lot 2", "Lot 3", "Lot 4", "Lot 5", "Lot 6", "Lot 7", "Lot 8", "Lot 9", "Lot 10", "Lot 11", "Lot 12", "Lot 13"], "series": [{"name": "Cups", "values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]}]},
+    "part": {"type": "text", "text": "Orders\n\n| Label | Cups (pcs) |\n| --- | ---: |\n| Lot 1 | 1 |\n| Lot 2 | 2 |\n| Lot 3 | 3 |\n| Lot 4 | 4 |\n| Lot 5 | 5 |\n| Lot 6 | 6 |\n| Lot 7 | 7 |\n| Lot 8 | 8 |\n| Lot 9 | 9 |\n| Lot 10 | 10 |\n| Lot 11 | 11 |\n| Lot 12 | 12 |\n| Lot 13 | 13 |"},
+    "table": "Orders\n\n| Label | Cups (pcs) |\n| --- | ---: |\n| Lot 1 | 1 |\n| Lot 2 | 2 |\n| Lot 3 | 3 |\n| Lot 4 | 4 |\n| Lot 5 | 5 |\n| Lot 6 | 6 |\n| Lot 7 | 7 |\n| Lot 8 | 8 |\n| Lot 9 | 9 |\n| Lot 10 | 10 |\n| Lot 11 | 11 |\n| Lot 12 | 12 |\n| Lot 13 | 13 |",
+    "telegram": "Orders\nLot 1: 1 pcs\nLot 13: 13 pcs",
+    "sentence": null,
+    "axis": []
+  },
+  {
+    "name": "Length",
+    "input": {"kind": "line", "title": "Packing", "unit": "kg", "labels": ["A", "B"], "series": [{"name": "Packing", "values": [1]}]},
+    "error": "Give every series one value per label, with null for missing readings."
+  },
+  {
+    "name": "Unknown",
+    "input": {"kind": "pie", "title": "Shapes"},
+    "error": "Choose line, bar or figures for kind."
+  }
+]

@@ -252,3 +252,21 @@ async def test_the_routes_answer_by_state_and_proof(tmp_path) -> None:
         content=b"x",
     )
     assert text.status_code == 415
+
+
+async def test_a_chart_in_a_telegram_call_without_a_stream_is_kept(tmp_path) -> None:
+    app, chat, runner = _app(tmp_path, on=True)
+    answer = runner.run_turn.return_value
+    data = {"kind": "figures", "title": "Studio", "items": [{"label": "Kilns", "value": "2"}]}
+
+    async def run_turn(*_args, extra_tools, **_kw):
+        schema, show_chart = extra_tools["show_chart"]
+        assert schema["name"] == "show_chart"
+        assert await show_chart(**data) == ("Studio\nKilns: 2", False)
+        return answer
+
+    runner.run_turn.side_effect = run_turn
+    await _call(app, "POST", "/chat", "owner", OWNER_CHAT)
+    turn = chat._save.await_args.args[0]
+    assert turn.parts == [{"type": "chart", "chart": data}, {"type": "text", "text": "hello"}]
+    assert turn.steps.snapshot()["items"][0]["label"] == "Drew a chart"

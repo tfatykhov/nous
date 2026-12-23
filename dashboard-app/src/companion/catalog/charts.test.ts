@@ -176,11 +176,13 @@ describe('BarChartView', () => {
   });
 
   it('renders vertical bars when orientation is vertical (default)', () => {
-    seed({ ep: cats([['a', 5], ['b', 9]]) });
+    seed({ ep: { ...cats([['a', 5], ['b', 9]]), unit: 'kg' } });
     const { container } = render(BarChartView, {
       props: { surfaceId: SURFACE, comp: { id: 'b', component: 'BarChart', path: '/ep' } },
     });
     expect(container.querySelectorAll('.vcol').length).toBe(2);
+    expect(container.querySelector('.unit')?.textContent).toBe('kg');
+    expect(container.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Bar chart, a 5 kg, b 9 kg.');
   });
 
   it('sizes negative bars by magnitude, not by vanishing (codex P2)', () => {
@@ -220,7 +222,7 @@ describe('LineChartView', () => {
     seed({
       out: {
         kind: 'series',
-        unit: '',
+        unit: 's',
         keys: ['success', 'failure'],
         points: [
           { t: '2026-08-01', success: 3, failure: 1 },
@@ -238,6 +240,7 @@ describe('LineChartView', () => {
           component: 'LineChart',
           path: '/out',
           label: 'outcomes',
+          yLabel: 'Times',
           series: [
             { key: 'success', label: 'ok', tone: 'ok' },
             { key: 'failure', label: 'bad', tone: 'crit' },
@@ -247,6 +250,9 @@ describe('LineChartView', () => {
     });
     expect(container.querySelectorAll('polyline').length).toBeGreaterThanOrEqual(2);
     expect(container.querySelectorAll('.legend .lg').length).toBe(2);
+    expect(container.querySelector('svg')?.textContent).toContain('Times (s)');
+    expect(container.querySelector('svg')?.getAttribute('aria-label')).toContain('ok from 3 to 4 s, lowest 3, highest 5');
+    expect(container.querySelector('[role="slider"]')).toBeNull();
     expect(container.textContent).toContain('ok');
     expect(container.textContent).toContain('bad');
   });

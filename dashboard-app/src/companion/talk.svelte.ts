@@ -1,5 +1,6 @@
 // Owner chat: the reading loop and the sending of messages (docs/reference/companion-chat.md).
 // One read at a time. A read that waits is aborted when the chat leaves the screen.
+import type { Chart } from './chartData';
 import type { ApiAnswerError } from '../lib/api';
 
 /** 'off': 404 CHAT_OFF. 'signin': 401, 403, a redirect, or a 2xx that is not JSON. 'offline': any other failure. */
@@ -16,6 +17,7 @@ export interface Step {
 
 export interface Part {
   type: string;
+  chart?: Chart;
   text?: string;
   [key: string]: unknown;
 }
@@ -217,7 +219,7 @@ export class Chat {
   }
 
   private async read(query: string, signal: AbortSignal): Promise<Page> {
-    const page = await this.call<Page>(`/conversation/messages?tables=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
+    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
     signal.throwIfAborted(); // the loop was stopped while this answer came in
     if (!Array.isArray(page?.messages) || typeof page.rev !== 'string') throw new Error('not a page');
     return page;

@@ -8,6 +8,7 @@
   // talk.svelte.ts; this is the screen. The rules of the format are in docs/reference/companion-chat.md.
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import Text from './catalog/Text.svelte';
+  import ChatChart from './ChatChart.svelte';
   import Steps from './Steps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
   import { store } from './store.svelte';
@@ -390,6 +391,8 @@
             {#each m.parts as part, i (i)}
               {#if part.type === 'text'}
                 <Text surfaceId="" tables streaming={m.status === 'running' && i === m.parts.length - 1} comp={{ id: `m${m.id}-${i}`, component: 'Text', text: part.text ?? '' }} />
+              {:else if part.type === 'chart' && part.chart}
+                <ChatChart chart={part.chart} />
               {:else if part.type === 'surface'}
                 {@const id = String(part.surface_id)}
                 {#if newest[id] !== m.id}
@@ -407,7 +410,7 @@
               {/if}
             {/each}
             {#if m.steps?.items.length}
-              <Steps steps={m.steps} live={m.status === 'running'} canStop={m.origin !== 'telegram'} now={nowMs} />
+              <Steps steps={m.steps} live={m.status === 'running'} canStop={stopKey === `Stop ${m.id}`} now={nowMs} />
             {/if}
             {#if m.status === 'running'}
               {#if !m.steps?.items.length}

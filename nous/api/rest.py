@@ -233,6 +233,7 @@ def create_app(
                 user_id=user_id, user_display_name=user_display_name,
                 attachments=attachments or None,
                 context=ExecutionContext(kind="interactive", session_id=session_id, channel=channel),
+                **({"extra_tools": owner_chat.telegram_tools(turn, streaming=False)} if turn is not None else {}),
             )
             result: dict[str, Any] = {
                 "response": response_text,
@@ -304,6 +305,7 @@ def create_app(
                 user_id=user_id, user_display_name=user_display_name,
                 attachments=attachments or None,
                 **({"channel": channel} if channel else {}),
+                **({"extra_tools": owner_chat.telegram_tools(turn, streaming=True)} if turn is not None else {}),
             )
             if turn is not None:
                 stream = owner_chat.follow(turn, stream)

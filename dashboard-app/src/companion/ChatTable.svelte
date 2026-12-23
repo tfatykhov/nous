@@ -2,7 +2,7 @@
   import MarkdownInline from './MarkdownInline.svelte';
   import { parseInline, type TableBlock } from './markdown';
 
-  let { table }: { table: TableBlock } = $props();
+  let { table, plain = false }: { table: TableBlock; plain?: boolean } = $props();
 </script>
 
 <!-- A keyboard reader needs focus here to scroll a wide table with the arrow keys. -->
@@ -12,7 +12,7 @@
     <thead>
       <tr>
         {#each table.header as name, i}
-          <th scope="col" style:text-align={table.alignment[i]}><MarkdownInline nodes={parseInline(name)} /></th>
+          <th scope="col" style:text-align={table.alignment[i]}>{#if plain}{name}{:else}<MarkdownInline nodes={parseInline(name)} />{/if}</th>
         {/each}
       </tr>
     </thead>
@@ -21,7 +21,7 @@
         <tr>
           {#each row as cell, i}
             <td class:end={table.alignment[i] === 'right'} class:token={!/\s/.test(cell)} style:text-align={table.alignment[i]}>
-              <MarkdownInline nodes={parseInline(cell)} />
+              {#if plain}{cell}{:else}<MarkdownInline nodes={parseInline(cell)} />{/if}
             </td>
           {/each}
           {#if row.length < table.header.length}<td colspan={table.header.length - row.length}></td>{/if}
