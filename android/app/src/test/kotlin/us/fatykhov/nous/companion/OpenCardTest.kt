@@ -224,6 +224,20 @@ class OpenCardTest {
         assertEquals(box("€920").left, box("€1,000 until the end of the month").left)
     }
 
+    private fun showEnergy() = rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"$APP","components":[
+        {"id":"help","component":"Section","title":"December so far","layout":"grid-2","child":"two"},
+        {"id":"two","component":"Row","children":["used","pay"]},
+        {"id":"used","component":"MetricCard","label":"used","value":"214","unit":"kWh","delta":"18 less than Nov 1 to 20"},
+        {"id":"pay","component":"MetricCard","label":"to pay","value":"64","unit":"€","delta":"€6 less than Nov 1 to 20"}]}}""") }
+
+    @Config(qualifiers = "w360dp-h740dp")
+    @Test fun on_a_narrow_phone_the_energy_figures_still_stand_beside_each_other() {
+        openApp()
+        showEnergy()
+        assertEquals(box("214 kWh").top, box("€64").top)
+        nothingIsCut()
+    }
+
     // --------------------------------------------------- figures from Nous
 
     private val figures = "Figures from Nous, not from a data source"
