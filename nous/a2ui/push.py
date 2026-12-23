@@ -3,7 +3,7 @@
 A second notification leg beside the existing Telegram ping. It carries a
 POINTER to a surface that already exists and is already durable, so a lost
 push loses the pointer and never the card — which is why every failure here
-is a warning and nothing is ever retried.
+is a warning, and a send gets at most one more try (see `_send`).
 
 Messages are **data-only**: the Android app owns display and dismissal, so a
 notification can be cancelled when its card is resolved. A notification-type
@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -269,20 +270,21 @@ class PushService:
         async with self._db.session() as session:
             existing = (await session.execute(query)).scalar_one_or_none()
 
-            if existing is None:
-                # First registrations run one at a time per agent, under a transaction-level
-                # advisory lock, so the count and the insert below cannot interleave with another
-                # one's. A registration that waited looks again and updates the row stored
-                # meanwhile. Lock order: this lock, then this table's rows. The device lock is
-                # never taken here, and the device store, in whose transaction
+            if existing is None or existing.fcm_token is None:
+                # Registrations that add a token (a new row, or one whose token was cleared) run one at a
+                # time per agent, under a transaction-level advisory lock, so the count and the write
+                # below cannot interleave with another one's. A registration that waited looks again and
+                # updates the row stored meanwhile. Lock order: this lock, then this table's rows. The
+                # device lock is never taken here, and the device store, in whose transaction
                 # `deregister(session=...)` runs, never takes this one.
                 await session.execute(
                     text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
                     {"key": f"nous_push_installations:{agent_id}"},
                 )
-                existing = (await session.execute(query)).scalar_one_or_none()
+                fresh = query.execution_options(populate_existing=True)  # not the row as read before the wait
+                existing = (await session.execute(fresh)).scalar_one_or_none()
 
-            if existing is None:
+            if existing is None or existing.fcm_token is None:
                 total = len(
                     (
                         await session.execute(
@@ -301,6 +303,8 @@ class PushService:
                             "delete an old installation first"
                         )
                     }
+
+            if existing is None:
                 session.add(
                     A2uiPushInstallation(
                         agent_id=agent_id,
@@ -429,8 +433,10 @@ class PushService:
         priority: int = 1,
         kind: str = "",
         expires_at: datetime | None = None,
+        still_open: Callable[[], Awaitable[bool]] | None = None,
     ) -> int:
-        """Send a card's alert. Returns how many messages the push service accepted."""
+        """Send a card's alert. Returns how many messages the push service accepted. ``still_open`` is asked after
+        each wait for another try: no more is sent for a card that was closed meanwhile."""
         ttl = _SURFACE_TTL_MAX_SECONDS
         if expires_at is not None:
             remaining = (expires_at - datetime.now(UTC)).total_seconds()
@@ -446,7 +452,7 @@ class PushService:
         }
         if expires_at is not None:
             data["expires_at"] = expires_at.isoformat()
-        return await self._send(data, ttl_seconds=ttl, high_priority=True)
+        return await self._send(data, ttl_seconds=ttl, high_priority=True, still_open=still_open)
 
     async def notify_dismiss(self, surface_id: str) -> None:
         """Cancel a notification whose card is no longer live.
@@ -495,7 +501,14 @@ class PushService:
         )
         return (200, {"ok": True}) if ok else (502, {"error": detail})
 
-    async def _send(self, data: dict[str, str], *, ttl_seconds: int, high_priority: bool) -> int:
+    async def _send(
+        self,
+        data: dict[str, str],
+        *,
+        ttl_seconds: int,
+        high_priority: bool,
+        still_open: Callable[[], Awaitable[bool]] | None = None,
+    ) -> int:
         """Fan out to every recipient and return how many messages the push service accepted.
 
         A send that ended in a network error, a timeout or a 5xx, and a failed sign-in token, get one more try
@@ -511,6 +524,8 @@ class PushService:
         except Exception:
             logger.warning("F097: FCM token mint failed; trying once more", exc_info=True)
             await asyncio.sleep(_RETRY_DELAY_SECONDS)
+            if still_open is not None and not await still_open():
+                return 0
             try:
                 token = await self._access_token()
             except Exception:
@@ -520,6 +535,8 @@ class PushService:
         accepted, again = await self._round(token, recipients, data, ttl_seconds, high_priority)
         if again:
             await asyncio.sleep(_RETRY_DELAY_SECONDS)
+            if still_open is not None and not await still_open():
+                return accepted
             # Read anew: a phone may have been removed or have got another token meanwhile.
             ids = {installation_id for installation_id, _ in again}
             try:

@@ -718,21 +718,36 @@ class SurfaceService:
         *,
         telegram_if_none: bool,
     ) -> None:
-        """Send a new card's phone alert; with ``telegram_if_none``, its Telegram message when no phone accepted it."""
+        """Send a new card's phone alert; with ``telegram_if_none``, its Telegram message when no phone accepted it.
+        Neither a second try nor the Telegram message is sent for a card that was closed meanwhile."""
+        # Both send rounds, plus 25 s for the wait between them and the sign-in, which alone can take minutes.
+        limit = 2 * self._settings.a2ui_push_timeout_seconds + 25
         try:
-            accepted = await self._push.notify_surface(
-                surface_id,
-                title=built.title,
-                body=notify_text or "",
-                priority=built.priority,
-                kind=built.kind,
-                expires_at=expires_at,
-            )
+            async with asyncio.timeout(limit):
+                accepted = await self._push.notify_surface(
+                    surface_id,
+                    title=built.title,
+                    body=notify_text or "",
+                    priority=built.priority,
+                    kind=built.kind,
+                    expires_at=expires_at,
+                    still_open=lambda: self._still_open(surface_id),
+                )
         except Exception:
             logger.warning("F097 push round failed for %s", surface_id, exc_info=True)
             accepted = 0
-        if telegram_if_none and accepted == 0:
+        if telegram_if_none and accepted == 0 and await self._still_open(surface_id):
             await self._notify_telegram(built.title, surface_id, text=notify_text)
+
+    async def _still_open(self, surface_id: str) -> bool:
+        """Whether the card is still open. Yes when that cannot be read, so a card is never left without its alert."""
+        try:
+            async with self._db.session() as session:
+                surface = await self._get_own(session, surface_id)
+                return surface is not None and surface.status == "live"
+        except Exception as exc:
+            logger.warning("F097: the state of %s could not be read (%s)", surface_id, type(exc).__name__)
+            return True
 
     def _push_intended(self, built: BuiltSurface, notify: bool | None) -> bool:
         """Would a newly created `built` be pushed to a phone?
@@ -1705,6 +1720,15 @@ class SurfaceService:
         task = loop.create_task(coro)
         self._pending_tasks.add(task)
         task.add_done_callback(self._pending_tasks.discard)
+
+    async def drain(self, timeout: float = 5.0) -> None:
+        """Wait for the alerts and dismissals still being sent, and end those that take longer. Call before the
+        database closes."""
+        if pending := list(self._pending_tasks):
+            _, late = await asyncio.wait(pending, timeout=timeout)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
 
     async def _notify_telegram(self, title: str, surface_id: str, text: str | None = None) -> None:
         """One-line Telegram pointer with a deep link (best-effort).

@@ -207,7 +207,7 @@ Routes that change state or start work require a secret: the owner's or the prox
 | GET | `/companion` | F092: redirect to the built companion entry (fragment deep links survive) |
 | GET | `/companion/a/{surface_id}` | F092.1 Phase 4: shareable path-form per-app deep link — redirects into the hash router (`#/a/<id>`, alias of `#/s/`) |
 | GET | `/a2ui/push/config` | F097: the four PUBLIC Firebase client values, or `{enabled:false, reason}`. Always 200 — "not configured" is an answer the app renders, not an outage |
-| PUT | `/a2ui/push/tokens` | F097: upsert this install's FCM token (`installation_id`, `fcm_token`, `name`, `app_version`, `notifications_enabled`). A new `installation_id` is 409 once `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` installations hold a token; rows whose token was cleared do not count |
+| PUT | `/a2ui/push/tokens` | F097: upsert this install's FCM token (`installation_id`, `fcm_token`, `name`, `app_version`, `notifications_enabled`). A new `installation_id`, or one whose token was cleared, is 409 once `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` installations hold a token; rows whose token was cleared do not count |
 | DELETE | `/a2ui/push/tokens/{installation_id}` | F097: the only way to deregister |
 | GET | `/a2ui/push/installations` | F097: operator list — name, version, notification flag, last error. Never the token. Requires the owner's or the proxy's secret (`X-Nous-Owner-Secret` or `X-Nous-Proxy-Secret`): 403 `{"error": "forbidden"}` without one. A GET with only the proxy's secret needs no media type. |
 | POST | `/a2ui/push/test` | F097: send one test push and REPORT the failure (a card's push is not reported, and its second try does not apply here) |
