@@ -9,15 +9,19 @@ import androidx.compose.ui.test.DarkMode
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -138,6 +142,30 @@ class OpenCardTest {
         change("/meta/actionError", "\"Show by day: the action failed\"")
         assertEquals("No update", said())
         assertTrue("the bar shows the time again", textOf("stamp").startsWith("Updated Dec 1 07:00 UTC, "))
+    }
+
+    // ------------------------------------------------------------ one card
+
+    @Test fun the_sections_share_one_card_with_a_line_between_them() {
+        openApp()
+        val page = rule.onNode(hasScrollAction()).getUnclippedBoundsInRoot()
+        val first = box("By category")
+        assertEquals("16 to the card, 16 inside it, no line", 32f, (first.top - page.top).value, 0.5f)
+        assertEquals(32f, first.left.value, 0.5f)
+        assertEquals("16, the line, 12", 29f, (box("What would help").top - box("€1,840").bottom).value, 0.5f)
+    }
+
+    @Test fun a_line_divides_the_subtitle_from_the_first_section() {
+        openApp(header = ""","subtitle":"Five days to go"""")
+        assertEquals(29f, (box("By category").top - box("Five days to go").bottom).value, 0.5f)
+    }
+
+    @Test fun a_folded_section_says_show_and_hide() {
+        openApp(help = ""","layout":"accordion"""")
+        rule.onNodeWithText(TIP).assertDoesNotExist()
+        button("What would help").assertTextContains("Show").assertHeightIsAtLeast(48.dp).performClick()
+        rule.onNodeWithText(TIP).assertExists()
+        button("What would help").assertTextContains("Hide")
     }
 
     // ---------------------------------------- what a screen reader is told

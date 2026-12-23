@@ -1,12 +1,12 @@
 package us.fatykhov.nous.companion.ui.catalog
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,10 +25,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -50,6 +52,8 @@ import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Node
 import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.stringOrNull
+import us.fatykhov.nous.companion.ui.Dimens
+import us.fatykhov.nous.companion.ui.Hairline
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousType
@@ -202,6 +206,13 @@ fun AppFooterView(node: Node.Render) {
 
 // ---------------------------------------------------------------- Section
 
+/** Whether nothing is drawn above this part of the card: then no line belongs there. A header without subtitle and note draws nothing. */
+private fun startsCard(host: SurfaceHost, id: String): Boolean {
+    val parts = host.surface?.components.orEmpty()
+    return parts["root"]?.arr("children").orEmpty().mapNotNull { it.stringOrNull }
+        .firstOrNull { child -> parts[child]?.let { it.str("component") != "AppHeader" || headerWords(host, it).isNotEmpty() } ?: true } == id
+}
+
 @Composable
 fun SectionView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
@@ -212,20 +223,22 @@ fun SectionView(node: Node.Render) {
     // Read through rememberShown: a Section that reads the store itself is built again with every change, and Compose then
     // builds its child again too, with the chart or table in it, although nothing in them changed.
     val dimmed = rememberShown(host, now) { host.store.activity[host.surfaceId] != null || ActivityRules.pendingActivity(metaOf(host), now) != null }
+    val first = rememberShown(host, node.componentId) { startsCard(host, node.componentId) }
     var open by rememberSaveable { mutableStateOf(false) }
     val collapsible = layout == "accordion"
     // A layer of its own: a change in one section does not paint the others again.
-    Column(modifier = Modifier.fillMaxWidth().then(if (model) Modifier.border(1.dp, t.warn, RoundedCornerShape(8.dp)).padding(8.dp) else Modifier).graphicsLayer { alpha = if (dimmed) 0.72f else 1f }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HorizontalDivider(color = t.border)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().then(if (collapsible) Modifier.clickable { open = !open } else Modifier)) {
-            // Both weighted: an unweighted caption is measured FIRST and a long one
-            // takes the whole row, leaving the weighted title zero width — which
-            // Compose renders as one letter per line ("S/i/g/n/a/l/s", seen on the
-            // Bitsgap app). CSS never goes below a word's width; Compose will.
-            Text(node.props.str("title") ?: "", color = t.text, fontSize = if (layout == "hero") 20.sp else 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = t.display, modifier = Modifier.weight(1f))
-            if (model) Text("model-supplied", color = t.warn, fontSize = 11.sp, modifier = Modifier.border(1.dp, t.warn, RoundedCornerShape(999.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
-            if (caption.isNotEmpty()) Text(caption, color = t.muted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1.4f))
-            if (collapsible) Text(if (open) "▾" else "▸", color = t.muted)
+    Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (dimmed) 0.72f else 1f }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!first) Hairline(Modifier.padding(top = 6.dp, bottom = 2.dp))   // with the 10 dp between the parts of a card: 16 above the line, 12 below
+        Row(
+            Modifier.fillMaxWidth().then(if (collapsible) Modifier.clickable(role = Role.Button) { open = !open }.heightIn(min = Dimens.touch) else Modifier),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(node.props.str("title") ?: "", style = if (layout == "hero") NousType.cardTitle else NousType.section, color = t.text, modifier = Modifier.semantics { heading() })
+                if (model) Text("Figures from Nous, not from a data source", style = NousType.small, color = t.warn)
+                if (caption.isNotEmpty()) Text(caption, style = NousType.small, color = t.muted)
+            }
+            if (collapsible) Text(if (open) "Hide" else "Show", style = NousType.label, color = t.muted)
         }
         // A collapsed panel is NOT composed (mirrors Tabs); layouts grid-2/grid-3/cards/rail lay out the child's items —
         // the child is a Column/Row whose items become cells; a FlowRow of the child's children approximates that.

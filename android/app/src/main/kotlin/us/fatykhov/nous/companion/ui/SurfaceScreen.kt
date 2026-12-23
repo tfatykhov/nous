@@ -51,12 +51,11 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
             }
         } else {
             androidx.compose.runtime.CompositionLocalProvider(LocalSurfaceHost provides host) {
-                Page(gap = 0.dp) {
+                Page(gap = 12.dp) {
                     // ERROR keeps the last snapshot visible (the web does too) but says
                     // so, and ButtonView pauses actions until the stream is back.
-                    if (graph.store.connection == Connection.ERROR) Text("Not connected — this card may be out of date. Actions resume when the connection is back.", color = t.warn, fontSize = 13.sp, modifier = Modifier.padding(bottom = 12.dp))
-                    Render("root", null, 0, emptyList())
-                    Spacer(Modifier.height(32.dp))
+                    if (graph.store.connection == Connection.ERROR) Text("Not connected. This card may be out of date. Its buttons work again when the connection is back.", style = NousType.small, color = t.warn)
+                    NousCard { Render("root", null, 0, emptyList()) }
                 }
             }
         }
