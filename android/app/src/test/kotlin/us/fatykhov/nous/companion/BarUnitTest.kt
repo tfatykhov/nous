@@ -50,4 +50,14 @@ class BarUnitTest {
         rule.onAllNodesWithText("€64").assertCountEquals(1)
         rule.onAllNodesWithText("-€5").assertCountEquals(1)
     }
+
+    @Test fun a_chart_without_figures_says_so_in_plain_words() {
+        show("""{"list":[1,2],"none":{"kind":"series","points":[]}}""", """{"id":"a","component":"BarChart","path":"/list"},{"id":"b","component":"LineChart","path":"/none","series":[{"key":"v"}]}""")
+        rule.onAllNodesWithText("This chart has no figures yet.").assertCountEquals(2)
+    }
+
+    @Test fun fewer_points_are_named_in_plain_words() {
+        show("""{"p":{"kind":"series","points":[{"v":1},{"v":2}],"meta":{"downsampled_from":900}}}""", """{"id":"a","component":"Sparkline","path":"/p"},{"id":"b","component":"Divider"}""")
+        rule.onAllNodesWithText("Shown with fewer points.").assertCountEquals(1)
+    }
 }

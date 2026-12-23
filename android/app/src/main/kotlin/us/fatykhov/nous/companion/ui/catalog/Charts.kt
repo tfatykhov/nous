@@ -59,13 +59,15 @@ import us.fatykhov.nous.companion.ui.NousTheme
 import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.str
 
+private const val NO_FIGURES = "This chart has no figures yet."
+
 /** F094 §3.1 renderer-owned states: a non-series or empty series says WHY, never a blank box. */
 @Composable
 private fun SeriesState(series: ReadSeries, kind: Degenerate): Boolean {
     val t = LocalNousTheme.current
     val msg = when {
-        !series.ok -> "not a series (${series.shape})"
-        kind == Degenerate.EMPTY -> series.reason ?: "no data"
+        !series.ok -> NO_FIGURES
+        kind == Degenerate.EMPTY -> series.reason ?: NO_FIGURES
         else -> return false
     }
     Text(msg, style = NousType.small, color = t.muted, modifier = Modifier.testTag("series-state"))
@@ -125,7 +127,7 @@ fun SparklineView(node: Node.Render) {
         if (!SeriesState(series, kind)) SparkCanvas(label, series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true")
         val dropped = Chart.countDropped(series.points, listOf("v"))
         if (dropped > 0) Text("$dropped reading${if (dropped == 1) "" else "s"} missing", style = NousType.small, color = t.muted)
-        series.downsampledFrom?.let { Text("downsampled from $it", style = NousType.small, color = t.muted) }
+        series.downsampledFrom?.let { Text("Shown with fewer points.", style = NousType.small, color = t.muted) }
     }
 }
 
