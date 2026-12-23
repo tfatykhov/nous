@@ -115,7 +115,7 @@ object NousType {
     val group = style(16, 650, 1.4f)                     // "Needs you", "Apps"
     val appRow = style(16, 550, 1.4f)
     val body = style(16, 400, 1.5f)
-    val codeField = style(20, 550, 1.3f, 0.04.em)
+    val codeField = style(20, 550, 1.2f, 0.04.em)
     val section = style(15, 650, 1.4f)
     val label = style(15, 550, 1.2f)                     // buttons, the name above a field
     val row = style(15, 400, 1.4f)

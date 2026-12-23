@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -226,8 +227,8 @@ internal fun EvenRow(modifier: Modifier = Modifier, content: @Composable () -> U
 
 /** A screen's content: scrolls, 16 dp from the edge, never wider than one can read. */
 @Composable
-fun Page(modifier: Modifier = Modifier, gap: Dp = 8.dp, content: @Composable ColumnScope.() -> Unit) {
-    Box(modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
+fun Page(modifier: Modifier = Modifier, gap: Dp = 8.dp, scroll: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
+    Box(modifier.fillMaxSize().verticalScroll(scroll), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).widthIn(max = Dimens.line + Dimens.edge * 2).fillMaxWidth().padding(Dimens.edge), verticalArrangement = Arrangement.spacedBy(gap), content = content)
     }
 }
@@ -242,7 +243,7 @@ fun NousCard(modifier: Modifier = Modifier, quiet: Boolean = false, padding: Pad
         modifier.fillMaxWidth()
             // Android's own shadow, set to look like the drawn one. `dropShadow` is exact, but paints a picture as large as the card, and an open app can be very long.
             .then(if (lifted) Modifier.shadow(12.dp, shape, ambientColor = t.bar.copy(alpha = 0.4f), spotColor = t.bar.copy(alpha = 0.4f)) else Modifier)
-            .background(if (quiet) t.surfaceHover else t.surface, shape)
+            .background(if (!quiet) t.surface else if (t.light) t.surfaceHover else t.bg, shape)   // in the dark surfaceHover is brighter than a live card
             .then(if (lifted) Modifier else Modifier.border(1.dp, t.border, shape))
             .clip(shape).padding(padding),
         verticalArrangement = Arrangement.spacedBy(gap), content = content,

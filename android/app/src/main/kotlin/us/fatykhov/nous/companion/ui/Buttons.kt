@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,7 +65,7 @@ fun NousButton(
     enabled: Boolean = true,
     kind: ButtonKind = ButtonKind.Default,
     busy: Boolean = false,
-    shape: Shape = CircleShape,
+    shape: Shape = RoundedCornerShape(30.dp),   // a full round up to 60 dp; rounder, a label of three lines would touch the corners
     contentPadding: PaddingValues = PaddingValues(horizontal = 21.dp, vertical = 14.dp),
     content: @Composable RowScope.() -> Unit,
 ) {

@@ -23,6 +23,7 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -410,6 +411,11 @@ class LookBaseTest {
     }
 
     // ----------------------------------------------------- the parts of a card
+
+    @Test fun a_quiet_card_is_not_brighter_than_a_live_one_in_the_dark() {
+        rule.setContent { NousThemed(Themes.night) { NousCard(Modifier.testTag("card"), quiet = true) { Text("Answered") } } }
+        assertEquals(Themes.night.bg.toArgb(), rule.onNodeWithTag("card").captureToImage().asAndroidBitmap().getPixel(80, 12))
+    }
 
     @Config(qualifiers = "w390dp-h3000dp-mdpi")
     @Test fun what_one_can_press_in_a_form_is_48_high_and_whole_at_200() {
