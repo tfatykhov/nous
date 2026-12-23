@@ -146,7 +146,6 @@ fun LineChartView(node: Node.Render) {
             specs.forEachIndexed { si, s -> val tone = Chart.normalizeTone(s["tone"]); val c = if (tone != Tone.NEUTRAL) t.tone(tone) else t.token("series-${Chart.seriesSlot(si)}")
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Box(Modifier.width(12.dp).height(3.dp).background(c)); Text(s.str("label") ?: s.str("key")!!, style = NousType.small, color = t.muted) } }
         }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { for (tick in Chart.ticks(domain, 3).reversed()) Text(Chart.formatTick(tick) + series.unit, style = NousType.small, color = t.chartAxis) }
     }
 }
 
