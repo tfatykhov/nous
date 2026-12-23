@@ -294,6 +294,20 @@ class OpenCardTest {
         for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsNotEnabled()
     }
 
+    /** Nous can take the press and still not close the app: then it says why, and the footer is free again. */
+    @Test fun an_app_that_nous_did_not_close_says_so_and_can_be_pressed_again() {
+        nous.enqueue(MockResponse.Builder().code(200).body("""{"ok":true,"message":"the app is still open","resolved":false}""").build())
+        nous.enqueue(MockResponse.Builder().code(200).body("""{"ok":true,"message":"","resolved":false}""").build())
+        openApp()
+        fun close() { button(CLOSE).performScrollTo().performClick(); button(CLOSE, asked = true).performClick() }
+        fun waitFor(words: String) = rule.waitUntil(5_000) { rule.onAllNodes(hasContentDescription(words)).fetchSemanticsNodes().isNotEmpty() }
+        close()
+        waitFor("the app is still open")
+        for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsEnabled()
+        close()
+        waitFor("Nous did not close this app. Press again to retry.")   // without words of its own
+    }
+
     @Test fun a_question_that_can_no_longer_be_carried_out_goes_away() {
         openApp()
         button(CLOSE).performScrollTo().performClick()
