@@ -31,6 +31,7 @@ import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsFocused
@@ -59,7 +60,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.width
+import androidx.core.graphics.Insets
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -79,6 +82,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.ui.AskFirst
 import us.fatykhov.nous.companion.ui.BottomBar
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.LabelledField
@@ -284,6 +288,17 @@ class LookBaseTest {
         }
     }
 
+    /** With three buttons they stand at the side of a phone held sideways. */
+    @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
+    @Test fun nothing_lies_under_the_buttons_at_the_side() {
+        val graph = graph()
+        val buttons = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 96, 0)).build()   // 48 dp
+        rule.setContent { DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(buttons)) { CompanionApp(graph, Route.Settings) { } } }
+        assertEquals("16 dp beside them, and 10 in the pill", 844f - 48 - 16 - 10, bounds("Live").right.value, 0.6f)
+        for (node in rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes())
+            assertTrue(node.config[SemanticsProperties.Text].toString(), node.boundsInRoot.right <= (844 - 48) * 2f)
+    }
+
     @Test fun the_bar_below_grows_with_its_words_and_the_count_stays_round() {
         show { BottomBar(Route.Inbox, 2) { } }
         val cards = rule.onNodeWithContentDescription("Cards, 2 need you"); val settings = rule.onNodeWithContentDescription("Settings")
@@ -328,6 +343,15 @@ class LookBaseTest {
         refresh.assertIsNotEnabled().assertIsFocused().performKeyInput { pressKey(Key.Enter) }
         refresh.performClick()
         assertEquals("a paused button sends nothing", 1, presses)
+    }
+
+    /** Two quick presses reach the buttons before the screen is drawn without the question. */
+    @Test fun only_the_first_answer_to_a_question_counts() {
+        val answers = mutableListOf<String>()
+        show { AskFirst("Remove this phone?", "Cards stop here.", "Remove", "Keep it", onConfirm = { answers += "remove" }, onDismiss = { answers += "keep" }) }
+        val (remove, keep) = listOf("Remove", "Keep it").map { rule.onNodeWithText(it).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
+        rule.runOnUiThread { remove(); remove(); keep() }
+        assertEquals(listOf("remove"), answers)
     }
 
     @Test fun a_field_shows_a_long_address_whole_and_is_read_with_its_name_and_hint() {

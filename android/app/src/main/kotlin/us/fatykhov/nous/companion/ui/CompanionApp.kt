@@ -64,7 +64,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
             // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
             Column(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
                 val bar = configured && route !is Route.Surface && !WindowInsets.isImeVisible   // the keyboard needs the room more
-                Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)))) {
+                Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)) else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)))) {
                     if (!configured) ConnectScreen(graph) { configured = true; navigate(Route.Inbox) }
                     else when (route) {
                         Route.Inbox -> InboxScreen(graph, navigate)

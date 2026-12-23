@@ -270,16 +270,18 @@ fun Notice(title: String, text: String, button: String? = null, onClick: () -> U
     }
 }
 
-/** For what cannot be taken back. [confirm] names what happens, [keep] what does not. */
+/** For what cannot be taken back. [confirm] names what happens, [keep] what does not. Only the first answer counts, and the caller takes the question away after it. */
 @Composable
 fun AskFirst(question: String, text: String, confirm: String, keep: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     val t = LocalNousTheme.current
+    val answered = remember { booleanArrayOf(false) }   // no state: a second press comes before the next drawing
+    fun answer(then: () -> Unit) { if (!answered[0]) { answered[0] = true; then() } }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { answer(onDismiss) },
         title = { Text(question, style = NousType.cardTitle, color = t.text, modifier = Modifier.semantics { heading() }) },
         text = { Text(text, style = NousType.body, color = t.text, modifier = Modifier.verticalScroll(rememberScrollState())) },   // large text on a low screen
-        confirmButton = { NousButton(onClick = onConfirm, kind = ButtonKind.Danger) { Text(confirm) } },
-        dismissButton = { NousButton(onClick = onDismiss, kind = ButtonKind.Borderless) { Text(keep) } },
+        confirmButton = { NousButton(onClick = { answer(onConfirm) }, kind = ButtonKind.Danger) { Text(confirm) } },
+        dismissButton = { NousButton(onClick = { answer(onDismiss) }, kind = ButtonKind.Borderless) { Text(keep) } },
         containerColor = t.surface, shape = RoundedCornerShape(Dimens.card),
     )
 }
