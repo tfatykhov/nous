@@ -5,16 +5,17 @@
   // validates against a closed ROUTES union and would send arbitrary
   // surface ids to 'overview'. The hashchange listener is removed with the
   // shell, so mounts (tests, HMR) never stack listeners.
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { chat } from './talk.svelte';
   import Chat from './Chat.svelte';
+  import Updates from './Updates.svelte';
   import { resolveDynamic, toDisplayString } from './functions';
   import InstallPrompt from './InstallPrompt.svelte';
   import Renderer from './Renderer.svelte';
   import { store } from './store.svelte';
   import { transport } from './transport';
 
-  type View = { view: 'feed' } | { view: 'chat' } | { view: 'surface'; id: string };
+  type View = { view: 'feed' } | { view: 'chat' } | { view: 'updates'; id?: number } | { view: 'surface'; id: string };
 
   function parseHash(): View {
     const h = location.hash;
@@ -23,6 +24,8 @@
     // redirects into the latter.
     const m = /^#\/[sa]\/(.+)$/.exec(h);
     if (m) return { view: 'surface', id: decodeURIComponent(m[1]) };
+    const update = /^#\/updates(?:\/(\d+))?$/.exec(h);
+    if (update) return { view: 'updates', id: update[1] ? Number(update[1]) : undefined };
     if (h === '#/chat') return { view: 'chat' };
     return { view: 'feed' };
   }
@@ -278,6 +281,14 @@
     if (store.connection === 'live') void chat.probe();
   });
 
+  // The existing guarded chat read carries the unread count on all three screens.
+  const reading = $derived(store.connection !== 'refused' && (chat.available || route.view === 'chat'));
+  $effect(() => {
+    if (!reading) return;
+    untrack(() => chat.open());
+    return () => chat.close();
+  });
+
   const feed = $derived(store.ordered());
   const focused = $derived(route.view === 'surface' ? store.surfaces[route.id] : null);
 
@@ -290,10 +301,12 @@
   // render in full on the first screen, so an ask is never behind a row.
   const raised = $derived(feed.filter((s) => kindOf(s.surfaceId) !== 'micro_app'));
   // One surface needs no list: the first screen already shows it in full.
-  const hasList = $derived(feed.length > 1);
-  // Nous's browser stands beside the chat from the width of the chat (720px), the picture (420px) and the space around.
+  const showingUpdates = $derived(route.view === 'updates');
+  const hasList = $derived(feed.length > 1 && !showingUpdates);
+  // What Nous sees stands beside the chat from the width of the chat (720px), the picture (420px) and the space around.
+  // While Updates takes that room, it stands under its step.
   let width = $state(0);
-  const roomy = $derived(wide && width >= (hasList ? 1430 : 1190));
+  const roomy = $derived(wide && !showingUpdates && width >= (hasList ? 1430 : 1190));
   const barTitle = $derived(
     !wide && hasList && focused ? chipName(focused) || chipLabel(focused) : '',
   );
@@ -355,14 +368,17 @@
 <svelte:window onkeydown={onKeydown} bind:innerWidth={width} />
 
 {#snippet places()}
-  <nav class="places" aria-label="Cards or chat">
-    <a href="#/" class:active={route.view !== 'chat'} aria-current={route.view !== 'chat' ? 'page' : undefined}>
-      Cards{#if route.view === 'chat' && !hasList && raised.length > 0}<span class="count" aria-hidden="true"
+  <nav class="places" aria-label="Companion">
+    <a href="#/" class:active={!showingUpdates && route.view !== 'chat'} aria-current={!showingUpdates && route.view !== 'chat' ? 'page' : undefined}>
+      Cards{#if (showingUpdates || route.view === 'chat') && !hasList && raised.length > 0}<span class="count" aria-hidden="true"
           >{raised.length}</span
         ><span class="sr">, {raised.length} from Nous</span>{/if}
     </a>
     <a href="#/chat" class:active={route.view === 'chat'} aria-current={route.view === 'chat' ? 'page' : undefined}>
       Chat
+    </a>
+    <a href="#/updates" class:active={showingUpdates} aria-current={showingUpdates ? 'page' : undefined}>
+      Updates{#if chat.unread > 0}<span class="number">{chat.unread > 99 ? '99+' : chat.unread}</span><span class="sr"> unread</span>{/if}
     </a>
   </nav>
 {/snippet}
@@ -381,7 +397,7 @@
   {/if}
 {/snippet}
 <div class="status-fill" aria-hidden="true"></div>
-<div class="app" class:wide class:with-list={wide && hasList}>
+<div class="app" class:wide class:with-list={wide && hasList} class:split={wide && showingUpdates}>
   <header class="rail" inert={drawerUp ? true : undefined}>
     <div class="rail-inner">
       {#if hasList && !wide}
@@ -396,13 +412,13 @@
           Menu{#if raised.length > 0}<span class="count" aria-hidden="true">{raised.length}</span>{/if}
         </button>
       {/if}
-      {#if barTitle}
+      {#if barTitle && !chat.available}
         <span class="bar-title" class:kind={focused && !chipName(focused)}>{barTitle}</span>
       {:else if chat.available && !wide}
         {@render places()}
       {:else}
         <a class="brand" href="#/">Nous <span>Companion</span></a>
-        {#if chat.available && !hasList}{@render places()}{/if}
+        {#if chat.available}{@render places()}{/if}
       {/if}
       <span class="conn {store.connection}">{store.connection === 'error' ? 'not connected' : store.connection}</span>
     </div>
@@ -422,9 +438,6 @@
       bind:this={listEl}
     >
       <a class="chip" class:active={route.view === 'feed'} href="#/" onclick={closeDrawer}>Home</a>
-      {#if chat.available}
-        <a class="chip" class:active={route.view === 'chat'} href="#/chat" onclick={closeDrawer}>Chat</a>
-      {/if}
       {#if raised.length > 0}
         <p class="group">From Nous</p>
         {#each raised as surface (surface.surfaceId)}
@@ -471,7 +484,10 @@
     </nav>
   {/if}
 
-  <div class="shell" class:chatting={route.view === 'chat'} class:roomy inert={drawerUp ? true : undefined}>
+  {#if wide && route.view === 'updates' && store.connection !== 'refused'}
+    <aside class="reports" aria-label="Background work"><Updates id={route.id} /></aside>
+  {/if}
+  <div class="shell" class:chatting={route.view === 'chat' || (wide && showingUpdates)} class:roomy inert={drawerUp ? true : undefined}>
     <InstallPrompt />
 
     <main>
@@ -483,8 +499,10 @@
           Nous refused this page. Open the companion through your login page.
         </p>
         <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
-      {:else if route.view === 'chat'}
+      {:else if route.view === 'chat' || (wide && showingUpdates)}
         <Chat {card} {roomy} />
+      {:else if route.view === 'updates'}
+        <Updates id={route.id} />
       {:else if route.view === 'surface'}
         {#if focused}
           <section class="surface" data-theme={focused.theme || null} aria-label={focused.surfaceId}>
@@ -577,6 +595,7 @@
     gap: 0.75rem;
   }
   /* Beside a list the brand sits over the list, not over the cards. */
+  .app.split .rail-inner,
   .app.with-list .rail-inner {
     max-width: none;
   }
@@ -602,9 +621,26 @@
     grid-template-columns: 240px minmax(0, 1fr);
     align-items: start;
   }
+  .app.split {
+    display: grid;
+    grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
+    align-items: start;
+  }
+  .app.split .reports {
+    position: sticky;
+    top: var(--bar-h);
+    box-sizing: border-box;
+    height: calc(100dvh - var(--bar-h));
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 1rem clamp(1rem, 2.4vw, 3rem) 2rem;
+    border-right: 1px solid var(--border);
+  }
+  .app.split .rail,
   .app.with-list .rail {
     grid-column: 1 / -1;
   }
+  .app.split .shell,
   .app.with-list .shell {
     width: 100%;
     box-sizing: border-box;
@@ -650,6 +686,24 @@
     text-decoration: none;
     transition: background var(--transition);
   }
+  .number {
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+  }
+  .app:not(.wide) .rail-inner:has(.places) {
+    gap: clamp(0.25rem, 3vw - 0.5rem, 0.75rem);
+    flex-wrap: wrap;
+  }
+  .app:not(.wide) .rail:has(.places) {
+    --inset: clamp(0.5rem, 4vw - 0.4rem, 1rem);
+    padding-inline: calc(var(--inset) + env(safe-area-inset-left)) calc(var(--inset) + env(safe-area-inset-right));
+  }
+  .app:not(.wide) .places a {
+    padding-inline: clamp(0.55rem, 2vw - 0.05rem, 0.85rem);
+  }
+  .app:not(.wide) .menu ~ .places ~ .conn.live {
+    display: none;
+  }
   .places a:hover {
     background: var(--rail-lift);
   }
@@ -658,6 +712,10 @@
     color: var(--text);
     font-weight: 600;
     box-shadow: var(--tab-active-shadow);
+  }
+  :global([data-theme='nous-dark']) .places a.active {
+    background: var(--rail-ink);
+    color: var(--rail);
   }
   .places a:focus-visible {
     outline: 2px solid var(--rail-focus);
@@ -703,6 +761,10 @@
   .conn.refused,
   .conn.resyncing {
     color: var(--warn);
+  }
+  /* The pill stays light in both themes. Use the header's own ink pair. */
+  :global([data-theme='nous-dark']) .rail .conn {
+    color: var(--rail);
   }
   /* Menu: a word, with the number of surfaces Nous raised beside it. */
   .menu {

@@ -1979,6 +1979,23 @@ class ChannelSession(Base):
     last_active: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class OwnerUpdate(Base):
+    """One owner-facing background message. Its read state is independent of inbox delivery."""
+
+    __tablename__ = "owner_updates"
+    __table_args__ = (UniqueConstraint("agent_id", "source_key"), {"schema": "heart"})
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    source_key: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class ChatMessage(Base):
     """F127: one message of the owner's chat with Nous (migration 160 says what each column holds)."""
 

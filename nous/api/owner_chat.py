@@ -36,6 +36,7 @@ from urllib.parse import unquote
 from uuid import UUID, uuid4
 
 from sqlalchemy import String, cast, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
@@ -48,8 +49,9 @@ from nous.api.chat_steps import Steps, activity_name, interrupted
 from nous.api.execution_context import ChatDelivery
 from nous.api.models import Attachment
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
+from nous.heart.owner_updates import plain
 from nous.heart.result_inbox import derive_channel
-from nous.storage.models import A2uiSurface, ChatFile, ChatMessage
+from nous.storage.models import A2uiSurface, ChatFile, ChatMessage, OwnerUpdate
 from nous.tables_to_lists import tables_to_lists
 
 logger = logging.getLogger(__name__)
@@ -89,6 +91,7 @@ class Turn:
     device_id: Any = None  # the paired phone that sent it: taking its permission back ends the reply
     parts: list[dict[str, Any]] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
+    about: OwnerUpdate | None = None
     steps: Steps = field(default_factory=Steps)
     activity: str = "waiting"
     tool: str = ""
@@ -170,6 +173,7 @@ class OwnerChat:
         self._closing: set[asyncio.Task[Any]] = set()
         self._epoch = uuid4().hex[:8]
         self._count = 0
+        self._updates_count = 0
         self._changed = asyncio.Event()
 
     # ---- who and where ---------------------------------------------------------------------------------------------
@@ -249,6 +253,27 @@ class OwnerChat:
 
     # ---- a turn ----------------------------------------------------------------------------------------------------
 
+    async def result(self, row: OwnerUpdate) -> None:
+        """A link in the thread, never a turn or a session boundary."""
+        async with self._accept, self._db.session() as s:
+            if not self.enabled or row.agent_id != self._settings.agent_id:
+                return
+            label = "Did not finish" if row.kind == "warning" else "Finished"
+            await s.execute(
+                insert(ChatMessage)
+                .values(
+                    agent_id=row.agent_id,
+                    role="result",
+                    status="done",
+                    origin="background",
+                    client_key=f"result:{row.id}",
+                    parts=[{"type": "text", "text": f"{label}: {row.title}", "update": row.id}],
+                )
+                .on_conflict_do_nothing(index_elements=["agent_id", "client_key"])
+            )
+            await s.commit()
+        self._note_change()
+
     async def send(
         self,
         text: str,
@@ -256,6 +281,7 @@ class OwnerChat:
         *,
         origin: str = "companion",
         files: list[UUID] | None = None,
+        update_id: int | None = None,
         device_id: Any = None,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> int:
@@ -263,7 +289,7 @@ class OwnerChat:
         first one's. ``device_id``: the paired phone it came from (``origin`` ``phone``). ``recheck`` is awaited
         once the message is kept and before its reply takes a step: what a reply has done cannot be undone. When it
         raises, a reply this call has made ends without having run, never an earlier one."""
-        turn = await self._begin(origin, text, client_id, device_id, files=files)
+        turn = await self._begin(origin, text, client_id, device_id, files=files, update_id=update_id)
         try:
             if recheck is not None:
                 await recheck()
@@ -286,6 +312,7 @@ class OwnerChat:
         *,
         files: list[UUID] | None = None,
         telegram: list[Attachment] | None = None,
+        update_id: int | None = None,
     ) -> Turn | int:
         """Keep the message and open its reply. The id of the reply it already has when ``client_id`` is known."""
         self._listen()
@@ -303,9 +330,15 @@ class OwnerChat:
                         and sum(t.origin != "telegram" for t in self._turns.values()) >= WAITING_MAX
                     ):
                         raise Busy
-                    session_id = await self._current_session(s) or str(uuid4())
+                    current = await self._current_session(s)
+                    session_id = current or str(uuid4())
                     row = {"agent_id": self._settings.agent_id, "origin": origin, "session_id": session_id}
                     asked = ChatMessage(role="user", parts=_text(text) if text else [], client_key=client_id, **row)
+                    about = await self._about(s, current, update_id)
+                    if update_id is not None:
+                        if about is None:
+                            raise BadId("This update is unavailable.")
+                        asked.parts.insert(0, {"type": "about", "text": f"About: {about.title}", "update": about.id})
                     s.add(asked)
                     await s.flush()
                     attachments = await self.files.claim(s, asked, files) if files else []
@@ -315,7 +348,12 @@ class OwnerChat:
                     s.add(reply)
                     await s.flush()
                     turn = Turn(
-                        id=reply.id, origin=origin, session_id=session_id, device_id=device_id, attachments=attachments
+                        id=reply.id,
+                        origin=origin,
+                        session_id=session_id,
+                        device_id=device_id,
+                        attachments=attachments,
+                        about=about,
                     )
                     await s.commit()
             except (Busy, BadId, chat_files.UploadError):
@@ -327,6 +365,25 @@ class OwnerChat:
             self._turns[turn.id] = turn
         self._note_change()
         return turn
+
+    async def _about(self, s: AsyncSession, session_id: str | None, update_id: int | None) -> OwnerUpdate | None:
+        """Only an explicit choice starts a three-message window. A follow-up never extends it."""
+        if update_id is None and session_id:
+            recent = await s.scalars(
+                select(ChatMessage.parts)
+                .where(self._mine, ChatMessage.session_id == session_id, ChatMessage.role == "user")
+                .order_by(ChatMessage.id.desc())
+                .limit(3)
+            )
+            for parts in recent:
+                if parts and parts[0]["type"] == "about":
+                    update_id = parts[0]["update"]
+                    break
+        if update_id is None:
+            return None
+        return await s.scalar(
+            select(OwnerUpdate).where(OwnerUpdate.agent_id == self._settings.agent_id, OwnerUpdate.id == update_id)
+        )
 
     async def _known(self, s: AsyncSession, client_id: str | None, role: str) -> int | None:
         """The id of the row that an earlier call with ``client_id`` made. ``BadId`` when that row has another role."""
@@ -368,6 +425,7 @@ class OwnerChat:
                 turn.session_id,
                 text or self._settings.attachments_default_prompt,
                 platform="companion",
+                **({"about": turn.about} if turn.about is not None else {}),
                 **({"attachments": turn.attachments} if turn.attachments else {}),
                 extra_tools={"show_chart": (chat_chart.SCHEMA, chat_chart.for_app)},
                 chat_delivery=self.delivery(turn),
@@ -647,6 +705,11 @@ class OwnerChat:
             logger.warning("Could not sweep chat files (%s)", type(exc).__name__)
         await asyncio.to_thread(chat_screens.sweep, self._screens)
         async with self._db.session() as s:
+            await s.execute(
+                delete(OwnerUpdate).where(
+                    OwnerUpdate.agent_id == self._settings.agent_id, OwnerUpdate.created_at < before
+                )
+            )
             result = await s.execute(
                 delete(ChatMessage).where(self._mine, ChatMessage.created_at < before, ChatMessage.status != "running")
             )
@@ -664,6 +727,17 @@ class OwnerChat:
         self._changed.set()
         self._changed = asyncio.Event()
 
+    def updates_changed(self) -> None:
+        self._updates_count += 1
+        self._note_change()
+
+    async def unread(self, s: AsyncSession) -> int:
+        return await s.scalar(
+            select(func.count())
+            .select_from(OwnerUpdate)
+            .where(OwnerUpdate.agent_id == self._settings.agent_id, OwnerUpdate.read_at.is_(None))
+        )
+
     async def page(
         self,
         *,
@@ -675,6 +749,7 @@ class OwnerChat:
         charts: bool = False,
         files: bool = False,
         views: bool = False,
+        updates: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -700,6 +775,8 @@ class OwnerChat:
                 if recheck is not None:
                     await recheck()
         query = select(ChatMessage).where(self._mine, ChatMessage.status != "deleted").limit(limit + 1)
+        if not updates:
+            query = query.where(ChatMessage.role != "result")
         if after is not None:
             query = query.where(ChatMessage.id > after).order_by(ChatMessage.id)
         else:
@@ -707,8 +784,10 @@ class OwnerChat:
             if before is not None:
                 query = query.where(ChatMessage.id < before)
         async with self._accept:
+            updates_rev = f"{self._epoch}-{self._updates_count}"
             rev, running = self._rev, dict(self._turns)  # before the read: what changes during it is the next answer
             async with self._db.session() as s:
+                unread = await self.unread(s) if updates else None
                 rows = list((await s.execute(query)).scalars())
                 # A running reply is read from memory: a card it has just made is not in its row yet.
                 parts = {row.id: list(running[row.id].parts if row.id in running else row.parts) for row in rows}
@@ -724,11 +803,13 @@ class OwnerChat:
         rows = rows[:limit] if after is not None else rows[:limit][::-1]
         return {
             "rev": rev,
+            **({"unread": unread, "updates_rev": updates_rev} if updates else {}),
             "reset": False,
             "more": more,
             "open_surfaces": sorted(surface_id for surface_id, status in states.items() if status == "live"),
             "messages": [
-                _message(row, running.get(row.id), parts[row.id], states, tables, charts, files, views) for row in rows
+                _message(row, running.get(row.id), parts[row.id], states, tables, charts, files, views, updates)
+                for row in rows
             ],
         }
 
@@ -807,6 +888,7 @@ def _message(
     charts: bool,
     files: bool,
     views: bool,
+    updates: bool = False,
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -819,7 +901,9 @@ def _message(
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
     shown = [_shown_part(row.role, part, states, tables, charts, files) for part in parts]
-    if row.role == "user" and not files and len(shown) > 1:
+    if not updates:
+        shown = [part for part in shown if part["type"] != "about"]
+    if row.role == "user" and not files and len(shown) > 1 and not any(p["type"] == "about" for p in shown):
         shown = _text("\n".join(part["text"] for part in shown))
     return {
         "id": row.id,
@@ -837,6 +921,34 @@ def _message(
 
 
 # ---- routes --------------------------------------------------------------------------------------------------------
+
+
+def _update_parts(body: str) -> list[dict[str, Any]]:
+    """A report is text. Only a complete chart fence with valid chat data becomes a chart."""
+    parts = []
+    start = 0
+    for match in re.finditer(r"^```chart[ \t]*\r?\n(.*?)^```[ \t]*\r?$", body, re.MULTILINE | re.DOTALL):
+        try:
+            chart = chat_chart.normalize(json.loads(match[1]))
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            continue
+        if match.start() > start:
+            parts.extend(_text(body[start : match.start()]))
+        parts.append(chat_chart.part(chart))
+        start = match.end()
+    return parts + _text(body[start:]) if start < len(body) else parts
+
+
+def _update_item(row: OwnerUpdate) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "kind": row.kind,
+        "source": row.source,
+        "title": row.title,
+        "preview": plain(row.body)[:200],
+        "created_at": row.created_at.isoformat(),
+        "read_at": row.read_at.isoformat() if row.read_at else None,
+    }
 
 
 def _refuse(status: int, code: str, message: str) -> JSONResponse:
@@ -865,6 +977,8 @@ def _client_id(body: dict[str, Any]) -> str | None:
     client_id = body.get("client_id")
     if client_id is not None and (not isinstance(client_id, str) or not 0 < len(client_id) <= 64):
         raise BadId("client_id must be a text of up to 64 characters.")
+    if client_id is not None and client_id.startswith("result:"):
+        raise BadId("This client_id is reserved.")
     if client_id is not None and _clean(client_id) != client_id:
         raise BadId("client_id has a character that cannot be stored.")
     return client_id
@@ -904,6 +1018,63 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 return _refuse(400, "BAD_REQUEST", str(exc))
 
         return checked
+
+    def valid_id(value: Any) -> bool:
+        return type(value) is int and 0 < value <= ID_MAX
+
+    async def updates(request: Request) -> JSONResponse:
+        try:
+            before, limit = _number(request, "before"), _number(request, "limit")
+        except ValueError:
+            raise BadId("before and limit must be whole numbers.") from None
+        limit = 30 if limit is None else min(max(limit, 1), PAGE_MAX)
+        query = select(OwnerUpdate).where(OwnerUpdate.agent_id == chat._settings.agent_id)
+        if before is not None:
+            query = query.where(OwnerUpdate.id < before)
+        async with chat._db.session() as s:
+            rows = (await s.scalars(query.order_by(OwnerUpdate.id.desc()).limit(limit + 1))).all()
+            return JSONResponse(
+                {
+                    "updates": [_update_item(row) for row in rows[:limit]],
+                    "more": len(rows) > limit,
+                    "unread": await chat.unread(s),
+                }
+            )
+
+    async def detail(request: Request) -> JSONResponse:
+        try:
+            key = int(request.path_params["id"])
+        except ValueError:
+            key = 0
+        if valid_id(key):
+            async with chat._db.session() as s:
+                row = await s.scalar(
+                    select(OwnerUpdate).where(OwnerUpdate.agent_id == chat._settings.agent_id, OwnerUpdate.id == key)
+                )
+                if row is not None:
+                    return JSONResponse({**_update_item(row), "body": row.body, "parts": _update_parts(row.body)})
+        return _refuse(404, "NOT_FOUND", "This update is unavailable.")
+
+    async def mark_read(request: Request) -> JSONResponse:
+        body = await _body(request)
+        await recheck(request, "/updates/read")
+        ids = body.get("ids")
+        if body.keys() == {"ids"} and isinstance(ids, list) and 0 < len(ids) <= PAGE_MAX and all(map(valid_id, ids)):
+            which = OwnerUpdate.id.in_(ids)
+        elif body.keys() == {"up_to"} and valid_id(body["up_to"]):
+            which = OwnerUpdate.id <= body["up_to"]
+        else:
+            raise BadId("Give up to 100 ids or one up_to id.")
+        async with chat._db.session() as s:
+            changed = await s.execute(
+                update(OwnerUpdate)
+                .where(OwnerUpdate.agent_id == chat._settings.agent_id, OwnerUpdate.read_at.is_(None), which)
+                .values(read_at=datetime.now(UTC))
+            )
+            await s.commit()
+            if changed.rowcount:
+                chat.updates_changed()
+            return JSONResponse({"unread": await chat.unread(s)})
 
     async def upload(request: Request) -> JSONResponse:
         if not chat._settings.attachments_enabled:
@@ -949,6 +1120,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 charts=request.query_params.get("charts") == "1",
                 files=request.query_params.get("files") == "1",
                 views=request.query_params.get("views") == "1",
+                updates=request.query_params.get("updates") == "1",
                 recheck=lambda: recheck(request, "/conversation/messages"),
             )
         except Refused:
@@ -966,6 +1138,9 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         text = body.get("text", "")
         if not isinstance(text, str) or not (text.strip() or files):
             return _refuse(400, "BAD_REQUEST", "Write a message first.")
+        update_id = body.get("update")
+        if "update" in body and (not valid_id(update_id) or text.strip().lower() == "/new"):
+            raise BadId("Ask a question about an update using its id.")
         client_id = _client_id(body)
         if len(text) > TEXT_MAX_CHARS:
             return _refuse(413, "TOO_LONG", f"This message is too long. The limit is {TEXT_MAX_CHARS:,} characters.")
@@ -981,6 +1156,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 text.strip(),
                 client_id,
                 **({"files": files} if files else {}),
+                **({"update_id": update_id} if update_id else {}),
                 origin=origin(request),
                 device_id=_phone(request),
                 recheck=lambda: recheck(request, "/conversation/messages"),
@@ -1018,6 +1194,9 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         guard.chat_route("/conversation/files", while_on(upload), methods=["POST"]),
         guard.chat_route("/conversation/files/{id}", while_on(file), methods=["GET"]),
         guard.chat_route("/conversation/views/{run_id}/{n}", while_on(view), methods=["GET"]),
+        guard.chat_route("/updates", while_on(updates), methods=["GET"]),
+        guard.chat_route("/updates/read", while_on(mark_read), methods=["POST"]),
+        guard.chat_route("/updates/{id}", while_on(detail), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(read), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(send), methods=["POST"]),
         guard.chat_route("/conversation/messages/{id}/stop", while_on(stop), methods=["POST"]),

@@ -4969,6 +4969,13 @@ class Settings(BaseSettings):
             "Messages older than a year are deleted every day, also while it is off."
         ),
     )
+    companion_updates_telegram: bool = Field(
+        True,
+        description=(
+            "Off skips Telegram for reports and results saved in Updates while chat is on. "
+            "Warnings still go to Telegram until the app can alert you. Questions and approvals always go to Telegram."
+        ),
+    )
     # F092: max outbox rows replayed on SSE reconnect before the server gives up and sends a resync control event
     # (client then re-hydrates from snapshots).
     a2ui_outbox_replay_window: int = Field(

@@ -99,6 +99,9 @@ def phone(token: str = TOKEN) -> dict[str, str]:
 
 
 ROUTES = [
+    ("GET", "/updates", None),
+    ("GET", "/updates/1", None),
+    ("POST", "/updates/read", {"ids": [1]}),
     ("GET", "/conversation/files/00000000-0000-4000-8000-000000000001", None),
     ("GET", "/conversation/views/0123456789ab/1", None),
     ("GET", "/conversation/messages", None),

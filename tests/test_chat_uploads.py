@@ -250,3 +250,21 @@ async def test_large_office_archive_is_an_unsupported_type(w):
     r = await upload(w, b"PK\x03\x04" + b"x" * MAX_TEXT_FILE_SIZE, "notes.docx", "application/octet-stream")
     assert r.status_code == 415
     assert r.json()["error"]["message"] == "Nous reads pictures, PDFs and text files."
+
+
+async def test_a_file_can_ask_about_a_report_without_a_caption(w):
+    from nous.storage.models import OwnerUpdate
+
+    row = OwnerUpdate(
+        agent_id=w.settings.agent_id, source_key="one", kind="report", source="Goal", title="Garden", body="Mint"
+    )
+    async with w.db.session() as s:
+        s.add(row)
+        await s.commit()
+    attached = (await upload(w, b"Which pots?", "notes.txt", "text/plain")).json()
+    assert (await send(w, [attached["id"]], update=row.id)).status_code == 202
+    await w.settled()
+    assert w.cognitive.pre_turn.await_args.kwargs["about"].id == row.id
+    assert w.cognitive.pre_turn.await_args.args[2] == w.settings.attachments_default_prompt
+    page = (await read(w, "messages?files=1&updates=1")).json()
+    assert [p["type"] for p in page["messages"][0]["parts"]] == ["about", "file"]

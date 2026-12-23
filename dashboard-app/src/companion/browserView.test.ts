@@ -212,6 +212,33 @@ describe('afterwards', () => {
   });
 });
 
+describe('with the updates', () => {
+  it('stands under its step while Updates takes the room beside the chat', async () => {
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    await show(reply([browser(views(2))]), 1600);
+    await loaded();
+    expect(beside()).not.toBeNull();
+    for (const open of [true, false]) {
+      location.hash = open ? '#/updates' : '#/chat';
+      window.dispatchEvent(new Event('hashchange'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect([!!small(), !!beside()]).toEqual([open, !open]);
+    }
+  });
+
+  it('takes no result link for the reply', async () => {
+    await show(reply([browser(views(2))]));
+    const link: Message = {
+      ...reply([]), id: 6, role: 'result', origin: 'background', status: 'done', activity: null, steps: null,
+      parts: [{ type: 'text', text: 'Finished: Garden plan', update: 18 }],
+    };
+    chat.messages = [reply([browser(views(2))]), link];
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(screen.getByRole('link', { name: 'Finished: Garden plan' })).toBeTruthy();
+    expect(small()!.textContent).toContain('What Nous sees now');
+  });
+});
+
 describe('while a computer is used', () => {
   const PC = 'screen-0123456789ab';
   const step = (count: number, over: Partial<Step> = {}): Step => ({

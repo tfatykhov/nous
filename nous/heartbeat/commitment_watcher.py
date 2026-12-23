@@ -85,13 +85,16 @@ class CommitmentWatcher:
         self,
         store: Any,
         settings: Any,
-        send: Callable[[str], Awaitable[SendResult]],
+        send: Callable[..., Awaitable[SendResult]],
         classifier: Any = None,
         started_at: datetime | None = None,
+        *,
+        with_updates: bool = False,
     ) -> None:
         self._store = store
         self._settings = settings
         self._send = send
+        self._with_updates = with_updates
         self._classifier = classifier
         self._dag_store: Any = None  # set_dag: with none, no wake-up is made
         self._orchestrator: Any = None
@@ -116,7 +119,7 @@ class CommitmentWatcher:
         return self._classifier is not None and bool(self._settings.promise_gate_classifier_enabled)
 
     def start_checks(self) -> bool:
-        """The start-up checks, each with one WARNING: no usable cutoff or no Telegram, and the watcher does not
+        """The start-up checks, each with one WARNING: no usable cutoff or no delivery channel, and the watcher does not
         run; the classifier off, and it runs but says it will ping every gate row. True when it may run."""
         ok = True
         self._since = parse_since(self._settings.promise_watcher_since)
@@ -126,7 +129,7 @@ class CommitmentWatcher:
                 "offset (e.g. 2026-11-20T00:00:00+00:00); the watcher does not run"
             )
             ok = False
-        if not self._settings.telegram_bot_token or not self._settings.telegram_chat_id:
+        if not self._with_updates and not (self._settings.telegram_bot_token and self._settings.telegram_chat_id):
             logger.warning(
                 "F111 promise watcher enabled but Telegram is not configured (bot token and owner chat id); "
                 "the watcher does not run"
@@ -226,6 +229,13 @@ class CommitmentWatcher:
         return row.report is None or self._reports_on or row.status == "backed"
 
     async def _run(self, now: datetime) -> None:
+        # Chat is live. Without Telegram a later switch can start or pause checks without a restart.
+        if (
+            self._with_updates
+            and not self._settings.companion_chat_enabled
+            and not (self._settings.telegram_bot_token and self._settings.telegram_chat_id)
+        ):
+            return
         if self._since is None:
             return  # fail closed: without a cutoff no row is woken or pinged (start_checks also refuses to start)
         if getattr(self._settings, "promise_tidy_mode", "off") == "on":
@@ -282,7 +292,8 @@ class CommitmentWatcher:
             later = remaining + len(picked) - start - len(batch)
             # The update returns ledger columns only. Keep the workflow context from selection.
             claimed_ids = {row.id for row in claimed}
-            result = await self._deliver(self.render([r for r in batch if r.id in claimed_ids], later))
+            key = "promise:" + ",".join(sorted(map(str, claimed_ids)))
+            result = await self._deliver(self.render([r for r in batch if r.id in claimed_ids], later), key)
             await asyncio.shield(self._settle(claimed, run_id, result, now))
 
     @staticmethod
@@ -554,8 +565,10 @@ class CommitmentWatcher:
             lines.append(f"+{remaining} more will follow.")
         return "\n".join(lines)
 
-    async def _deliver(self, message: str) -> SendResult:
+    async def _deliver(self, message: str, key: str) -> SendResult:
         try:
+            if self._with_updates:
+                return await self._send(message, source_key=key)
             return await self._send(message)
         except Exception as exc:
             # The class only, no traceback or text: an httpx one can carry the request URL, which holds the bot token.

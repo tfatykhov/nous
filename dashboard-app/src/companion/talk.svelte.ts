@@ -1,5 +1,5 @@
 // Owner chat: the reading loop and the sending of messages (docs/reference/companion-chat.md).
-// One read at a time. A read that waits is aborted when the chat leaves the screen.
+// One read at a time across Cards, Chat and Updates.
 import type { FilePart } from './ChatFile.svelte';
 import type { Chart } from './chartData';
 import type { ApiAnswerError } from '../lib/api';
@@ -19,7 +19,28 @@ export interface Step {
   views?: { run: string; count: number; source?: 'computer'; width?: number; height?: number }[];
 }
 
+export interface UpdateItem {
+  id: number;
+  kind: 'report' | 'warning' | 'result';
+  title: string;
+  source: string;
+  preview: string;
+  created_at: string;
+  read_at: string | null;
+}
+
+export interface Report extends UpdateItem {
+  body: string;
+  parts: Part[];
+}
+
+interface About {
+  id: number;
+  title: string;
+}
+
 export interface Part {
+  update?: number;
   type: string;
   chart?: Chart;
   text?: string;
@@ -46,6 +67,7 @@ export interface Pending {
   clientId: string;
   text: string;
   files?: FilePart[];
+  about?: About;
   /** When the owner pressed Send or Send again (ms). */
   at: number;
   /** 'sent': the server accepted it (202); it leaves this list when the loop reads it. */
@@ -58,6 +80,8 @@ export interface Pending {
 }
 
 interface Page {
+  unread?: number;
+  updates_rev?: string;
   rev: string;
   reset: boolean;
   more: boolean;
@@ -89,6 +113,9 @@ const LATE_MS = 60000;
 const KEEP_MS = 3 * 24 * 3600 * 1000;
 
 export class Chat {
+  unread = $state(0);
+  updatesRev = $state('');
+  about = $state<About | null>(null);
   messages = $state<Message[]>([]);
   pending = $state<Pending[]>([]);
   /** Set by the reading loop only ('loading' when the screen starts it); whatever else fails makes it read again. */
@@ -125,7 +152,7 @@ export class Chat {
 
   /** Is the chat switched on? Asked until it is known to be; an answer that says neither changes nothing. */
   async probe(): Promise<void> {
-    if (this.available) return;
+    if (this.available || this.ctl) return;
     try {
       await this.read('limit=1', new AbortController().signal);
       this.available = true;
@@ -208,6 +235,8 @@ export class Chat {
         if (err instanceof Ended) {
           this.status = err.status;
           if (err.status === 'off') this.available = false;
+          this.unread = 0;
+          this.about = null;
           this.halt();
           return;
         }
@@ -224,10 +253,27 @@ export class Chat {
   }
 
   private async read(query: string, signal: AbortSignal): Promise<Page> {
-    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1&views=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
+    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
     signal.throwIfAborted(); // the loop was stopped while this answer came in
     if (!Array.isArray(page?.messages) || typeof page.rev !== 'string') throw new Error('not a page');
+    if (page.unread != null) this.unread = page.unread;
+    if (page.updates_rev != null) this.updatesRev = page.updates_rev;
     return page;
+  }
+
+  updates(before?: number, signal?: AbortSignal) {
+    return this.call<{ updates: UpdateItem[]; more: boolean; unread: number }>(
+      `/updates?limit=30${before ? '&before=' + before : ''}`, 'GET', undefined, signal,
+    );
+  }
+
+  report(id: number, signal: AbortSignal) {
+    return this.call<Report>(`/updates/${id}`, 'GET', undefined, signal);
+  }
+
+  async markRead(change: { ids: number[] } | { up_to: number }) {
+    const answer = await this.call<{ unread: number }>('/updates/read', 'POST', change);
+    this.unread = answer.unread;
   }
 
   /** Native upload progress. Only this endpoint takes bytes, with a header a form cannot send. */
@@ -366,6 +412,10 @@ export class Chat {
     if (!text.trim() && !files?.length) return;
     const p: Pending = { clientId: crypto.randomUUID(), text, at: Date.now(), state: 'sending', final: false, error: '' };
     if (files?.length) p.files = files;
+    if (this.about) {
+      p.about = this.about;
+      this.about = null;
+    }
     this.pending.push(p);
     keep(p);
     void this.pump();
@@ -407,7 +457,7 @@ export class Chat {
     }
     try {
       const answer = await this.call<{ id?: number; new?: boolean }>('/conversation/messages', 'POST', {
-        text: p.text, client_id: p.clientId, ...(p.files ? { files: p.files.map((file) => file.id) } : {}),
+        text: p.text, client_id: p.clientId, ...(p.about ? { update: p.about.id } : {}), ...(p.files ? { files: p.files.map((file) => file.id) } : {}),
       });
       // No message to wait for: `{"new": true}` (the text was /new), or one that had arrived before what is held. The
       // reply id of a 202 is not kept: it is not a message held.
@@ -501,12 +551,16 @@ function parse(text: string) {
 // One entry for each message: two tabs then never write over each other's.
 const UNSENT = 'nous.chat.unsent.';
 
-function keep({ clientId, text, at, final, error, files }: Pending): void {
+function keep({ clientId, text, at, final, error, files, about }: Pending): void {
   // A reload cannot silently retry just the caption of a file message.
   if (files) {
     if (!text.trim()) return;
     final = true;
     error = 'Attach the files again in a new message.';
+  }
+  if (about) {
+    final = true;
+    error = 'Open the update to ask about it again.';
   }
   try {
     localStorage.setItem(UNSENT + clientId, JSON.stringify({ at, text, final, error }));

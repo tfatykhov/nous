@@ -968,6 +968,9 @@ async def create_components(settings: Settings) -> dict:
         await runtime_cfg.load_from_db(cfg_session, settings.agent_id)
     # F115: the owner's limits are applied here, before any component reads one.
     autonomy = await _load_autonomy(settings, database)
+    from nous.heart.owner_updates import OwnerUpdates
+
+    owner_updates = OwnerUpdates(database, settings)
 
     embedding_provider = None
     if settings.openai_api_key:
@@ -1973,6 +1976,7 @@ async def create_components(settings: Settings) -> dict:
             from nous.handlers.subtask_worker import SubtaskWorkerPool
 
             subtask_pool = SubtaskWorkerPool(
+                updates=owner_updates,
                 runner=runner,
                 heart=heart,
                 settings=settings,
@@ -2115,17 +2119,18 @@ async def create_components(settings: Settings) -> dict:
                 from nous.heartbeat.commitment_watcher import CommitmentWatcher
                 from nous.heartbeat.send_result import SendResult
 
-                async def _watcher_send(message: str) -> SendResult:
-                    return await heartbeat_runner._send_telegram(message)
+                async def _watcher_send(message: str, *, source_key: str | None = None) -> SendResult:
+                    return await heartbeat_runner._send_telegram(message, source_key=source_key)
 
                 commitment_watcher = CommitmentWatcher(
-                    commitment_store, settings, _watcher_send, classifier=promise_classifier
+                    commitment_store, settings, _watcher_send, classifier=promise_classifier, with_updates=True
                 )
                 if autonomy is not None:
                     autonomy.on_apply("promise_watcher_interval_seconds", commitment_watcher.interval_changed)
                 runner.set_commitment_watcher(commitment_watcher)  # the dead-man line on chat replies
 
             heartbeat_runner = HeartbeatRunner(
+                updates=owner_updates,
                 settings=settings,
                 registry=registry,
                 runner=runner,
@@ -2219,6 +2224,7 @@ async def create_components(settings: Settings) -> dict:
         # Construction never touches the network and never raises on a bad
         # config: it records the reason and reports itself unconfigured.
         push_service = PushService(database, settings)
+        owner_updates.push = push_service
         surface_service = SurfaceService(database, settings, heart=heart, push=push_service)
         if memory_write_health_check is not None:
             # P4: the companion card with an Acknowledge button per tripped rule (priority 0, never a ping).
@@ -2256,6 +2262,7 @@ async def create_components(settings: Settings) -> dict:
             # completes after hours of work is never announced at all.
             dag_delivery = DAGResultDelivery(
                 settings,
+                updates=owner_updates,
                 agent_id=settings.agent_id,
                 bus=bus,
                 runner=runner,
@@ -2532,6 +2539,7 @@ async def create_components(settings: Settings) -> dict:
         "execution_ledger_task": execution_ledger_task,
         "surface_service": surface_service,
         "push_service": push_service,
+        "owner_updates": owner_updates,
         "action_router": action_router,
         "a2ui_sweep_task": a2ui_sweep_task,
         "check_audit_task": check_audit_task,
@@ -2820,6 +2828,9 @@ async def shutdown_components(components: dict) -> None:
         except Exception:
             logger.warning("F097: error draining the companion's alerts", exc_info=True)
 
+    if updates := components.get("owner_updates"):
+        await updates.close()
+
     database = components.get("database")
     if database:
         await database.disconnect()  # F1: disconnect() not close()
@@ -2840,6 +2851,8 @@ def build_app(settings: Settings) -> Starlette:
         # Startup
         nonlocal components
         components.update(await create_components(settings))
+        if updates := components.get("owner_updates"):
+            updates.chat = app.state.owner_chat
 
         # Store on app.state for access in tests
         app.state.components = components

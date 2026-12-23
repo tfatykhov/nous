@@ -30,7 +30,7 @@ CHAT_PROOF = {
 
 def forbidden_of(path: str) -> dict[str, object]:
     """The answer to a call with no proof: the chat routes answer with a code, every other owner route plainly."""
-    return CHAT_PROOF if path.startswith("/conversation") else FORBIDDEN
+    return CHAT_PROOF if path.startswith(("/conversation", "/updates")) else FORBIDDEN
 
 
 NOT_JSON = {"error": "Content-Type must be application/json"}
@@ -181,6 +181,7 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
     ("POST", "/admin/said-date"): (b'{"enabled": "yes"}', 400, {"error": "enabled must be true or false"}),
     ("POST", "/undo/snapshots/abc/restore"): (b"{}", 503, {"error": "Undo journal not enabled"}),
     # F127: the owner's chat, switched off (the default)
+    ("POST", "/updates/read"): (b'{"ids":[1]}', 404, None),
     ("POST", "/conversation/files"): (b'{"text": "hi"}', 404, None),
     ("POST", "/conversation/messages"): (b'{"text": "hi"}', 404, None),
     ("POST", "/conversation/messages/1/stop"): (b"{}", 404, None),
@@ -353,6 +354,9 @@ GOAL_ROUTE_SET = {
     },
 }
 CHAT_ROUTE_SET = {
+    ("GET", "/updates"),
+    ("GET", "/updates/{id}"),
+    ("POST", "/updates/read"),
     ("GET", "/conversation/files/{id}"),
     ("GET", "/conversation/views/{run_id}/{n}"),
     ("GET", "/conversation/messages"),

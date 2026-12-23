@@ -33,6 +33,7 @@ from nous.events import Event, EventBus
 from nous.handlers import schedule_guard
 from nous.heart.heart import Heart
 from nous.heart.job_runs import FIX_KEY
+from nous.heart.owner_updates import OwnerUpdates, mute_telegram
 from nous.heart.result_inbox import close_intention_quietly, record_subtask_result
 from nous.storage.models import Subtask
 
@@ -95,7 +96,9 @@ class SubtaskWorkerPool:
         settings: Settings,
         bus: EventBus | None = None,
         http_client: httpx.AsyncClient | None = None,
+        updates: OwnerUpdates | None = None,
     ) -> None:
+        self._updates = updates
         self._runner = runner
         self._heart = heart
         self._settings = settings
@@ -834,10 +837,6 @@ class SubtaskWorkerPool:
         if not subtask.notify:
             return
 
-        token = self._settings.telegram_bot_token
-        chat_id = self._settings.telegram_chat_id
-        if not token or not chat_id:
-            return
         if await self._superseded_by_continuation(subtask):
             return
 
@@ -848,6 +847,26 @@ class SubtaskWorkerPool:
             head, body, what = f"Subtask failed: {task}\n\nError: ", error, "full error"
         else:
             return
+        if self._updates:
+            metadata = subtask.metadata_ or {}
+            scheduled = metadata.get("schedule_id")
+            status = "completed" if result is not None else "failed"
+            kind = "report" if result is not None else "warning"
+            stored = await self._updates.record(
+                f"subtask:{subtask.id}:{status}",
+                "Scheduled task" if scheduled else "Background task",
+                metadata.get("schedule_name") or subtask.task,
+                body,
+                kind=kind,
+                session_id=None if scheduled else subtask.parent_session_id,
+            )
+            if stored and mute_telegram(self._settings, kind):
+                return
+        token = self._settings.telegram_bot_token
+        chat_id = self._settings.telegram_chat_id
+        if not token or not chat_id:
+            return
+
         marker = f"\u2026 [truncated \u2014 {{dropped}} more chars; {what}: subtask {subtask.id.hex[:8]}]"
         room = _TELEGRAM_MAX_UNITS - continuation.utf16_units(head)
         text = head + continuation.clip_text(body, room, marker=marker)

@@ -237,8 +237,8 @@ describe('reading', () => {
     const s = new Server();
     const c = start(s);
     await until(() => c.status === 'live' && s.waiting.length === 1);
-    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1'], ['files', '1'], ['views', '1']]);
-    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1')).toBe(true);
+    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1'], ['files', '1'], ['views', '1'], ['updates', '1']]);
+    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1' && q.get('updates') === '1')).toBe(true);
     expect(s.reads[1].get('after')).toBe('0');
     expect(s.reads[1].get('seen')).toBe(s.rev);
   });
@@ -286,7 +286,7 @@ describe('reading', () => {
     s.mode = 'on';
     await until(() => c.status === 'live');
     expect(ids(c)).toEqual([1, 2, 3]);
-    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 4 && q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1'))).toBe(true); // first read again, no seen
+    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 5 && q.get('views') === '1' && q.get('updates') === '1' && q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1'))).toBe(true); // first read again, no seen
   });
 
   it('keeps the old seen when a page in the middle fails, and goes on from the highest id held', async () => {
@@ -1154,4 +1154,22 @@ it('retries the same files alone with the same client id and stores no file data
   await until(() => c.pending.length === 0);
   const sent = { client_id: clientId, text: '', files: ['notes'] };
   expect(s.posts).toEqual([sent, sent]);
+});
+
+it('keeps the update id across retries and sends subsequent messages without it', async () => {
+  const { s, c } = await live();
+  s.failNext.push(503);
+  c.about = { id: 18, title: 'Garden plan' };
+  c.send('Which pot?');
+  await until(() => c.pending[0]?.state === 'failed');
+  expect(c.about).toBeNull();
+  const clientId = c.pending[0].clientId;
+  expect(JSON.stringify(localStorage)).not.toContain('Garden plan');
+  c.retry(clientId);
+  await until(() => c.pending.length === 0);
+  const sent = { client_id: clientId, text: 'Which pot?', update: 18 };
+  expect(s.posts).toEqual([sent, sent]);
+  c.send('Another thing');
+  await until(() => c.pending.length === 0);
+  expect(s.posts[2]).not.toHaveProperty('update');
 });
