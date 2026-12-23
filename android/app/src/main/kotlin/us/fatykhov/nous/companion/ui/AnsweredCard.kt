@@ -10,14 +10,15 @@ import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Words
 
-/** What stays of a card that was answered on this phone, in the list and where the open card was, until the person leaves. */
+/** What stays of a card that was answered on this phone, in the list and where the open card was, until the person leaves. For a screen reader it is one stop. */
 @Composable
 fun AnsweredCard(a: Answered) {
     val t = LocalNousTheme.current
-    NousCard(quiet = true, gap = 4.dp) {
-        Text(a.title, style = NousType.appRow, color = t.text, modifier = Modifier.semantics { heading() })
-        val end = if (a.answer.takeLast(1) in ".!?…") "" else "."   // typed text may bring its own
-        Text("You answered: ${a.answer}$end", style = NousType.body, color = t.text)
-        Text("Nous has your answer. ${ActivityRules.parseIsoMs(a.at)?.let(Words::time) ?: a.at}", style = NousType.small, color = t.muted)
+    NousCard(Modifier.semantics(mergeDescendants = true) {}, quiet = true, gap = 4.dp) {
+        Text(a.title.ifBlank { "Card" }, style = NousType.appRow, color = t.text, modifier = Modifier.semantics { heading() })
+        val answer = a.answer.trim()
+        if (answer.isNotEmpty()) Text("You answered: $answer" + if (answer.last() in ".!?…") "" else ".", style = NousType.body, color = t.text)   // typed text may bring its own end
+        val time = ActivityRules.parseIsoMs(a.at)?.let { " " + Words.time(it) }.orEmpty()
+        Text("Nous has your answer.$time", style = NousType.small, color = t.muted)
     }
 }
