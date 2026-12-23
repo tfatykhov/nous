@@ -5,7 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -83,7 +85,7 @@ class TapOutlivesScreenTest {
 
     /** Presses both before the card is drawn again with its buttons off. */
     private fun pressedAtOnceSendOne(first: String, second: String) {
-        val clicks = listOf(first, second).map { rule.onNodeWithText(it).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
+        val clicks = listOf(first, second).map { rule.onNode(hasText(it) and if (it == "Close for good") hasAnyAncestor(isDialog()) else isEnabled()).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
         rule.runOnUiThread { clicks.forEach { it() } }
         call = server.accept()
         server.soTimeout = 1000
@@ -104,14 +106,14 @@ class TapOutlivesScreenTest {
 
     @Test fun a_refresh_pressed_together_with_close_is_not_sent() {
         openFooter()
-        rule.onNodeWithText("close").performClick()
-        pressedAtOnceSendOne("sure? close", "refresh")
+        rule.onNodeWithText("Close for good").performClick()
+        pressedAtOnceSendOne("Close for good", "Refresh")
     }
 
     @Test fun a_close_pressed_together_with_refresh_is_not_sent() {
         openFooter()
-        rule.onNodeWithText("close").performClick()
-        pressedAtOnceSendOne("refresh", "sure? close")
+        rule.onNodeWithText("Close for good").performClick()
+        pressedAtOnceSendOne("Refresh", "Close for good")
     }
 
     @Test fun a_card_opened_again_waits_for_the_reply_to_its_first_tap() {

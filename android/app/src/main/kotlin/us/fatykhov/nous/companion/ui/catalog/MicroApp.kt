@@ -198,7 +198,7 @@ fun AppFooterView(node: Node.Render) {
         scope.launch { var held = false; try { val r = host.engine.postAction(host.surfaceId, "app.act", node.componentId, buildJsonObject { put("actionId", id) }); if (r.ok) held = host.store.holdForStamp(host.surfaceId, token) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
     fun call(name: String, args: JsonObject, kind: ActivityKind, id: String) { if (locked || taken()) return; error = ""; val token = host.store.beginActivity(host.surfaceId, kind, id)
         scope.launch { var held = false; try { val r = host.engine.callAgentFunction(host.surfaceId, name, args); if (r.ok) held = host.store.holdForModel(host.surfaceId, token, ActivityRules.responseSeq(r.value)) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
-    fun close() { error = ""; closing = true; scope.launch { val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap())); if (!r.ok) { error = r.message; refusal = r.refusal; closing = false } } }
+    fun close() { if (taken()) return; error = ""; closing = true; scope.launch { val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap())); if (!r.ok) { error = r.message; refusal = r.refusal; closing = false } } }
     @Composable fun Ctl(label: String, modifier: Modifier, pressed: Boolean, onClick: () -> Unit) = NousButton(onClick, modifier, enabled = !locked, busy = pressed) { Text(label) }
     val title = appTitle(host).ifEmpty { "this app" }
     val wide = LocalConfiguration.current.screenWidthDp >= 600
