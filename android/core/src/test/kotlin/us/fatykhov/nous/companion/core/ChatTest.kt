@@ -768,7 +768,7 @@ class ChatTest {
         assertEquals(1, chat.entries.size)
         assertEquals("", chat.draft)
         // The list ends with the marker now.
-        server.answer("$LIST?after=218&seen=k7-152", page(messagesOf("new-chat-1-tapped").filter { it.id == 221L }, "k7-155", more = false)); runCurrent()
+        server.answer("$LIST?after=218", page(messagesOf("new-chat-1-tapped").filter { it.id == 221L }, "k7-155", more = false)); runCurrent()
         chat.newChat(); runCurrent()
         assertEquals(emptyList(), chat.entries)
         assertEquals(1, server.sent.size)
@@ -789,11 +789,11 @@ class ChatTest {
         chat.newChat(); runCurrent()
         server.answer(waiting, nothingNew); runCurrent()
         server.answer(NEW, newAccepted); runCurrent()
-        assertEquals(listOf(LIST, waiting, NEW, waiting, waiting), server.log, "the 202 ends the waiting read")
+        assertEquals(listOf(LIST, waiting, NEW, waiting, "$LIST?after=102"), server.log, "the 202 ends the waiting read, and the next one does not wait")
         assertTrue(chat.entries.single().accepted)
         assertEquals(emptyList(), chat(ChatServer()).entries, "it is no longer in the file")
         // Of an answer in several pages only the last one settles it.
-        server.answer(waiting, page(messagesOf("growing-1"), "k7-32", more = true)); runCurrent()
+        server.answer("$LIST?after=102", page(messagesOf("growing-1"), "k7-32", more = true)); runCurrent()
         assertTrue(chat.entries.single().accepted)
         server.answer("$LIST?after=104", page(emptyList(), "k7-32", more = false)); runCurrent()
         assertEquals(emptyList(), chat.entries)
@@ -937,7 +937,6 @@ class ChatTest {
             assertNotEquals(before, shown(), step)
             assertEquals(shown(), heard, step)
         }
-        val waiting = "$LIST?after=218&seen=k7-152"
         after("the first page") { chat.onScreen(true) }
         after("older messages wanted") { chat.loadOlder() }
         after("older messages lost") { server.answer("$LIST?before=169", null) }
@@ -949,7 +948,7 @@ class ChatTest {
         after("accepted, then refused") { server.answer(SEND, accepted(220)); server.answer(SEND, error(413, "TOO_LONG")) }
         after("a new chat") { chat.newChat() }
         after("accepted") { server.answer(NEW, newAccepted) }
-        after("in the list") { server.answer(waiting, page("new-chat-1-tapped")) }
+        after("in the list") { server.answer("$LIST?after=218", page("new-chat-1-tapped")) }
         after("stopped") { chat.stop() }
         after("left the screen") { chat.onScreen(false) }
         after("stopped again") { chat.onScreen(true); chat.stop() }
@@ -1224,5 +1223,40 @@ class ChatTest {
         assertEquals(listOf("/new and more", "/new and more", "Hello"), server.sent.map { it.first })
         assertEquals(listOf(hello.clientId to null), chat.entries.map { it.clientId to it.refusal })
         assertEquals(1, chat.messages.count { it.role == "new" })
+    }
+
+    @Test fun a_card_that_the_answer_does_not_name_as_open_is_read_again() = runTest {
+        val card = "nous:chat:micro_app:4e1b9c"
+        fun naming(vararg open: String) = res(200, """{"rev":"k7-37","reset":false,"more":false,"open_surfaces":${open.map { "\"$it\"" }},"messages":[]}""")
+        val again = "$LIST?after=105&limit=1"
+        val waiting = "$LIST?after=106&seen=k7-37"
+        // A server that does not say which cards are open asks for nothing.
+        val (server, chat) = opened(page("app-2-finished"))
+        assertEquals(listOf(LIST, waiting), server.log)
+
+        // The card is not among the open ones: its message is read again, once, although that answer still calls it open.
+        server.answer(waiting, naming()); runCurrent()
+        assertEquals(again, server.log.last())
+        server.answer(again, page("app-2-finished")); runCurrent()
+        server.answer(waiting, naming()); runCurrent()
+        assertEquals(listOf(again, waiting, waiting), server.log.drop(2))
+        // It is back, and gone once more: asked once more, and this time the message says closed.
+        server.answer(waiting, naming(card)); runCurrent()
+        server.answer(waiting, naming()); server.answer(again, closedCard); runCurrent()
+        assertEquals(listOf(waiting, again, waiting), server.log.drop(5))
+        assertEquals("closed", chat.card().state)
+        // A closed card is asked about no more.
+        server.answer(waiting, naming()); runCurrent()
+        assertEquals(waiting, server.log.last())
+        assertEquals(9, server.log.size)
+    }
+
+    @Test fun an_accepted_new_chat_is_followed_by_a_read_that_does_not_wait() = runTest {
+        val (server, chat) = opened(page("first-page"))
+        server.answer(NEW, newAccepted); chat.newChat(); runCurrent()
+        assertEquals("$LIST?after=102", server.log.last())
+        // Nothing changed on the server: the complete answer ends the line all the same.
+        server.answer("$LIST?after=102", page(emptyList(), "k7-31", more = false)); runCurrent()
+        assertEquals(emptyList(), chat.entries)
     }
 }
