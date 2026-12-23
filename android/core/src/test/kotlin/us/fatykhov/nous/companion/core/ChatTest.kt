@@ -444,6 +444,13 @@ class ChatTest {
         }
     }
 
+    @Test fun a_reply_can_quote() = runTest {
+        val chat = chat(ChatServer(LIST to res(200, """{"rev":"r1","reset":false,"more":false,"messages":[
+            {"id":4,"role":"assistant","origin":"companion","status":"done","at":"2026-01-05T09:00:00+00:00","parts":[{"type":"text","text":"> one"}]}]}""")))
+        chat.onScreen(true); runCurrent()
+        assertTrue((chat.messages.single().parts.single() as ChatPart.Text).blocks.single() is Block.Quote)
+    }
+
     @Test fun a_table_waits_while_a_reply_grows_and_is_whole_at_its_end() = runTest {
         fun reply(status: String, rev: String) = res(200, """{"rev":"$rev","reset":false,"more":false,"messages":[
             {"id":4,"role":"assistant","origin":"companion","status":"$status","at":"2026-01-05T09:00:00+00:00","parts":[{"type":"text","text":"Prices\n| a | b |"}]}]}""")

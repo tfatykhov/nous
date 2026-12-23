@@ -195,8 +195,8 @@ object Markdown {
         return !NUMBER.matches(text.trim()) || at > 0 && quoted(lines[at - 1]) != null || at + 1 < lines.size && quoted(lines[at + 1]) != null
     }
 
-    /** [quotes]: false for the words of a button, where "> 100" is what one chooses. [tables]: this text can have tables. [growing]: more of it is to come, so lines at its end that may become a table wait until they are one. */
-    fun parse(src: String, tables: Boolean = false, growing: Boolean = false, quotes: Boolean = true): List<Block> = read(src.split(JsRegex.compile("\r?\n")), tables, growing, if (quotes) 0 else DEPTH)
+    /** [quotes]: only in a reply. In a card a line can begin with ">" and mean more than. [tables]: this text can have tables. [growing]: more of it is to come, so lines at its end that may become a table wait until they are one. */
+    fun parse(src: String, tables: Boolean = false, growing: Boolean = false, quotes: Boolean = false): List<Block> = read(src.split(JsRegex.compile("\r?\n")), tables, growing, if (quotes) 0 else DEPTH)
 
     /** [depth]: in how many quotes these lines stand. From [DEPTH] on the mark is text, so that a line of nothing else does no harm. */
     private fun read(lines: List<String>, tables: Boolean, growing: Boolean, depth: Int): List<Block> {

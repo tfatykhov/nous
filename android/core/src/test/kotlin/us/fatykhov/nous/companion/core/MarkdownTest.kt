@@ -80,13 +80,14 @@ class MarkdownTest {
             "At most:\n> 5 %" to listOf(p("At most:\n> 5 %")),
             ">= 100 days" to listOf(p(">= 100 days")),
             "> 1\n> 2" to listOf(quote(p("1\n2"))),
-        )) for (tables in listOf(false, true)) assertEquals(blocks, Markdown.parse(src, tables), src)
-        assertEquals(listOf(p("> one")), Markdown.parse("> one", quotes = false))
-        assertEquals(listOf(quote(Block.Paragraph(listOf(Strong(listOf(Text("bold"))), Text(" "), Link("https://a.b", listOf(Text("link"))))))), Markdown.parse("> **bold** [link](https://a.b)"))
-        assertEquals(listOf(quote(p("| a | b |"))), Markdown.parse("> | a | b |", tables = true))
-        assertEquals(listOf(quote()), Markdown.parse("> | a | b |", tables = true, growing = true))
-        assertTrue((Markdown.parse("> | a | b |\n> |---|---|\n> | 1 | 2 |", tables = true).single() as Block.Quote).blocks.single() is Block.Table)
-        assertEquals(listOf(quote(quote(quote(quote(p("${">".repeat(99_996)}")))))), Markdown.parse(">".repeat(100_000)))
+        )) for (tables in listOf(false, true)) assertEquals(blocks, Markdown.parse(src, tables, quotes = true), src)
+        // In a card it stays as written.
+        for (words in listOf("> one", "Alert when the load is\n> 90 % for five minutes")) assertEquals(listOf(p(words)), Markdown.parse(words))
+        assertEquals(listOf(quote(Block.Paragraph(listOf(Strong(listOf(Text("bold"))), Text(" "), Link("https://a.b", listOf(Text("link"))))))), Markdown.parse("> **bold** [link](https://a.b)", quotes = true))
+        assertEquals(listOf(quote(p("| a | b |"))), Markdown.parse("> | a | b |", tables = true, quotes = true))
+        assertEquals(listOf(quote()), Markdown.parse("> | a | b |", tables = true, growing = true, quotes = true))
+        assertTrue((Markdown.parse("> | a | b |\n> |---|---|\n> | 1 | 2 |", tables = true, quotes = true).single() as Block.Quote).blocks.single() is Block.Table)
+        assertEquals(listOf(quote(quote(quote(quote(p("${">".repeat(99_996)}")))))), Markdown.parse(">".repeat(100_000), quotes = true))
     }
 
     @Test fun headings() {

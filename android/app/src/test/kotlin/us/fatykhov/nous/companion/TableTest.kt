@@ -49,7 +49,7 @@ class TableTest {
     private fun show(text: String, room: Dp = 300.dp) {
         words = text
         rule.setContent { NousThemed(Themes.day) { Box(Modifier.width(room)) {
-            MarkdownBlocks(Markdown.parse(words, tables = true), Themes.day.text, NousType.body) { links += it }
+            MarkdownBlocks(Markdown.parse(words, tables = true, quotes = true), Themes.day.text, NousType.body) { links += it }
         } } }
         rule.waitForIdle()
     }

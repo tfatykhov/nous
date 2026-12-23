@@ -649,7 +649,7 @@ private fun message(o: JsonObject, held: Map<Long, ChatMessage>, at: Long): Chat
 private fun part(o: JsonObject, old: ChatPart?, growing: Boolean): ChatPart = when (val type = o.text("type")) {
     "text" -> {
         val blocks = (old as? ChatPart.Text)?.blocks
-        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
+        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing, quotes = true).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
     }
     "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
     "chart" -> (o["chart"] as? JsonObject)?.let(ChatChart::of)?.let(ChatPart::Chart) ?: ChatPart.Unknown(type)

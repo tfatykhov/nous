@@ -143,7 +143,7 @@ class ChatScreenTest {
         rule.waitForIdle()
     }
 
-    private fun text(words: String) = ChatPart.Text(words, Markdown.parse(words))
+    private fun text(words: String) = ChatPart.Text(words, Markdown.parse(words, quotes = true))
     private fun app(id: String = "s", title: String = "Lisbon trip budget", state: String = "open") = ChatPart.Surface(id, title, "micro_app", state, null)
     private fun yours(id: Long, words: String, at: String = AT) = ChatMessage(id, "user", "companion", "done", null, "c-$id", "s-1", at, null, listOf(text(words)))
     private fun reply(id: Long, vararg parts: ChatPart, status: String = "done", activity: String? = null, at: String = AT, role: String = "assistant") =

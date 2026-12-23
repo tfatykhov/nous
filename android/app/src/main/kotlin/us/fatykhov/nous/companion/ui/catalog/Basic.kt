@@ -127,7 +127,7 @@ fun TextView(node: Node.Render) {
     // Inside a button the words are the button's label and look like it.
     val ink = LocalButtonInk.current
     val style = when { ink != null -> LocalTextStyle.current.copy(color = ink); caption -> NousType.small.copy(color = t.muted); else -> NousType.body.copy(color = t.text) }
-    val read = remember(raw, ink == null) { Markdown.parse(raw, quotes = ink == null) }
+    val read = remember(raw) { Markdown.parse(raw) }
     val blocks = if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) read.map { if (it is Block.CodeBlock) Block.Paragraph(listOf(Inline.Text(it.value))) else it } else read
     MarkdownBlocks(blocks, style.color, style, Modifier.weightOf(node)) { UrlOpener.open(host.graph.appContext, it) }
 }
