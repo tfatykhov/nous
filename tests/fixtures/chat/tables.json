@@ -1,0 +1,50 @@
+[
+  {
+    "name": "Plain text",
+    "markdown": "A | B\nOne or the other.",
+    "table": null
+  },
+  {
+    "name": "An unfinished header and separator",
+    "markdown": "Options\n| Item | Price |\n| -- | :",
+    "streaming": true,
+    "visible": "Options",
+    "table": null
+  },
+  {
+    "name": "A complete header before the first row",
+    "markdown": "| Name | Code |\n| --- | ---: |\n",
+    "streaming": true,
+    "table": {"header":["Name","Code"],"alignment":["left","right"],"cells":[]}
+  },
+  {
+    "name": "Escaped pipes and inline formatting",
+    "markdown": "| **Place** | Notes | Fee |\n| :--- | :---: | --- |\n| North \\| West | `A1` | $12.50 |\n| East | [Map](https://example.org/map) | $8 |",
+    "table": {"header":["**Place**","Notes","Fee"],"alignment":["left","center","right"],"cells":[["North | West","`A1`","$12.50"],["East","[Map](https://example.org/map)","$8"]]}
+  },
+  {
+    "name": "No outside pipes, blanks and numbers with units",
+    "markdown": "Day | Load | Rate | Code\n---|---|---|---:\nMon | 3.5 kg | 25% | X-302\nTue | 7 kg | | A-102\nWed | | 3% | H-300",
+    "table": {"header":["Day","Load","Rate","Code"],"alignment":["left","right","right","right"],"cells":[["Mon","3.5 kg","25%","X-302"],["Tue","7 kg","","A-102"],["Wed","","3%","H-300"]]}
+  },
+  {
+    "name": "Short and long rows preserve every cell",
+    "markdown": "| Trip | Town | Time |\n| - | - | - |\n| One | Park |\n| | | |\n| Two | Port | 9 | Late |",
+    "table": {"header":["Trip","Town","Time"],"alignment":["left","left","right"],"cells":[["One","Park"],["Two","Port","9","Late"]]}
+  },
+  {
+    "name": "Mismatched separator",
+    "markdown": "a | b | c\n--- | ---\nx | y",
+    "table": null
+  },
+  {
+    "name": "Fenced",
+    "markdown": "```md\n|A|B|\n|-|-|\n|1|2|\n```",
+    "table": null
+  },
+  {
+    "name": "Tilde fence without a closing line",
+    "markdown": "~~~\nA | B\n--- | ---\n1 | 2",
+    "table": null
+  }
+]

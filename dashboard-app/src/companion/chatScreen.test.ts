@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import Text from './catalog/Text.svelte';
+import { parseMarkdown, type TableBlock } from './markdown';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
@@ -775,5 +779,103 @@ describe('the field in a browser without field-sizing', () => {
     await show();
     await type('a');
     expect(field().style.height).toBe('');
+  });
+});
+
+const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../tests/fixtures/chat', name), 'utf8'));
+const replies: {
+  steps: NonNullable<Message['steps']>; summary: string; lines: string[][]; time?: string; earlier?: string;
+}[] = fixture('steps.json');
+const tables: {
+  name: string; markdown: string; streaming?: boolean; visible?: string; table: Omit<TableBlock, 'type'> | null;
+}[] = fixture('tables.json');
+
+describe('Chat steps', () => {
+  for (const { steps, summary, lines, time, earlier } of replies) {
+    it(summary, async () => {
+      const { container } = await show([time ? running('tool', { steps }) : message({ steps })]);
+      const region = screen.getByRole('region', { name: 'Reply steps' });
+      expect(region.textContent).toContain(summary);
+      if (time && earlier) {
+        expect(region.textContent).toContain(time);
+        expect(region.querySelectorAll('li')).toHaveLength(4);
+        expect(region.textContent).toContain(steps.items.at(-1)!.detail);
+        expect(region.textContent).toContain('This step is taking long. You can wait or press Stop.');
+        await fireEvent.click(button(earlier));
+      } else {
+        expect(region.querySelector('ol')).toBeNull();
+        const toggle = button('Show steps');
+        toggle.focus();
+        await fireEvent.click(toggle, { detail: 0 });
+        expect(document.activeElement).toBe(button('Hide steps'));
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(region.querySelectorAll('.track[aria-hidden=true]')).toHaveLength(lines.length);
+      }
+      const rows = container.querySelectorAll('[aria-label="Reply steps"] li');
+      expect(rows).toHaveLength(lines.length);
+      lines.forEach(([words, seconds], i) => {
+        expect(rows[i].textContent).toContain(words);
+        expect(rows[i].querySelector('.time')?.textContent).toBe(seconds);
+      });
+    });
+  }
+
+  it('keeps legacy activity for a null timeline', async () => {
+    await show([running('thinking', { steps: null })]);
+    expect(screen.getByText('Thinking')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Reply steps' })).toBeNull();
+  });
+
+  it('counts from the last read, says the new step once and omits Stop for Telegram', async () => {
+    const steps = structuredClone(replies[1].steps);
+    steps.items.at(-1)!.seconds = 59;
+    const { container } = await show([running('tool', { steps, origin: 'telegram' })]);
+    const said = container.querySelector('.sr[role=status]')!;
+    const first = said.textContent;
+    expect(first).toContain('Using the browser');
+    expect(screen.queryByText(/This step is taking long/)).toBeNull();
+    clock += 1000;
+    await vi.waitFor(() => expect(screen.getByText('This step is taking long.')).toBeTruthy(), { timeout: 2500 });
+    expect(said.textContent).toBe(first);
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    chat.messages[0].steps!.items.at(-1)!.label = 'Reading a web page';
+    chat.messages[0].steps!.items.at(-1)!.kind = 'page';
+    await tick();
+    expect(said.textContent).toBe('Reading a web page');
+  });
+});
+
+describe('Chat tables', () => {
+  for (const { name, markdown, streaming, visible, table } of tables) {
+    it(name, () => {
+      const blocks = parseMarkdown(markdown, { tables: true, streaming });
+      expect(blocks.filter((b) => b.type === 'table')).toEqual(table ? [{ type: 'table', ...table }] : []);
+      if (visible) {
+        expect(blocks).toEqual(parseMarkdown(visible));
+        expect(parseMarkdown(markdown, { tables: true })).toEqual(parseMarkdown(markdown));
+      }
+    });
+  }
+
+  it('draws inline markup, keeps dangerous addresses out and leaves a card as plain text', async () => {
+    const text = tables[3].markdown + '\n| Here | [Bad](javascript:ignored) | $3 |';
+    await show([message({ parts: [{ type: 'text', text }] })]);
+    const region = screen.getByRole('region', { name: 'Table in the reply' });
+    expect(region.tabIndex).toBe(0);
+    expect(region.querySelector('th strong')?.textContent).toBe('Place');
+    expect(region.querySelector('td code')?.textContent).toBe('A1');
+    expect(region.querySelector('td.end')?.textContent).toBe('$12.50');
+    expect(region.querySelectorAll('a')).toHaveLength(1);
+    expect(region.querySelector('a')?.href).toBe('https://example.org/map');
+    const { container } = render(Text, { surfaceId: '', comp: { id: 'note', component: 'Text', text: 'A|B\n-|-\n1|2' } });
+    expect(container.querySelector('table')).toBeNull();
+    expect(container.querySelector('p')?.textContent).toBe('A|B\n-|-\n1|2');
+  });
+
+  it('consumes a tall ragged table without expanding it to a rectangle', () => {
+    const width = 5000;
+    const src = 'a|'.repeat(width) + '\n' + '-|'.repeat(width) + '\n' + 'x|y\n'.repeat(width);
+    const [table] = parseMarkdown(src, { tables: true });
+    expect(table.type === 'table' && table.cells.flat().length).toBe(2 * width);
   });
 });

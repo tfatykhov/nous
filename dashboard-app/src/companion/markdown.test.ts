@@ -148,6 +148,15 @@ describe('parseMarkdown — blocks', () => {
     ]);
   });
 
+  it('takes ~~~ as a fence only where tables are drawn, closed by its own marks', () => {
+    const src = '~~~md\n```\nA | B\n~~~~\nafter';
+    expect(parseMarkdown(src, { tables: true })).toEqual([
+      { type: 'codeblock', value: '```\nA | B', lang: 'md' },
+      { type: 'paragraph', children: [text('after')] },
+    ]);
+    expect(parseMarkdown('~~~\na\n~~~')).toEqual([{ type: 'paragraph', children: [text('~~~\na\n~~~')] }]);
+  });
+
   it('closes an unterminated fence at end of input', () => {
     expect(parseMarkdown('```\ndangling')).toEqual([{ type: 'codeblock', value: 'dangling' }]);
   });

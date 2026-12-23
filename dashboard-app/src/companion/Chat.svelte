@@ -8,6 +8,7 @@
   // talk.svelte.ts; this is the screen. The rules of the format are in docs/reference/companion-chat.md.
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import Text from './catalog/Text.svelte';
+  import Steps from './Steps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
   import { store } from './store.svelte';
 
@@ -24,6 +25,7 @@
     tool: 'Using a tool',
     writing: 'Writing',
   };
+  const TELEGRAM = 'This reply is for Telegram. It cannot be stopped here.';
   const ENDED: Record<string, string> = { stopped: 'Stopped', failed: 'Failed', interrupted: 'Cut off' };
   const SAID: Record<string, string> = {
     stopped: 'Reply stopped',
@@ -46,7 +48,16 @@
   const running = $derived(chat.messages.filter((m) => m.role === 'assistant' && m.status === 'running'));
   /** The reply being made, as opposed to those that wait behind it. After New chat an older one can still be ending
    * beside it: the newer one counts. */
-  const current = $derived(running.findLast((m) => m.activity?.state !== 'waiting'));
+  const current = $derived(running.findLast((m) => m.steps || m.activity?.state !== 'waiting'));
+  const timing = $derived(running.some((m) => m.steps?.items.length));
+  let visible = $state(document.visibilityState !== 'hidden');
+  let nowMs = $state(0);
+  $effect(() => {
+    if (!visible || !timing) return;
+    nowMs = performance.now();
+    const timer = setInterval(() => nowMs = performance.now(), 1000);
+    return () => clearInterval(timer);
+  });
   const full = $derived(running.filter((m) => m.origin !== 'telegram').length >= 4);
   const length = $derived(text.length < NEAR ? 0 : [...text].length);
   const blank = $derived(text.trim() === '');
@@ -65,7 +76,7 @@
     if (length >= NEAR) return `${count(MAX - length)} left`;
     if (chat.status === 'offline') return 'No connection. Trying again.';
     if (full) return 'Four replies are waiting. Send when one has ended.';
-    if (current?.origin === 'telegram') return 'This reply is for Telegram. It cannot be stopped here.';
+    if (current?.origin === 'telegram') return TELEGRAM;
     return '';
   });
 
@@ -243,13 +254,25 @@
 
   // ---- said once to a screen reader; the growing text is not a live region ----
   let replying: number | null = null;
+  let announced = "";
   $effect(() => {
     const now = current?.id ?? null;
     const messages = chat.messages;
+    const items = current?.steps?.items;
+    const active = items?.at(-1);
+    // The reason can arrive later and the clock keeps changing. Neither starts a new step.
+    const key = items && active?.state === 'running'
+      ? [now, items.length, active.kind, items.at(-2)?.count].join('/') : '';
     untrack(() => {
-      if (now === replying) return;
+      if (now === replying && announced === key) return;
+      announced = key;
       const ended = messages.find((m) => m.id === replying && m.status !== 'running');
-      const words = [ended && word(SAID, ended.status, 'Reply finished'), now !== null && 'Nous is replying'];
+      const words = [
+        ended && word(SAID, ended.status, 'Reply finished'),
+        now !== replying && now !== null && 'Nous is replying',
+        key && active?.label,
+        key && now !== replying && line === TELEGRAM && TELEGRAM,
+      ];
       const next = words.filter(Boolean).join('. ');
       if (next) said = next === said ? `${next}\u00a0` : next; // the same words twice are heard only when the text differs
       replying = now;
@@ -264,7 +287,8 @@
   /** What stands beside the button, but not every step of the count. */
   const spoken = $derived(chat.status === 'signin' ? 'Sign in again to chat.' : chat.status === 'off' ? 'The chat is switched off.' : length > MAX && !note ? 'The message is too long.' : note || length < NEAR ? line : '');
   $effect(() => {
-    say(spoken, 'line');
+    // Keep the first step and the Telegram notice together in the same announcement.
+    if (spoken !== TELEGRAM || !current?.steps?.items.length) say(spoken, 'line');
   });
 
   /** Says a sentence, and takes it back when it no longer holds, so that it is said again the next time. */
@@ -307,6 +331,7 @@
   }
 </script>
 
+<svelte:document onvisibilitychange={() => visible = document.visibilityState !== 'hidden'} />
 <svelte:window onscroll={onScroll} onresize={() => atEnd && toEnd()} />
 
 {#snippet closed(part: Part, words: string)}
@@ -364,7 +389,7 @@
             <span class="sr">Nous</span>
             {#each m.parts as part, i (i)}
               {#if part.type === 'text'}
-                <Text surfaceId="" comp={{ id: `m${m.id}-${i}`, component: 'Text', text: part.text ?? '' }} />
+                <Text surfaceId="" tables streaming={m.status === 'running' && i === m.parts.length - 1} comp={{ id: `m${m.id}-${i}`, component: 'Text', text: part.text ?? '' }} />
               {:else if part.type === 'surface'}
                 {@const id = String(part.surface_id)}
                 {#if newest[id] !== m.id}
@@ -381,15 +406,20 @@
                 <p class="gone">This part cannot be shown here.</p>
               {/if}
             {/each}
-            <p class="meta">
-              {#if m.status === 'running'}
-                <span class="now">{word(ACTIVITY, m.activity?.state, 'Working')}</span>
-              {:else}
+            {#if m.steps?.items.length}
+              <Steps steps={m.steps} live={m.status === 'running'} canStop={m.origin !== 'telegram'} now={nowMs} />
+            {/if}
+            {#if m.status === 'running'}
+              {#if !m.steps?.items.length}
+                <p class="meta"><span class="now">{word(ACTIVITY, m.activity?.state, 'Working')}</span></p>
+              {/if}
+            {:else}
+              <p class="meta">
                 {#if word(ENDED, m.status, '')}<span class={m.status === 'failed' ? 'bad' : 'ended'}>{word(ENDED, m.status, '')}</span>{/if}
                 {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
                 <time datetime={m.at}>{when(m.at)}</time>
-              {/if}
-            </p>
+              </p>
+            {/if}
           </li>
         {/if}
       {/each}
@@ -442,6 +472,9 @@
 </div>
 
 <style>
+  :global([data-theme='nous-dark']) .chat {
+    --muted: var(--soft);
+  }
   .chat {
     display: flex;
     flex-direction: column;

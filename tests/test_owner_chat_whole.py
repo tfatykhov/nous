@@ -331,6 +331,8 @@ async def test_telegram_stream_is_the_same_with_the_switch_on_and_off(db: Any, c
             [kept] = [m["status"] for m in await w.settled() if m["role"] == "assistant"]
             assert kept == {"tool call": "done", "model error": "failed", "refused": "done"}[case]
     assert streams[0] == streams[1] and streams[0]
+    assert all(e["type"] not in ("tool_run", "work_start") for e in streams[0])
+    assert all("reason" not in e and "is_error" not in e for e in streams[0])
     assert streams[0][-1]["type"] == {"tool call": "done", "model error": "error", "refused": "done"}[case]
 
 

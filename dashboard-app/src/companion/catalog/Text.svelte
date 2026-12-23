@@ -3,6 +3,7 @@
   // paragraphs, lists, fenced code, and inline strong/em/code/link). The
   // parser — not this component — enforces the link scheme allowlist, so
   // nothing here has to be trusted with a raw href. No {@html} anywhere.
+  import ChatTable from '../ChatTable.svelte';
   import MarkdownInline from '../MarkdownInline.svelte';
   import { store } from '../store.svelte';
   import { flexGrow, resolveDynamic, toDisplayString } from '../functions';
@@ -14,17 +15,21 @@
     surfaceId,
     comp,
     scope = null,
+    tables = false,
+    streaming = false,
   }: {
     surfaceId: string;
     comp: A2uiComponent;
     scope?: Scope | null;
+    tables?: boolean;
+    streaming?: boolean;
     depth?: number;
     ancestors?: readonly string[];
   } = $props();
 
   const ctx = $derived({ dataModel: store.surfaces[surfaceId]?.dataModel ?? {}, scope });
   const raw = $derived(toDisplayString(resolveDynamic(comp.text, ctx)));
-  const blocks = $derived(parseMarkdown(raw));
+  const blocks = $derived(parseMarkdown(raw, { tables, streaming }));
   const variant = $derived(typeof comp.variant === 'string' ? comp.variant : 'body');
 </script>
 
@@ -57,6 +62,8 @@
           {/each}
         </ul>
       {/if}
+    {:else if block.type === 'table'}
+      <ChatTable table={block} />
     {:else if block.type === 'codeblock'}
       <pre><code>{block.value}</code></pre>
     {/if}

@@ -1516,3 +1516,136 @@ async def test_new_route_names_the_door_it_came_through(env, client):
         ("new", "telegram"),
         ("new", "companion"),
     ]
+
+
+async def test_steps_match_client_fixture_and_survive_the_last_save(env, monkeypatch):
+    from pathlib import Path
+
+    from nous.api import chat_steps
+
+    expected = json.loads((Path(__file__).parent / "fixtures/chat/steps.json").read_text())[0]["steps"]
+    now = 0
+    monkeypatch.setattr(chat_steps, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def script(sid, text):
+        nonlocal now
+        now = 100  # time waiting for the session lock is excluded
+        yield ev("work_start")
+        now += 12
+        for i in range(5):
+            yield ev("tool_start", tool="web_search")
+            now += 1
+            reason = "To check the last opening time" if i == 3 else None
+            yield StreamEvent(type="tool_run", tool_name="web_search", reason=reason)
+            now += 54 if i == 4 else 3
+            yield StreamEvent(type="tool_end", tool_name="web_search", is_error=i == 4)
+            now += 1
+        yield ev("text_delta", "Before")
+        yield ev("tool_start", tool="compose_surface")
+        now += 13
+        yield StreamEvent(type="tool_run", tool_name="compose_surface", reason="To compare the options")
+        now += 2
+        yield ev("tool_end", tool="compose_surface")
+        yield ev("text_delta", "After")
+        now += 1
+        yield ev("done")
+
+    env.runner.script = script
+    reply = await env.chat.send("go", None)
+    await settled(env)
+    assert (await row(env, reply)).steps == expected
+    user, answer = (await env.chat.page())["messages"]
+    assert user["steps"] is None and answer["steps"] == expected
+    assert answer["parts"][0]["text"] == "Before\n\nAfter"
+
+
+async def test_progress_changes_wake_reads_and_time_alone_does_not(env, monkeypatch):
+    from nous.api import chat_steps
+
+    now = 0
+    monkeypatch.setattr(chat_steps, "time", SimpleNamespace(monotonic=lambda: now))
+    turn = (await telegram(env)).turn
+    await env.chat._take(turn, ev("tool_start", tool="web_search"))
+    await env.chat._take(turn, ev("tool_start", tool="web_fetch"))
+    now = 3
+    rev = env.chat._rev
+    await env.chat._take(turn, StreamEvent(type="tool_run", tool_name="web_search", reason="word " * 31))
+    assert rev != env.chat._rev
+    rev = env.chat._rev
+    now = 7
+    await env.chat._take(turn, ev("keepalive"))
+    message = (await env.chat.page())["messages"][-1]
+    assert message["activity"] == {"state": "tool", "tool": "web_fetch"}
+    progress = message["steps"]
+    assert rev == env.chat._rev and progress["seconds"] == progress["items"][0]["seconds"] == 7
+    assert progress["items"][0]["detail"] == " ".join(["word"] * 24)
+    await env.chat._take(turn, ev("tool_end", tool="web_search"))
+    await env.chat._take(turn, ev("tool_run", tool="web_fetch"))
+    now = 16
+    await env.chat._take(turn, ev("tool_end", tool="web_fetch"))
+    await env.chat.finish(turn, "done")
+    steps = (await row(env, turn.id)).steps["items"]
+    assert [(step["kind"], step["seconds"]) for step in steps] == [("search", 7), ("page", 9)]
+
+
+@pytest.mark.parametrize("end", ["stopped", "failed", "interrupted"])
+async def test_steps_without_text_are_saved_and_never_left_running(env, end):
+    turn = (await telegram(env)).turn
+    name = "made_up_private_tool"
+
+    async def script():
+        yield ev("tool_start", tool=name)
+        yield StreamEvent(type="tool_run", tool_name=name, tool_input={"password": "made_up_value"})
+        saved = await row(env, turn.id)
+        assert not saved.parts and saved.steps["items"][0]["state"] == "running"
+        live = (await env.chat.page())["messages"][-1]
+        assert live["activity"]["state"] == "tool"
+        assert not any(word in json.dumps(live) for word in (name, "made_up_value"))
+        if end == "failed":
+            yield ev("error", "private_failure")
+        elif end == "stopped":
+            turn.stopped = True
+            raise asyncio.CancelledError
+
+    if end == "interrupted":
+        async for event in script():
+            await env.chat._take(turn, event)
+        del env.chat._turns[turn.id]  # simulate restart
+    else:
+        with contextlib.suppress(asyncio.CancelledError):
+            async for _ in env.chat.follow(turn, script()):
+                pass
+    saved = await row(env, turn.id)
+    answer = (await env.chat.page())["messages"][-1]
+    assert answer["status"] == end
+    [step] = answer["steps"]["items"]
+    assert (step["state"], step["label"], step["detail"]) == ("stopped", "Used a tool", None)
+    if end != "interrupted":
+        assert saved.steps == answer["steps"]
+    assert not any(
+        word in json.dumps([answer, saved.parts, saved.steps]) for word in (name, "made_up_value", "private_failure")
+    )
+
+
+async def test_only_the_table_capable_client_gets_the_table(env, client):
+    table = "Item | Size\n---|---\nBox | 5"
+    turn = (await telegram(env)).turn
+    await env.chat._take(turn, ev("text_delta", table + "\x00"))
+    for suffix in ("?tables=1", "", "?tables=true", "?tables=0"):
+        page = (await client.get("/conversation/messages" + suffix, headers=OWNER)).json()
+        shown = page["messages"][-1]["parts"][0]["text"]
+        assert shown == (table if suffix == "?tables=1" else "**Item — Size**\n- Box — 5")
+    await env.chat.finish(turn, "done")
+    assert (await row(env, turn.id)).parts[0]["text"] == table
+
+
+async def test_loader_is_invisible_and_the_limit_does_not_truncate_the_reply(env):
+    turn = (await telegram(env)).turn
+    for name in ["load_tools"] + ["mcp__sample__read", "bash"] * 22:
+        for event in ("tool_start", "tool_run", "tool_end"):
+            await env.chat._take(turn, ev(event, tool=name))
+    await env.chat._take(turn, ev("text_delta", "Complete"))
+    await env.chat.finish(turn, "done")
+    answer = (await env.chat.page())["messages"][-1]
+    assert [s["kind"] for s in answer["steps"]["items"]] == ["service", "command"] * 20
+    assert answer["parts"][0]["text"] == "Complete"
