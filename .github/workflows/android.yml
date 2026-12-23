@@ -3,7 +3,8 @@ name: Android
 # F097 §11. Path-filtered: the catalog ratchet that must gate every PR lives
 # in ci.yml (tests/test_android_catalog_coverage.py); this workflow builds
 # the native client and re-runs the JVM parity suite whenever the client,
-# the catalogs, the fixtures or the web companion sources change.
+# the catalogs, the fixtures or the web companion sources change. Actions are
+# pinned by commit, because `release` signs what `app` built with them.
 on:
   push:
     branches: [main]
@@ -22,27 +23,36 @@ on:
       - "dashboard-app/src/companion/**"
       - ".github/workflows/android.yml"
 
-concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
 
+env:
+  # Must equal the versionName that android/app/build.gradle.kts gives the APK.
+  # Never rename or move this file: the run number would start again at 1.
+  RELEASE_TAG: 0.1.${{ github.run_number }}-beta
+
+# Concurrency is set per job. A group for the whole run would be held by a version
+# that waits for the owner's click, and the next build of main would wait behind it.
 jobs:
   core:
     name: ":core (JVM)"
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: android-core-${{ github.ref }}
+      cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
       - name: Unit tests
         working-directory: android
         # Force :app out even though the runner has an SDK: this job is the SDK-free proof.
         run: ./gradlew :core:test -Pnous.includeApp=false --console=plain
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: core-test-results
@@ -53,37 +63,37 @@ jobs:
     name: ":app (APK + unit tests)"
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    concurrency:
+      group: android-app-${{ github.ref }}
+      cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
       - name: Robolectric jar cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('android/gradle/libs.versions.toml') }}
       - name: Build and test
         working-directory: android
-        env:
-          ANDROID_BETA_KEYSTORE_B64: ${{ secrets.ANDROID_BETA_KEYSTORE_B64 }}
-          ANDROID_BETA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_BETA_KEYSTORE_PASSWORD }}
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --console=plain
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: nous-companion-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: nous-companion-apk
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: app-test-results
@@ -91,3 +101,93 @@ jobs:
             android/app/build/test-results/**/*.xml
             android/app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
+
+  # Waits for the owner's click, then signs. Nothing from the repository runs here:
+  # no checkout, no Gradle, no cache.
+  release:
+    needs: [core, app]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: android-release
+    permissions: {}
+    # A newer version replaces one that still waits for the click. It cannot stop a
+    # publish half-way: that is the next job, which has no group.
+    concurrency:
+      group: android-release-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nous-companion-apk
+          path: in
+      - name: Check and sign
+        env:
+          KS_B64: ${{ secrets.ANDROID_BETA_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_BETA_KEYSTORE_PASSWORD }}
+          # Public: 64 lower-case hex digits, no colons.
+          CERT: 1e8e0b0d0381eab03ee143931e6e64aab473efd0e68943fb16a6e3c181fe62cc
+        run: |
+          set -euo pipefail
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/aapt2" dump badging in/*.apk > badging.txt
+          head -1 badging.txt
+          # Obtainium offers the same update again and again if these two differ.
+          grep -qF " versionName='$RELEASE_TAG' " badging.txt
+          if grep application-debuggable badging.txt; then exit 1; fi
+          trap 'rm -f "$RUNNER_TEMP/k.jks"' EXIT
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/k.jks"
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/k.jks" --ks-key-alias beta --ks-pass env:KS_PASS --out nous-companion.apk in/*.apk
+          "$bt/apksigner" verify --print-certs nous-companion.apk | tee certs.txt
+          grep -q "certificate SHA-256 digest: $CERT\$" certs.txt
+      - name: Search the APK for what must stay private
+        shell: python
+        run: |
+          import re
+          import sys
+          import zipfile
+
+          KINDS = {
+              "a Google API key": rb"AIza[\w-]{35}",
+              "a Firebase app id": rb"1:\d+:(android|ios|web):[0-9a-f]",
+              # 10.0.2.2 may stay: the emulator's name for its PC.
+              "a private IP address": rb"192\.168\.\d{1,3}\.\d|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d"
+              rb"|(?<![\d.])10\.(?!0\.2\.2\b)\d{1,3}\.\d{1,3}\.\d",
+              "a Tailscale address": rb"100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d|fd7a:115c:a1e0:",
+              "a ts.net host name": rb"[\w-]\.ts\.net",
+              "a home folder": rb"[A-Za-z]:[\\/]+Users[\\/]|/(home|Users)/\w",
+              "a private key": rb"BEGIN [A-Z ]*PRIVATE KEY",
+          }
+          found = set()
+          with zipfile.ZipFile("nous-companion.apk") as apk:
+              for entry in apk.infolist():
+                  if entry.filename == "assets/PublicSuffixDatabase.list":  # a public list, names *.ts.net
+                      continue
+                  data = apk.read(entry)
+                  # Every second byte as well, because Android's XML holds UTF-16.
+                  for text in (data, data[::2], data[1::2]):
+                      found.update(kind for kind, pattern in KINDS.items() if re.search(pattern, text))
+          if found:  # the kind only, never the value: this log is public
+              sys.exit("The APK contains " + ", ".join(sorted(found)))
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nous-companion-signed-apk
+          path: nous-companion.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nous-companion-signed-apk
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # No --target: GitHub refuses it when a workflow file has changed on main since the build.
+        run: gh release create "$RELEASE_TAG" nous-companion.apk --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --title "Android $RELEASE_TAG" --notes "Built from $GITHUB_SHA"
