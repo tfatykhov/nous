@@ -261,7 +261,7 @@ internal fun EqualParts(most: Int, content: @Composable () -> Unit) = Layout(con
     val measured = rows.map { row ->
         val width = column(row.size)
         val height = row.maxOf { i -> runCatching { parts[i].maxIntrinsicHeight(width) }.getOrDefault(0) }
-        row.map { parts[it].measure(Constraints(minWidth = width, maxWidth = width, minHeight = height)) }
+        row.map { parts[it].measure(Constraints.fitPrioritizingWidth(minWidth = width, maxWidth = width, minHeight = height, maxHeight = Constraints.Infinity)) }   // a very long text is higher than a layout can say
     }
     layout(whole, measured.sumOf { row -> row.maxOf { it.height } } + gap * (rows.size - 1).coerceAtLeast(0)) {
         var y = 0

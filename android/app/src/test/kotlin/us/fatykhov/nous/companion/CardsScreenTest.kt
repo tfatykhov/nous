@@ -684,4 +684,13 @@ class CardsScreenTest {
         assertAllTextIsWhole()
         assertTrue("what does not fit beside goes below", bounds("5").top >= bounds("€1,840").bottom)
     }
+
+    /** It would be higher than a layout can say, and that closed the app. */
+    @Test fun a_very_long_text_in_a_figure_does_not_close_the_app() {
+        card("s", "Notes", 0, "{}", """{"id":"root","component":"StatRow","children":["a","b"]}""",
+            """{"id":"a","component":"StatTile","value":"1","label":"${"note\\n".repeat(15_000)}"}""", """{"id":"b","component":"StatTile","value":"2","label":"short"}""")
+        route = Route.Surface("s")
+        show()
+        rule.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+    }
 }
