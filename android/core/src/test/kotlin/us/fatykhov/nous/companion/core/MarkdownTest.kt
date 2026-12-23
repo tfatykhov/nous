@@ -58,6 +58,12 @@ class MarkdownTest {
         assertEquals(listOf(Block.CodeBlock("dangling")), Markdown.parse("```\ndangling"))
     }
 
+    @Test fun fenceOnOneLine() {
+        assertEquals(listOf(Block.Paragraph(listOf(Text("Run:\n"), Code(""), Code("npm i"), Code(""), Text("\nThen wait.")))), Markdown.parse("Run:\n```npm i```\nThen wait."))
+        assertEquals(listOf(Block.CodeBlock("```npm i```\nmore")), Markdown.parse("```\n```npm i```\nmore\n```"))
+        assertEquals(listOf("CodeBlock", "Paragraph"), Markdown.parse("````\nx = 1\n````\nafter").map { it::class.simpleName })
+    }
+
     @Test fun inline() {
         assertEquals(listOf(Text("use "), Code("a **b** c"), Text(" now")), Markdown.parseInline("use `a **b** c` now"))
         assertEquals(listOf(Strong(listOf(Text("bold and "), Code("code")))), Markdown.parseInline("**bold and `code`**"))
@@ -71,13 +77,37 @@ class MarkdownTest {
         assertEquals(listOf(Text("[just brackets]")), Markdown.parseInline("[just brackets]"))
     }
 
+    @Test fun starsNextToASpace() {
+        for (plain in listOf("0 9 * * 1-5", "*.py and *.ts", "2 * 3 * 4", "x ** 2 + y ** 2", "f(*args, **kwargs)", "5* a, 6* b", "*** a***", "**a **", "**a: ** b"))
+            assertEquals(listOf(Text(plain)), Markdown.parseInline(plain))
+        assertEquals(listOf(Em(listOf(Text("a * b")))), Markdown.parseInline("*a * b*"))
+        assertEquals(listOf(Em(listOf(Text("see "), Strong(listOf(Text("this"))), Text(" now")))), Markdown.parseInline("*see **this** now*"))
+        assertEquals(listOf(Text("*.log and "), Em(listOf(Text("all")))), Markdown.parseInline("*.log and *all*"))
+        assertEquals(listOf(Strong(listOf(Text("a"))), Text("* b*")), Markdown.parseInline("**a*** b*"))
+        assertEquals(listOf(Text("2"), Em(listOf(Text("3"))), Text("4")), Markdown.parseInline("2*3*4"))
+    }
+
     @Test fun linkAllowlist() {
         for (href in listOf("https://example.com", "http://example.com", "mailto:a@b.co"))
             assertEquals(listOf(Link(href, listOf(Text("go")))), Markdown.parseInline("[go]($href)"))
-        assertEquals(listOf(Text("click")), Markdown.parseInline("[click](javascript:alert)"))
+        assertEquals(listOf(Text("click"), Text(" (javascript:alert)")), Markdown.parseInline("[click](javascript:alert)"))
         for (href in listOf("data:text/html,<script>", "/local/path", "file:///etc/passwd"))
             assertFalse(Markdown.parseInline("[x]($href)").any { it is Link })
-        assertEquals(listOf(Text("before "), Strong(listOf(Text("bold label"))), Text(" after")), Markdown.parseInline("before [**bold label**](javascript:x) after"))
+        assertEquals(listOf(Text("before "), Strong(listOf(Text("bold label"))), Text(" (javascript:x) after")), Markdown.parseInline("before [**bold label**](javascript:x) after"))
         assertFalse(Markdown.parseInline("[x](  javascript:alert)").any { it is Link })
+    }
+
+    @Test fun addresses() {
+        fun bare(href: String) = Link(href, listOf(Text(href)))
+        assertEquals(listOf(Text("See "), bare("https://a.b/c?d=1"), Text(".")), Markdown.parseInline("See https://a.b/c?d=1."))
+        assertEquals(listOf(Text("(at "), bare("http://a.b"), Text("), <"), bare("https://a.b/c_(d)"), Text(">, {[x "), bare("https://a.b"), Text("]}")), Markdown.parseInline("(at http://a.b), <https://a.b/c_(d)>, {[x https://a.b]}"))
+        assertEquals(listOf(Text("https://... or http://")), Markdown.parseInline("https://... or http://"))
+        assertEquals(listOf(Link("https://a.b/c_(d)", listOf(Text("c"))), Text(" (e)")), Markdown.parseInline("[c](https://a.b/c_(d)) (e)"))
+        assertEquals(listOf(Link("https://a.b", listOf(Strong(listOf(Text("https://c.d")))))), Markdown.parseInline("[**https://c.d**](https://a.b)"))
+        assertEquals(listOf(Text("Oh"), Link("https://a.b/c.png", listOf(Text("a cat")))), Markdown.parseInline("Oh![a cat](https://a.b/c.png)"))
+        assertEquals(listOf(bare("https://a.b/c.png")), Markdown.parseInline("![](https://a.b/c.png)"))
+        assertEquals(listOf(Text("(/c.png)")), Markdown.parseInline("![](/c.png)"))
+        assertEquals(listOf(Text("a.py")), Markdown.parseInline("[a.py](a.py)"))
+        assertEquals(listOf(Text("empty")), Markdown.parseInline("[empty]()"))
     }
 }

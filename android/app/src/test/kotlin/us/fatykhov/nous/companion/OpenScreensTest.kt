@@ -203,6 +203,16 @@ class OpenScreensTest {
         rule.onNodeWithText("New card").assertExists()
     }
 
+    @Test fun a_link_in_a_button_leaves_the_tap_to_the_button() {
+        rule.runOnIdle {
+            receive("""{"updateComponents":{"surfaceId":"s","components":[
+                {"id":"go","component":"Button","child":"goText","action":{"functionCall":{"call":"openUrl","args":{"url":"https://example.com/button"}}}},
+                {"id":"goText","component":"Text","text":"[Go on](https://example.com/label)"}]}}""")
+        }
+        rule.onNodeWithText("Go on").performClick()
+        assertEquals("https://example.com/button", shadowOf(ApplicationProvider.getApplicationContext<TestApp>()).nextStartedActivity?.dataString)
+    }
+
     @Test fun only_a_press_opens_an_address() {
         val app = shadowOf(ApplicationProvider.getApplicationContext<TestApp>())
         rule.runOnIdle {

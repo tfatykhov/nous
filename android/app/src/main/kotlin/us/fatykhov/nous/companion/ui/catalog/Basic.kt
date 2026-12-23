@@ -141,6 +141,8 @@ fun TextView(node: Node.Render) {
 @Composable
 private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier = Modifier) {
     val t = LocalNousTheme.current; val host = LocalSurfaceHost.current
+    // In a button's label a link would take the tap from the button.
+    val inButton = LocalButtonInk.current != null
     val links = mutableListOf<Pair<IntRange, String>>()
     val text = buildAnnotatedString {
         fun walk(ns: List<Inline>) { for (n in ns) when (n) {
@@ -148,7 +150,7 @@ private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier
             is Inline.Strong -> withStyle(NousType.strong) { walk(n.children) }
             is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(n.children) }
             is Inline.Code -> withStyle(SpanStyle(fontFamily = t.mono, background = t.surfaceHover)) { append(n.value) }
-            is Inline.Link -> { val s = length; withStyle(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline)) { walk(n.children) }; links.add((s until length) to n.href) }
+            is Inline.Link -> if (inButton) walk(n.children) else { val s = length; withStyle(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline)) { walk(n.children) }; links.add((s until length) to n.href) }
         } }
         walk(nodes)
     }
