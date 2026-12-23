@@ -10,8 +10,7 @@ The helpers must be seen to be read: ``lib/api.ts`` exports exactly the three he
 their own names (no alias, no namespace import, no re-export), a write helper is only ever called (never taken as a
 value), and no source calls ``fetch``, ``navigator.sendBeacon`` or ``XMLHttpRequest`` itself. The web companion
 (``src/companion``) is scanned too: its transport and its chat each have one ``fetch``, the default ``fetchImpl``, and
-its writes go through these two to a route whose rule is a check (its two card routes ask for the companion's
-proof)."""
+the single XMLHttpRequest for upload progress is checked separately. Every write must reach a guarded route."""
 
 from __future__ import annotations
 
@@ -83,6 +82,7 @@ KNOWN_COMPANION_WRITES = {
     ("POST", "/a2ui/action"),
     ("POST", "/a2ui/call"),
     # F127: the chat with the owner
+    ("POST", "/conversation/files"),
     ("POST", "/conversation/messages"),
     ("POST", "/conversation/messages/{}/stop"),
     ("POST", "/conversation/new"),
@@ -266,7 +266,9 @@ def _chat_writes(path: Path, text: str) -> list[tuple[str, str, str]]:
     assert len(re.findall(r"\.fetchImpl\b", text)) == 3, "the chat must reach the server through its method call() only"
     assert len(_TRANSPORT_CALL.findall(text)) == 1, "the chat must reach the server through its method call() only"
     assert len(re.findall(r"\bcall\b", text)) == len(_CHAT_CALL.findall(text)) + 1, "call() is called, never passed on"
-    writes = []
+    assert re.findall(r"\bxhr\.open\(([^)]+)\)", text) == ["'POST', '/conversation/files'"]
+    assert "xhr.setRequestHeader('X-Nous-Filename', encodeURIComponent(file.name))" in text
+    writes = [("POST", "/conversation/files", path.name)]
     for match in _CHAT_CALL.finditer(text):
         args = _arguments(text, match.end())
         where = _where(path, text, match.start())
@@ -322,13 +324,19 @@ def _helper_problems(path: Path, text: str) -> list[str]:
 def _banned_calls(path: Path, text: str) -> list[str]:
     """The fetch, sendBeacon and XMLHttpRequest uses of a source (the default fetchImpl of the companion's transport
     and chat aside)."""
-    allowed = None
+    allowed = set()
+    if path == CHAT:
+        upload = re.search(r"const xhr = new (XMLHttpRequest)\(\);", text)
+        assert upload
+        allowed.add(upload.start(1))
     if path in (TRANSPORT, CHAT):
         defaults = list(re.finditer(r"\(\.\.\.args\)\s*=>\s*(fetch)\(\.\.\.args\)", text))
         assert len(defaults) == 1, f"{path.name}: the default fetchImpl moved: update this test"
-        allowed = defaults[0].start(1)
+        allowed.add(defaults[0].start(1))
     return [
-        f"{_where(path, text, m.start())}: {m.group(0).strip()}" for m in _BANNED.finditer(text) if m.start() != allowed
+        f"{_where(path, text, m.start())}: {m.group(0).strip()}"
+        for m in _BANNED.finditer(text)
+        if m.start() not in allowed
     ]
 
 

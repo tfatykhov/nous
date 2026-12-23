@@ -9,6 +9,7 @@
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import Text from './catalog/Text.svelte';
   import ChatFile, { type FilePart } from './ChatFile.svelte';
+  import ChatUploads, { MAX_FILES, type Upload } from './ChatUploads.svelte';
   import ChatChart from './ChatChart.svelte';
   import Steps from './Steps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
@@ -39,6 +40,9 @@
   const word = (words: Record<string, string>, value: string | undefined, other: string) =>
     value !== undefined && Object.hasOwn(words, value) ? words[value] : other;
 
+  let picker = $state<ReturnType<typeof ChatUploads>>();
+  let uploads = $state<Upload[]>([]);
+
   let text = $state('');
   let note = $state(''); // what went wrong with Stop or New chat
   let said = $state(''); // for a screen reader, one sentence at a time
@@ -62,17 +66,20 @@
   });
   const full = $derived(running.filter((m) => m.origin !== 'telegram').length >= 4);
   const length = $derived(text.length < NEAR ? 0 : [...text].length);
-  const blank = $derived(text.trim() === '');
+  const blank = $derived(text.trim() === '' && !uploads.length);
   /** What a Stop button does now, by the reply it ends; empty when no reply can be stopped from here. */
   const stopKey = $derived(current && current.origin !== 'telegram' ? `Stop ${current.id}` : '');
   /** The filled button, and the Stop beside it that is there while there is a draft. */
   const mainDoes = $derived(blank && stopKey ? stopKey : 'Send');
   const asideDoes = $derived(blank ? '' : stopKey);
   const label = $derived(mainDoes === 'Send' ? 'Send' : 'Stop');
-  const canSend = $derived(!blank && !full && length <= MAX);
+  const textBytes = $derived(uploads.reduce((n, u) => n + (u.saved?.media_type === 'text/plain' ? u.saved.size : 0), 0));
+  const filesTooLong = $derived(textBytes > 2 * 1024 * 1024);
+  const canSend = $derived(!blank && !full && length <= MAX && !filesTooLong && uploads.every((u) => u.saved));
 
   const line = $derived.by(() => {
     if (note) return note;
+    if (filesTooLong) return 'Text files together may be up to 2 MB.';
     const count = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'character' : 'characters'}`;
     if (length > MAX) return `${count(length - MAX)} too many.`;
     if (length >= NEAR) return `${count(MAX - length)} left`;
@@ -147,7 +154,9 @@
   function send() {
     if (!canSend) return;
     note = '';
-    chat.send(text);
+    if (uploads.length) chat.send(text, uploads.map((u) => u.saved!));
+    else chat.send(text);
+    uploads = [];
     text = '';
     keepDraft();
     field?.focus();
@@ -322,6 +331,7 @@
     }
     return () => {
       place = atEnd ? null : lastTop; // not scrollY: the list is gone by now, and the page has moved up
+      for (const item of uploads) item.controller.abort();
       chat.close();
     };
   });
@@ -374,7 +384,12 @@
         {#if 'clientId' in m || m.role === 'user'}
           <li class="mine">
             <span class="sr">You</span>
-            <p class="bubble" dir="auto">{plain(m)}</p>
+            {#if plain(m)}<p class="bubble" dir="auto">{plain(m)}</p>{/if}
+            {#each ('clientId' in m ? m.files ?? [] : m.parts) as part}
+              {#if part.type === 'file' || part.type === 'image'}
+                <div class="attached"><ChatFile file={part as FilePart} /></div>
+              {/if}
+            {/each}
             <p class="meta">
               {#if !('clientId' in m)}
                 {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
@@ -443,6 +458,7 @@
         <p class="line">Sign in again to chat.</p>
         <div class="row"><button class="btn primary" onclick={() => location.reload()}>Sign in</button></div>
       {:else}
+        <ChatUploads bind:this={picker} bind:uploads bind:note {field} />
         <label class="sr" for="chat-field">Message</label>
         <textarea
           id="chat-field"
@@ -457,8 +473,9 @@
         ></textarea>
         <div class="row">
           <button class="btn quiet" aria-disabled={!canStart} onclick={startNew}>New chat</button>
-          <p id="chat-line" class="line" class:bad={length > MAX || !!note}>{line}</p>
+          <p id="chat-line" class="line" class:bad={length > MAX || filesTooLong || !!note}>{line}</p>
           <div class="acts">
+            <button class="btn" disabled={uploads.length >= MAX_FILES} onclick={() => picker?.choose()}>Attach</button>
             {#if asideDoes}
               <button
                 class="btn"
@@ -512,7 +529,20 @@
     flex-direction: column;
     align-items: flex-end;
   }
+  .attached {
+    width: 100%;
+    min-width: 0;
+  }
+  .attached :global(.picture) {
+    margin-left: auto;
+    justify-items: end;
+  }
+  .mine:has(.attached) {
+    width: min(85%, 24rem);
+  }
   .bubble {
+    max-width: 100%;
+    box-sizing: border-box;
     margin: 0;
     padding: 0.65rem 0.9rem;
     background: var(--surface);
@@ -696,6 +726,7 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
+  .btn:disabled,
   .btn[aria-disabled='true'] {
     opacity: 0.5;
     cursor: not-allowed;
