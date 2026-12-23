@@ -15,6 +15,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import okio.Buffer
+import okio.GzipSink
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +31,7 @@ import org.robolectric.annotation.Config
 import us.fatykhov.nous.companion.core.DeviceToken
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.core.Pairing
+import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.core.SurfaceStore
 import us.fatykhov.nous.companion.core.SyncEngine
 import us.fatykhov.nous.companion.data.DeviceCredential
@@ -214,6 +218,25 @@ class DeviceTokenTransportTest {
         http.get("/a2ui/surfaces")
         assertEquals(SAMPLE_TOKEN, s.next().token)
         assertNull(s.next().token)
+    }
+
+    @Test fun a_token_rejected_answer_that_is_compressed_forgets_the_token() = runBlocking {
+        val s = server()
+        s.enqueue(MockResponse.Builder().code(403).addHeader("Content-Encoding", "gzip").body(Buffer().also { b -> GzipSink(b).buffer().use { it.writeUtf8(rejected) } }).build())
+        val base = "http://localhost:${s.port}"
+        val cred = credential(base)
+        val r = transport(base, cred, debuggable = true).postJson("/a2ui/action", "{}")
+        assertEquals("the caller reads the words", Refusal.TOKEN_REJECTED, Refusal.of(r.status, r.body))
+        assertNull(cred.tokenFor("http", "localhost", s.port))
+    }
+
+    @Test fun an_answer_that_only_claims_to_be_compressed_keeps_the_token() {
+        val s = server()
+        s.enqueue(MockResponse.Builder().code(403).addHeader("Content-Encoding", "gzip").body(rejected).build())
+        val cred = credential("http://localhost:${s.port}")
+        trusting.newBuilder().addNetworkInterceptor(DeviceTokenInterceptor(cred, debuggable = true)).build()
+            .newCall(Request.Builder().url("http://localhost:${s.port}/a2ui/surfaces").build()).execute().close()
+        assertEquals(SAMPLE_TOKEN, cred.tokenFor("http", "localhost", s.port))
     }
 
     @Test fun a_rejection_of_an_older_token_arriving_after_a_newer_one_was_saved_keeps_the_newer_one() = runBlocking {
