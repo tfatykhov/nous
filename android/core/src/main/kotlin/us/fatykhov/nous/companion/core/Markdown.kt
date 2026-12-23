@@ -28,7 +28,8 @@ object Markdown {
     private val ORDERED = JsRegex.compile("""^\s*(\d{1,9})[.)]\s+(?!\s)(.*)$""")
     private val HEADING = JsRegex.compile("""^(#{1,6})\s+(?!\s)(.*)$""")
     private val FENCE = JsRegex.compile("""^\s*```(.*)$""")
-    private val CODE = JsRegex.compile("`[^`]*`")
+    // In code, and between two digits ("30*20*10"), a star is a star. {1,99}: bounded, so that Android reads a row of any length.
+    private val PLAIN_STARS = JsRegex.compile("""`[^`]*`|(?<=\d)\*{1,99}(?=\d)""")
 
     fun isSafeUrl(url: String): Boolean = JsRegex.compile("""^(https?:|mailto:)""", RegexOption.IGNORE_CASE).containsMatchIn(url.trim())
 
@@ -66,7 +67,7 @@ object Markdown {
 
     /** [inLabel]: [src] is the label of a link; an address in it is no link of its own. */
     fun parseInline(src: String, inLabel: Boolean = false): List<Inline> {
-        val marks = CODE.replace(src) { it.value.replace('*', '.') }   // a star in code closes nothing
+        val marks = PLAIN_STARS.replace(src) { it.value.replace('*', '.') }   // `src` with only the stars that can be marks
         val out = mutableListOf<Inline>()
         val buffer = StringBuilder()
         fun flush() { if (buffer.isNotEmpty()) { out.add(Inline.Text(buffer.toString())); buffer.setLength(0) } }
@@ -104,7 +105,7 @@ object Markdown {
             }
             if (src[i] == '*') {
                 if (stars <= i) stars = src.starsEnd(i)
-                if (src.spaceAt(stars)) { buffer.append(src, i, stars); i = stars; continue }   // a star before a space opens nothing
+                if (src.spaceAt(stars) || marks[i] != '*') { buffer.append(src, i, stars); i = stars; continue }   // a star before a space opens nothing, nor does a plain one
             }
             if (src.startsWith("***", i)) {
                 val end = marks.closing("***", i)

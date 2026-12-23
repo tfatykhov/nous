@@ -98,13 +98,13 @@ class MarkdownTest {
     }
 
     @Test fun starsNextToASpace() {
-        for (plain in listOf("0 9 * * 1-5", "*.py and *.ts", "2 * 3 * 4", "x ** 2 + y ** 2", "f(*args, **kwargs)", "f(*args, **kwargs) calls g(*args)", "**bold*", "5* a, 6* b", "*** a***", "**a **", "**a: ** b"))
+        for (plain in listOf("0 9 * * 1-5", "*.py and *.ts", "2 * 3 * 4", "30*20*10 cm", "2**10 and 2**20", "x ** 2 + y ** 2", "f(*args, **kwargs)", "f(*args, **kwargs) calls g(*args)", "**bold*", "5* a, 6* b", "*** a***", "**a **", "**a: ** b"))
             assertEquals(listOf(Text(plain)), Markdown.parseInline(plain))
         assertEquals(listOf(Em(listOf(Text("a * b")))), Markdown.parseInline("*a * b*"))
         assertEquals(listOf(Em(listOf(Text("see "), Strong(listOf(Text("this"))), Text(" now")))), Markdown.parseInline("*see **this** now*"))
         assertEquals(listOf(Text("*.log and "), Em(listOf(Text("all")))), Markdown.parseInline("*.log and *all*"))
         assertEquals(listOf(Strong(listOf(Text("a"))), Text("* b*")), Markdown.parseInline("**a*** b*"))
-        assertEquals(listOf(Text("2"), Em(listOf(Text("3"))), Text("4")), Markdown.parseInline("2*3*4"))
+        assertEquals(listOf(Strong(listOf(Text("2*3"))), Text(" and "), Em(listOf(Text("4")))), Markdown.parseInline("**2*3** and *4*"))
     }
 
     @Test fun starsInCode() {
