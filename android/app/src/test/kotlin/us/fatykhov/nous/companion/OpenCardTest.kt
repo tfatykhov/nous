@@ -235,7 +235,8 @@ class OpenCardTest {
         val width = rule.onRoot().fetchSemanticsNode().size.width
         for (node in rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes()) {
             val text = mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
-            val cut = text.didOverflowHeight || (0 until text.lineCount).any { text.getLineRight(it) > text.size.width + 1 }   // `hasVisualOverflow` is also true for a short text in a wide place
+            // The width of a line, not its right edge or `hasVisualOverflow`: this result is laid out as wide as the place, not as wide as the text.
+            val cut = text.didOverflowHeight || (0 until text.lineCount).any { text.getLineRight(it) - text.getLineLeft(it) > text.size.width + 1 }
             assertFalse("cut: ${text.layoutInput.text}", cut)
             assertTrue("over the side: ${text.layoutInput.text}", node.positionInRoot.x >= 0 && node.positionInRoot.x + node.size.width <= width)
         }
