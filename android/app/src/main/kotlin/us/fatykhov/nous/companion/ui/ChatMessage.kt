@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -69,6 +70,8 @@ internal data class ChatRow(
     val working: Boolean = false,
     /** What the reply has done. While Nous is at it, this stands in place of [status]. */
     val steps: Steps? = null,
+    /** The newest reply, and it has ended: the still sign stands at its end until the owner writes again. */
+    val sign: Boolean = false,
     /** This is the reply that Stop ends, while the button is Stop and not Send. */
     val canStop: Boolean = false,
     /** The reply to this question broke off without a word. */
@@ -86,7 +89,9 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
     val replies = messages.associateBy { it.replyTo }
     val newest = buildMap { for (m in messages) for (p in m.parts) if (p is ChatPart.Surface) put(p.surfaceId, m.id) }
     val written = chat.beingWritten()
-    val rows = messages.filterNot(chat::waitsItsTurn).map { m ->
+    val shown = messages.filterNot(chat::waitsItsTurn)
+    val last = shown.lastOrNull { it.role != "new" }.takeIf { chat.entries.all { it.text == null } }
+    val rows = shown.map { m ->
         val reply = replies[m.id]
         // Without a chat there is no news of a reply that still runs, so its times would go on for nothing.
         val steps = m.steps.takeIf { !m.running || chat.state.open }
@@ -99,6 +104,7 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
             m.id, ActivityRules.parseIsoMs(m.at), m, status = status,
             working = m.running && status != null && chat.state.open,
             steps = steps, canStop = m === written,
+            sign = m === last && m.role != "user" && !m.running,
             again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty(),
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
         )
@@ -212,32 +218,45 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
     val parts = message.parts.withIndex().filterNot { (_, part) -> part is ChatPart.Text && part.text.isBlank() }
     val firstText = parts.firstOrNull { it.value is ChatPart.Text }
     val ended = row.status.takeUnless { row.working }
+    val sign = remember { SignPlace() }
+    val alone = sign.takeIf { row.sign && row.steps == null }   // with steps, the sign stands beside those
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         for (one in parts) key(one.index) {
             when (val part = one.value) {
-                is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = ended.takeIf { one == parts.last() })
+                is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = ended.takeIf { one == parts.last() }, alone, growing = message.running && one == parts.last())
                 is ChatPart.Surface -> CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
                 is ChatPart.Chart -> ReplyChart(part.chart)
                 is ChatPart.File -> ReplyFile(part.file, graph)
                 is ChatPart.Unknown -> Quiet(NEWER_APP)
             }
         }
-        if (ended != null && parts.lastOrNull()?.value !is ChatPart.Text) Quiet(ended)
+        if (ended != null && parts.lastOrNull()?.value !is ChatPart.Text) End(ended, alone)
         // One place from the first word to the last step, so that the sign stays the same one.
         if (row.working || message.running && row.steps != null) Working(
-            row.status.orEmpty(), row.at, row.steps, writing = message.activity == "writing", canStop = row.canStop && rememberShown(chat) { chat().button == ChatButton.STOP },
-        ) else if (row.steps != null) StepsDone(row.steps)
+            row.status.orEmpty(), row.at, row.steps, writing = message.activity == "writing", canStop = row.canStop && rememberShown(chat) { chat().button == ChatButton.STOP }, sign,
+        ) else if (row.steps != null) StepsDone(row.steps, sign)
+        else if (ended == null && alone != null) End(null, alone)
+    }
+}
+
+/** How a reply ended, after the still [sign] when it has one. Then it is as high as the line of the steps, so that the sign has one place. */
+@Composable
+private fun End(words: String?, sign: SignPlace?) {
+    if (sign == null) words?.let { Quiet(it) }
+    else Row(Modifier.heightIn(min = Dimens.touch), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        StillSign(sign)
+        if (words != null) Quiet(words)
     }
 }
 
 @Composable
-private fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, status: String?) {
+private fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, status: String?, sign: SignPlace?, growing: Boolean) {
     SelectionContainer {
         Box(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
             if (speaker) Box(Modifier.size(1.dp).semantics { contentDescription = "Nous:" })
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                MarkdownBlocks(part.blocks, LocalNousTheme.current.text, NousType.body) { UrlOpener.open(graph.appContext, it) }
-                if (status != null) DisableSelection { Quiet(status) }
+                MarkdownBlocks(part.blocks, LocalNousTheme.current.text, NousType.body, reply = true, growing = growing) { UrlOpener.open(graph.appContext, it) }
+                if (status != null) DisableSelection { End(status, sign) }
             }
         }
     }

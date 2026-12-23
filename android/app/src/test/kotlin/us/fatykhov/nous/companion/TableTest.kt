@@ -71,6 +71,15 @@ class TableTest {
         assertEquals("what fits does not move sideways", 0f, scrolled.maxValue())
     }
 
+    /** The same drawing, for the other blocks that hold blocks. */
+    @Test fun a_quote_stands_indented_and_is_named_for_a_screen_reader() {
+        show("Before\n\n> **First** line\n>\n> Second\n\nAfter")
+        rule.onNodeWithText("Quote").assertExists()
+        assertEquals(bounds("First line").left, bounds("Second").left)
+        assertEquals("indented", 14f, (bounds("Second").left - bounds("After").left).value, 0.5f)
+        rule.onAllNodesWithText(">", substring = true).assertCountEquals(0)
+    }
+
     @Test fun each_row_is_one_stop_for_a_screen_reader() {
         show("Before\n\n| a | b |\n|--|--|\n| c | d |\n| e | f |")
         for ((one, other) in listOf("a" to "b", "c" to "d", "e" to "f")) rule.onNode(hasText(one).and(hasText(other))).assertExists()

@@ -470,7 +470,9 @@ def test_the_prompt_names_only_a_tool_the_turn_can_use(tmp_path):
 
 
 def test_a_send_tool_that_is_not_registered_is_not_named(tmp_path):
-    """A goal's texts are built without the dispatcher: the setting main.py registers each tool under says it."""
+    """Goal prompts must match the sends available outside the interactive owner chat."""
+    from nous.api.telegram_tools import register_telegram_tools
+
     settings = settings_for(str(tmp_path))
     _turn_on(settings)
     for email_user, token, named in (
@@ -482,8 +484,10 @@ def test_a_send_tool_that_is_not_registered_is_not_named(tmp_path):
         object.__setattr__(settings, "email_user", email_user)
         object.__setattr__(settings, "telegram_bot_token", token)
         assert tool_guard.owner_send_tools(settings, "subtask", None) == named
+        dispatcher = ToolDispatcher()
+        register_telegram_tools(dispatcher, settings, MagicMock())
+        assert [t["name"] for t in dispatcher.available_tools("task")] == (["send_file"] if token else [])
     assert set(tool_guard.OWNER_SEND_NEEDS) == tool_policy.OWNER_SEND_TOOLS
     source = (Path(tool_guard.__file__).parents[1] / "main.py").read_text(encoding="utf-8")
-    for tool, field in tool_guard.OWNER_SEND_NEEDS.items():
-        register = {"send_email": "register_email_tools", "send_file": "register_telegram_tools"}[tool]
-        assert re.search(rf"if settings\.{field}:\s+from nous\.api\.\w+ import {register}\b", source), tool
+    assert re.search(r"if settings\.email_user:\s+from nous\.api\.\w+ import register_email_tools\b", source)
+    assert "register_telegram_tools(dispatcher, settings, web_http)" in source

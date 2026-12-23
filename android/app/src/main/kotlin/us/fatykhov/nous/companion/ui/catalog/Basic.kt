@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -54,6 +55,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -66,6 +68,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import kotlinx.coroutines.launch
@@ -124,14 +127,14 @@ fun TextView(node: Node.Render) {
     // Inside a button the words are the button's label and look like it.
     val ink = LocalButtonInk.current
     val style = when { ink != null -> LocalTextStyle.current.copy(color = ink); caption -> NousType.small.copy(color = t.muted); else -> NousType.body.copy(color = t.text) }
-    val read = remember(raw) { Markdown.parse(raw) }
+    val read = remember(raw, ink == null) { Markdown.parse(raw, quotes = ink == null) }
     val blocks = if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) read.map { if (it is Block.CodeBlock) Block.Paragraph(listOf(Inline.Text(it.value))) else it } else read
     MarkdownBlocks(blocks, style.color, style, Modifier.weightOf(node)) { UrlOpener.open(host.graph.appContext, it) }
 }
 
-/** The text of a card or of a reply, block by block. */
+/** The text of a card or of a reply, block by block. [reply]: a fence can be copied, and one that holds a text looks like one; the last block of one that is [growing] is not whole yet. */
 @Composable
-internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, modifier: Modifier = Modifier, onLink: (String) -> Unit) {
+internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, modifier: Modifier = Modifier, reply: Boolean = false, growing: Boolean = false, onLink: (String) -> Unit) {
     val t = LocalNousTheme.current; val style = base.copy(color = color)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (b in blocks) when (b) {
@@ -145,8 +148,13 @@ internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, 
                     Row { Text(if (b.ordered) "${b.start + i}. " else "• ", style = style); InlineText(item, style, onLink = onLink) }
                 }
             }
-            is Block.CodeBlock ->
+            is Block.CodeBlock -> if (reply) ReplyFence(b, style, whole = !growing || b !== blocks.last()) else
                 Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
+            is Block.Quote -> MarkdownBlocks(
+                b.blocks, t.muted, base,
+                Modifier.semantics { text = AnnotatedString("Quote") }.drawBehind { val x = if (layoutDirection == LayoutDirection.Rtl) size.width - 1.dp.toPx() else 1.dp.toPx(); drawLine(t.ctl, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx()) }.padding(start = 14.dp),
+                reply, growing && b === blocks.last(), onLink,
+            )
             is Block.Table -> ReplyTable(b, onLink)
         }
     }

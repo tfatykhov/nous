@@ -57,6 +57,38 @@ class MarkdownTest {
         assertEquals(listOf(Block.Heading(3, listOf(Text("Markdown Rendering")))), Markdown.parse("### Markdown Rendering"))
     }
 
+    @Test fun quotes() {
+        fun p(text: String) = Block.Paragraph(listOf(Text(text)))
+        fun quote(vararg blocks: Block) = Block.Quote(blocks.toList())
+        for ((src, blocks) in listOf(
+            "> one" to listOf(quote(p("one"))),
+            ">one" to listOf(quote(p("one"))),
+            "   > one" to listOf(quote(p("one"))),
+            "    > one" to listOf(p("    > one")),
+            "He said:\n> one\n> two\nafter" to listOf(p("He said:"), quote(p("one\ntwo")), p("after")),
+            "> one\n>\n> two" to listOf(quote(p("one"), p("two"))),
+            "> one\n\n> two" to listOf(quote(p("one")), quote(p("two"))),
+            "> - a\n> - b" to listOf(quote(Block.ListBlock(false, listOf(listOf(Text("a")), listOf(Text("b")))))),
+            "> a\n> > b" to listOf(quote(p("a"), quote(p("b")))),
+            "a > b" to listOf(p("a > b")),
+            "```\n> one\n```" to listOf(Block.CodeBlock("> one")),
+            // A fence in a quote ends with the quote.
+            "> ```\n> x\nafter" to listOf(quote(Block.CodeBlock("x")), p("after")),
+            ">" to listOf(quote()),
+            // Limits.
+            "> 100" to listOf(p("> 100")),
+            "At most:\n> 5 %" to listOf(p("At most:\n> 5 %")),
+            ">= 100 days" to listOf(p(">= 100 days")),
+            "> 1\n> 2" to listOf(quote(p("1\n2"))),
+        )) for (tables in listOf(false, true)) assertEquals(blocks, Markdown.parse(src, tables), src)
+        assertEquals(listOf(p("> one")), Markdown.parse("> one", quotes = false))
+        assertEquals(listOf(quote(Block.Paragraph(listOf(Strong(listOf(Text("bold"))), Text(" "), Link("https://a.b", listOf(Text("link"))))))), Markdown.parse("> **bold** [link](https://a.b)"))
+        assertEquals(listOf(quote(p("| a | b |"))), Markdown.parse("> | a | b |", tables = true))
+        assertEquals(listOf(quote()), Markdown.parse("> | a | b |", tables = true, growing = true))
+        assertTrue((Markdown.parse("> | a | b |\n> |---|---|\n> | 1 | 2 |", tables = true).single() as Block.Quote).blocks.single() is Block.Table)
+        assertEquals(listOf(quote(quote(quote(quote(p("${">".repeat(99_996)}")))))), Markdown.parse(">".repeat(100_000)))
+    }
+
     @Test fun headings() {
         for (level in 1..6) assertEquals(listOf(Block.Heading(level, listOf(Text("T")))), Markdown.parse("#".repeat(level) + " T"))
         assertTrue(Markdown.parse("#NotAHeading")[0] is Block.Paragraph)
@@ -100,6 +132,27 @@ class MarkdownTest {
         assertEquals(listOf(Block.CodeBlock("not **bold** here")), Markdown.parse("```\nnot **bold** here\n```"))
         assertEquals(listOf(Block.CodeBlock("x = 1", "python")), Markdown.parse("```python\nx = 1\n```"))
         assertEquals(listOf(Block.CodeBlock("dangling")), Markdown.parse("```\ndangling"))
+    }
+
+    @Test fun aFenceIsATextOrCode() {
+        val long = "word ".repeat(17).trim()   // 84
+        for ((block, text) in listOf(
+            Block.CodeBlock("Hi Ann,\n\n$long\n\nBob") to true,
+            Block.CodeBlock("x".repeat(80)) to false,
+            Block.CodeBlock("x".repeat(81)) to true,
+            Block.CodeBlock("npm i") to false,
+            Block.CodeBlock("Hi Ann", "text") to true,
+            Block.CodeBlock("Hi Ann", "Email") to true,
+            Block.CodeBlock("# Title", "md title=x") to true,
+            Block.CodeBlock(long, "python") to false,
+            Block.CodeBlock("$long\n    indented is no gap") to true,
+            Block.CodeBlock("name  price\n$long", "text") to false,
+            Block.CodeBlock("a\tb", "text") to false,
+            Block.CodeBlock("\u250c\u2500\u2510", "text") to false,
+        )) assertEquals(text, block.isText, "$block")
+        assertTrue(Block.CodeBlock("name  price").aligned)
+        assertFalse(Block.CodeBlock("if a:\n    b").aligned)
+        assertFalse(Block.CodeBlock(" ".repeat(1_000_000)).aligned)
     }
 
     @Test fun aCodeBlockEndsAtAsManyBackticksAsBeganIt() {

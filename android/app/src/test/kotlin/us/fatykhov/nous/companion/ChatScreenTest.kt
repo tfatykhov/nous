@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -29,6 +32,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -86,6 +90,8 @@ import java.util.TimeZone
 
 private val YEAR = java.time.Year.now()   // a day of another year is written with its year
 private val AT = "$YEAR-12-22T14:00:00+00:00"
+/** Just inside the left edge of a reply, at one pixel per dp. */
+private const val LEFT = 18
 private const val MOVED = "Shown again further down"
 
 /** The conversation: who said what, what Nous is doing, and that the list follows its end but never moves a reader who has scrolled up. */
@@ -326,6 +332,43 @@ class ChatScreenTest {
 
     private fun steps(vararg items: Step) = Steps(20.0, items.toList(), SystemClock.elapsedRealtime())
     private val searching = Step("search", "Searching the web", null, "running", 11.0, 1)
+
+    /** Top and height of every sign on the screen, looked for at the left edge of a reply, below the bar. */
+    private fun signs(): List<Pair<Int, Int>> {
+        val shot = rule.onRoot().captureToImage().asAndroidBitmap(); val plate = Themes.day.sign.toArgb()
+        val runs = mutableListOf<Pair<Int, Int>>(); var from = -1
+        for (y in 100 until shot.height) if (shot.getPixel(LEFT, y) == plate) { if (from < 0) from = y } else if (from >= 0) { runs += from to y - from; from = -1 }
+        return runs.filter { it.second > 12 }   // the corners are round, a letter is smaller
+    }
+
+    @Test fun the_newest_reply_ends_with_the_still_sign_until_the_owner_writes_again() {
+        open()
+        val old = listOf(yours(1, "q"), reply(2, text("some text")))
+        hold(old)
+        val alone = signs().single()
+        assertTrue("$alone", alone.second in 18..24)
+        assertTrue("below the words", alone.first > rule.onNodeWithText("some text").getUnclippedBoundsInRoot().bottom.value)
+        for (end in listOf("stopped", "failed", "interrupted")) { hold(listOf(yours(1, "q"), reply(2, text("some text"), status = end))); assertEquals(end, 1, signs().size) }
+        hold(listOf(yours(1, "q"), reply(2, status = "failed"))); assertEquals("without a word", 1, signs().size)
+        hold(old + newChat(3)); assertEquals("a New chat is no message", 1, signs().size)
+        hold(old + yours(3, "and?")); assertEquals(0, signs().size)
+        hold(old + yours(3, "and?") + reply(4, text("more"))); assertEquals("only the newest", 1, signs().size)
+        val steps = steps(Step("search", "Searched the web", null, "done", 11.0, 1))
+        hold(listOf(yours(1, "q"), reply(2, text("some text")).copy(steps = steps))); assertEquals("in the same place with steps", alone, signs().single())
+        hold(listOf(yours(1, "q"), reply(2, text("some text")).copy(steps = steps), yours(3, "and?"), reply(4, text("more")))); assertEquals("older steps keep theirs", 2, signs().size)
+    }
+
+    @Test fun the_moving_sign_turns_into_the_still_one() {
+        open()
+        hold(listOf(yours(1, "q"), growing(2, text("some text"))))
+        assertTrue("${signs()}", signs().single().second in 32..40)
+        rule.mainClock.autoAdvance = false
+        rule.runOnUiThread { set("messages", listOf(yours(1, "q"), reply(2, text("some text")))); changes.intValue++ }
+        var last = 40; val heights = mutableListOf<Int>()
+        repeat(20) { rule.mainClock.advanceTimeByFrame(); heights += signs().single().second }
+        for (h in heights) { assertTrue("$heights", h <= last); last = h }
+        assertTrue("$heights", heights.any { it in 25..31 } && last in 18..24)
+    }
 
     @Test fun steps_stand_in_place_of_the_words_for_what_nous_is_doing() {
         val asked = Instant.ofEpochMilli(System.currentTimeMillis() - 41_000).toString()
@@ -989,6 +1032,14 @@ class ChatScreenTest {
         aMomentLater()
         hold(listOf(yours(1, "q"), reply(2, text("Here."), ChatPart.Chart(ChatChart.Figures("Week", listOf(ChatChart.Item("Fired", "42", "", "")))), text("Done."))))
         assertEquals(listOf("Nous has answered. Here.\nWeek, Fired 42.\nDone."), aloud())
+    }
+
+    @Test fun a_quote_is_said_as_one() {
+        open()
+        hold(listOf(yours(1, "q"), growing(2)))
+        aMomentLater()
+        hold(listOf(yours(1, "q"), reply(2, text("It says:\n> Be **brief**.\n\nDone."))))
+        assertEquals(listOf("Nous has answered. It says:\nQuote: Be brief.\nDone."), aloud())
     }
 
     @Test fun a_long_reply_and_one_that_broke_off_are_said_in_short() {

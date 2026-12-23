@@ -119,16 +119,22 @@ def _bounded(value: str, limit: int | None) -> str:
     return f"{value[:half]}{EVIDENCE_TRUNCATED}{value[-half:]}"
 
 
+CHAT_FILE_SHOWN = "Shown in the reply."
+
+
 def evidence_args(
-    tool_name: str, tool_input: dict[str, Any], *, limit: int | None = EVIDENCE_ARG_CHARS,
+    tool_name: str, tool_input: dict[str, Any], *, limit: int | None = EVIDENCE_ARG_CHARS, result: str | None = None,
 ) -> dict[str, str]:
     """The argument values a claim about this call can be checked against."""
-    return {
+    args = {
         key: _bounded(str(tool_input[key]),
                       limit * _CODE_CHARS_FACTOR if limit is not None and key == "code" else limit)
         for key in _EVIDENCE_ARGS.get(tool_name, ())
         if tool_input.get(key) is not None
     }
+    if tool_name == "send_file" and result == CHAT_FILE_SHOWN:
+        args["destination"] = "reply"  # only the handler's confirmation, never model-supplied arguments
+    return args
 
 
 Invocation = tuple[str, tuple[str, ...], bool]  # program, arguments, certainly ran and succeeded
@@ -329,7 +335,7 @@ class ExecutionLedger:
             result_summary=diagnostic_copy(str(result))[:100],
             side_effect_type=side_effect,
             exit_code=bash_exit_code(str(result)) if is_shell_call(tool_name) else None,
-            evidence_args=evidence_args(tool_name, tool_input),
+            evidence_args=evidence_args(tool_name, tool_input, result=result),
             invocations=(bash_invocations(_extract_bash_command(tool_input), bash_exit_code(str(result)))
                          if is_shell_call(tool_name) else None),
             observed_status=observed_status(str(result)) if tool_name == "bash" else None,

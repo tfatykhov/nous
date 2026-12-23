@@ -358,6 +358,7 @@ services:
       - huggingface_cache:/root/.cache/huggingface
       # The agent's workspace, and in it the claude CLI's CLAUDE_CONFIG_DIR: survives rebuilds
       - nous-workspace:/tmp/nous-workspace
+      - nous-chat-files:/var/lib/nous/chat-files
       # F097: the two Firebase files, read-only. The host paths come from the
       # env so a deployment without push simply mounts nothing — uncomment and
       # point NOUS_A2UI_FCM_*_FILE at the container paths to enable:
@@ -612,6 +613,7 @@ volumes:
   huggingface_cache:
   nous_eval_db_data:
   nous-workspace:
+  nous-chat-files:
   nous-box-conf:
   nous-box1-sock:
   nous-box1-status:

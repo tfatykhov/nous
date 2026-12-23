@@ -1,6 +1,9 @@
 package us.fatykhov.nous.companion.data
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.io.File
 import java.util.Properties
 import java.util.UUID
@@ -37,9 +40,23 @@ class Settings(context: Context) {
         get() = props.getProperty("registration")
         set(v) { if (v == null) props.remove("registration") else props.setProperty("registration", v); save() }
 
+    // What a screen reads while it stands there is state too, so that a change shows at once.
+    private var beside by mutableStateOf(props.getProperty("sideBySide") != "false")
+    private var share by mutableStateOf(props.getProperty("chatShare")?.toFloatOrNull())
+
+    /** Whether the chat and what is open stand side by side where the window has room for both. */
+    var sideBySide: Boolean
+        get() = beside
+        set(v) { beside = v; props.setProperty("sideBySide", "$v"); save() }
+
+    /** How much of the room beside the rail the chat gets, as the owner dragged it; null: the usual width. A share, because the window can change. */
+    var chatShare: Float?
+        get() = share
+        set(v) { share = v; if (v == null) props.remove("chatShare") else props.setProperty("chatShare", "$v"); save() }
+
     val configured: Boolean get() = baseUrl.isNotEmpty()
 
-    fun clear() { props.clear(); save() }
+    fun clear() { props.clear(); beside = true; share = null; save() }
 
     @Synchronized private fun save() { file.outputStream().use { props.store(it, null) } }
 

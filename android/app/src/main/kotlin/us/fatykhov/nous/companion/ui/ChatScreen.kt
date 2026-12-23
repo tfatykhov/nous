@@ -255,6 +255,7 @@ internal fun Block.plain(): String = when (this) {
     is Block.Paragraph -> children.plain()
     is Block.ListBlock -> items.joinToString("\n") { it.plain() }
     is Block.CodeBlock -> value
+    is Block.Quote -> "Quote: " + blocks.joinToString("\n") { it.plain() }
     is Block.Table -> (listOf(header) + cells).joinToString("\n") { row -> row.joinToString(", ") { it.plain() } }
 }
 

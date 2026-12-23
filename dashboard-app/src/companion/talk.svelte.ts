@@ -219,14 +219,19 @@ export class Chat {
   }
 
   private async read(query: string, signal: AbortSignal): Promise<Page> {
-    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
+    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
     signal.throwIfAborted(); // the loop was stopped while this answer came in
     if (!Array.isArray(page?.messages) || typeof page.rev !== 'string') throw new Error('not a page');
     return page;
   }
 
+  /** Check availability without fetching the file body. */
+  fileStatus(id: string, signal: AbortSignal) {
+    return this.call<number>(`/conversation/files/${encodeURIComponent(id)}`, 'HEAD', undefined, signal);
+  }
+
   /**
-   * One JSON call, ended after `timeoutMs`, its body included. Throws Ended for the answers that stop the chat (see
+   * One JSON call or HEAD, ended after `timeoutMs`, its body included. Throws Ended for the answers that stop the chat (see
    * Status), an ApiAnswerError for any other refusal of the chat, and a plain error when the chat has not answered.
    * `redirect: 'manual'`: a redirect to a login on another origin is then a redirect, not a network error.
    */
@@ -240,12 +245,13 @@ export class Chat {
     try {
       const init: RequestInit = { method, redirect: 'manual', signal: ctl.signal };
       // The server asks for the type on every POST, also without a body.
-      if (method !== 'GET') init.headers = { 'Content-Type': 'application/json' };
+      if (method === 'POST') init.headers = { 'Content-Type': 'application/json' };
       if (body !== undefined) init.body = JSON.stringify(body);
       const res = await this.fetchImpl(path, init);
       if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400) || res.status === 401 || res.status === 403) {
         throw new Ended('signin');
       }
+      if (method === 'HEAD') return res.status as T;
       const parsed = parse(await res.text()); // a body that breaks off throws: that is no login page
       if (res.status === 404 || res.status === 405) {
         if (parsed?.error?.code === 'CHAT_OFF') throw new Ended('off');

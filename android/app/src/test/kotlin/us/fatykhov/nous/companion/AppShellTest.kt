@@ -23,11 +23,13 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -42,8 +44,13 @@ import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.WindowSize
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
@@ -56,9 +63,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.then
 import androidx.compose.ui.text.TextLayoutResult
@@ -72,6 +82,9 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
+import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.Dispatcher
@@ -96,6 +109,7 @@ import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Settings
 import us.fatykhov.nous.companion.ui.BottomBar
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.InboxScreen
@@ -108,9 +122,6 @@ import us.fatykhov.nous.companion.ui.WindowLayout.ONE_PANE
 import us.fatykhov.nous.companion.ui.WindowLayout.PHONE
 import us.fatykhov.nous.companion.ui.WindowLayout.TWO_PANES
 import us.fatykhov.nous.companion.ui.layoutFor
-import java.net.InetAddress
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 private const val TRIP = "nous:agent:micro_app:trip"
 private const val TITLE = "Lisbon trip budget"
@@ -369,7 +380,7 @@ class AppShellTest {
             assertEquals("$name: the second tab", 0, nodes(hasText("What was spent")).size)
             assertEquals("$name: the open section", 1, nodes(hasText("Cook twice.")).size)
             assertEquals("$name: the error", 1, nodes(hasContentDescription("HTTP 500")).size)
-            assertEquals("$name: the place", before, place(), 1f)
+            assertEquals("$name: the place", before, place(), 20f)   // less than a line: the title has another height there
         }
     }
 
@@ -404,6 +415,179 @@ class AppShellTest {
         for (size in listOf(UPRIGHT, SIDEWAYS, ON_A_PHONE, UPRIGHT, SIDEWAYS)) { turn(size); assertEquals("$size", before, gone(), 0.05f) }
         go(Route.Surface(TRIP, Route.Chat)); turn(UPRIGHT); press()
         assertEquals("also when a card covered the chat meanwhile", before, gone(), 0.05f)
+    }
+
+    // -------------------------------------------- the owner's choice of columns
+
+    private val handle get() = rule.onNodeWithContentDescription("Width of the chat")
+    /** How wide the two panes are. */
+    private fun panes() = image().toPixelMap().let { p ->
+        val rail = railWidth(p); val line = (handle.fetchSemanticsNode().boundsInRoot.center.x - 0.5f).toInt()   // in the middle of the handle
+        line - rail to p.width - line - 1
+    }
+    /** With a finger that is on the window, because the handle moves away under it. */
+    private fun drag(by: Float) {
+        val from = handle.fetchSemanticsNode().boundsInRoot.center
+        rule.onNodeWithTag("window").performTouchInput { down(from); repeat(20) { moveBy(Offset(by / 20, 0f)) }; up() }
+    }
+    /** What another start of the app reads. */
+    private fun kept() = rule.runOnIdle { Settings(graph.appContext) }
+
+    @Test fun side_by_side_is_switched_off_and_on_and_what_was_open_stays() {
+        route = Route.Chat; window = DpSize(1400.dp, 876.dp)
+        show()
+        awaitTalk()
+        rule.onNodeWithContentDescription(FIELD).performClick().performTextInput("Als")
+        repeat(3) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(200f, 700f) } }
+        fun first() = (1..40).first { nodes(hasText("message $it")).any { node -> node.boundsInRoot.height > 0 } }
+        val before = first()
+        go(Route.Surface(TRIP, Route.Chat))
+        button("Plan").performClick()
+        val row = hasText("Chat and cards side by side") and hasClickAction()
+        for (on in listOf(false, true)) {
+            rule.runOnIdle { graph.settings.sideBySide = on }
+            assertEquals("the card stays open", Route.Surface(TRIP, Route.Chat), at())
+            rule.onNodeWithText("Who comes along").assertExists()
+            assertEquals("with the chat beside it, or alone", if (on) 1 to 0 else 0 to 1, shown("Hide") to shown("Back"))
+            assertEquals("the handle", if (on) 1 else 0, nodes(hasContentDescription("Width of the chat")).size)
+            assertEquals("the rail stays", 112, railWidth())
+        }
+        go(Route.Settings)
+        rule.onNode(row).performScrollTo().assertIsOn().assertHeightIsAtLeast(48.dp).performClick().assertIsOff()
+        assertEquals("one at a time", 0, nodes(hasText("Chat") and isHeading).size)
+        assertFalse(kept().sideBySide)
+        go(Route.Chat)
+        assertEquals("alone", 0, nodes(hasText("Cards") and isHeading).size)
+        assertEquals("the typed text", 1, nodes(hasText("Als") and hasSetTextAction()).size)
+        assertEquals("the place", before.toFloat(), first().toFloat(), 1f)
+        go(Route.Settings)
+        rule.onNode(row).performScrollTo().performClick().assertIsOn()
+        heading("Chat")
+        assertEquals("the typed text", 1, nodes(hasText("Als") and hasSetTextAction()).size)
+        assertEquals("the place", before.toFloat(), first().toFloat(), 1f)
+        turn(UPRIGHT)
+        assertEquals("nothing to choose where one column has room", 0, nodes(row).size + nodes(hasContentDescription("Width of the chat")).size)
+        turn(ON_A_PHONE)
+        assertEquals("nor on a phone", 0, nodes(row).size + nodes(hasContentDescription("Width of the chat")).size)
+    }
+
+    @Test fun the_line_follows_the_finger_and_both_panes_stay_as_wide_as_a_phone() {
+        window = DpSize(1400.dp, 876.dp)
+        show()
+        awaitChat()
+        val usual = panes()
+        assertEquals(515 to 772, usual)
+        drag(118f)
+        assertEquals("the finger's way without the slop", 515f + 118 - 18, panes().first.toFloat(), 2f)
+        for (size in listOf(DpSize(960.dp, 600.dp), DpSize(1400.dp, 876.dp))) for (text in listOf(1f, 2f)) {
+            turn(size); rule.runOnIdle { textSize = text }
+            for (by in listOf(-900f, 900f)) {
+                drag(by)
+                val (chat, beside) = panes()
+                assertEquals("$size, $text, $by: ${chat to beside}", 360, if (by < 0) chat else beside)
+                assertTrue("$size, $text, $by: ${chat to beside}", chat >= 360 && beside >= 360)
+                handle.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            }
+        }
+        rule.runOnIdle { textSize = 1f }
+        handle.performTouchInput { doubleClick() }
+        assertEquals("the usual widths", usual, panes())
+        assertEquals(null, kept().chatShare)
+    }
+
+    @Test fun the_line_follows_the_finger_also_after_the_window_has_changed() {
+        window = DpSize(1100.dp, 876.dp)
+        show()
+        awaitChat()
+        for (size in listOf(DpSize(1100.dp, 876.dp), DpSize(1400.dp, 876.dp), DpSize(1200.dp, 876.dp))) {
+            turn(size)
+            for (by in listOf(60f, 40f, -50f)) {
+                val before = panes().first; drag(by)
+                assertEquals("$size, $by", before + by - 18 * (if (by > 0) 1 else -1), panes().first.toFloat(), 2f)
+            }
+        }
+    }
+
+    @Test fun the_width_is_kept_as_a_share_that_a_smaller_window_does_not_change() {
+        window = DpSize(1400.dp, 876.dp)
+        show()
+        awaitChat()
+        drag(300f)
+        val wide = panes(); val share = kept().chatShare!!
+        assertEquals(wide.first / 1288f, share, 0.002f)
+        for (size in listOf(DpSize(960.dp, 600.dp), UPRIGHT, ON_A_PHONE)) { turn(size); assertEquals("$size", share, kept().chatShare) }
+        turn(DpSize(960.dp, 600.dp))
+        assertEquals("fitted to what there is", 360, panes().second)
+        rule.runOnIdle { handle.fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == "Wider" }.action() }
+        drag(200f)
+        turn(DpSize(1400.dp, 876.dp))
+        assertEquals("and back, also after a try to go further there", wide, panes())
+    }
+
+    @Test fun the_handle_speaks_and_obeys_the_arrow_keys() {
+        window = DpSize(1400.dp, 876.dp)
+        show()
+        awaitChat()
+        fun says() = handle.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        fun action(name: String) = rule.runOnIdle { handle.fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == name }.action() }
+        assertEquals("40 percent", says())
+        action("Wider"); assertEquals("45 percent", says())
+        action("Narrower"); action("Narrower"); assertEquals("35 percent", says())
+        handle.requestFocus().performKeyInput { pressKey(Key.DirectionRight); pressKey(Key.DirectionRight); pressKey(Key.DirectionRight); pressKey(Key.DirectionLeft) }
+        assertEquals("45 percent", says())
+        handle.assertIsFocused()
+        repeat(12) { action("Wider") }
+        assertEquals("at the limit", 360, panes().second)
+        action("Usual width"); assertEquals("40 percent", says())
+    }
+
+    @Test fun a_long_drag_keeps_the_place_and_a_finger_on_the_handle_can_scroll() {
+        route = Route.Chat; window = DpSize(1400.dp, 876.dp)
+        show()
+        awaitTalk()
+        val long = hasText("message 20 word", substring = true)
+        rule.waitUntil(20_000) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(100f, 700f, 2_000) }; nodes(long).isNotEmpty() }
+        repeat(2) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(100f, 700f, 2_000) } }
+        fun gone() = nodes(long).single().let { (100 - it.positionInRoot.y) / it.size.height }
+        val before = gone()
+        val from = handle.fetchSemanticsNode().boundsInRoot.center
+        val all = rule.onNodeWithTag("window")
+        all.performTouchInput { down(from) }
+        for (by in listOf(20f, -20f, 20f)) { repeat(15) { all.performTouchInput { moveBy(Offset(by, 0f)) } }; assertEquals("while it moves", before, gone(), 0.05f) }
+        all.performTouchInput { up() }
+        assertEquals("after it", before, gone(), 0.05f)
+        val width = panes()
+        handle.performTouchInput { down(center - Offset(8f, 0f)); repeat(20) { moveBy(Offset(0f, 15f)) }; up() }
+        assertTrue("the chat has scrolled: $before, ${gone()}", gone() < before - 0.01f)
+        assertEquals("and the line stands", width, panes())
+    }
+
+    @Test fun a_long_card_keeps_its_place_while_the_line_moves() {
+        val id = "nous:agent:micro_app:report"
+        receive(id, "Report", 0, """{"id":"root","component":"Text","text":"${(1..40).joinToString("\\n\\n") { "part $it" + " of a long report".repeat(12) }}"}""")
+        route = Route.Surface(id, Route.Chat); window = DpSize(1400.dp, 876.dp)
+        show()
+        awaitChat()
+        rule.onNodeWithText("part 20 ", substring = true).performScrollTo()
+        fun first() = (1..40).first { nodes(hasText("part $it ", substring = true)).single().boundsInRoot.let { b -> b.height > 0 && b.bottom > 150 } }
+        val before = first()
+        for (by in listOf(200f, 900f, -1300f, 400f)) { drag(by); assertEquals("after $by", before.toFloat(), first().toFloat(), 1f) }
+    }
+
+    /** The card's edge lies under a part of the handle. */
+    @Test fun a_tap_on_the_handle_does_not_open_what_lies_below_it() {
+        window = DpSize(1400.dp, 876.dp)
+        show()
+        awaitChat()
+        drag(900f)
+        fun card() = button("Energy use").performScrollTo().getUnclippedBoundsInRoot()
+        turn(DpSize(1400.dp, card().let { it.top + it.bottom }))   // now it is as high as the handle
+        val on = handle.getUnclippedBoundsInRoot().right - card().left
+        assertTrue("the handle lies on $on of it", on > 4.dp && card().let { (it.top + it.bottom) / 2 in handle.getUnclippedBoundsInRoot().run { top..bottom } })
+        handle.performTouchInput { click(centerRight - Offset(2f, 0f)) }
+        assertEquals(Route.Inbox, at())
+        handle.performTouchInput { doubleClick(centerRight - Offset(2f, 0f)) }
+        assertEquals(Route.Inbox, at())
     }
 
     // ------------------------------------------------------------ Hide, Back

@@ -179,16 +179,15 @@ def current() -> ToolGuard | None:
     return _current
 
 
-# The setting without which main.py does not register a send tool.
+# The setting without which a send tool is unavailable to background work.
 OWNER_SEND_NEEDS: MappingProxyType[str, str] = MappingProxyType(
     {"send_email": "email_user", "send_file": "telegram_bot_token"}
 )
 
 
 def owner_send_tools(settings: Any, kind: str, session_id: str | None) -> list[str]:
-    """The tools an internal_only turn of ``kind`` may send to the owner with now, as its prompt names them: none while
-    the owner's switch is off, not one that is not registered (``OWNER_SEND_NEEDS``) or that the guard holds, and
-    send_email only with an address to send to."""
+    """Name only sends the owner enabled for internal_only turns that pass the guard and OWNER_SEND_NEEDS.
+    Sending email also requires an address."""
     if not owner_sends_on(settings):
         return []
     return [

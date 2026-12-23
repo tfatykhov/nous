@@ -10,7 +10,8 @@ the caller that starts a turn says so once, here.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 from uuid import UUID
 
@@ -102,6 +103,14 @@ class OutsideMark:
         return self._on
 
 
+@dataclass(frozen=True)
+class ChatDelivery:
+    """A destination bound by the owner route, never by model input or a platform string."""
+
+    app: bool
+    save: Callable[[str, bytes, str | None], Awaitable[str | None]] = field(repr=False, compare=False)
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionContext:
     """Immutable description of the harness path running a turn."""
@@ -174,8 +183,11 @@ class ExecutionContext:
     # A review role's run (team_task.REVIEW_KEY on a team task's row): shown no memory, rules or lessons.
     review: bool = False
     box_warn_at: float | None = None  # UTC timestamp of the sandbox run's ten-minute notice
+    chat_delivery: ChatDelivery | None = None
 
     def __post_init__(self) -> None:
+        if self.chat_delivery is not None and self.kind != "interactive":
+            raise ValueError("only an interactive owner chat can attach a file")
         if self.kind not in CONTEXT_KINDS:
             raise ValueError(f"unknown execution context kind {self.kind!r}")
         if self.authority not in AUTHORITIES:
