@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion
 import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.provider.Settings
 import androidx.compose.runtime.getValue
@@ -100,7 +101,7 @@ class ConnectScreensTest {
     private var route by mutableStateOf<Route>(Route.Inbox)
     private lateinit var graph: AppGraph
 
-    @After fun close() { graph.engine.stop(); server.close(); TokenState.lastError = null }
+    @After fun close() { graph.engine.stop(); server.close(); TokenState.lastError = null; lastCrash(ctx).delete() }
 
     private fun json(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
     private val notPaired = """{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}"""
@@ -378,6 +379,26 @@ class ConnectScreensTest {
         rule.onNode(hasText("Installation") and hasText(graph.settings.installationId.take(8))).assertExists()
         button("Back").performClick()
         heading("Settings").assertExists()
+    }
+
+    // ----------------------------------------------------------- the last crash
+
+    @Test fun connection_details_send_the_last_crash() {
+        graph(base, paired = true); route = Route.Settings; show()
+        button("Connection details").performClick()
+        rule.onNodeWithText("Last crash").assertDoesNotExist()   // there was none
+        button("Back").performClick()
+
+        val report = "0.1.57-beta Android 34 Pixel 8 Dec 22 14:05 UTC\njava.lang.IllegalStateException: boom"
+        lastCrash(ctx).writeText(report)
+        button("Connection details").performClick()
+        heading("Last crash").assertExists()
+        rule.onNodeWithText("0.1.57-beta Android 34 Pixel 8 Dec 22 14:05 UTC").assertExists()
+        button("Send").performScrollTo().performClick()
+        val chooser = shadowOf(ctx as Application).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals(listOf(Intent.ACTION_SEND, "text/plain", report), listOf(send.action, send.type, send.getStringExtra(Intent.EXTRA_TEXT)))
     }
 
     // ------------------------------------------- large text, sideways, in the dark

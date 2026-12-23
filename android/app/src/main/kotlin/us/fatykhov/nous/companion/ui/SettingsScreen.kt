@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import us.fatykhov.nous.companion.appVersion
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.Refusal
@@ -35,6 +36,7 @@ import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.PairingActions
 import us.fatykhov.nous.companion.data.UrlOpener
+import us.fatykhov.nous.companion.lastCrash
 import us.fatykhov.nous.companion.push.TokenState
 
 /** This phone, what it may do, and its notifications. What only helps to find a fault is behind "Connection details". */
@@ -57,7 +59,7 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
                     NousButton(onClick = { UrlOpener.open(graph.appContext, "${graph.webBaseUrl()}/companion") }, modifier = if (large) Modifier.fillMaxWidth() else Modifier.weight(1.1f), contentPadding = padding) { Text("Open web companion") }
                 }
                 Text(
-                    "Version " + runCatching { graph.appContext.packageManager.getPackageInfo(graph.appContext.packageName, 0).versionName }.getOrNull(),
+                    "Version " + graph.appContext.appVersion(),
                     style = NousType.small, color = LocalNousTheme.current.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -181,7 +183,25 @@ private fun ConnectionDetails(graph: AppGraph, onBack: () -> Unit) {
                 "Registered" to (TokenState.registeredAt?.let(Words::time) ?: "Not since the app started"),
                 "Last problem" to (TokenState.lastError ?: "None"),
             )
+            LastCrash()
         }
+    }
+}
+
+/** Nothing sends a crash by itself: the person does, to whom they choose. */
+@Composable
+private fun LastCrash() {
+    val t = LocalNousTheme.current
+    val context = LocalContext.current
+    val report = remember { runCatching { lastCrash(context).readText() }.getOrNull() } ?: return
+    GroupHeading("Last crash", Modifier.padding(top = 12.dp))
+    NousCard(gap = 8.dp) {
+        Text(report.lineSequence().first(), style = NousType.small, color = t.text)
+        Text("The report can quote text from a card. You choose who gets it.", style = NousType.small, color = t.muted)
+        NousButton(
+            onClick = { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), null)) },
+            modifier = if (largeText()) Modifier.fillMaxWidth() else Modifier,
+        ) { Text("Send", Modifier.semantics { contentDescription = "Send the last crash" }) }
     }
 }
 
