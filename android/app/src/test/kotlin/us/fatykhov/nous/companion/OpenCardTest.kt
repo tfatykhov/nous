@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DarkMode
@@ -137,8 +138,10 @@ class OpenCardTest {
 
     // ------------------------------------------------------------- the bar
 
+    /** The words of a part that speaks by itself. While it has none the property is not there: with an empty one TalkBack stops at the part and says nothing. */
+    private fun wordsOf(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.ContentDescription)?.single()?.also { assertTrue("a silent stop", it.isNotEmpty()) }.orEmpty()
     /** What the one part of the bar that speaks by itself says. */
-    private fun said() = rule.onNodeWithTag("said").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
+    private fun said() = wordsOf(rule.onNodeWithTag("said").fetchSemanticsNode())
 
     @Test fun the_bar_has_the_whole_title_and_the_time() {
         openApp(header = ""","subtitle":"Five days to go","note":"Bookings until Sunday"""", composedAt = "2126-12-22T14:02:00+00:00")
@@ -388,7 +391,7 @@ class OpenCardTest {
     private fun speaking() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).fetchSemanticsNodes().associate {
         assertEquals(LiveRegionMode.Polite, it.config[SemanticsProperties.LiveRegion])
         assertTrue("Android knows it, or it stays silent when it gets its words", (it.root as ViewRootForTest).view.accessibilityNodeProvider.createAccessibilityNodeInfo(it.id)?.liveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE)
-        it.id to it.config[SemanticsProperties.ContentDescription].single()
+        it.id to wordsOf(it)
     }
 
     @Test fun only_the_named_changes_are_live() {

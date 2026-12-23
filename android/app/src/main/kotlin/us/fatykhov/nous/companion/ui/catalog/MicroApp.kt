@@ -108,7 +108,7 @@ internal fun appTitle(host: SurfaceHost): String =
  * The second line of the bar: what Nous is doing with the app, else when it was updated and, once it is stale, how long ago.
  * On it lies the one part of the bar that speaks by itself. It says [news] of the card, else the word for the work, never the
  * seconds. It is there from the start and always has a size: Android does not know a part without one, and then says nothing
- * when the part gets its words.
+ * when the part gets its words. Without words it has no description at all: TalkBack would stop at an empty one.
  */
 @Composable
 fun AppStamp(host: SurfaceHost, news: String) {
@@ -129,7 +129,7 @@ fun AppStamp(host: SurfaceHost, news: String) {
     val said = news.ifEmpty { word.ifEmpty { if (actionErrorOf(host).isNotEmpty()) NO_UPDATE else "" } }
     Box {
         if (header != null) Text(word + rest, style = NousType.small, color = if (word.isEmpty()) t.barSoft else t.barInk, modifier = Modifier.testTag("stamp"))
-        Box(Modifier.size(1.dp).testTag("said").clearAndSetSemantics { contentDescription = said; liveRegion = LiveRegionMode.Polite })
+        Box(Modifier.size(1.dp).testTag("said").clearAndSetSemantics { if (said.isNotEmpty()) contentDescription = said; liveRegion = LiveRegionMode.Polite })
     }
 }
 
@@ -230,7 +230,7 @@ fun AppFooterView(node: Node.Render) {
 /** A line that is read out when it appears. Like the speaking part of the bar it is there from the start and has a size. */
 @Composable
 private fun SaidLine(text: String, color: Color) {
-    Box(Modifier.fillMaxWidth().heightIn(min = 1.dp).clearAndSetSemantics { contentDescription = text; liveRegion = LiveRegionMode.Polite }) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 1.dp).clearAndSetSemantics { if (text.isNotEmpty()) contentDescription = text; liveRegion = LiveRegionMode.Polite }) {
         if (text.isNotEmpty()) Text(text, style = NousType.small, color = color, modifier = Modifier.padding(top = 8.dp))
     }
 }
