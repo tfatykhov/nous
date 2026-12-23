@@ -88,7 +88,7 @@ Both POSTs require `Content-Type: application/json` (415 otherwise). Push endpoi
   - *Model hold:* a 200 from `app.refresh` / `app.refine` holds until the **exact** returned outbox seq is applied, or a snapshot watermark covers it, bounded at 10 s (`activity.ts:72-124`).
   - *Stamp hold:* `app.act` holds until `stampSeen` changes from its value when the record began, or the footer's own timeout expires (`store.svelte.ts:295-305`).
   - `/meta/pendingAction` staleness comes from the stamp's `timeout_s`.
-- **R10 — Freshness.** Read `AppHeader.staleAfterS`; 3600 is only the fallback. Timestamps are parsed with `OffsetDateTime`, which accepts both `Z` and `+00:00`, because production emits `+00:00` (`compose.py:312`) and `Instant.parse` rejects offsets on older Android runtimes. On Android the label reads "Updated Dec 22 14:02 UTC", and once the content is stale it adds the age: "Updated Dec 20 18:30 UTC, 2 days ago". The web writes "composed 14:02 UTC · 5m ago".
+- **R10 — Freshness.** Read `AppHeader.staleAfterS`; 3600 is only the fallback. Timestamps are parsed with `OffsetDateTime`, which accepts both `Z` and `+00:00`, because production emits `+00:00` (`compose.py:312`) and `Instant.parse` rejects offsets on older Android runtimes. On Android the label reads "Updated Dec 22 14:02", in the phone's own time, and once the content is stale it adds the age: "Updated Dec 20 18:30, 2 days ago". The web writes "composed 14:02 UTC · 5m ago".
 - **R11 — Walker.** Cycle guard by ancestor list, depth cap 64. Unknown, dangling, cycle and depth nodes render inert placeholders and never throw (`Renderer.svelte`).
 - **R12 — Templates.** `ChildList {componentId, path}` expands once per array item with a scope. The truncation marker `{_truncated, omitted}` becomes a footer note (`Children.svelte`, `functions.ts:41-70`).
 - **R13 — Buttons.**
@@ -287,7 +287,7 @@ Each gets a `docker-compose.yml` line with a real default, plus a read-only volu
 
 Every screen has a bar at the top with a title and, after Connect and Pair, the state of the connection in a word. The list of cards and Settings have a second bar at the bottom that leads from one to the other. [DESIGN.md](../../DESIGN.md), section "Android app", describes the look.
 
-FILL (check at the end against the committed code: this section, R15, R16, §6.6 and §7.5)
+FILL (check at the end against the committed code: this section, R10, R15, R16, §6.6 and §7.5)
 
 1. **Connect** — base URL (the tailnet `ts.net` URL) and device name. The local-network permission is requested when needed (§5), then the notification permission. A failure says what failed and suggests checking Tailscale. A plain http address is named at the field while it is typed.
 2. **Pair** — the code from the dashboard (§7.5). It follows Connect, and no button goes past it. "Pair this phone" opens it too, wherever Nous refuses the phone and in Settings. Back returns to the screen before.
