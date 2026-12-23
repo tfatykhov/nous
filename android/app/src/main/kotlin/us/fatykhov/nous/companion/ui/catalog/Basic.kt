@@ -1,22 +1,22 @@
 package us.fatykhov.nous.companion.ui.catalog
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -26,24 +26,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -53,12 +53,17 @@ import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Inline
 import us.fatykhov.nous.companion.core.Markdown
 import us.fatykhov.nous.companion.core.Node
+import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.ui.ChildSlot
 import us.fatykhov.nous.companion.ui.Children
+import us.fatykhov.nous.companion.ui.Dimens
+import us.fatykhov.nous.companion.ui.Hairline
+import us.fatykhov.nous.companion.ui.LocalButtonInk
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.str
 
 /** `weight` → flex-grow; the Compose analogue is a fill modifier when > 0. */
@@ -67,49 +72,52 @@ private fun Modifier.weightOf(node: Node.Render): Modifier =
 
 // ------------------------------------------------------------------ Text
 
+/** Nous fences what a person wrote, so that nothing in it counts as Markdown. On these cards that is a sentence; elsewhere it may be a call or a log. */
+private val FENCED_SENTENCES = setOf("intention_question", "intention_active")
+
 @Composable
 fun TextView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val raw = host.text(node.props["text"], node.scope)
     val caption = node.props.str("variant") == "caption"
-    val base = if (caption) 13.sp else 15.sp
-    // Inside a button the label takes the BUTTON's ink (web: the child inherits
-    // `color`), so a primary button's text is on-accent, not the theme's text colour.
-    val color = us.fatykhov.nous.companion.ui.LocalButtonInk.current ?: if (caption) t.muted else t.text
-    Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // Inside a button the words are the button's label and look like it.
+    val ink = LocalButtonInk.current
+    val style = when { ink != null -> LocalTextStyle.current.copy(color = ink); caption -> NousType.small.copy(color = t.muted); else -> NousType.body.copy(color = t.text) }
+    Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (b in Markdown.parse(raw)) when (b) {
             is Block.Heading -> {
-                val size = when (b.level) { 1 -> 24.sp; 2 -> 20.sp; 3 -> 17.sp; else -> 15.sp }
-                InlineText(b.children, TextStyle(color = color, fontSize = size, fontWeight = FontWeight.SemiBold, fontFamily = t.display))
+                val title = when (b.level) { 1 -> NousType.screenTitle; 2 -> NousType.cardTitle; 3 -> NousType.group; else -> NousType.section }
+                InlineText(b.children, title.copy(color = style.color), Modifier.semantics { heading() })
             }
-            is Block.Paragraph -> InlineText(b.children, TextStyle(color = color, fontSize = base))
-            is Block.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            is Block.Paragraph -> InlineText(b.children, style)
+            is Block.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 b.items.forEachIndexed { i, item ->
-                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", color = color, fontSize = base); InlineText(item, TextStyle(color = color, fontSize = base)) }
+                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", style = style); InlineText(item, style) }
                 }
             }
-            is Block.CodeBlock -> Text(b.value, color = t.text, fontFamily = t.mono, fontSize = 13.sp,
-                modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(6.dp)).padding(8.dp))
+            is Block.CodeBlock ->
+                if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) Text(b.value, style = style)
+                else Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
         }
     }
 }
 
 @Composable
-private fun InlineText(nodes: List<Inline>, style: TextStyle) {
+private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier = Modifier) {
     val t = LocalNousTheme.current; val host = LocalSurfaceHost.current
     val links = mutableListOf<Pair<IntRange, String>>()
     val text = buildAnnotatedString {
         fun walk(ns: List<Inline>) { for (n in ns) when (n) {
             is Inline.Text -> append(n.value)
-            is Inline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { walk(n.children) }
+            is Inline.Strong -> withStyle(SpanStyle(fontWeight = NousType.section.fontWeight)) { walk(n.children) }
             is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(n.children) }
             is Inline.Code -> withStyle(SpanStyle(fontFamily = t.mono, background = t.surfaceHover)) { append(n.value) }
-            is Inline.Link -> { val s = length; withStyle(SpanStyle(color = t.accent, textDecoration = TextDecoration.Underline)) { walk(n.children) }; links.add((s until length) to n.href) }
+            is Inline.Link -> { val s = length; withStyle(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline)) { walk(n.children) }; links.add((s until length) to n.href) }
         } }
         walk(nodes)
     }
-    if (links.isEmpty()) Text(text, style = style)
-    else ClickableText(text, style = style) { off -> links.firstOrNull { off in it.first }?.let { UrlOpener.open(host.graph.appContext, it.second) } }
+    if (links.isEmpty()) Text(text, modifier, style = style)
+    else ClickableText(text, modifier, style = style) { off -> links.firstOrNull { off in it.first }?.let { UrlOpener.open(host.graph.appContext, it.second) } }
 }
 
 // ------------------------------------------------------------ Layouts
@@ -117,7 +125,7 @@ private fun InlineText(nodes: List<Inline>, style: TextStyle) {
 private fun arrangement(v: String?): Arrangement.HorizontalOrVertical = when (v) {
     "center" -> Arrangement.Center; "spaceBetween" -> Arrangement.SpaceBetween
     "spaceAround" -> Arrangement.SpaceAround; "spaceEvenly" -> Arrangement.SpaceEvenly
-    else -> Arrangement.spacedBy(10.dp)
+    else -> Arrangement.spacedBy(8.dp)
 }
 
 @Composable
@@ -137,7 +145,8 @@ fun RowView(node: Node.Render) {
     androidx.compose.foundation.layout.FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = arrangement(node.props.str("justify")),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = align,
     ) {
         Children(node.props["children"], node)
     }
@@ -151,19 +160,46 @@ fun ListView(node: Node.Render) {
     else Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) { Children(node.props["children"], node) }
 }
 
+/** A part of a card that stands for itself. A card inside a card would be one edge too many. */
 @Composable
-fun CardView(node: Node.Render) {
-    val t = LocalNousTheme.current
-    Box(modifier = Modifier.weightOf(node).fillMaxWidth().background(t.surface, RoundedCornerShape(8.dp)).border(1.dp, t.border, RoundedCornerShape(8.dp)).padding(14.dp)) {
-        ChildSlot(node.props["child"], node)
-    }
-}
+internal fun Tile(modifier: Modifier = Modifier, gap: Dp = 4.dp, content: @Composable ColumnScope.() -> Unit) = Column(
+    modifier.fillMaxWidth().background(LocalNousTheme.current.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp),
+    verticalArrangement = Arrangement.spacedBy(gap), content = content,
+)
+
+@Composable
+fun CardView(node: Node.Render) = Tile { ChildSlot(node.props["child"], node) }
 
 @Composable
 fun DividerView(node: Node.Render) {
-    val t = LocalNousTheme.current
-    if (node.props.str("axis") == "vertical") VerticalDivider(modifier = Modifier.height(24.dp), color = t.border)
-    else HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = t.border)
+    if (node.props.str("axis") == "vertical") VerticalDivider(modifier = Modifier.height(24.dp), color = LocalNousTheme.current.border)
+    else Hairline(Modifier.padding(vertical = 4.dp))
+}
+
+/** Rows of up to [most] equal parts. One that would have to break its words there gets a row of its own. */
+@Composable
+internal fun EqualParts(most: Int, content: @Composable () -> Unit) = Layout(content) { parts, room ->
+    val gap = 8.dp.roundToPx()
+    val widths = parts.map { runCatching { it.maxIntrinsicWidth(Constraints.Infinity) }.getOrDefault(0) }   // not every layout can say
+    val whole = if (room.hasBoundedWidth) room.maxWidth else widths.maxOrNull() ?: 0
+    fun column(parts: Int) = ((whole - gap * (parts - 1)) / parts).coerceAtLeast(0)
+    val rows = mutableListOf<MutableList<Int>>()
+    for (i in parts.indices) {
+        val row = rows.lastOrNull()
+        if (row != null && row.size < most && (row + i).all { widths[it] <= column(row.size + 1) }) row += i else rows += mutableListOf(i)
+    }
+    val measured = rows.map { row ->
+        val width = column(row.size)
+        val height = row.maxOf { i -> runCatching { parts[i].maxIntrinsicHeight(width) }.getOrDefault(0) }
+        row.map { parts[it].measure(Constraints(minWidth = width, maxWidth = width, minHeight = height)) }
+    }
+    layout(whole, measured.sumOf { row -> row.maxOf { it.height } } + gap * (rows.size - 1).coerceAtLeast(0)) {
+        var y = 0
+        for (row in measured) {
+            row.forEachIndexed { i, part -> part.placeRelative(i * (part.width + gap), y) }
+            y += row.maxOf { it.height } + gap
+        }
+    }
 }
 
 // ----------------------------------------------------------- Image/Icon
@@ -174,8 +210,8 @@ fun ImageView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val url = host.text(node.props["url"], node.scope); if (url.isEmpty()) return
     val desc = host.text(node.props["description"], node.scope)
-    Box(modifier = Modifier.fillMaxWidth().height(120.dp).background(t.surfaceHover, RoundedCornerShape(8.dp)).semantics { contentDescription = desc }, contentAlignment = Alignment.Center) {
-        Text(desc.ifEmpty { "image" }, color = t.muted, fontSize = 13.sp)
+    Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp).semantics { contentDescription = desc }, contentAlignment = Alignment.Center) {
+        Text(desc.ifEmpty { "image" }, style = NousType.small, color = t.muted)
     }
 }
 
@@ -196,7 +232,7 @@ private fun iconWords(name: String): String =
 
 @Composable
 fun IconView(node: Node.Render) {
-    val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
+    val host = LocalSurfaceHost.current; val ink = LocalButtonInk.current ?: LocalNousTheme.current.text
     val raw = host.resolve(node.props["name"], node.scope)
     // A custom icon's `svgPath` is itself a DynamicString: `{svgPath: {path: "/icons/x"}}`
     // is schema-valid, and resolving only the outer object left the binding unread.
@@ -207,7 +243,7 @@ fun IconView(node: Node.Render) {
     val name = raw?.stringOrNull ?: "icon"
     androidx.compose.foundation.Canvas(modifier = Modifier.size(20.dp).testTag(name).semantics { contentDescription = iconWords(name) }) {
         val s = size.minDimension / 24f
-        scale(s, s, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawPath(p, t.text) }
+        scale(s, s, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawPath(p, ink) }
     }
 }
 
@@ -251,7 +287,7 @@ fun ButtonView(node: Node.Render) {
             }
         }
     }
-    Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val label: @Composable () -> Unit = { ChildSlot(node.props["child"], node) }
         val kind = when (node.props.str("variant")) {
             "primary" -> us.fatykhov.nous.companion.ui.ButtonKind.Primary
@@ -262,6 +298,6 @@ fun ButtonView(node: Node.Render) {
         // instead of the button sitting unchanged until the server answers.
         us.fatykhov.nous.companion.ui.NousButton(onClick = onClick, enabled = enabled || busy, busy = busy, kind = kind) { label() }
         if (error.isNotEmpty()) us.fatykhov.nous.companion.ui.ActionError(error, refusal)
-        else failures.firstOrNull()?.message?.let { Text(it, color = t.muted, fontSize = 12.sp) }
+        else failures.firstOrNull()?.message?.let { Text(it, style = NousType.small, color = t.muted) }
     }
 }
