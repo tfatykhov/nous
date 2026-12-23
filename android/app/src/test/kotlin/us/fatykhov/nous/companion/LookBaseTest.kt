@@ -210,7 +210,7 @@ class LookBaseTest {
         fun check(t: NousTheme) {
             val shot = rule.onRoot().captureToImage().asAndroidBitmap()
             assertEquals("the bar", t.bar.toArgb(), shot.getPixel(4, 4))
-            assertEquals("the page", t.bg.toArgb(), shot.getPixel(4, shot.height / 2))
+            assertEquals("the page", t.bg.toArgb(), shot.getPixel(4, (56 + 6) * 2))   // under the bar on top: further down a card's shadow reaches the edge
             assertEquals("the bar below", t.bg.toArgb(), shot.getPixel(4, shot.height - 4))
         }
         check(Themes.night)
