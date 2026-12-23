@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="32" height="32">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="22 22 64 64" width="32" height="32">
   <title>Nous</title>
-  <desc>Provenance. The favicon form of assets/icon-source/nous-mark.svg: the capital N of Archivo Bold (Archivo v2.001, wght 700, wdth 100, https://fonts.gstatic.com/s/archivo/v25/k3k6o8UDI-1M0wlSV9XAw6lQkqWY8Q82sJaRE-NWIDdgffTT0zRp8A.ttf; SIL Open Font License 1.1, The Archivo Project Authors), outlined with fontTools 4.68.0, #eef2f3 on #12304f. For 16 to 48 px the plate corner is 112 (22%, the master's 96 scaled up so the corner still reads) and the N carries a 30-unit stroke of its own colour, a little heavier so it holds at 16 px (checked at 16, 32 and 48 px). No generated imagery.</desc>
-  <rect width="512" height="512" rx="112" fill="#12304f"/>
-  <path fill="#eef2f3" stroke="#eef2f3" stroke-width="30" stroke-linejoin="miter" transform="translate(98.4 399.4) scale(0.418 -0.418)" d="M76 0V686H213L489 316Q495 309 504.0 296.5Q513 284 521.0 272.0Q529 260 532 253H537Q537 270 537.0 286.5Q537 303 537 316V686H678V0H541L259 379Q249 393 238.0 410.0Q227 427 222 436H217Q217 421 217.0 406.5Q217 392 217 379V0Z"/>
+  <desc>Provenance. The favicon form of assets/icon-source/nous-mark.svg: the same N with its bookmark ribbon (drawn by hand after generated drafts, chosen by the owner on 2026-12-22), #eef2f3 and #f2b84b on #12304f. The plate is cut closer (64 units, not 72) and its corners are rounder (22%), so that the mark holds at 16 px.</desc>
+  <rect x="22" y="22" width="64" height="64" rx="14" fill="#12304f"/>
+  <path fill="#eef2f3" d="M34 33H47L63 53H64V74H63L47 54V74H34Z"/>
+  <path fill="#f2b84b" d="M63 33H76V78L69.5 68L63 78Z"/>
 </svg>

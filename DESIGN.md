@@ -281,7 +281,7 @@ components:
 
 Two surfaces share one world. The dashboard is a nineteen-screen reading room for one expert reader; the companion is a phone-first column of cards the agent composes. Both sit on a cool chart-paper ground with white rounded cards, deep Atlantic-blue navigation, and dark ink. There is one look and no look switch.
 
-Meaning is carried by plain words and colour. A turn is tinted with the colour of the frame the agent was in, the frame is named in a word, and a frame change is said in one sentence with its reason. A status is a word in a tinted pill. Nothing is encoded in an invented symbol.
+Meaning is carried by plain words and colour. A turn is tinted with the colour of the frame the agent was in, the frame is named in a word, and a frame change is said in one sentence with its reason. A status is a word in a tinted pill. Nothing is encoded in an invented symbol. The app icon is the one picture: a capital N whose right leg is an amber bookmark ribbon, chosen by the owner on 2026-12-22.
 
 The finish is smooth and rounded: pill controls, soft single shadows, round handles and dots. Dense data stays dense inside that finish: tables keep 13px text in rows of about 32px, numbers align in tabular figures, and the Overview keeps its timeline compact, below the cards that say what needs the reader.
 
