@@ -28,6 +28,7 @@ object Markdown {
     private val ORDERED = JsRegex.compile("""^\s*(\d{1,9})[.)]\s+(?!\s)(.*)$""")
     private val HEADING = JsRegex.compile("""^(#{1,6})\s+(?!\s)(.*)$""")
     private val FENCE = JsRegex.compile("""^\s*```(.*)$""")
+    private val CODE = JsRegex.compile("`[^`]*`")
 
     fun isSafeUrl(url: String): Boolean = JsRegex.compile("""^(https?:|mailto:)""", RegexOption.IGNORE_CASE).containsMatchIn(url.trim())
 
@@ -65,6 +66,7 @@ object Markdown {
 
     /** [inLabel]: [src] is the label of a link; an address in it is no link of its own. */
     fun parseInline(src: String, inLabel: Boolean = false): List<Inline> {
+        val marks = CODE.replace(src) { it.value.replace('*', '.') }   // a star in code closes nothing
         val out = mutableListOf<Inline>()
         val buffer = StringBuilder()
         fun flush() { if (buffer.isNotEmpty()) { out.add(Inline.Text(buffer.toString())); buffer.setLength(0) } }
@@ -83,22 +85,21 @@ object Markdown {
                 if (bracket < i) bracket = next(']', i)
                 if (paren < bracket) paren = next(')', bracket)
                 if (paren < src.length && src[bracket + 1] == '(') {
-                    val picture = buffer.endsWith('!')   // shown as a link
-                    if (picture) buffer.setLength(buffer.length - 1)
+                    if (buffer.endsWith('!')) buffer.setLength(buffer.length - 1)   // a picture, shown as a link
                     flush()
                     val address = src.addressEnd(bracket + 2)
                     val end = if (src.getOrNull(address) == ')') address else paren
                     val text = src.substring(i + 1, bracket)
                     val label = parseInline(text, inLabel = true)
                     val href = src.substring(bracket + 2, end).trim()
-                    if (isSafeUrl(href)) out.add(Inline.Link(href, if (picture && label.isEmpty()) listOf(Inline.Text(href)) else label))
-                    else { out.addAll(label); if (href != "" && href != text) buffer.append(if (label.isEmpty()) "($href)" else " ($href)") }
+                    if (isSafeUrl(href)) out.add(Inline.Link(href, label.ifEmpty { listOf(Inline.Text(href)) }))
+                    else { out.addAll(label); if (href != "" && href != text.trim('`')) buffer.append(if (label.isEmpty()) "($href)" else " ($href)") }
                     i = end + 1; continue
                 }
             }
             if (src[i] == 'h' && !inLabel && (src.startsWith("http://", i) || src.startsWith("https://", i))) {
-                // A full stop, comma or closing bracket behind the address belongs to the sentence.
-                val href = src.substring(i, src.addressEnd(i)).trimEnd('.', ',', ']', '}')
+                // A full stop, question mark or quotation mark behind the address belongs to the sentence.
+                val href = src.substring(i, src.addressEnd(i)).trimEnd { !it.isLetterOrDigit() && it !in "/)=&#+-_~" }
                 if (href.substringAfter("//") != "") { flush(); out.add(Inline.Link(href, listOf(Inline.Text(href)))); i += href.length; continue }
             }
             if (src[i] == '*') {
@@ -106,15 +107,15 @@ object Markdown {
                 if (src.spaceAt(stars)) { buffer.append(src, i, stars); i = stars; continue }   // a star before a space opens nothing
             }
             if (src.startsWith("***", i)) {
-                val end = src.closing("***", i)
+                val end = marks.closing("***", i)
                 if (end > i + 3) { flush(); out.add(Inline.Strong(listOf(Inline.Em(parseInline(src.substring(i + 3, end), inLabel))))); i = end + 3; continue }
             }
             if (src.startsWith("**", i)) {
-                val end = src.closing("**", i)
+                val end = marks.closing("**", i)
                 if (end > i + 2) { flush(); out.add(Inline.Strong(parseInline(src.substring(i + 2, end), inLabel))); i = end + 2; continue }
             }
-            if (src[i] == '*') {
-                val end = src.closing("*", i)
+            if (src[i] == '*' && !buffer.endsWith('*')) {   // a star behind a plain star opens nothing
+                val end = marks.closing("*", i)
                 if (end > i + 1) { flush(); out.add(Inline.Em(parseInline(src.substring(i + 1, end), inLabel))); i = end + 1; continue }
             }
             buffer.append(src[i]); i += 1
@@ -139,8 +140,10 @@ object Markdown {
             if (fence != null) {
                 flushParagraph()
                 val body = mutableListOf<String>()
+                val ticks = "```" + fence.groupValues[1].takeWhile { it == '`' }
                 i += 1
-                while (i < lines.size && fenceOf(lines[i]) == null) { body.add(lines[i]); i += 1 }
+                // Only backticks end it, at least as many as began it: "```bash" in between is a line of the block.
+                while (i < lines.size && !lines[i].trim().let { it.startsWith(ticks) && it.all { c -> c == '`' } }) { body.add(lines[i]); i += 1 }
                 i += 1
                 val lang = fence.groupValues[1].trim()
                 blocks.add(Block.CodeBlock(body.joinToString("\n"), lang.ifEmpty { null }))
@@ -159,7 +162,12 @@ object Markdown {
                 var start = 1
                 while (i < lines.size) {
                     val m = (if (ordered) ORDERED else UNORDERED).find(lines[i]) ?: break
-                    if (ordered && items.isEmpty()) start = m.groupValues[1].toInt()
+                    if (ordered) {
+                        val number = m.groupValues[1].toInt()
+                        if (items.isEmpty()) start = number
+                        // Numbers are shown as written: one that does not count on starts a list of its own. Only "1. 1. 1." counts by itself.
+                        else if (number != start + items.size && (number != start || !lines[i - 1].startsWith(lines[i].removeSuffix(m.groupValues[2])))) break
+                    }
                     items.add(parseInline(m.groupValues.last())); i += 1
                 }
                 blocks.add(Block.ListBlock(ordered, items, start))

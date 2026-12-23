@@ -52,6 +52,14 @@ class MarkdownTest {
         assertEquals(listOf(999_999_999), starts("999999999. a"))
     }
 
+    @Test fun aNumberedListShowsTheNumbersAsWritten() {
+        fun numbers(src: String) = Markdown.parse(src).flatMap { b -> (b as Block.ListBlock).items.indices.map { b.start + it } }
+        assertEquals(listOf(24, 26, 31), numbers("24. a\n26. b\n31. c"))
+        assertEquals(listOf(3, 2, 1), numbers("3. a\n2. b\n1. c"))
+        assertEquals(listOf(1, 1, 2, 2, 1), numbers("1. a\n   1. b\n   2. c\n2. d\n   1. e"))
+        assertEquals(listOf(1, 2, 3), numbers("1. a\n1. b\n1. c"))
+    }
+
     @Test fun aLineWithALongNumberIsNoListItem() {
         assertEquals(listOf(Block.Paragraph(listOf(Text("20261222101500. a time")))), Markdown.parse("20261222101500. a time"))
         assertEquals(listOf("ListBlock", "Paragraph", "ListBlock"), Markdown.parse("1. a\n1000000000. b\n2. c").map { it::class.simpleName })
@@ -61,6 +69,13 @@ class MarkdownTest {
         assertEquals(listOf(Block.CodeBlock("not **bold** here")), Markdown.parse("```\nnot **bold** here\n```"))
         assertEquals(listOf(Block.CodeBlock("x = 1", "python")), Markdown.parse("```python\nx = 1\n```"))
         assertEquals(listOf(Block.CodeBlock("dangling")), Markdown.parse("```\ndangling"))
+    }
+
+    @Test fun aCodeBlockEndsAtAsManyBackticksAsBeganIt() {
+        assertEquals(listOf(Block.CodeBlock("a\n```bash\nb"), Block.Paragraph(listOf(Text("c")))), Markdown.parse("```\na\n```bash\nb\n```\nc"))
+        val blocks = Markdown.parse("````\n```bash\nnpm i\n```\n````\nafter")
+        assertEquals("```bash\nnpm i\n```", (blocks[0] as Block.CodeBlock).value)
+        assertEquals(listOf(Block.Paragraph(listOf(Text("after")))), blocks.drop(1))
     }
 
     @Test fun fenceOnOneLine() {
@@ -83,13 +98,18 @@ class MarkdownTest {
     }
 
     @Test fun starsNextToASpace() {
-        for (plain in listOf("0 9 * * 1-5", "*.py and *.ts", "2 * 3 * 4", "x ** 2 + y ** 2", "f(*args, **kwargs)", "5* a, 6* b", "*** a***", "**a **", "**a: ** b"))
+        for (plain in listOf("0 9 * * 1-5", "*.py and *.ts", "2 * 3 * 4", "x ** 2 + y ** 2", "f(*args, **kwargs)", "f(*args, **kwargs) calls g(*args)", "**bold*", "5* a, 6* b", "*** a***", "**a **", "**a: ** b"))
             assertEquals(listOf(Text(plain)), Markdown.parseInline(plain))
         assertEquals(listOf(Em(listOf(Text("a * b")))), Markdown.parseInline("*a * b*"))
         assertEquals(listOf(Em(listOf(Text("see "), Strong(listOf(Text("this"))), Text(" now")))), Markdown.parseInline("*see **this** now*"))
         assertEquals(listOf(Text("*.log and "), Em(listOf(Text("all")))), Markdown.parseInline("*.log and *all*"))
         assertEquals(listOf(Strong(listOf(Text("a"))), Text("* b*")), Markdown.parseInline("**a*** b*"))
         assertEquals(listOf(Text("2"), Em(listOf(Text("3"))), Text("4")), Markdown.parseInline("2*3*4"))
+    }
+
+    @Test fun starsInCode() {
+        assertEquals(listOf(Strong(listOf(Code("src/**/*.py"))), Text(" and "), Em(listOf(Code("count(*)"), Text(" is slow")))), Markdown.parseInline("**`src/**/*.py`** and *`count(*)` is slow*"))
+        assertEquals(listOf(Text("*.py and "), Code("*.ts")), Markdown.parseInline("*.py and `*.ts`"))
     }
 
     @Test fun linkAllowlist() {
@@ -106,13 +126,16 @@ class MarkdownTest {
         fun bare(href: String) = Link(href, listOf(Text(href)))
         assertEquals(listOf(Text("See "), bare("https://a.b/c?d=1"), Text(".")), Markdown.parseInline("See https://a.b/c?d=1."))
         assertEquals(listOf(Text("(at "), bare("http://a.b"), Text("), <"), bare("https://a.b/c_(d)"), Text(">, {[x "), bare("https://a.b"), Text("]}")), Markdown.parseInline("(at http://a.b), <https://a.b/c_(d)>, {[x https://a.b]}"))
+        for (end in listOf("!", "?", ":", ";", "'", "\u201d", "\u00bb", "\u2026", "?!")) assertEquals(listOf(bare("https://a.b/c"), Text(end)), Markdown.parseInline("https://a.b/c$end"))
+        for (whole in listOf("https://a.b/c/", "https://a.b/?q=", "https://a.b/c++", "https://a.b/c_")) assertEquals(listOf(bare(whole)), Markdown.parseInline(whole))
         assertEquals(listOf(Text("https://... or http://")), Markdown.parseInline("https://... or http://"))
         assertEquals(listOf(Link("https://a.b/c_(d)", listOf(Text("c"))), Text(" (e)")), Markdown.parseInline("[c](https://a.b/c_(d)) (e)"))
         assertEquals(listOf(Link("https://a.b", listOf(Strong(listOf(Text("https://c.d")))))), Markdown.parseInline("[**https://c.d**](https://a.b)"))
         assertEquals(listOf(Text("Oh"), Link("https://a.b/c.png", listOf(Text("a cat")))), Markdown.parseInline("Oh![a cat](https://a.b/c.png)"))
-        assertEquals(listOf(bare("https://a.b/c.png")), Markdown.parseInline("![](https://a.b/c.png)"))
+        for (noLabel in listOf("![]", "[]")) assertEquals(listOf(bare("https://a.b/c.png")), Markdown.parseInline("$noLabel(https://a.b/c.png)"))
         assertEquals(listOf(Text("(/c.png)")), Markdown.parseInline("![](/c.png)"))
         assertEquals(listOf(Text("a.py")), Markdown.parseInline("[a.py](a.py)"))
+        assertEquals(listOf(Code("a.py")), Markdown.parseInline("[`a.py`](a.py)"))
         assertEquals(listOf(Text("empty")), Markdown.parseInline("[empty]()"))
     }
 }
