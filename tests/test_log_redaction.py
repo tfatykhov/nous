@@ -300,7 +300,7 @@ SERVER_ENTRY_POINT = """
         "Never served."
 
 
-    def run(app, host, port, log_level):
+    def run(app, host, port, log_level, timeout_graceful_shutdown):
         # What uvicorn.run does first: its Config sets up uvicorn's own logging.
         uvicorn.Config(app, host=host, port=port, log_level=log_level)
         # What a running server then does: a Telegram call, and a model call's headers over HTTP/2.

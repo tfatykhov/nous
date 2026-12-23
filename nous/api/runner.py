@@ -667,6 +667,9 @@ class AgentRunner:
         # to tasks - the F091 _pending_tasks lesson).
         self._ledger_store: LedgerStore | None = None
         self._ledger_pending_tasks: set[asyncio.Task] = set()
+        # stream_chat turns between their start and the moment their post_turn is a task in the set above: a stop
+        # waits for these too, so a turn cut by it still gets its post_turn.
+        self._turns_pending: weakref.WeakSet[asyncio.Future] = weakref.WeakSet()
         # F099 2e: the owner's cancel, as an in-process view (``set_cancelled_roots``); nothing is cancelled until
         # the continuation runner installs one.
         self._root_cancelled: Callable[[UUID], bool] = _no_cancelled_roots
@@ -2355,6 +2358,7 @@ class AgentRunner:
         forked._ledgers = self._ledgers
         forked._ledger_store = self._ledger_store  # harness Phase 1b
         forked._ledger_pending_tasks = self._ledger_pending_tasks
+        forked._turns_pending = self._turns_pending
         # Phase 2.8: compensation wiring -- copied now, and propagated by the
         # setters if it is wired after this fork exists.
         forked._snap_store = self._snap_store
@@ -3955,6 +3959,9 @@ class AgentRunner:
             _f071_exclude = _build_exclude_ids(self._settings, turn_context)
             if _f071_exclude is not None:
                 CURRENT_TURN_EXCLUDE_IDS.set(_f071_exclude)
+            _turn_open = asyncio.get_running_loop().create_future()
+            self._turns_pending.add(_turn_open)
+            _turn_open.add_done_callback(self._turns_pending.discard)
             try:
                 for turn in range(self._settings.max_turns):
                     # Unified block accumulator: keyed by block_index, preserves
@@ -4792,8 +4799,14 @@ class AgentRunner:
                     error=error,
                     thinking_blocks=all_thinking_blocks,
                 )
+                _post = asyncio.ensure_future(
+                    self._cognitive.post_turn(_agent_id, session_id, turn_result, turn_context)
+                )
+                self._ledger_pending_tasks.add(_post)  # a strong reference, and what a stop waits for
+                _post.add_done_callback(self._ledger_pending_tasks.discard)
+                _turn_open.set_result(None)
                 try:
-                    await asyncio.shield(self._cognitive.post_turn(_agent_id, session_id, turn_result, turn_context))
+                    await asyncio.shield(_post)
                 except (asyncio.CancelledError, Exception):
                     logger.warning("post_turn cleanup interrupted for session %s", session_id)
                 self._check_safety_net(turn_context, all_tool_results)

@@ -167,7 +167,7 @@ async def test_dates_show_on_chunk_and_episode_lines_and_apply_without_restart(d
     s = corpus_settings(_agent())
     AutonomyStore(None, s)._set("recall_deep_source_dates_enabled", True)  # the screen's live write
     txt, _ = await render_corpus(db, s)
-    day = NOW.date().isoformat()  # the corpus episodes start now()
+    day = datetime.now(UTC).date().isoformat()  # the corpus episodes start now(); NOW is from import time
     rows = [line for line in txt.splitlines() if re.match(r"^\d+\. \[(chunk|episode)\]", line)]
     assert rows and all(f" [{day}] (id: " in line for line in rows), rows
     fact_rows = [line for line in txt.splitlines() if re.match(r"^\d+\. \[fact\]", line)]

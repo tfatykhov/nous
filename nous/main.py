@@ -54,6 +54,9 @@ _RETENTION_SWEEP_INTERVAL_SECONDS = 86400
 _EXECUTION_LEDGER_RETRY_SECONDS = 60
 # F108: seconds shutdown waits for the work-view writer's pending rows before the pool closes.
 _WORK_VIEW_DRAIN_SECONDS = 5.0
+# Seconds into a stop at which uvicorn ends the requests still open (a live stream, a waiting read), so the server's
+# own shutdown below has time to run. docker-compose.yml's stop_grace_period leaves room for this and the shutdown.
+GRACEFUL_SHUTDOWN_SECONDS = 15
 
 
 async def _execution_ledger_maintenance_loop(
@@ -2655,9 +2658,18 @@ async def shutdown_components(components: dict) -> None:
         except (asyncio.CancelledError, Exception):
             pass
     _runner = components.get("runner")
-    _ledger_tasks = [t for t in getattr(_runner, "_ledger_pending_tasks", ()) if not t.done()]
-    if _ledger_tasks:
-        await asyncio.wait(_ledger_tasks, timeout=5)
+    # Turns that a stop cut off: a turn is waited for until its post_turn task exists, and then that task, so the
+    # list is read again after each wait.
+    try:
+        async with asyncio.timeout(5):
+            while _ledger_tasks := [
+                t
+                for t in (*getattr(_runner, "_ledger_pending_tasks", ()), *getattr(_runner, "_turns_pending", ()))
+                if not t.done()
+            ]:
+                await asyncio.wait(_ledger_tasks)
+    except TimeoutError:
+        pass
 
     # F091: stop the retrieval-log retention sweep and unregister the sink so a
     # restarted process never writes through a logger bound to a closed pool.
@@ -2996,6 +3008,7 @@ def main() -> None:
         host=settings.host,
         port=settings.port,
         log_level=settings.log_level,
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
     )
 
 
