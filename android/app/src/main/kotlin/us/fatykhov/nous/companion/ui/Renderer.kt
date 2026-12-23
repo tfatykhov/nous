@@ -7,13 +7,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -40,8 +37,8 @@ fun Render(componentId: String, scope: Scope?, depth: Int, ancestors: List<Strin
     val host = LocalSurfaceHost.current
     val walker = Walker(UiRegistry.names)
     when (val n = rememberShown(host, componentId, scope, depth, ancestors) { walker.resolve(host.surface, componentId, scope, depth, ancestors) }) {
-        is Node.Placeholder -> Text("⟳", modifier = Modifier.testTag("${Tags.PLACEHOLDER}:${n.reason} at ${n.componentId}"), color = LocalNousTheme.current.muted)
-        is Node.Dangling -> Text("…", modifier = Modifier.testTag("${Tags.PLACEHOLDER}:waiting for ${n.componentId}"), color = LocalNousTheme.current.muted)
+        is Node.Placeholder -> Text("Loading", modifier = Modifier.testTag("${Tags.PLACEHOLDER}:${n.reason} at ${n.componentId}"), color = LocalNousTheme.current.muted)
+        is Node.Dangling -> Text("Loading", modifier = Modifier.testTag("${Tags.PLACEHOLDER}:waiting for ${n.componentId}"), color = LocalNousTheme.current.muted)
         is Node.Unknown -> FallbackCard(n.component)
         is Node.Render -> UiRegistry.renderers[n.component]!!.invoke(n)
     }
@@ -54,13 +51,13 @@ fun FallbackCard(component: String) {
     val host = LocalSurfaceHost.current
     Column(
         modifier = Modifier.fillMaxWidth()
-            .border(1.dp, t.border, RoundedCornerShape(8.dp)).padding(12.dp)
+            .border(1.dp, t.border, RoundedCornerShape(Dimens.tile)).padding(12.dp)
             .testTag("${Tags.FALLBACK}:$component"),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(buildString { append(component); append(" isn't supported in the Android beta yet.") }, color = t.text, fontSize = 14.sp)
-        TextButton(onClick = { UrlOpener.open(host.graph.appContext, host.graph.webBaseUrl() + "/companion/a/" + java.net.URLEncoder.encode(host.surfaceId, "UTF-8")) }) {
-            Text("Open in web", color = t.accent, fontWeight = FontWeight.SemiBold)
+        Text(buildString { append(component); append(" isn't supported in the Android beta yet.") }, style = NousType.body, color = t.text)
+        NousButton(onClick = { UrlOpener.open(host.graph.appContext, host.graph.webBaseUrl() + "/companion/a/" + java.net.URLEncoder.encode(host.surfaceId, "UTF-8")) }) {
+            Text("Open in web")
         }
     }
 }
@@ -75,11 +72,11 @@ fun Children(children: JsonElement?, node: Node.Render) {
     // `updateComponents` that inserts or reorders children would otherwise
     // hand a sibling's remembered state (a Modal's open, a Tabs' selection,
     // a Button's busy) to whichever component now sits at that position.
-    for (c in slots) when (c) {
-        is Child.Static -> androidx.compose.runtime.key(c.componentId) { Render(c.componentId, node.scope, node.depth, node.ancestors) }
-        is Child.Template -> androidx.compose.runtime.key(c.componentId, c.scope) { Render(c.componentId, c.scope, node.depth, node.ancestors) }
-        is Child.Omitted -> Text(c.note, color = LocalNousTheme.current.muted, fontSize = 12.sp)
-    }
+    for (c in slots) androidx.compose.runtime.key(c) { when (c) {   // around the `when`: inside a branch a key only sees its own branch
+        is Child.Static -> Render(c.componentId, node.scope, node.depth, node.ancestors)
+        is Child.Template -> Render(c.componentId, c.scope, node.depth, node.ancestors)
+        is Child.Omitted -> Text(c.note, style = NousType.small, color = LocalNousTheme.current.muted)
+    } }
 }
 
 /** A single `child` id prop. */

@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -20,7 +21,8 @@ class TokenWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         // Disconnected since it was enqueued: there is no address to register with.
         if (graph.settings.firebaseOptions == null || !graph.settings.configured) return Result.success()
         val token = try { FirebaseMessaging.getInstance().token.await() } catch (e: Exception) {
-            TokenState.lastError = "token: ${e.message}"; return Result.retry()
+            if (e is CancellationException) throw e   // a newer registration takes its place
+            TokenState.lastError = "token: ${e.message}"; graph.push.noToken(); return Result.retry()
         }
         val body = buildJsonObject {
             put("installation_id", graph.settings.installationId)
@@ -36,10 +38,8 @@ class TokenWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val res = try { graph.http.putJson("/a2ui/push/tokens", body.toString()) } catch (e: Exception) {
             TokenState.lastError = "register: ${e.message}"; return Result.retry()
         }
-        val (outcome, error) = registrationOutcome(res.status, res.body)
-        TokenState.lastError = error
-        return when (outcome) {
-            Registration.DONE -> { TokenState.registeredAt = System.currentTimeMillis(); Result.success() }
+        return when (graph.push.answered(res.status, res.body)) {
+            Registration.DONE -> Result.success()
             Registration.RETRY -> Result.retry()
             Registration.STOP -> Result.failure()
         }

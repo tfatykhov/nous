@@ -2,8 +2,11 @@ package us.fatykhov.nous.companion
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -34,6 +37,7 @@ import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.NousThemed
+import us.fatykhov.nous.companion.ui.PairScreen
 import us.fatykhov.nous.companion.ui.SettingsScreen
 import us.fatykhov.nous.companion.ui.Themes
 import java.net.InetAddress
@@ -104,12 +108,17 @@ class PairingOrderTest {
     }
 
     private fun calls(method: String, path: String) = seen.filter { it.method == method && it.url.encodedPath == path }
-    private fun settings(g: AppGraph, onDisconnect: () -> Unit = {}) = rule.setContent { NousThemed(Themes.nousDefault) { SettingsScreen(g, onDisconnect) { } } }
+    private val onPair = mutableStateOf(false)
+    private fun settings(g: AppGraph, onDisconnect: () -> Unit = {}) =
+        rule.setContent { NousThemed(Themes.nousDefault) { if (onPair.value) PairScreen(g, onBack = { }) { } else SettingsScreen(g, onDisconnect) { } } }
 
+    /** Sends a code from the Pair screen and goes back to Settings while the server answers. */
     private fun startPairing() {
+        rule.runOnIdle { onPair.value = true }
         rule.onNode(hasSetTextAction()).performTextInput("K7QM2XRD")
-        rule.onNodeWithText("Pair this device").performClick()
+        rule.onNode(hasText("Pair this phone") and hasClickAction()).performClick()
         idleMainUntil("the redeem is in flight") { arrived.count == 0L }
+        rule.runOnIdle { onPair.value = false }
     }
 
     // ------------------------------------------------------------- one at a time
@@ -120,7 +129,7 @@ class PairingOrderTest {
         var disconnected = 0
         settings(g) { disconnected++ }
         startPairing()
-        rule.onNodeWithText("Disconnect this phone").performScrollTo().assertIsNotEnabled()   // the screen offers no race
+        rule.onNodeWithText("Remove this phone").performScrollTo().assertIsNotEnabled()       // the screen offers no race
         rule.runOnIdle { g.pairing.disconnect { disconnected++ } }                           // a request that arrives anyway waits
         release.countDown()
         idleMainUntil("both finished") { !g.pairing.state.busy }
@@ -141,7 +150,7 @@ class PairingOrderTest {
         val g = graph()
         settings(g)
         startPairing()
-        rule.runOnIdle { g.pairing.unpair() }   // Settings shows no Unpair until paired; a request that arrives anyway waits
+        rule.runOnIdle { g.pairing.unpair() }   // no screen offers it; a request that arrives anyway waits
         release.countDown()
         idleMainUntil("both finished") { !g.pairing.state.busy }
 
@@ -157,9 +166,10 @@ class PairingOrderTest {
         heldPath = "DELETE"   // the disconnect's first call to the server
         val g = graph(paired = true)
         settings(g)
-        rule.onNodeWithText("Disconnect this phone").performScrollTo().performClick()
+        rule.onNodeWithText("Remove this phone").performScrollTo().performClick()
+        rule.onNodeWithText("Remove").performClick()
         idleMainUntil("the disconnect is in flight") { arrived.count == 0L }
-        rule.onNodeWithText("Unpair").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithText("Removing…").performScrollTo().assertIsNotEnabled()
         rule.runOnIdle { g.pairing.pair("K7QM2XRD") }   // a request that arrives anyway waits, then finds nothing configured
         release.countDown()
         idleMainUntil("both finished") { !g.pairing.state.busy }
@@ -192,7 +202,7 @@ class PairingOrderTest {
         heldPath = "/a2ui/devices/unpair"
         val g = graph(paired = true)
         settings(g)
-        rule.onNodeWithText("Unpair").performClick()
+        rule.runOnIdle { g.pairing.unpair() }
         idleMainUntil("the unpair is in flight") { arrived.count == 0L }
         rule.runOnIdle { g.lifecycle.onStop(owner) }
         release.countDown()

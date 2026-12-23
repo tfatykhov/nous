@@ -43,11 +43,11 @@ class AppGraph(
         get() = field.also { storeChanges.intValue }
 
     /**
-     * Whether the configured address is plain http on a build that will not use clear text
-     * (the release build): nothing can reach it, and the screens say to use the https address.
+     * Whether [address] (the configured one, or one that is being typed) is plain http on a build that will
+     * not use clear text (the release build): nothing can reach it, and the screens say to use the https address.
      */
-    fun needsHttps(): Boolean {
-        val e = Endpoints.of(settings.baseUrl) ?: return false
+    fun needsHttps(address: String = settings.baseUrl): Boolean {
+        val e = Endpoints.of(address) ?: return false
         return e.scheme == "http" && !cleartextPermitted(e.host)
     }
 

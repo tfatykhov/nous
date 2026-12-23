@@ -87,6 +87,8 @@ dependencies {
 tasks.withType<Test>().configureEach {
     workingDir = projectDir
     systemProperty("nous.repoRoot", "../..")
+    // The app writes times in the zone of the phone: here always UTC, whatever the computer uses.
+    systemProperty("user.timezone", "UTC")
     val root = rootProject.layout.projectDirectory.dir("..")
     inputs.dir(root.dir("nous/a2ui/catalogs")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("catalogs")
     inputs.dir(root.dir("tests/fixtures/a2ui")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("fixtures")

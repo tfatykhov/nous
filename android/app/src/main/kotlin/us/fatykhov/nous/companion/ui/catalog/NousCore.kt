@@ -2,13 +2,13 @@ package us.fatykhov.nous.companion.ui.catalog
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,12 +28,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -45,37 +45,33 @@ import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.GNode
 import us.fatykhov.nous.companion.core.Graphs
 import us.fatykhov.nous.companion.core.Node
+import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.ui.Children
+import us.fatykhov.nous.companion.ui.Dimens
+import us.fatykhov.nous.companion.ui.Hairline
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NousType
+import us.fatykhov.nous.companion.ui.Pill
+import us.fatykhov.nous.companion.ui.PillTone
+import us.fatykhov.nous.companion.ui.ValueRow
+import us.fatykhov.nous.companion.ui.rememberShown
 import us.fatykhov.nous.companion.ui.str
 
 @Composable
-private fun Panel(stripe: Color, content: @Composable () -> Unit) {
-    val t = LocalNousTheme.current
-    Row(modifier = Modifier.fillMaxWidth().background(t.surface, RoundedCornerShape(8.dp)).border(1.dp, t.border, RoundedCornerShape(8.dp))) {
-        Box(Modifier.width(3.dp).height(24.dp).background(stripe))
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
-    }
-}
-
-@Composable
-private fun Badge(text: String, color: Color) {
-    Text(text.uppercase(), color = color, fontSize = 11.sp, letterSpacing = 1.sp,
-        modifier = Modifier.border(1.dp, color, RoundedCornerShape(999.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
-}
+private fun CardTitle(words: String) = if (words.isEmpty()) Unit else Text(words, style = NousType.cardTitle, color = LocalNousTheme.current.text, modifier = Modifier.semantics { heading() })
 
 @Composable
 fun ApprovalPanelView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
-    val title = host.text(node.props["title"], node.scope)
     val summary = host.text(node.props["summary"], node.scope)
     val risk = host.text(node.props["risk"], node.scope)
-    Panel(t.warn) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Badge("escalation", t.warn); Text(title, color = t.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
-        if (summary.isNotEmpty()) Text(summary, color = t.text, fontSize = 15.sp)
-        if (risk.isNotEmpty()) Text("Risk: $risk", color = t.crit, fontSize = 15.sp)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        CardTitle(host.text(node.props["title"], node.scope))
+        if (summary.isNotEmpty()) Text(summary, style = NousType.body, color = t.text)
+        if (risk.isNotEmpty()) Text("Risk: $risk", style = NousType.body, color = t.text)
+        rememberShown(host) { Words.waitingSince(host.store.createdAt[host.surfaceId]) }?.let { Text(it, style = NousType.small, color = t.muted) }
     }
 }
 
@@ -84,68 +80,64 @@ fun ActionReviewCardView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val comp = host.resolve(node.props["compensation"], node.scope) as? JsonObject
     val revertible = (comp?.get("revertible") as? JsonPrimitive)?.booleanOrNull == true
-    Panel(t.accent) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Badge("action review", t.accent); Text(host.text(node.props["title"], node.scope), color = t.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
-        for ((k, key) in listOf("Did" to "did", "Why" to "why", "Cost" to "cost")) {
-            val v = host.text(node.props[key], node.scope); if (v.isEmpty()) continue
-            Text(k, color = t.muted, fontSize = 12.sp); Text(v, color = t.text, fontSize = 15.sp)
+    val undo = if (revertible) "Revertible." else "Not revertible." + (comp?.str("note")?.let { " $it" } ?: "")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CardTitle(host.text(node.props["title"], node.scope))
+        for ((name, words) in listOf("Did", "Why", "Cost").map { it to host.text(node.props[it.lowercase()], node.scope) } + ("Undo" to undo)) {
+            if (words.isNotEmpty()) Column { Text(name, style = NousType.small, color = t.muted); Text(words, style = NousType.body, color = t.text) }
         }
-        Text("Undo", color = t.muted, fontSize = 12.sp)
-        Text(if (revertible) "Revertible." else "Not revertible." + (comp?.str("note")?.let { " $it" } ?: ""), color = if (revertible) t.text else t.muted, fontSize = 15.sp)
     }
 }
 
 @Composable
 fun StatTileView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
-    val intent = node.props.str("intent")?.takeIf { it in setOf("neutral", "good", "bad", "warn") } ?: "neutral"
-    val stripe = when (intent) { "good" -> t.ok; "bad" -> t.crit; "warn" -> t.warn; else -> t.border }
-    val valueColor = if (intent == "neutral") t.text else stripe
-    Panel(stripe) {
-        Text(host.text(node.props["label"], node.scope).uppercase(), color = t.muted, fontSize = 12.sp, letterSpacing = 0.5.sp)
-        Text(host.text(node.props["value"], node.scope), color = valueColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        host.text(node.props["delta"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, color = t.muted, fontSize = 13.sp) }
+    // The colour is on the change. Without one it is on a word, as on the web: a colour alone does not reach everyone.
+    val (word, ink) = when (node.props.str("intent")) { "good" -> "good" to t.ok; "bad" -> "bad" to t.crit; "warn" -> "warning" to t.warn; else -> "" to t.muted }
+    Tile(Modifier.semantics(mergeDescendants = true) {}, gap = 0.dp) {
+        Text(host.text(node.props["value"], node.scope), style = NousType.figure, color = t.text)
+        Text(host.text(node.props["label"], node.scope), style = NousType.pill, color = t.muted)
+        host.text(node.props["delta"], node.scope).ifEmpty { word }.takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.pill, color = ink) }
     }
 }
 
 @Composable
-fun StatRowView(node: Node.Render) {
-    Row(modifier = Modifier.fillMaxWidth().widthIn(max = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Children(node.props["children"], node) }
-}
+fun StatRowView(node: Node.Render) = EqualParts(3) { Children(node.props["children"], node) }
 
 @Composable
 fun KeyValueTableView(node: Node.Render) {
-    val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
+    val host = LocalSurfaceHost.current
     val (rows, omitted) = Functions.splitTruncation(((host.resolve(node.props["rows"], node.scope) as? JsonArray) ?: JsonArray(emptyList())).toList())
     Column(modifier = Modifier.fillMaxWidth()) {
-        rows.forEach { r ->
+        rows.forEachIndexed { i, r ->
             val o = r as? JsonObject
-            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(Functions.toDisplayString(o?.get("key")), color = t.muted, fontSize = 14.sp, modifier = Modifier.width(120.dp))
-                Text(Functions.toDisplayString(o?.get("value")), color = t.text, fontSize = 14.sp)
-            }
+            if (i > 0) Hairline()
+            ValueRow(Functions.toDisplayString(o?.get("key")), Functions.toDisplayString(o?.get("value")))
         }
-        if (omitted != null) Text(Functions.omittedNote(omitted), color = t.muted, fontSize = 12.sp)
+        if (omitted != null) Omitted(omitted)
     }
 }
+
+/** How many rows Nous left out. */
+@Composable
+private fun Omitted(count: Int) = Text(Functions.omittedNote(count), style = NousType.small, color = LocalNousTheme.current.muted)
 
 @Composable
 fun DecisionCardView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val outcome = host.text(node.props["outcome"], node.scope)
-    val settled = outcome.isNotEmpty() && outcome != "pending"
     val stakes = host.text(node.props["stakes"], node.scope)
     val rawConf = host.resolve(node.props["confidence"], node.scope)
     val conf = ((rawConf as? JsonPrimitive)?.let { if (it.isString) it.content.trim().takeIf { s -> s.isNotEmpty() }?.toDoubleOrNull() else Functions.jsNumberOf(it) })
         ?.takeIf { it.isFinite() && it in 0.0..1.0 }?.let { Math.round(it * 100).toInt() }
-    Panel(if (settled) t.border else t.accent) {
-        Text(host.text(node.props["description"], node.scope), color = t.text, fontSize = 15.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (stakes.isNotEmpty()) Badge(stakes, if (stakes == "high" || stakes == "critical") t.crit else t.muted)
-            host.text(node.props["category"], node.scope).takeIf { it.isNotEmpty() }?.let { Badge(it, t.muted) }
-            conf?.let { Badge("$it% conf", t.muted) }
-            if (settled) Badge(outcome, if (outcome == "success") t.ok else if (outcome == "failure") t.crit else t.muted)
-            Text(host.text(node.props["decisionId"], node.scope).take(8), color = t.muted, fontSize = 12.sp)
+    Tile(gap = 8.dp) {
+        Text(host.text(node.props["description"], node.scope), style = NousType.body, color = t.text)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            if (stakes.isNotEmpty()) Pill("$stakes stakes", if (stakes == "high" || stakes == "critical") PillTone.Warn else PillTone.Plain)
+            host.text(node.props["category"], node.scope).takeIf { it.isNotEmpty() }?.let { Pill(it) }
+            conf?.let { Pill("$it% sure") }
+            if (outcome.isNotEmpty() && outcome != "pending") Pill(outcome, if (outcome == "success") PillTone.Ok else if (outcome == "failure") PillTone.Warn else PillTone.Plain)
+            Text(host.text(node.props["decisionId"], node.scope).take(8), style = NousType.small, color = t.muted)
         }
     }
 }
@@ -160,7 +152,7 @@ fun ConfidenceMeterView(node: Node.Render) {
             drawRoundRect(t.border, cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()))
             drawRoundRect(band, size = size.copy(width = (size.width * v).toFloat()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()))
         }
-        Text(Functions.toFixed(v, 2), color = t.text, fontFamily = t.mono, fontSize = 13.sp)
+        Text(Functions.toFixed(v, 2), style = NousType.small, color = t.text)
     }
 }
 
@@ -172,15 +164,13 @@ fun TimelineView(node: Node.Render) {
         rows.forEach { r ->
             val o = r as? JsonObject
             val flag = (o?.get("flag") as? JsonPrimitive)?.booleanOrNull == true
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(Functions.toDisplayString(o?.get("at")), color = if (flag) t.warn else t.muted, fontFamily = t.mono, fontSize = 12.sp, modifier = Modifier.width(64.dp))
-                Column {
-                    Text(Functions.toDisplayString(o?.get("label")), color = t.text, fontSize = 14.sp, fontWeight = if (flag) FontWeight.SemiBold else FontWeight.Normal)
-                    Functions.toDisplayString(o?.get("detail")).takeIf { it.isNotEmpty() }?.let { Text(it, color = t.muted, fontSize = 13.sp) }
-                }
+            Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                Text(Functions.toDisplayString(o?.get("label")), style = if (flag) NousType.rowValue else NousType.row, color = t.text)
+                val below = listOf("at", "detail").map { Functions.toDisplayString(o?.get(it)) }.filter { it.isNotEmpty() }
+                if (below.isNotEmpty()) Text(below.joinToString(", "), style = NousType.small, color = if (flag) t.warn else t.muted)
             }
         }
-        if (omitted != null) Text(Functions.omittedNote(omitted), color = t.muted, fontSize = 12.sp)
+        if (omitted != null) Omitted(omitted)
     }
 }
 
@@ -191,7 +181,7 @@ fun DagGraphView(node: Node.Render) {
     val edges = Graphs.dagEdges(host.resolve(node.props["edges"], node.scope), nodes)
     val layout = Graphs.dagLayout(nodes, edges)
     val density = androidx.compose.ui.platform.LocalDensity.current
-    Box(modifier = Modifier.fillMaxWidth().widthIn(max = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp).horizontalScroll(rememberScrollState()).background(t.surface, RoundedCornerShape(8.dp)).border(1.dp, t.border, RoundedCornerShape(8.dp)).padding(6.dp)) {
+    Box(modifier = Modifier.fillMaxWidth().widthIn(max = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp).background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).horizontalScroll(rememberScrollState()).padding(8.dp)) {
         Canvas(modifier = Modifier.width(with(density) { layout.width.toFloat().toDp() }).height(with(density) { layout.height.toFloat().toDp() })) {
             for (e in edges) {
                 val a = layout.pos[e.from] ?: continue; val b = layout.pos[e.to] ?: continue
@@ -204,9 +194,9 @@ fun DagGraphView(node: Node.Render) {
         }
         // labels as text overlays are not needed for the beta sweep; names show in the title strip
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         for ((label, tok) in listOf("completed" to "ok", "running" to "accent", "failed" to "crit", "pending" to "muted"))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Box(Modifier.width(8.dp).height(8.dp).background(t.token(tok), RoundedCornerShape(4.dp))); Text(label, color = t.muted, fontSize = 11.sp) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Box(Modifier.width(8.dp).height(8.dp).background(t.token(tok), CircleShape)); Text(label, style = NousType.small, color = t.muted) }
     }
 }
 
@@ -251,7 +241,7 @@ fun MemoryGraphView(node: Node.Render) {
             host.store.patchLocal(host.surfaceId, "/edges", JsonArray(mergedEdges))
         }
     }
-    Column(modifier = Modifier.fillMaxWidth().background(t.surface, RoundedCornerShape(8.dp)).border(1.dp, t.border, RoundedCornerShape(8.dp)).padding(6.dp)) {
+    Tile {
         Canvas(modifier = Modifier.testTag("memory graph").fillMaxWidth().height(with(density) { Graphs.GRAPH_H.toFloat().toDp() })
             .pointerInput(nodes, pos) {
                 detectTapGestures { off ->
@@ -274,7 +264,7 @@ fun MemoryGraphView(node: Node.Render) {
                 if (n.id == selected) drawCircle(t.text, radius = r, center = Offset(p.x.toFloat() * sx, p.y.toFloat()), style = Stroke(2f))
             }
         }
-        if (busy) Text("expanding…", color = t.muted, fontSize = 12.sp)
+        if (busy) Text("Expanding…", style = NousType.small, color = t.muted)
         if (error.isNotEmpty()) us.fatykhov.nous.companion.ui.ActionError(error, refusal)
     }
 }

@@ -20,8 +20,11 @@ import java.util.Locale
 /** Template scope for `{componentId, path}` children (`Scope` in pointer.ts). */
 data class Scope(val base: String, val index: Int)
 
-/** [pressed] is true only while a button press is handled. Drawing evaluates the same calls, any number of times. */
-data class EvalContext(val dataModel: JsonElement, val scope: Scope? = null, val pressed: Boolean = false)
+/**
+ * [pressed] is true only while a button press is handled. Drawing evaluates the same calls, any number of times.
+ * [depth] says how many expressions this one is inside of, [work] how much was filled in so far, for all of them together.
+ */
+data class EvalContext(val dataModel: JsonElement, val scope: Scope? = null, val pressed: Boolean = false, val depth: Int = 0, val work: IntArray = IntArray(1))
 
 /** Local ValidationResult shape (no upstream schema): {valid, message?}. */
 data class ValidationResult(val valid: Boolean, val message: String? = null)
@@ -96,8 +99,9 @@ class Functions(
 
         fun omittedNote(omitted: Int?): String = when {
             omitted == null -> ""
-            omitted > 0 -> "…and $omitted more not shown (source over budget)"
-            else -> "…more not shown (source over budget)"
+            omitted == 1 -> "1 more is not shown."
+            omitted > 0 -> "$omitted more are not shown."
+            else -> "More are not shown."
         }
 
         fun isSafeUrl(url: String) = Markdown.isSafeUrl(url)
@@ -249,7 +253,11 @@ class Functions(
             if (template[i] == '\\' && template.startsWith("\${", i + 1)) { out.append("\${"); i += 3 }
             else if (template[i] == '$' && i + 1 < template.length && template[i + 1] == '{') {
                 val (expr, next) = scanBraced(template, i + 2)
-                out.append(toDisplayString(evalExpression(expr.trim(), ctx))); i = next
+                val text = toDisplayString(evalExpression(expr.trim(), ctx))
+                // A chain of texts that each use the next one twice is not deep, but doubles at each step.
+                ctx.work[0] += 1 + text.length
+                check(ctx.work[0] <= 100_000) { "a text grows too long" }
+                out.append(text); i = next
             } else { out.append(template[i]); i += 1 }
         }
         return out.toString()
@@ -271,7 +279,9 @@ class Functions(
     private val FN = JsRegex.compile("""^(@?[A-Za-z_]\w*)\((.*)\)$""", RegexOption.DOT_MATCHES_ALL)
     private val NUM = JsRegex.compile("""^-?\d+(\.\d+)?$""")
 
-    private fun evalExpression(expr: String, ctx: EvalContext): JsonElement? {
+    private fun evalExpression(expr: String, outer: EvalContext): JsonElement? {
+        check(outer.depth < 100) { "a text contains itself" }   // before the stack overflows
+        val ctx = outer.copy(depth = outer.depth + 1)
         if (expr == "") return JsonPrimitive("")
         if (expr.startsWith("\${") && expr.endsWith("}")) return evalExpression(expr.substring(2, expr.length - 1).trim(), ctx)
         if ((expr.startsWith("'") && expr.endsWith("'")) || (expr.startsWith("\"") && expr.endsWith("\""))) return JsonPrimitive(expr.substring(1, expr.length - 1))

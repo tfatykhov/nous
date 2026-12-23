@@ -1,8 +1,10 @@
 package us.fatykhov.nous.companion
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
@@ -16,7 +18,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // The navy bar lies under the status bar by day and in the dark, so its icons are always light. Below, they follow the page.
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
         // A rebuilt screen shows what was open. The intent is still the one that started the app and may name another card.
         route = if (savedInstanceState == null) routeFor(intent) else routeOf(savedInstanceState.getString("route"))
         setContent { CompanionApp((application as NousApp).graph, route) { route = it } }

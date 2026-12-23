@@ -1,12 +1,12 @@
 package us.fatykhov.nous.companion
 
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
+import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -20,14 +20,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.data.AppGraph
-import us.fatykhov.nous.companion.ui.LocalSurfaceHost
-import us.fatykhov.nous.companion.ui.NousThemed
-import us.fatykhov.nous.companion.ui.Render
-import us.fatykhov.nous.companion.ui.SurfaceHost
+import us.fatykhov.nous.companion.ui.CompanionApp
+import us.fatykhov.nous.companion.ui.Route
 import us.fatykhov.nous.companion.ui.Tags
-import us.fatykhov.nous.companion.ui.Themes
-import java.io.File
 
 /**
  * PR 5: the F096 report app — the one whole-app fixture CI keeps byte-
@@ -56,9 +53,9 @@ class ReportAppTest {
                 put("components", doc["components"]!!); put("dataModel", doc["dataModel"]!!)
             })
         })
-        val host = SurfaceHost(graph, "nous:agent:micro_app:f096")
-        assertEquals("report", Themes.byId(host.surface!!.theme).id)
-        rule.setContent { NousThemed(Themes.byId(host.surface!!.theme)) { CompositionLocalProvider(LocalSurfaceHost provides host) { Render("root", null, 0, emptyList()) } } }
+        graph.settings.baseUrl = "https://nous.invalid"
+        graph.store.connection = Connection.LIVE
+        rule.setContent { CompanionApp(graph, Route.Surface("nous:agent:micro_app:f096")) { } }
         rule.waitForIdle()
         assertEquals("fallback cards", 0, nodesTagged(Tags.FALLBACK).size)
         assertEquals("placeholders", 0, nodesTagged(Tags.PLACEHOLDER).size)

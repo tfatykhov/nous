@@ -60,6 +60,13 @@ object Shell {
         return try { Functions.toDisplayString(functions.resolveDynamic(raw, EvalContext(surface.dataModel))).trim() } catch (_: Exception) { "" }
     }
 
+    /** Whether Nous wrote the figures of every Section of an app itself. Then one line at the top says so for all of them. */
+    fun onlyModelFigures(surface: SurfaceState): Boolean {
+        val sections = (surface.components["root"]?.get("children") as? JsonArray).orEmpty()
+            .mapNotNull { it.stringOrNull?.let(surface.components::get) }.filter { it["component"]?.stringOrNull == "Section" }
+        return sections.isNotEmpty() && sections.all { it["provenance"]?.stringOrNull == "model" }
+    }
+
     fun chipName(surface: SurfaceState, functions: Functions): String {
         if (kindOf(surface.surfaceId) != "micro_app") return ""
         return headerTitle(surface, functions).ifEmpty { surface.title }.trim()

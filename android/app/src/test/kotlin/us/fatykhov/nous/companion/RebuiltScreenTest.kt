@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
@@ -46,17 +47,18 @@ class RebuiltScreenTest {
 
     @Test fun a_typed_pairing_code_stays() {
         show(Route.Settings)
+        rule.onNodeWithText("Pair this phone").performScrollTo().performClick()
         rule.onNode(hasSetTextAction()).performTextInput("K7QM2XRD")
         screen.emulateSavedInstanceStateRestore()
         rule.onNodeWithText("K7QM2XRD").assertExists()
     }
 
-    @Test fun an_armed_close_is_asked_again() {
+    @Test fun closing_for_good_is_asked_again() {
         show(Route.Surface("s"), """{"id":"root","component":"AppFooter"}""")
-        rule.onNodeWithText("close").performClick()
-        rule.onNodeWithText("sure? close").assertExists()
+        rule.onNodeWithText("Close for good").performClick()
+        rule.onNodeWithText("Close this app for good?").assertExists()
         screen.emulateSavedInstanceStateRestore()
-        rule.onNodeWithText("close").assertExists()
-        rule.onNodeWithText("sure? close").assertDoesNotExist()
+        rule.onNodeWithText("Close for good").assertExists()
+        rule.onNodeWithText("Close this app for good?").assertDoesNotExist()
     }
 }

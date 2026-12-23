@@ -32,6 +32,11 @@ class Settings(context: Context) {
         }
         set(v) { listOf("project_id", "application_id", "api_key", "sender_id").forEach { k -> if (v == null) props.remove("fb.$k") else props.setProperty("fb.$k", v[k]) }; save() }
 
+    /** How the last registration for notifications ended (PushManager.settle); null when none has. Kept, because without a connection no new answer comes. */
+    var registration: String?
+        get() = props.getProperty("registration")
+        set(v) { if (v == null) props.remove("registration") else props.setProperty("registration", v); save() }
+
     val configured: Boolean get() = baseUrl.isNotEmpty()
 
     fun clear() { props.clear(); save() }

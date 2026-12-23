@@ -38,7 +38,7 @@ class WalkerTest {
             """{"items":[{"label":"a"},{"label":"b"},{"_truncated":true,"omitted":4}]}""",
         )
         val kids = w.children(s, s.components["root"]!!["children"], null)
-        assertEquals(listOf(Child.Template("row", Scope("/items/0", 0)), Child.Template("row", Scope("/items/1", 1)), Child.Omitted("…and 4 more not shown (source over budget)")), kids)
+        assertEquals(listOf(Child.Template("row", Scope("/items/0", 0)), Child.Template("row", Scope("/items/1", 1)), Child.Omitted("4 more are not shown.")), kids)
         assertEquals(emptyList(), w.sweep(s))
     }
 

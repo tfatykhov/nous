@@ -99,6 +99,10 @@ class SyncEngine(
             val idx = Json.parseToJsonElement(index.body).jsonObject
             val surfaces = (idx["surfaces"] as? JsonArray) ?: JsonArray(emptyList())
             val ids = surfaces.mapNotNull { (it as? JsonObject)?.get("surface_id")?.stringOrNull }
+            for (s in surfaces) (s as? JsonObject)?.get("surface_id")?.stringOrNull?.let { id ->
+                s["created_at"]?.stringOrNull?.let { store.createdAt[id] = it }
+                s["updated_at"]?.stringOrNull?.let { store.updatedAt[id] = it }
+            }
             store.pruneAbsent(ids.toSet())
             for (id in ids) {
                 val res = http.get("/a2ui/surfaces/" + encodeURIComponent(id))
@@ -173,6 +177,9 @@ class SyncEngine(
         else -> PairingWords.TAP_NOT_PAIRED to r
     }
 
+    /** It may have arrived all the same. A card whose answer Nous has goes away, and a second answer to it is refused. */
+    private val NO_REPLY = "No answer from Nous. If nothing changes, try again."
+
     /** R8: a rejection resolves, never throws. Nonce inside `action`; the model rides along. */
     suspend fun postAction(surfaceId: String, name: String, sourceComponentId: String, context: JsonObject): ActionResult {
         val s = store.surfaces[surfaceId]
@@ -198,7 +205,7 @@ class SyncEngine(
             if (refusal != null) refusedTap(refusal).let { (words, r) -> ActionResult(false, words, refusal = r) }
             else if (!res.ok) ActionResult(false, ((p?.get("error") as? JsonObject)?.get("message")?.stringOrNull) ?: "HTTP ${res.status}")
             else ActionResult(true, p?.get("message")?.stringOrNull ?: "", (p?.get("resolved") as? JsonPrimitive)?.let { it.content.toBooleanStrictOrNull() })
-        } catch (e: Exception) { ActionResult(false, e.message ?: "network error") }
+        } catch (e: Exception) { ActionResult(false, NO_REPLY) }
     }
 
     /** Nonce at the TOP level for /a2ui/call (spec §3.1). */
@@ -222,6 +229,6 @@ class SyncEngine(
             if (refusal != null) refusedTap(refusal).let { (words, r) -> CallResult(false, null, words, refusal = r) }
             else if (!res.ok || err != null) CallResult(false, null, err?.get("message")?.stringOrNull ?: "HTTP ${res.status}")
             else CallResult(true, afr?.get("value"), "")
-        } catch (e: Exception) { CallResult(false, null, e.message ?: "network error") }
+        } catch (e: Exception) { CallResult(false, null, NO_REPLY) }
     }
 }

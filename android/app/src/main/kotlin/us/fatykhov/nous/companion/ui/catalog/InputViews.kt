@@ -2,27 +2,30 @@ package us.fatykhov.nous.companion.ui.catalog
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.view.ContextThemeWrapper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,92 +35,103 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import java.util.Calendar
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import us.fatykhov.nous.companion.R
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Inputs
 import us.fatykhov.nous.companion.core.Node
+import us.fatykhov.nous.companion.ui.ButtonKind
+import us.fatykhov.nous.companion.ui.Dimens
+import us.fatykhov.nous.companion.ui.EvenRow
+import us.fatykhov.nous.companion.ui.FieldName
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NousButton
+import us.fatykhov.nous.companion.ui.NousField
+import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.Render
 import us.fatykhov.nous.companion.ui.str
-import java.util.Calendar
 
 @Composable
 private fun Failures(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     for (f in host.functions.runChecks(node.props["checks"] as? JsonArray, host.ctx(node.scope)))
-        Text(f.message ?: "Invalid.", color = t.crit, fontSize = 12.sp, modifier = Modifier.testTag("check-failure"))
-}
-
-@Composable
-private fun FieldLabel(text: String) {
-    if (text.isNotEmpty()) Text(text, color = LocalNousTheme.current.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(f.message ?: "Invalid.", style = NousType.small, color = t.crit, modifier = Modifier.testTag("check-failure"))
 }
 
 // -------------------------------------------------------------- TextField
 
 @Composable
 fun TextFieldView(node: Node.Render) {
-    val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
+    val host = LocalSurfaceHost.current
     val variant = node.props.str("variant") ?: "shortText"
     val label = host.text(node.props["label"], node.scope)
     val placeholder = host.text(node.props["placeholder"], node.scope)
     val bound = Inputs.boundPath(node.props, node.scope) != null
     // The model is the source of truth; the field re-reads it on every store change.
     val current = Inputs.textValue(Inputs.read(host.store, host.functions, host.surfaceId, node.props, node.scope))
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-        FieldLabel(label)
-        OutlinedTextField(
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        NousField(
             value = current,
             onValueChange = { v -> Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(v)) },
-            readOnly = !bound,
-            placeholder = { Text(placeholder, color = t.muted) },
-            singleLine = variant != "longText",
-            minLines = if (variant == "longText") 3 else 1,
-            visualTransformation = if (variant == "obscured") PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(keyboardType = when (variant) { "number" -> KeyboardType.Number; "obscured" -> KeyboardType.Password; else -> KeyboardType.Text }),
-            // With typed text there is no name: TalkBack would step through the name instead of the text, and nobody could
+            // With typed text there is no name here: TalkBack would step through the name instead of the text, and nobody could
             // correct a word letter by letter. A password is never read out, so its field keeps the name.
             modifier = Modifier.fillMaxWidth().testTag("textfield:${node.componentId}")
                 .semantics { if (current.isEmpty() || variant == "obscured") contentDescription = label },
-            colors = us.fatykhov.nous.companion.ui.fieldColors(),
+            readOnly = !bound,
+            placeholder = placeholder,
+            singleLine = variant != "longText",
+            minLines = if (variant == "longText") 3 else 1,
+            visual = if (variant == "obscured") PasswordVisualTransformation() else VisualTransformation.None,
+            keyboard = KeyboardOptions(keyboardType = when (variant) { "number" -> KeyboardType.Number; "obscured" -> KeyboardType.Password; else -> KeyboardType.Text }),
+            above = { FieldName(label) },
         )
         Failures(node)
     }
 }
 
-// --------------------------------------------------------------- CheckBox
+// --------------------------------------------------- CheckBox, ChoicePicker
+
+/** One thing to tick, or one of several. The whole row is pressed, and is one stop for a screen reader. */
+@Composable
+private fun Choice(label: String, on: Boolean, single: Boolean, modifier: Modifier, choose: (Boolean) -> Unit) {
+    val press = if (single) Modifier.selectable(on, role = Role.RadioButton) { choose(true) } else Modifier.toggleable(on, role = Role.Checkbox, onValueChange = choose)
+    Row(modifier.fillMaxWidth().then(press).heightIn(min = Dimens.touch).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (single) RadioButton(selected = on, onClick = null) else Checkbox(checked = on, onCheckedChange = null)
+        Text(label, style = NousType.body, color = LocalNousTheme.current.text)
+    }
+}
 
 @Composable
 fun CheckBoxView(node: Node.Render) {
-    val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
+    val host = LocalSurfaceHost.current
     val checked = Inputs.checkValue(Inputs.read(host.store, host.functions, host.surfaceId, node.props, node.scope))
     val label = host.text(node.props["label"], node.scope)
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(!checked)) }) {
-            Checkbox(checked = checked, onCheckedChange = { v -> Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(v)) },
-                colors = CheckboxDefaults.colors(checkedColor = t.accent), modifier = Modifier.testTag("checkbox:${node.componentId}").semantics { contentDescription = label })
-            Text(label, color = t.text, fontSize = 15.sp)
+        Choice(label, checked, single = false, Modifier.testTag("checkbox:${node.componentId}").semantics { contentDescription = label }) { v ->
+            Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(v))
         }
         Failures(node)
     }
 }
-
-// ----------------------------------------------------------- ChoicePicker
 
 @Composable
 fun ChoicePickerView(node: Node.Render) {
@@ -133,25 +147,19 @@ fun ChoicePickerView(node: Node.Render) {
         val next = Inputs.choose(selected, value, checked, multiple)
         Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonArray(next.map { JsonPrimitive(it) }))
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-        FieldLabel(host.text(node.props["label"], node.scope))
-        if (filterable) OutlinedTextField(value = filter, onValueChange = { filter = it }, placeholder = { Text("Filter options", color = t.muted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = us.fatykhov.nous.companion.ui.fieldColors())
-        if (chips) androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        FieldName(host.text(node.props["label"], node.scope))
+        if (filterable) NousField(filter, { filter = it }, Modifier.fillMaxWidth(), placeholder = "Filter options")
+        if (chips) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (o in visible) {
                 val on = o.value in selected
-                Text(o.label, color = if (on) t.onAccent else t.text, fontSize = 14.sp,
-                    modifier = Modifier.background(if (on) t.accent else t.surfaceHover, RoundedCornerShape(999.dp)).border(1.dp, if (on) t.accent else t.border, RoundedCornerShape(999.dp))
-                        .clickable { choose(o.value, !on) }.padding(horizontal = 12.dp, vertical = 8.dp).testTag("option:${o.value}"))
+                NousButton(
+                    onClick = { choose(o.value, !on) }, kind = if (on) ButtonKind.Primary else ButtonKind.Default, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.testTag("option:${o.value}").semantics { if (multiple) { role = Role.Checkbox; toggleableState = ToggleableState(on) } else { role = Role.RadioButton; this.selected = on } },
+                ) { Text(o.label) }
             }
-        } else for (o in visible) {
-            val on = o.value in selected
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { choose(o.value, !on) }.testTag("option:${o.value}")) {
-                if (multiple) Checkbox(checked = on, onCheckedChange = { choose(o.value, it) }, colors = CheckboxDefaults.colors(checkedColor = t.accent))
-                else RadioButton(selected = on, onClick = { choose(o.value, true) }, colors = RadioButtonDefaults.colors(selectedColor = t.accent))
-                Text(o.label, color = t.text, fontSize = 15.sp)
-            }
-        }
-        if (visible.isEmpty()) Text("No matching options.", color = t.muted, fontSize = 13.sp)
+        } else for (o in visible) Choice(o.label, o.value in selected, single = !multiple, Modifier.testTag("option:${o.value}")) { choose(o.value, it) }
+        if (visible.isEmpty()) Text("No matching options.", style = NousType.small, color = t.muted)
         Failures(node)
     }
 }
@@ -165,9 +173,9 @@ fun SliderView(node: Node.Render) {
     val value = Inputs.sliderValue(Inputs.read(host.store, host.functions, host.surfaceId, node.props, node.scope), spec)
     val label = host.text(node.props["label"], node.scope)
     Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth()) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            FieldLabel(label); Box(Modifier.weight(1f))
-            Text(Functions.jsNumber(value), color = t.text, fontFamily = t.mono, fontSize = 13.sp)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.weight(1f)) { FieldName(label) }
+            Text(Functions.jsNumber(value), style = NousType.rowValue, color = t.text)
         }
         Slider(
             value = value.toFloat(), valueRange = spec.min.toFloat()..spec.max.toFloat(),
@@ -190,25 +198,28 @@ fun DateTimeInputView(node: Node.Render) {
     val label = host.text(node.props["label"], node.scope)
     val text = shown.ifEmpty { when (kind) { Inputs.DateKind.DATE -> "Pick a date"; Inputs.DateKind.TIME -> "Pick a time"; Inputs.DateKind.DATETIME -> "Pick date & time" } }
     fun write(v: String) = Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(v))
+    // The screen stays when dark is switched on or off, and its own theme with it. A new one is dark when the phone is dark.
+    fun themed() = ContextThemeWrapper(ctx, R.style.Theme_NousCompanion)
     fun pickDate(then: (String) -> Unit) {
         val c = Calendar.getInstance()
-        DatePickerDialog(ctx, { _, y, m, d -> then("%04d-%02d-%02d".format(y, m + 1, d)) }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
+        DatePickerDialog(themed(), { _, y, m, d -> then("%04d-%02d-%02d".format(y, m + 1, d)) }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
     }
     fun pickTime(then: (String) -> Unit) {
         val c = Calendar.getInstance()
-        TimePickerDialog(ctx, { _, h, m -> then("%02d:%02d".format(h, m)) }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show()
+        TimePickerDialog(themed(), { _, h, m -> then("%02d:%02d".format(h, m)) }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show()
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-        FieldLabel(label)
-        Text(text, color = if (shown.isEmpty()) t.muted else t.text, fontSize = 15.sp, fontFamily = t.mono,
-            modifier = Modifier.fillMaxWidth().background(t.surface, RoundedCornerShape(8.dp)).border(1.dp, t.border, RoundedCornerShape(8.dp))
-                .clickable {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        FieldName(label)
+        Text(text, style = NousType.body, color = if (shown.isEmpty()) t.muted else t.text,
+            modifier = Modifier.testTag("datetime:${node.componentId}").semantics { if (label.isNotEmpty()) contentDescription = "$label, $text" }
+                .fillMaxWidth().clip(RoundedCornerShape(Dimens.tile)).background(t.surface).border(1.dp, t.field, RoundedCornerShape(Dimens.tile))
+                .clickable(role = Role.Button) {
                     when (kind) {
                         Inputs.DateKind.DATE -> pickDate { write(it) }
                         Inputs.DateKind.TIME -> pickTime { write(it) }
                         Inputs.DateKind.DATETIME -> pickDate { d -> pickTime { tm -> write("${d}T$tm") } }
                     }
-                }.padding(12.dp).testTag("datetime:${node.componentId}").semantics { if (label.isNotEmpty()) contentDescription = "$label, $text" })
+                }.heightIn(min = Dimens.touch).padding(horizontal = 14.dp, vertical = 12.dp))
         Failures(node)
     }
 }
@@ -220,12 +231,12 @@ fun ModalView(node: Node.Render) {
     val t = LocalNousTheme.current
     var open by remember { mutableStateOf(false) }   // open state is renderer-local: Modal has no bound value
     // Without words of its own, TalkBack skips a box that holds only a button. That button takes the tap itself, so nothing else would open the dialog.
-    Box(modifier = Modifier.clickable { open = true }.testTag("modal-trigger:${node.componentId}").semantics { contentDescription = "Show details" }) {
+    Box(modifier = Modifier.testTag("modal-trigger:${node.componentId}").clickable { open = true }.heightIn(min = Dimens.touch).semantics { contentDescription = "Show details" }, contentAlignment = Alignment.CenterStart) {
         node.props.str("trigger")?.let { Render(it, node.scope, node.depth, node.ancestors) }
     }
     if (open) Dialog(onDismissRequest = { open = false }) {
-        Column(Modifier.semantics { testTagsAsResourceId = true }.background(t.surface, RoundedCornerShape(12.dp)).border(1.dp, t.border, RoundedCornerShape(12.dp)).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = { open = false }) { Text("✕", color = t.muted) } }
+        Column(Modifier.semantics { testTagsAsResourceId = true }.background(t.surface, RoundedCornerShape(Dimens.card)).border(1.dp, t.border, RoundedCornerShape(Dimens.card)).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { NousButton(onClick = { open = false }, kind = ButtonKind.Borderless) { Text("Close") } }
             node.props.str("content")?.let { Render(it, node.scope, node.depth, node.ancestors) }
         }
     }
@@ -241,12 +252,13 @@ fun TabsView(node: Node.Render) {
     var requested by rememberSaveable { mutableIntStateOf(0) }
     val active = Inputs.activeTab(requested, tabs.size)
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(modifier = Modifier.fillMaxWidth().border(1.dp, t.border, RoundedCornerShape(8.dp)).padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        EvenRow(Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(24.dp))) {
             tabs.forEachIndexed { i, tab ->
                 val on = i == active
-                Text(tab.title, color = if (on) t.onAccent else t.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f).background(if (on) t.accent else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(6.dp))
-                        .clickable { requested = i }.padding(vertical = 8.dp, horizontal = 10.dp).testTag("tab:$i"))
+                NousButton(
+                    onClick = { requested = i }, kind = if (on) ButtonKind.Primary else ButtonKind.Borderless, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                    modifier = Modifier.testTag("tab:$i").semantics { role = Role.Tab; selected = on },
+                ) { Text(tab.title) }
             }
         }
         // Only the ACTIVE panel is composed: an inactive subtree would run its bindings invisibly.

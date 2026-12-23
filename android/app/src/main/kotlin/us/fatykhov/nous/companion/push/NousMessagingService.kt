@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -37,6 +38,7 @@ class NousMessagingService : FirebaseMessagingService() {
                 if (Tombstones.contains(this, id)) return
                 val priority = d["priority"]?.toIntOrNull() ?: 0
                 if (!announces(priority, ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))) return
+                if (Announced.already(d)) return
                 Notifications.post(this, id, d["title"] ?: "Nous", d["body"] ?: "", priority, d["expires_at"])
             }
             "dismiss" -> {
@@ -54,6 +56,19 @@ class NousMessagingService : FirebaseMessagingService() {
 
 /** An approval (priority 2) always gets a notification: an app in front may have no connection, or have just been left. */
 internal fun announces(priority: Int, inFront: Boolean) = priority >= 2 || !inFront
+
+/**
+ * Nous sends an alert once more after 10 seconds when it did not hear that the first one was taken. The same message within a
+ * minute is that one: it neither sounds twice nor brings back what was swiped away. Other words for the same card are news.
+ */
+private object Announced {
+    private val at = HashMap<Map<String, String>, Long>()
+    @Synchronized fun already(message: Map<String, String>): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        at.values.removeAll { now - it > 60_000 }
+        return at.putIfAbsent(message, now) != null
+    }
+}
 
 object Notifications {
     fun post(ctx: Context, surfaceId: String, title: String, body: String, priority: Int, expiresAt: String?) {

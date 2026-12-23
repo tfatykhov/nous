@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -99,15 +100,18 @@ class NotificationsTest {
     }
 
     /** The channel comes first: the list reads it once, when it is drawn. */
-    private fun openList(approvals: Int, connection: Connection = Connection.LIVE) {
+    private fun openList(approvals: Int, connection: Connection = Connection.LIVE, phone: (AppGraph) -> Unit = {}) {
         nm.createNotificationChannel(NotificationChannel(PushManager.CHANNEL_APPROVALS, "Approvals", approvals))
         val g = AppGraph(ctx)
         g.settings.baseUrl = "https://nous.invalid"
+        g.settings.firebaseOptions = mapOf("project_id" to "p", "application_id" to "1:2:android:3", "api_key" to "A" + "b".repeat(38), "sender_id" to "123")
         g.store.connection = connection
+        phone(g)
         rule.setContent { CompanionApp(g, Route.Inbox) { } }
-        rule.onNodeWithText("Nous").assertExists()
+        rule.onNodeWithContentDescription("Connection:", substring = true).assertExists()
     }
     private fun warning() = rule.onNodeWithText("won't alert you to approvals", substring = true)
+    private fun wayToAndroid() = rule.onNodeWithText("Open notification settings")
     private fun promise() = rule.onNodeWithText("still arrive", substring = true)
 
     @Test fun approvalsThatAlertNeedNoWarning() {
@@ -122,7 +126,20 @@ class NotificationsTest {
 
     @Test fun theListWarnsWhenApprovalsAreOff() {
         openList(NotificationManager.IMPORTANCE_NONE)
-        warning().assertExists()
+        rule.onNodeWithText("This phone won't alert you to approvals: notifications are off or silent.").assertExists()
+        wayToAndroid().assertExists()
+    }
+
+    @Test fun theListWarnsWhenNousCannotSend() {
+        openList(NotificationManager.IMPORTANCE_HIGH) { it.settings.firebaseOptions = null }
+        rule.onNodeWithText("This phone won't alert you to approvals: Nous cannot send notifications to it.").assertExists()
+        wayToAndroid().assertDoesNotExist()   // nothing to change there
+    }
+
+    @Test fun theListWarnsWhenThePhoneIsNotPaired() {
+        openList(NotificationManager.IMPORTANCE_HIGH) { it.push.answered(403, """{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}""") }
+        rule.onNodeWithText("This phone won't alert you to approvals: it is not paired.").assertExists()
+        wayToAndroid().assertDoesNotExist()
     }
 
     @Test fun theListWarnsWhenNotificationsAreOff() {
@@ -133,6 +150,12 @@ class NotificationsTest {
 
     @Test fun aLostConnectionPromisesNoAlertsWhenApprovalsAreOff() {
         openList(NotificationManager.IMPORTANCE_NONE, Connection.ERROR)
+        rule.onNodeWithText("Can't reach Nous").assertExists()
+        promise().assertDoesNotExist()
+    }
+
+    @Test fun aLostConnectionPromisesNoAlertsWhenNousCannotSend() {
+        openList(NotificationManager.IMPORTANCE_HIGH, Connection.ERROR) { it.settings.firebaseOptions = null }
         rule.onNodeWithText("Can't reach Nous").assertExists()
         promise().assertDoesNotExist()
     }

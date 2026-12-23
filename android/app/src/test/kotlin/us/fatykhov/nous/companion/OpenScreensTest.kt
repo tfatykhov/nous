@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
@@ -250,11 +251,11 @@ class OpenScreensTest {
 
     @Test fun a_question_stays_with_the_card_it_was_asked_on() {
         rule.runOnIdle { receiveApp("a"); receiveApp("b"); route = Route.Surface("a") }
-        rule.onNodeWithText("close").performClick()
-        rule.onNodeWithText("sure? close").assertExists()
+        rule.onNodeWithText("Close for good").performClick()
+        rule.onNodeWithText("Close this app for good?").assertExists()
         rule.runOnIdle { route = Route.Surface("b") }
-        rule.onNodeWithText("close").assertExists()
-        rule.onNodeWithText("sure? close").assertDoesNotExist()
+        rule.onNodeWithText("Close for good").assertExists()
+        rule.onNodeWithText("Close this app for good?").assertDoesNotExist()
     }
 
     @Test fun a_button_pauses_when_the_connection_is_lost() {
@@ -278,20 +279,21 @@ class OpenScreensTest {
 
     @Test fun a_footer_pauses_when_the_connection_is_lost() {
         rule.runOnIdle { receiveApp("a"); route = Route.Surface("a") }
-        for (label in listOf("close", "refresh")) rule.onNodeWithText(label).assertIsEnabled()
+        for (label in listOf("Close for good", "Refresh")) rule.onNodeWithText(label).assertIsEnabled()
         rule.runOnIdle { graph.store.connection = Connection.ERROR }
-        for (label in listOf("close", "refresh")) rule.onNodeWithText(label).assertIsNotEnabled()
+        for (label in listOf("Close for good", "Refresh")) rule.onNodeWithText(label).assertIsNotEnabled()
     }
 
     @Test fun close_all_pauses_while_the_app_connects() {
         rule.runOnIdle { receiveApp("x:y:micro_app:1"); receiveApp("x:y:micro_app:2"); route = Route.Inbox }
-        rule.onNodeWithText("close all apps (2)").assertIsEnabled()
+        rule.onNodeWithText("Close all").assertIsEnabled()
         rule.runOnIdle { graph.store.connection = Connection.CONNECTING }
-        rule.onNodeWithText("close all apps (2)").assertIsNotEnabled()
+        rule.onNodeWithText("Close all").assertIsNotEnabled()
     }
 
     @Test fun settings_show_a_new_push_error() {
         rule.runOnIdle { route = Route.Settings }
+        rule.onNodeWithText("Connection details").performScrollTo().performClick()
         try {
             rule.runOnIdle { TokenState.lastError = "boom" }
             rule.onNodeWithText("boom").assertExists()
@@ -300,8 +302,8 @@ class OpenScreensTest {
 
     @Test fun settings_show_a_lost_connection() {
         rule.runOnIdle { route = Route.Settings }
-        rule.onNodeWithText("live").assertExists()
+        rule.onNodeWithText("Live").assertExists()
         rule.runOnIdle { graph.store.connection = Connection.ERROR }
-        rule.onNodeWithText("error").assertExists()
+        rule.onNodeWithText("Not connected").assertExists()
     }
 }

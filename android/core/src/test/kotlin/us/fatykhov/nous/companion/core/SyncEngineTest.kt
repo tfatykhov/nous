@@ -116,6 +116,15 @@ class SyncEngineTest {
         val rej = e.postAction("s1", "x", "b", JsonObject(emptyMap())); assertFalse(rej.ok); assertEquals("stale", rej.message)
     }
 
+    /** What the system says about a lost connection means nothing to a person, and the answer may have arrived. */
+    @Test fun aPressWithoutAReplySaysWhatToDo() = runTest {
+        val http = object : FakeHttp(emptyMap()) { override suspend fun postJson(path: String, body: String): Http.Response = throw java.io.IOException("Unable to resolve host") }
+        val e = SyncEngine(SurfaceStore(), http, unconfined)
+        val words = "No answer from Nous. If nothing changes, try again."
+        assertEquals(ActionResult(false, words), e.postAction("s1", "approval.choose", "btn", JsonObject(emptyMap())))
+        assertEquals(CallResult(false, null, words), e.callAgentFunction("s1", "app.refresh", JsonObject(emptyMap())))
+    }
+
     @Test fun surfaceIdIsEncodedLikeEncodeURIComponent() {
         assertEquals("a%20b%2Fc'(d)~", encodeURIComponent("a b/c'(d)~"))
         assertEquals("nous%3Aagent%3Amicro_app%3A1", encodeURIComponent("nous:agent:micro_app:1"))

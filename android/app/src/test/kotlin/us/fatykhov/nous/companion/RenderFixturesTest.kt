@@ -103,6 +103,14 @@ class RenderFixturesTest {
         assertEquals("${f.name}: controls without a word", 0, rule.onAllNodes(hasClickAction() and !hasWords).fetchSemanticsNodes().size)
     }
 
+    /** A part that speaks by itself has no words until something happens. A value, a row or a chart never speaks. */
+    @Test fun a_card_says_nothing_by_itself() = forEachExample { f, _, _ ->
+        val speaking = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).fetchSemanticsNodes()
+        assertEquals("${f.name}: spoken without a cause", emptyList<CharSequence>(), speaking.flatMap { n ->
+            n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() + n.config.getOrNull(SemanticsProperties.Text).orEmpty()
+        }.filter { it.isNotEmpty() })
+    }
+
     @Test fun portedOnlyExamplesRenderCleanly() {
         forEachExample { f, store, id ->
             assertEquals("${f.name}: fallback/placeholder nodes", 0, fallbackNodes().fetchSemanticsNodes().size)

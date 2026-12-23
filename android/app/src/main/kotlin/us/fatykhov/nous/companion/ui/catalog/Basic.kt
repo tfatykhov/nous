@@ -1,65 +1,106 @@
 package us.fatykhov.nous.companion.ui.catalog
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Block
+import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Inline
 import us.fatykhov.nous.companion.core.Markdown
 import us.fatykhov.nous.companion.core.Node
+import us.fatykhov.nous.companion.core.Refusal
+import us.fatykhov.nous.companion.core.Scope
+import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.data.UrlOpener
+import us.fatykhov.nous.companion.push.Notifications
+import us.fatykhov.nous.companion.ui.ActionError
+import us.fatykhov.nous.companion.ui.ButtonKind
+import us.fatykhov.nous.companion.ui.CardList
 import us.fatykhov.nous.companion.ui.ChildSlot
 import us.fatykhov.nous.companion.ui.Children
+import us.fatykhov.nous.companion.ui.Dimens
+import us.fatykhov.nous.companion.ui.Hairline
+import us.fatykhov.nous.companion.ui.LocalButtonInk
+import us.fatykhov.nous.companion.ui.LocalCardList
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NousButton
+import us.fatykhov.nous.companion.ui.NousType
+import us.fatykhov.nous.companion.ui.Spoken
+import us.fatykhov.nous.companion.ui.SurfaceHost
+import us.fatykhov.nous.companion.ui.rememberShown
+import us.fatykhov.nous.companion.ui.scrollTo
 import us.fatykhov.nous.companion.ui.str
+import java.time.Instant
 
 /** `weight` → flex-grow; the Compose analogue is a fill modifier when > 0. */
 private fun Modifier.weightOf(node: Node.Render): Modifier =
@@ -67,49 +108,52 @@ private fun Modifier.weightOf(node: Node.Render): Modifier =
 
 // ------------------------------------------------------------------ Text
 
+/** Nous fences what a person wrote, so that nothing in it counts as Markdown. On these cards that is a sentence; elsewhere it may be a call or a log. */
+private val FENCED_SENTENCES = setOf("intention_question", "intention_active")
+
 @Composable
 fun TextView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val raw = host.text(node.props["text"], node.scope)
     val caption = node.props.str("variant") == "caption"
-    val base = if (caption) 13.sp else 15.sp
-    // Inside a button the label takes the BUTTON's ink (web: the child inherits
-    // `color`), so a primary button's text is on-accent, not the theme's text colour.
-    val color = us.fatykhov.nous.companion.ui.LocalButtonInk.current ?: if (caption) t.muted else t.text
-    Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // Inside a button the words are the button's label and look like it.
+    val ink = LocalButtonInk.current
+    val style = when { ink != null -> LocalTextStyle.current.copy(color = ink); caption -> NousType.small.copy(color = t.muted); else -> NousType.body.copy(color = t.text) }
+    Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (b in Markdown.parse(raw)) when (b) {
             is Block.Heading -> {
-                val size = when (b.level) { 1 -> 24.sp; 2 -> 20.sp; 3 -> 17.sp; else -> 15.sp }
-                InlineText(b.children, TextStyle(color = color, fontSize = size, fontWeight = FontWeight.SemiBold, fontFamily = t.display))
+                val title = when (b.level) { 1 -> NousType.screenTitle; 2 -> NousType.cardTitle; 3 -> NousType.group; else -> NousType.section }
+                InlineText(b.children, title.copy(color = style.color), Modifier.semantics { heading() })
             }
-            is Block.Paragraph -> InlineText(b.children, TextStyle(color = color, fontSize = base))
-            is Block.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            is Block.Paragraph -> InlineText(b.children, style)
+            is Block.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 b.items.forEachIndexed { i, item ->
-                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", color = color, fontSize = base); InlineText(item, TextStyle(color = color, fontSize = base)) }
+                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", style = style); InlineText(item, style) }
                 }
             }
-            is Block.CodeBlock -> Text(b.value, color = t.text, fontFamily = t.mono, fontSize = 13.sp,
-                modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(6.dp)).padding(8.dp))
+            is Block.CodeBlock ->
+                if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) Text(b.value, style = style)
+                else Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
         }
     }
 }
 
 @Composable
-private fun InlineText(nodes: List<Inline>, style: TextStyle) {
+private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier = Modifier) {
     val t = LocalNousTheme.current; val host = LocalSurfaceHost.current
     val links = mutableListOf<Pair<IntRange, String>>()
     val text = buildAnnotatedString {
         fun walk(ns: List<Inline>) { for (n in ns) when (n) {
             is Inline.Text -> append(n.value)
-            is Inline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { walk(n.children) }
+            is Inline.Strong -> withStyle(NousType.strong) { walk(n.children) }
             is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(n.children) }
             is Inline.Code -> withStyle(SpanStyle(fontFamily = t.mono, background = t.surfaceHover)) { append(n.value) }
-            is Inline.Link -> { val s = length; withStyle(SpanStyle(color = t.accent, textDecoration = TextDecoration.Underline)) { walk(n.children) }; links.add((s until length) to n.href) }
+            is Inline.Link -> { val s = length; withStyle(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline)) { walk(n.children) }; links.add((s until length) to n.href) }
         } }
         walk(nodes)
     }
-    if (links.isEmpty()) Text(text, style = style)
-    else ClickableText(text, style = style) { off -> links.firstOrNull { off in it.first }?.let { UrlOpener.open(host.graph.appContext, it.second) } }
+    if (links.isEmpty()) Text(text, modifier, style = style)
+    else ClickableText(text, modifier, style = style) { off -> links.firstOrNull { off in it.first }?.let { UrlOpener.open(host.graph.appContext, it.second) } }
 }
 
 // ------------------------------------------------------------ Layouts
@@ -117,19 +161,54 @@ private fun InlineText(nodes: List<Inline>, style: TextStyle) {
 private fun arrangement(v: String?): Arrangement.HorizontalOrVertical = when (v) {
     "center" -> Arrangement.Center; "spaceBetween" -> Arrangement.SpaceBetween
     "spaceAround" -> Arrangement.SpaceAround; "spaceEvenly" -> Arrangement.SpaceEvenly
-    else -> Arrangement.spacedBy(10.dp)
+    else -> Arrangement.spacedBy(8.dp)
 }
+
+private fun isButton(host: SurfaceHost, id: JsonElement) = host.surface?.components?.get(id.stringOrNull)?.str("component") == "Button"
+
+/** The children one by one, but buttons that follow each other as one. Null for a template, which makes its parts from the data. */
+private fun runs(host: SurfaceHost, children: JsonElement?): List<JsonArray>? {
+    val runs = mutableListOf<List<JsonElement>>()
+    for (id in children as? JsonArray ?: return null) {
+        if (isButton(host, id) && runs.isNotEmpty() && isButton(host, runs.last().last())) runs[runs.lastIndex] = runs.last() + id else runs += listOf(id)
+    }
+    return runs.map(::JsonArray)
+}
+
+// A Column and a Row leave it to a function of their own to look into the store. When the part around them is built again,
+// Compose passes over one that reads nothing itself, but builds one that does again, with everything in it.
 
 @Composable
 fun ColumnView(node: Node.Render) {
     val align = when (node.props.str("align")) { "center" -> Alignment.CenterHorizontally; "end" -> Alignment.End; else -> Alignment.Start }
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = arrangement(node.props.str("justify")), horizontalAlignment = align) {
-        Children(node.props["children"], node)
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = arrangement(node.props.str("justify")), horizontalAlignment = align) { ColumnParts(node) }
+}
+
+@Composable
+private fun ColumnParts(node: Node.Render) {
+    val host = LocalSurfaceHost.current
+    val children = node.props["children"]
+    val runs = rememberShown(host, children) { runs(host, children)?.map { it to isButton(host, it.first()) } }
+    if (runs == null) Children(children, node)
+    else runs.forEachIndexed { i, (ids, buttons) ->
+        // Buttons are counted, not named: one that is put before the others must not take their state from them.
+        key(if (buttons) runs.take(i).count { it.second } else ids.first()) {
+            if (buttons) ButtonGroup(line = i > 0 && ids.size > 1 && node.depth <= 2) { Children(ids, node) } else Children(ids, node)
+        }
     }
 }
 
 @Composable
-fun RowView(node: Node.Render) {
+fun RowView(node: Node.Render) = RowParts(node)
+
+@Composable
+private fun RowParts(node: Node.Render) {
+    val host = LocalSurfaceHost.current
+    val children = node.props["children"]
+    if (rememberShown(host, children) { children is JsonArray && children.size > 1 && children.all { isButton(host, it) } }) {
+        ButtonGroup(line = node.depth == 2) { Children(children, node) }
+        return
+    }
     val align = when (node.props.str("align")) { "center" -> Alignment.CenterVertically; "end" -> Alignment.Bottom; else -> Alignment.Top }
     // A plain Row, not a scroller: a horizontal List/StatRow inside it would be
     // infinite-inside-infinite width, which Compose refuses. The web's flex row
@@ -137,9 +216,10 @@ fun RowView(node: Node.Render) {
     androidx.compose.foundation.layout.FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = arrangement(node.props.str("justify")),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = align,
     ) {
-        Children(node.props["children"], node)
+        Children(children, node)
     }
 }
 
@@ -151,19 +231,46 @@ fun ListView(node: Node.Render) {
     else Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) { Children(node.props["children"], node) }
 }
 
+/** A part of a card that stands for itself. A card inside a card would be one edge too many. */
 @Composable
-fun CardView(node: Node.Render) {
-    val t = LocalNousTheme.current
-    Box(modifier = Modifier.weightOf(node).fillMaxWidth().background(t.surface, RoundedCornerShape(8.dp)).border(1.dp, t.border, RoundedCornerShape(8.dp)).padding(14.dp)) {
-        ChildSlot(node.props["child"], node)
-    }
-}
+internal fun Tile(modifier: Modifier = Modifier, gap: Dp = 4.dp, content: @Composable ColumnScope.() -> Unit) = Column(
+    modifier.fillMaxWidth().background(LocalNousTheme.current.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(horizontal = 12.dp, vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(gap), content = content,
+)
+
+@Composable
+fun CardView(node: Node.Render) = Tile { ChildSlot(node.props["child"], node) }
 
 @Composable
 fun DividerView(node: Node.Render) {
-    val t = LocalNousTheme.current
-    if (node.props.str("axis") == "vertical") VerticalDivider(modifier = Modifier.height(24.dp), color = t.border)
-    else HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = t.border)
+    if (node.props.str("axis") == "vertical") VerticalDivider(modifier = Modifier.height(24.dp), color = LocalNousTheme.current.border)
+    else Hairline(Modifier.padding(vertical = 4.dp))
+}
+
+/** Rows of up to [most] equal parts. One that would have to break its words there gets a row of its own. */
+@Composable
+internal fun EqualParts(most: Int, content: @Composable () -> Unit) = Layout(content) { parts, room ->
+    val gap = 8.dp.roundToPx()
+    val widths = parts.map { runCatching { it.maxIntrinsicWidth(Constraints.Infinity) }.getOrDefault(0) }   // not every layout can say
+    val whole = if (room.hasBoundedWidth) room.maxWidth else widths.maxOrNull() ?: 0
+    fun column(parts: Int) = ((whole - gap * (parts - 1)) / parts).coerceAtLeast(0)
+    val rows = mutableListOf<MutableList<Int>>()
+    for (i in parts.indices) {
+        val row = rows.lastOrNull()
+        if (row != null && row.size < most && (row + i).all { widths[it] <= column(row.size + 1) }) row += i else rows += mutableListOf(i)
+    }
+    val measured = rows.map { row ->
+        val width = column(row.size)
+        val height = row.maxOf { i -> runCatching { parts[i].maxIntrinsicHeight(width) }.getOrDefault(0) }
+        row.map { parts[it].measure(Constraints.fitPrioritizingWidth(minWidth = width, maxWidth = width, minHeight = height, maxHeight = Constraints.Infinity)) }   // a very long text is higher than a layout can say
+    }
+    layout(whole, measured.sumOf { row -> row.maxOf { it.height } } + gap * (rows.size - 1).coerceAtLeast(0)) {
+        var y = 0
+        for (row in measured) {
+            row.forEachIndexed { i, part -> part.placeRelative(i * (part.width + gap), y) }
+            y += row.maxOf { it.height } + gap
+        }
+    }
 }
 
 // ----------------------------------------------------------- Image/Icon
@@ -174,8 +281,8 @@ fun ImageView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val url = host.text(node.props["url"], node.scope); if (url.isEmpty()) return
     val desc = host.text(node.props["description"], node.scope)
-    Box(modifier = Modifier.fillMaxWidth().height(120.dp).background(t.surfaceHover, RoundedCornerShape(8.dp)).semantics { contentDescription = desc }, contentAlignment = Alignment.Center) {
-        Text(desc.ifEmpty { "image" }, color = t.muted, fontSize = 13.sp)
+    Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp).semantics { contentDescription = desc }, contentAlignment = Alignment.Center) {
+        Text(desc.ifEmpty { "image" }, style = NousType.small, color = t.muted)
     }
 }
 
@@ -196,7 +303,7 @@ private fun iconWords(name: String): String =
 
 @Composable
 fun IconView(node: Node.Render) {
-    val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
+    val host = LocalSurfaceHost.current; val ink = LocalButtonInk.current ?: LocalNousTheme.current.text
     val raw = host.resolve(node.props["name"], node.scope)
     // A custom icon's `svgPath` is itself a DynamicString: `{svgPath: {path: "/icons/x"}}`
     // is schema-valid, and resolving only the outer object left the binding unread.
@@ -207,19 +314,103 @@ fun IconView(node: Node.Render) {
     val name = raw?.stringOrNull ?: "icon"
     androidx.compose.foundation.Canvas(modifier = Modifier.size(20.dp).testTag(name).semantics { contentDescription = iconWords(name) }) {
         val s = size.minDimension / 24f
-        scale(s, s, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawPath(p, t.text) }
+        scale(s, s, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawPath(p, ink) }
     }
 }
 
 // --------------------------------------------------------------- Button
+
+/** What became of a press, in words. They are shown when it was not [taken], and spoken always. A press that was [held] back did not count. */
+private data class Pressed(val words: String, val taken: Boolean = false, val refusal: Refusal? = null, val held: Boolean = false)
+
+/** Buttons that stand together share one, so that its words get the whole width below them. */
+private val LocalPressed = compositionLocalOf<MutableState<Pressed?>?> { null }
+
+/** Buttons that belong together, in halves. Under the text of a card a [line] divides them from it. */
+@Composable
+private fun ButtonGroup(line: Boolean, buttons: @Composable () -> Unit) {
+    val pressed = remember { mutableStateOf<Pressed?>(null) }
+    Column(Modifier.fillMaxWidth()) {
+        if (line) Hairline(Modifier.padding(top = 4.dp, bottom = 12.dp))
+        CompositionLocalProvider(LocalPressed provides pressed) { EqualParts(2, buttons) }
+        BelowButtons(pressed.value)
+    }
+}
+
+@Composable
+private fun BelowButtons(pressed: Pressed?) {
+    val list = LocalCardList.current
+    if (pressed != null && !pressed.taken) {
+        val view = remember { BringIntoViewRequester() }
+        Column(Modifier.padding(top = 8.dp).bringIntoViewRequester(view)) { ActionError(pressed.words, pressed.refusal) }
+        // It may be below the edge of the screen. After a press that was held back the buttons stay where they are: the next press is about to come.
+        LaunchedEffect(pressed) { if (!pressed.held) list.scrollTo(view) }
+    }
+    if (list == null) Spoken(pressed?.words.orEmpty())
+}
+
+/** The words on a button: of 50 parts at most, because the tree comes from the server and can be wide or lead back into itself. */
+internal fun wordsOn(host: SurfaceHost, id: JsonElement?, scope: Scope?): String {
+    val words = mutableListOf<String>(); var left = 50
+    fun visit(id: String?, above: List<String>) {
+        if (id == null || id in above || above.size == 4 || left == 0) return
+        val part = host.surface?.components?.get(id) ?: return
+        left--
+        words += Functions.toDisplayString(host.resolve(part["text"], scope, pressed = false))
+        for (inside in listOfNotNull(part["child"]) + (part["children"] as? JsonArray).orEmpty()) visit(inside.stringOrNull, above + id)
+    }
+    visit(id?.stringOrNull, emptyList())
+    return words.filter { it.isNotEmpty() }.joinToString(" ")
+}
+
+/** What the person answers with this press: the text they typed, if it goes along, else the words on the button. */
+private fun answerOf(host: SurfaceHost, node: Node.Render, context: JsonObject): String {
+    val fields = host.surface?.components?.values.orEmpty().filter { it.str("component") == "TextField" }.map { it["value"] }
+    val typed = context.values.firstOrNull { it in fields }?.let { host.resolve(it, node.scope, pressed = false)?.stringOrNull }
+    return typed?.trim()?.ifEmpty { null } ?: wordsOn(host, node.props["child"], node.scope).removeSuffix(" (recommended)").ifEmpty { "done" }
+}
+
+private const val HOLD_MS = 500L
+
+/**
+ * Whether a button of the list has only just come to where it is, or to what it says. A finger that is on its way to the
+ * screen then lands on something it was not meant for, so for [HOLD_MS] the button takes no answer.
+ */
+private class Steady(private val list: CardList) {
+    private var since = SystemClock.uptimeMillis()
+    private var place: Rect? = null
+    private var at: LayoutCoordinates? = null
+    private var downAt: Long? = null
+    fun changed() { since = SystemClock.uptimeMillis() }
+    val watch = Modifier.onGloballyPositioned {
+        at = it
+        val now = Rect(it.positionInRoot() + Offset(0f, list.scroll.value.toFloat()), it.size.toSize())   // where it is in the list, however far that is scrolled
+        if (now != place) { place = now; changed() }
+    }.pointerInput(Unit) { awaitEachGesture { downAt = null; awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); downAt = SystemClock.uptimeMillis() } }
+    val onScreen get() = at?.let { it.isAttached && !it.boundsInRoot().isEmpty } == true
+    /** Counts from the moment the finger came down, not from when it is lifted. A key or a screen reader has no finger. */
+    fun tooSoon() = (downAt ?: SystemClock.uptimeMillis()) - maxOf(since, list.movedAt) < HOLD_MS
+}
+
+@Composable
+private fun rememberSteady(list: CardList, host: SurfaceHost, node: Node.Render): Steady {
+    val steady = remember(list) { Steady(list) }
+    val words = rememberShown(host, node) { wordsOn(host, node.props["child"], node.scope) }
+    remember(node.props, words) { steady.changed(); words }   // runs in the same drawing that brings the new words; lint wants a value from `remember`
+    return steady
+}
 
 @Composable
 fun ButtonView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val scope = host.graph.mainScope   // the screen's own scope would cancel the call when the card is left
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    var refusal by remember { mutableStateOf<us.fatykhov.nous.companion.core.Refusal?>(null) }
+    val list = LocalCardList.current
+    val shared = LocalPressed.current
+    val own = remember { mutableStateOf<Pressed?>(null) }
+    var pressed by shared ?: own
+    fun tell(p: Pressed?) { pressed = p; list?.news = p?.words.orEmpty() }
+    val steady = if (list == null) null else rememberSteady(list, host, node)
     val failures = host.functions.runChecks(node.props["checks"] as? JsonArray, host.ctx(node.scope))
     // Actions pause while not LIVE: during a reconnect backoff the snapshot on
     // screen may be stale, and an approval submitted against it would be
@@ -227,41 +418,51 @@ fun ButtonView(node: Node.Render) {
     // resolved. The Inbox already hides itself on ERROR; this is the same
     // rule at the action itself (codex P1).
     // And one answer per card at a time, also when the card was left and opened again.
-    val enabled = host.surfaceId !in host.graph.sending && failures.isEmpty() && host.store.connection == us.fatykhov.nous.companion.core.Connection.LIVE
+    fun paused() = host.surfaceId in host.graph.sending || host.store.activity[host.surfaceId] != null || host.store.connection != Connection.LIVE
     val onClick: () -> Unit = {
-        error = ""
+        tell(null)   // the same words again would not be spoken
         val action = node.props["action"] as? JsonObject
         val fc = action?.get("functionCall") as? JsonObject
         val ev = action?.get("event") as? JsonObject
-        if (fc != null) {
-            try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { error = "action failed" }
-        } else if (ev != null && host.surfaceId !in host.graph.sending) {   // two buttons can be pressed before the card is drawn again
+        if (steady?.tooSoon() == true) tell(Pressed("This card just moved or changed. Check it and press again.", held = true))
+        else if (fc != null) {
+            try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { tell(Pressed("This phone could not do that.")) }
+        } else if (ev != null && !paused()) {   // asked again: a second finger can be faster than the drawing of the pause
             val name = ev.str("name") ?: ""
-            val ctxObj = buildJsonObject { ((ev["context"] as? JsonObject) ?: JsonObject(emptyMap())).forEach { (k, v) -> host.resolve(v, node.scope, pressed = true)?.let { put(k, it) } } }
+            val context = (ev["context"] as? JsonObject) ?: JsonObject(emptyMap())
+            val ctxObj = buildJsonObject { context.forEach { (k, v) -> host.resolve(v, node.scope, pressed = true)?.let { put(k, it) } } }
+            // Read now: when Nous has taken the answer, the card is gone.
+            val title = host.surface?.let { s -> s.title.ifEmpty { Shell.chipLabel(s, host.functions) } }.orEmpty()
+            val answer = answerOf(host, node, context)
             busy = true
             host.graph.sending[host.surfaceId] = Unit
+            host.store.awaitReply(host.surfaceId)
             scope.launch {
+                var answered: Answered? = null
                 try {
                     val r = host.engine.postAction(host.surfaceId, name, node.componentId, ctxObj)
-                    if (!r.ok) { error = r.message; refusal = r.refusal }
+                    if (r.ok && r.resolved == true) answered = Answered(title, answer, Instant.now().toString())
+                    if (answered != null && steady?.onScreen == true) list?.follow = host.surfaceId
+                    tell(Pressed(if (answered != null) "Nous has your answer: $answer" else r.message, r.ok, r.refusal))
                 } finally {
                     host.graph.sending.remove(host.surfaceId)
+                    host.store.replied(host.surfaceId, answered)
+                    if (host.surfaceId in host.store.answered) Notifications.cancel(host.graph.appContext, host.surfaceId)   // not that of a new question under this id
                     busy = false
                 }
             }
         }
     }
-    Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        val label: @Composable () -> Unit = { ChildSlot(node.props["child"], node) }
-        val kind = when (node.props.str("variant")) {
-            "primary" -> us.fatykhov.nous.companion.ui.ButtonKind.Primary
-            "borderless" -> us.fatykhov.nous.companion.ui.ButtonKind.Borderless
-            else -> us.fatykhov.nous.companion.ui.ButtonKind.Default
-        }
+    val kind = when (node.props.str("variant")) { "primary" -> ButtonKind.Primary; "borderless" -> ButtonKind.Borderless; else -> ButtonKind.Default }
+    Column((if (shared == null) Modifier.weightOf(node) else Modifier).then(steady?.watch ?: Modifier)) {
         // `busy` while the action is in flight: the tap is acknowledged at once
         // instead of the button sitting unchanged until the server answers.
-        us.fatykhov.nous.companion.ui.NousButton(onClick = onClick, enabled = enabled || busy, busy = busy, kind = kind) { label() }
-        if (error.isNotEmpty()) us.fatykhov.nous.companion.ui.ActionError(error, refusal)
-        else failures.firstOrNull()?.message?.let { Text(it, color = t.muted, fontSize = 12.sp) }
+        // The sign for it takes its room from the sides, so that the words do not break and nothing moves.
+        NousButton(
+            onClick, if (shared == null) Modifier else Modifier.fillMaxWidth(), enabled = busy || failures.isEmpty() && !paused(), busy = busy, kind = kind,
+            contentPadding = PaddingValues(horizontal = if (busy) 10.dp else 21.dp, vertical = 14.dp),
+        ) { ChildSlot(node.props["child"], node) }
+        if (pressed == null) failures.firstOrNull()?.message?.let { Text(it, style = NousType.small, color = t.muted, modifier = Modifier.padding(top = 4.dp)) }
+        if (shared == null) BelowButtons(pressed)
     }
 }

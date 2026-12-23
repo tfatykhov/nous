@@ -40,7 +40,7 @@ F092 resolved Q2 as "PWA only for v1" and kept Telegram as the only push channel
    - `dashboard-app/src/companion/catalog/__fixtures__/f096-report-app.json` is a whole report app, CI-locked to its Python builder (`tests/test_a2ui_report.py:466-474`).
 5. **Graph layouts are not modules.** The MemoryGraph radial and DagGraph wave layouts live inline in `$derived` blocks inside `MemoryGraphView.svelte` and `DagGraphView.svelte`, and have no tests. Porting them is extraction, not translation (§8.5).
 6. **Drift from the docs:**
-   - there are six themes, not five (`compose.py:47-57`), and each declares **24** CSS custom properties (since the dashboard redesign, PR 6: seven themes, `nous-dark` added, and more tokens per theme; see §8.4);
+   - there are six themes, not five (`compose.py:47-57`), and each declares **24** CSS custom properties (since the dashboard redesign, PR 6: seven themes, `nous-dark` added, and more tokens per theme; see `companion.css`);
    - `/a2ui/message` (F092 §5.1) was never built;
    - F092 §10.7's per-connection session check is not implemented in `a2ui_stream` (`rest.py:3044-3072`);
    - web push was deliberately absent (`companion-sw.js:16-18`).
@@ -88,7 +88,7 @@ Both POSTs require `Content-Type: application/json` (415 otherwise). Push endpoi
   - *Model hold:* a 200 from `app.refresh` / `app.refine` holds until the **exact** returned outbox seq is applied, or a snapshot watermark covers it, bounded at 10 s (`activity.ts:72-124`).
   - *Stamp hold:* `app.act` holds until `stampSeen` changes from its value when the record began, or the footer's own timeout expires (`store.svelte.ts:295-305`).
   - `/meta/pendingAction` staleness comes from the stamp's `timeout_s`.
-- **R10 — Freshness.** Read `AppHeader.staleAfterS`; 3600 is only the fallback. Timestamps are parsed with `OffsetDateTime`, which accepts both `Z` and `+00:00`, because production emits `+00:00` (`compose.py:312`) and `Instant.parse` rejects offsets on older Android runtimes.
+- **R10 — Freshness.** Read `AppHeader.staleAfterS`; 3600 is only the fallback. Timestamps are parsed with `OffsetDateTime`, which accepts both `Z` and `+00:00`, because production emits `+00:00` (`compose.py:312`) and `Instant.parse` rejects offsets on older Android runtimes. On Android the label reads "Updated Dec 22 14:02", in the phone's own time, and once the content is stale it adds the age: "Updated Dec 20 18:30, 2 days ago". The days are counted by the phone's own date. The web writes "composed 14:02 UTC · 5m ago".
 - **R11 — Walker.** Cycle guard by ancestor list, depth cap 64. Unknown, dangling, cycle and depth nodes render inert placeholders and never throw (`Renderer.svelte`).
 - **R12 — Templates.** `ChildList {componentId, path}` expands once per array item with a scope. The truncation marker `{_truncated, omitted}` becomes a footer note (`Children.svelte`, `functions.ts:41-70`).
 - **R13 — Buttons.**
@@ -100,10 +100,11 @@ Both POSTs require `Content-Type: application/json` (415 otherwise). Push endpoi
 **Shell**
 - **R15 — Titles and close-all.**
   - Chip and list titles are never evaluated through effectful functions or `formatString` (`Companion.svelte:85-148`).
-  - Close-all is a two-tap arm with a 4 s auto-disarm, and closes only the set the user saw (`Companion.svelte:222-246`).
+  - Close-all closes only the set the user saw. The web asks with a second tap within 4 s (`Companion.svelte:222-246`), the app in a dialog.
 - **R16 — Surface screen.**
   - It never navigates away on `deleteSurface`, because replacement arrives as delete + create for the same id.
-  - A surface absent after hydration shows "Surface not found — it may have resolved or expired" (`Companion.svelte:313`).
+  - A surface absent after hydration says so. The web: "Surface not found — it may have resolved or expired" (`Companion.svelte:313`). The app: "This card is no longer live", "It was answered or closed, or it has expired."
+  - A card answered on this phone stays, with the answer, until the owner leaves the screen. The answer is kept in memory only.
 - **R17 — Warm resume.** On `ON_START` the store is marked *resyncing*, and actions are disabled until R1 completes. A process that survived in the background must not present old state as current.
 
 **Formatting parity** (JS semantics are the reference; checked by golden vectors, §10.1)
@@ -137,7 +138,7 @@ Android (android/)
 The web companion keeps its public path (Traefik + oauth2-proxy with Google sign-in, unchanged). The native app reaches Nous over the user's **tailnet**:
 
 - **Server.** Tailscale runs on the Nous host, and `tailscale serve` publishes HTTPS on `https://<host>.<tailnet>.ts.net`, proxying to the local Nous port (`127.0.0.1:8383` on prod). MagicDNS and HTTPS certificates must be enabled. There is no Traefik change, no public exposure for the app, and no Nous auth code.
-- **Who can connect** is set by tailnet membership plus the tailnet ACL.
+- **Who can connect** is set by tailnet membership plus the tailnet ACL. Whether a call must also carry proof (the owner's or the proxy's secret, or a paired phone's token) is the setting `NOUS_COMPANION_PROOF_REQUIRED`.
 - **Phone.** Tailscale's app-based split tunneling (v1.96.2+ has *include* mode) can restrict the VPN to Nous Companion. Only tailnet-addressed traffic uses the tunnel unless an exit node is selected.
 - **App.** One base URL and, once the phone is paired (§7.5), a device token sent only to that address's origin.
   - Release builds allow **HTTPS only**.
@@ -226,20 +227,21 @@ Telegram and FCM both fire by default; `NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=false`
 
 ### 6.6 Android handling
 
-- **App in the foreground** (`ProcessLifecycleOwner` STARTED): priority 0 and 1 post no system notification, because the live UI already shows the surface. Priority 2 always posts one: the app may have no connection, or have just been left.
-- **`surface`:** ignored if tombstoned. Otherwise `notify(tag = surface_id, id = 1)`:
-  - on versioned channels `approvals_v1` (priority 2, high), `updates_v1` (1, default), `general_v1` (0, low);
+- **App in the foreground** (`ProcessLifecycleOwner` STARTED): priority 0 and 1 post no system notification, because the live UI already shows the surface. Priority 2 and above always posts one: the app may have no connection, or have just been left.
+- **`surface`:** ignored if tombstoned, or if the same message came within the last minute. Otherwise `notify(tag = surface_id, id = 1)`:
+  - on versioned channels `approvals_v1` (priority 2 and above, high), `updates_v1` (1, default), `general_v1` (0, low);
   - with `setTimeoutAfter(expires_at − now)` when present;
   - the tap is an **explicit** `PendingIntent` to `MainActivity` (`FLAG_IMMUTABLE`), whose data URI `nouscompanion://s/<id>` exists only to make each intent distinct. It is not an exported intent filter; there is no public scheme.
   - `MainActivity` is `singleTop` and handles `onNewIntent`.
 - **`dismiss`:** `cancel(surface_id, 1)`, then add a tombstone (persisted, 48 h, at most 500 ids).
 - **Reconcile** on every R1 hydration: cancel every active notification whose tag is not in the live index and that was posted before that reload began. Also on the next foreground after `onDeletedMessages()`.
-- **Tapping a surface that is no longer live** shows R16's "not found" state; with no connection, the not-connected page. The screen never cancels a notification: a dismiss, the reconcile or the timeout does, and below priority 2 the tap itself.
+- **Tapping a surface that is no longer live** shows R16's "no longer live" state; with no connection, the not-connected page. Opening a card never cancels its notification: an answer that Nous has taken, a dismiss, the reconcile or the timeout does, and below priority 2 the tap itself.
 - The SSE `deleteSurface` event **never** cancels a notification (replacement arrives as delete + create).
 - **Token Worker:** `enqueueUniqueWork("push-token", REPLACE)`.
   - It reads `FirebaseMessaging.token` itself, is a no-op without valid cached options, and sends `notifications_enabled` (`areNotificationsEnabled()` only; Android itself blocks a channel that is turned off).
-  - It runs on every app start, on resume, and from `onNewToken`. Failures show in Settings diagnostics.
+  - It runs on every app start, on resume, and from `onNewToken`. Failures show in Settings, under "Connection details".
 - **Permissions.** `POST_NOTIFICATIONS` is requested at first run; after two denials, Settings deep-links to `ACTION_APP_NOTIFICATION_SETTINGS`.
+- **When approvals do not alert,** the Cards screen and Settings say why: Android blocks or silences them, Nous cannot send any, or the phone is not paired. In the first case both lead to Android's notification settings; in the second, Settings has "Check again".
 - **No Google Play services** (`GoogleApiAvailability`): Settings shows push as unavailable, and the app works in the foreground.
 
 ### 6.7 Settings (server)
@@ -284,10 +286,13 @@ Each gets a `docker-compose.yml` line with a real default, plus a read-only volu
 
 ### 7.2 Screens
 
-1. **Connect** — base URL (the tailnet `ts.net` URL) and device name. The local-network permission is requested when needed (§5), then the notification permission. A failure says what failed and suggests checking Tailscale.
-2. **Inbox** — live surfaces grouped by priority, with kind chips, a connection/resync status line, and close-all per R15.
-3. **Surface** — the renderer, themed per surface, following R16.
-4. **Settings** — push status, "send test notification", "open in web companion", diagnostics (last seq, reconnect count, last error, Worker status), disconnect.
+Every screen has a bar at the top with a title and, after Connect and Pair, the state of the connection in a word. The list of cards and Settings have a second bar at the bottom that leads from one to the other. [DESIGN.md](../../DESIGN.md), section "Android app", describes the look.
+
+1. **Connect** — base URL (the tailnet `ts.net` URL) and device name. Only the scheme, host and port of an address are kept. The local-network permission is requested when needed (§5), then the notification permission. A failure suggests checking Tailscale, or says that the certificate was not accepted. A plain http address is named at the field while it is typed.
+2. **Pair** — the code from the dashboard (§7.5). It follows Connect, and no button goes past it. "Pair this phone" opens it too, wherever Nous refuses the phone and in Settings. Back returns to the screen before.
+3. **Cards** (`InboxScreen`) — three groups. "Needs you" has every surface of priority 2 and above, and of priority 1 when it is not a micro-app, drawn whole with its buttons; the bar at the bottom shows how many there are. While the list is open, such a card keeps its place and a new one comes last, so that nothing slides under a finger. "Also from Nous" has the other cards and "Apps" the micro-apps, as rows with the time of the last update; "Apps" also has "Close all" (R15). When approvals do not alert, a line says why (§6.6).
+4. **Open card** (`SurfaceScreen`) — the renderer, following R16. The bar has "Back", the name of a micro-app ("Card" for any other surface), and the time of its last update or what Nous is doing with it ("Refreshing, 3s"). When Nous wrote every figure of a micro-app itself, one line at its top says "Figures from Nous, not from a data source"; when that is so for some sections only, the line stands under their titles (the web marks each with "model-supplied"). A micro-app ends with its actions, "Refresh" and "Close for good", which asks first.
+5. **Settings** — this phone (name, address, "Remove this phone"), whether it may answer cards, notifications with "Send a test", "Connection details" (last problem, reconnects, last seq, installation, push status, registration, and the last crash, which stays on the phone until the owner presses "Send"), "Open web companion", the version.
 
 ### 7.3 Lifecycle and networking
 
@@ -305,15 +310,15 @@ Each gets a `docker-compose.yml` line with a real default, plus a read-only volu
 - **Messaging service:** `exported="false"` with the `MESSAGING_EVENT` filter. Plus the `FirebaseInitProvider` removal and auto-init meta-data from §6.2.
 - **Network security:** the release config has no cleartext; the debug config permits cleartext.
 - **Backup:** `allowBackup="false"` plus `dataExtractionRules` excluding both `<cloud-backup>` and `<device-transfer>`. All app state (DataStore file, options cache, `installation_id`, tombstones, the pairing in `device.properties`) lives in `noBackupFilesDir`. Otherwise a restore clones `installation_id` onto a second phone, and the two overwrite each other's token.
-- **UI:** edge-to-edge insets through `Scaffold` (enforced from targetSdk 35); predictive back.
+- **UI:** edge-to-edge (enforced from targetSdk 35): the bar at the top lies under the status bar, and `Page`, the scrolling part of every screen, keeps clear of the navigation bar, the keyboard and a cutout; predictive back.
 
 ### 7.5 Pairing
 
-- **Pair.** Settings, Pairing: the owner types the code the dashboard shows (any case, with or without the dash). The app posts it with its `installation_id` and device name to `POST /a2ui/devices/redeem` and stores the returned token. Each failure has its own sentence: a code that is not valid, too many tries (from `Retry-After`), no connection, a server without the route ("This server does not support pairing yet."), an address that is not https or cannot be parsed. Pairing, Unpair and Disconnect run on the app's scope, so leaving Settings or turning the phone does not stop them halfway; Settings shows the result when it comes back.
+- **Pair.** On the Pair screen the owner types the code the dashboard shows (any case, with or without the dash). The app posts it with its `installation_id` and device name to `POST /a2ui/devices/redeem` and stores the returned token. Each failure has its own sentence: a code that is not valid, too many tries (from `Retry-After`), ten devices paired already (409), no connection, a server without the route ("This server does not support pairing yet."), an address that is not https or cannot be parsed. Pairing and removing run on the app's scope, so leaving the screen or turning the phone does not stop them halfway; the screen shows the result when it comes back.
 - **Storage.** `device.properties` in `noBackupFilesDir` holds the token encrypted with AES-256-GCM under an Android Keystore key (`nous_device_token_v1`, made inside the Keystore, not exportable by app code), the origin it was paired with, the device name and the server's `public_base_url`. It keeps the token off the disk in plain text, out of backups and away from other apps; code running in the app's own process, or a rooted phone, can still use it. On a debuggable build someone with USB debugging can also use the token, and that build trusts user-installed certificate authorities; the release build does neither. A Keystore failure reads as not paired. Before pairing the app tries a seal; a key that fails is replaced once, and if that fails too, pairing does not start and nothing is sent.
-- **Where the token goes.** `X-Nous-Device-Token` on every call to the paired origin (scheme, host, port) and nowhere else: a network interceptor adds it only to a call's own request (never a redirect's follow-up), and no client follows redirects. Only over https, except `http://10.0.2.2` and `http://localhost` on a debuggable build (the emulator). The paired origin and each request's origin come from one parser (OkHttp's). A changed server address is not paired until it is paired itself. On a build that does not permit clear text, an `http://` address is named as the problem in the inbox and Settings: "This app needs the https address of Nous."
-- **Refusals.** `DEVICE_TOKEN_REJECTED` on any call forgets the token ("This device is no longer paired. Pair it again in Settings."). A hydration read refused with `OWNER_PROOF_REQUIRED` or `DEVICE_TOKEN_REJECTED` stops the sync loop and the inbox offers Settings; a refused tap shows "Pair this device to use this button." with a way to Settings, and the loop goes on. The push token worker stops on an answer a retry cannot change (a 3xx, or a 4xx other than 404, 408 and 429), and Settings shows why.
-- **Unpair** (and Disconnect): delete this installation's push registration while the token still works, then `POST /a2ui/devices/unpair`, then forget the token, each step bounded to 5 s.
+- **Where the token goes.** `X-Nous-Device-Token` on every call to the paired origin (scheme, host, port) and nowhere else: a network interceptor adds it only to a call's own request (never a redirect's follow-up), and no client follows redirects. Only over https, except `http://10.0.2.2` and `http://localhost` on a debuggable build (the emulator). The paired origin and each request's origin come from one parser (OkHttp's). A changed server address is not paired until it is paired itself. On a build that does not permit clear text, an `http://` address is refused on Connect, and one that is configured already is named as the problem on the Cards screen and in Settings: "This app needs the https address of Nous."
+- **Refusals.** `DEVICE_TOKEN_REJECTED` on any call forgets the token ("This phone is no longer paired. Pair it again with a new code from the dashboard."). A hydration read refused with `OWNER_PROOF_REQUIRED` or `DEVICE_TOKEN_REJECTED` stops the sync loop, and the Cards screen or the open card says so and offers "Pair this phone"; a refused tap says "Pair this phone to use this button." and offers the way there, and the loop goes on. Nothing jumps to the Pair screen by itself. The push token worker stops on an answer a retry cannot change (a 3xx, or a 4xx other than 404, 408 and 429), and Settings shows why.
+- **Remove this phone** (asks first): delete this installation's push registration while the token still works, then `POST /a2ui/devices/unpair`, then forget the token, the address and every setting, each call bounded to 5 s. When Nous did not confirm that it revoked the phone, Connect says so and sends the owner to the dashboard.
 - **Web links** ("Open web companion", "Open in web") open the configured address's companion page while the phone is not paired, as before; once paired, the pairing's `public_base_url` when the server gave one, else the configured address. They are never hidden.
 
 ## 8. Rendering parity
@@ -346,9 +351,9 @@ A name-only check would have missed F096, which added props to components that w
 
 ### 8.4 Themes
 
-All 24 custom properties of each of the six theme blocks in `companion.css` are ported to Compose token sets, applied per surface through a `CompositionLocal`. ~~A JVM test parses `companion.css` and asserts every `(theme, token, value)` equals the Kotlin table~~ *(correction, 2026-11: no such test exists: none of the six test files in `android/app/src/test` parses `companion.css`, and `Theme.kt` holds hand-copied token sets).*
+**The app has one look and ignores the theme a surface names** (2026-12). By day it has the colours of the web's paper default. When the phone is set to dark, it has a dark set of its own. `Theme.kt` holds both, and [DESIGN.md](../../DESIGN.md), section "Android app", describes them. `:core` still reads `com_nous_theme`, but nothing is drawn with it: a surface with a named theme has that theme on the web, and the look of every other card in the app.
 
-**Not ported: the paper default (dashboard redesign PR 6, 2026-11).** On the web, `nous-default` is now the paper look and the old violet-on-dark default is the named theme `nous-dark`. Android keeps its six hand-copied sets, so there `nous-default` is still the dark violet set: the same surface looks different on the two clients until a follow-up ports the paper default. `nous-dark` is an unknown id on Android and falls back to `nous-default` (R14), which there is the dark violet look, the intended one by accident. Porting the paper default (its tokens, Archivo and Red Hat Mono, and the shape tokens of the legacy group) is a separate follow-up.
+Before that, the app had hand-copied token sets of six web themes and applied them per surface. Its `nous-default` stayed dark violet when the web's became paper.
 
 ### 8.5 Charts and graphs
 
