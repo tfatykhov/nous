@@ -235,12 +235,13 @@ Telegram and FCM both fire, and there is no setting. Duplicate alerts are the ac
   - `MainActivity` is `singleTop` and handles `onNewIntent`.
 - **`dismiss`:** `cancel(surface_id, 1)`, then add a tombstone (persisted, 48 h, at most 500 ids).
 - **Reconcile** on every R1 hydration: cancel every active notification whose tag is not in the live index and that was posted before that reload began. Also on the next foreground after `onDeletedMessages()`.
-- **Tapping a surface that is no longer live** shows R16's "no longer live" state; with no connection, the not-connected page. The screen never cancels a notification: a dismiss, the reconcile or the timeout does, and below priority 2 the tap itself.
+- **Tapping a surface that is no longer live** shows R16's "no longer live" state; with no connection, the not-connected page. Opening a card never cancels its notification: an answer that Nous has taken, a dismiss, the reconcile or the timeout does, and below priority 2 the tap itself.
 - The SSE `deleteSurface` event **never** cancels a notification (replacement arrives as delete + create).
 - **Token Worker:** `enqueueUniqueWork("push-token", REPLACE)`.
   - It reads `FirebaseMessaging.token` itself, is a no-op without valid cached options, and sends `notifications_enabled` (`areNotificationsEnabled()` only; Android itself blocks a channel that is turned off).
   - It runs on every app start, on resume, and from `onNewToken`. Failures show in Settings, under "Connection details".
 - **Permissions.** `POST_NOTIFICATIONS` is requested at first run; after two denials, Settings deep-links to `ACTION_APP_NOTIFICATION_SETTINGS`.
+- **When approvals do not alert,** the Cards screen and Settings say why: Android blocks or silences them, Nous cannot send any, or the phone is not paired. In the first case both lead to Android's notification settings; in the second, Settings has "Check again".
 - **No Google Play services** (`GoogleApiAvailability`): Settings shows push as unavailable, and the app works in the foreground.
 
 ### 6.7 Settings (server)
@@ -287,9 +288,9 @@ Each gets a `docker-compose.yml` line with a real default, plus a read-only volu
 
 Every screen has a bar at the top with a title and, after Connect and Pair, the state of the connection in a word. The list of cards and Settings have a second bar at the bottom that leads from one to the other. [DESIGN.md](../../DESIGN.md), section "Android app", describes the look.
 
-1. **Connect** — base URL (the tailnet `ts.net` URL) and device name. The local-network permission is requested when needed (§5), then the notification permission. A failure says what failed and suggests checking Tailscale. A plain http address is named at the field while it is typed.
+1. **Connect** — base URL (the tailnet `ts.net` URL) and device name. Only the scheme, host and port of an address are kept. The local-network permission is requested when needed (§5), then the notification permission. A failure suggests checking Tailscale, or says that the certificate was not accepted. A plain http address is named at the field while it is typed.
 2. **Pair** — the code from the dashboard (§7.5). It follows Connect, and no button goes past it. "Pair this phone" opens it too, wherever Nous refuses the phone and in Settings. Back returns to the screen before.
-3. **Cards** (`InboxScreen`) — three groups. "Needs you" has every surface of priority 1 and above, drawn whole with its buttons; the bar at the bottom shows how many there are. While the list is open, such a card keeps its place and a new one comes last, so that nothing slides under a finger. "Also from Nous" has the other cards and "Apps" the micro-apps, as rows with the time of the last update; "Apps" also has "Close all" (R15). When an approval would not alert, a line says so and offers Android's notification settings (§6.6).
+3. **Cards** (`InboxScreen`) — three groups. "Needs you" has every surface of priority 2 and above, and of priority 1 when it is not a micro-app, drawn whole with its buttons; the bar at the bottom shows how many there are. While the list is open, such a card keeps its place and a new one comes last, so that nothing slides under a finger. "Also from Nous" has the other cards and "Apps" the micro-apps, as rows with the time of the last update; "Apps" also has "Close all" (R15). When approvals do not alert, a line says why (§6.6).
 4. **Open card** (`SurfaceScreen`) — the renderer, following R16. The bar has "Back", the name of a micro-app ("Card" for any other surface), and the time of its last update or what Nous is doing with it ("Refreshing, 3s"). When Nous wrote every figure of a micro-app itself, one line at its top says "Figures from Nous, not from a data source"; when that is so for some sections only, the line stands under their titles (the web marks each with "model-supplied"). A micro-app ends with its actions, "Refresh" and "Close for good", which asks first.
 5. **Settings** — this phone (name, address, "Remove this phone"), whether it may answer cards, notifications with "Send a test", "Connection details" (last problem, reconnects, last seq, installation, push status, registration, and the last crash, which stays on the phone until the owner presses "Send"), "Open web companion", the version.
 
