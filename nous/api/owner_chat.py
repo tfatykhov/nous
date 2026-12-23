@@ -2,7 +2,7 @@
 
 While ``companion_chat_enabled`` is on, the owner's private Telegram chat and the companion app are one conversation:
 the server picks the session both use, and every message is kept in ``heart.chat_messages`` (migration 160). Off, the
-chat routes behave as without it, no message is kept, and the ``/conversation`` routes answer 404.
+chat routes behave as without it, no new message is kept, and the ``/conversation`` routes answer 404.
 
 The session is not stored apart: it is that of the newest message since the last "new chat" whose reply is still
 running or that changed within the idle timeout. Turns of one session run one at a time, in the order they came, on
@@ -377,9 +377,10 @@ class OwnerChat:
             turn.activity = "writing"
         elif event.type == "tool_start":
             turn.activity, turn.tool, turn.new_paragraph = "tool", event.tool_name, True
-        elif event.type == "tool_end" and event.tool_name == "send_file" and event.tool_input:
-            turn.write(f"Sent to Telegram: {os.path.basename(event.tool_input['file_path'])}")
+        elif event.type == "tool_end" and event.tool_name == "send_file" and event.tool_input.get("file_path"):
+            turn.write(f"Sent to Telegram: {os.path.basename(str(event.tool_input['file_path']))}")
             turn.new_paragraph = True
+            text_ends = True  # saved at once, as the text before a tool is
         elif event.type in ("thinking_start", "redacted_thinking") or turn.activity == "waiting":
             turn.activity = "thinking"
         else:

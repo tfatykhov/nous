@@ -89,7 +89,8 @@ list item can stay as written. A numbered list starts with the number of its fir
 (quotes, nested lists): show them as written, never drop them. The text of a `user` message is not Markdown: show it as
 it was typed.
 
-A file Nous sends goes to Telegram only; the text of the reply then has the line `Sent to Telegram: <name>`.
+A file Nous sends goes to Telegram only; the text of the reply then has the line `Sent to Telegram: <name>` (not in a
+reply to `POST /chat`, which is not streamed).
 What the owner attached in Telegram is a line of their text, `Picture` or `File: <name>`, without the file itself.
 
 ## Newer servers and older clients

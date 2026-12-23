@@ -335,16 +335,28 @@ async def test_telegram_stream_is_the_same_with_the_switch_on_and_off(db: Any, c
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failed", [False, True])
-async def test_a_reply_says_which_file_went_to_telegram(world: World, failed: bool) -> None:
+@pytest.mark.parametrize(
+    ("given", "failed", "sent"),
+    [
+        ({"file_path": "/work/week_2.pdf"}, False, ["Sent to Telegram: week_2.pdf"]),
+        ({"file_path": "/work/week_2.pdf"}, True, []),
+        ({"caption": "a call that names no file"}, False, []),
+    ],
+)
+async def test_a_reply_says_which_file_went_to_telegram(
+    world: World, given: dict[str, str], failed: bool, sent: list[str]
+) -> None:
+    saved: list[str] = []
+
     async def sends_a_file(model: Model, _last: str) -> AsyncIterator[StreamEvent]:
         if len(model.calls) == 1:
             yield ev("text_delta", "Here is the week.")
             yield ev("tool_start", tool_name="send_file", tool_id="t1", block_index=1)
-            yield ev("tool_input_delta", '{"file_path": "/work/week_2.pdf"}', block_index=1)
+            yield ev("tool_input_delta", json.dumps(given), block_index=1)
             yield ev("block_stop", block_index=1)
             yield ev("done", stop_reason="tool_use")
         else:
+            saved.extend(r.parts[0]["text"] for r in await world.rows() if r.role == "assistant")
             yield ev("text_delta", "Anything else?")
             yield ev("done", stop_reason="end_turn")
 
@@ -353,8 +365,11 @@ async def test_a_reply_says_which_file_went_to_telegram(world: World, failed: bo
     world.dispatcher.dispatch.return_value = ("the tool's own words", failed)
     await world.say("send me the week")
     answer = (await world.settled())[-1]
-    sent = [] if failed else ["Sent to Telegram: week_2.pdf"]
+    assert answer["status"] == "done"
     assert answer["parts"] == [{"type": "text", "text": "\n\n".join(["Here is the week.", *sent, "Anything else?"])}]
+    assert saved == ["\n\n".join(["Here is the week.", *sent])]  # at once, before the model goes on
+    # No goal's delivery is bound to a chat call, so none is answered "Already delivered" with nothing sent.
+    assert world.dispatcher.dispatch.await_args.kwargs["outcome"].telegram_delivery is None
 
 
 @pytest.mark.asyncio
