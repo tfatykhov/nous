@@ -57,9 +57,10 @@ beforeEach(async () => {
   vi.stubGlobal('scrollTo', () => {});
 });
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  window.dispatchEvent(new Event('scroll')); // at the end again, so that no place is kept for the next test
+  cleanup();
   location.hash = '';
 });
 
@@ -199,6 +200,42 @@ describe('what the screen says', () => {
     expect(top).toBe(3400);
   });
 
+  it('stays with the older messages in a list shorter than the window, and leaves nothing behind', async () => {
+    let grown = () => {};
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { grown = cb; } observe() {} disconnect() {} }); // prettier-ignore
+    const to = vi.fn();
+    vi.stubGlobal('scrollTo', to);
+    vi.spyOn(chat, 'loadOlder').mockResolvedValue();
+    chat.hasOlder = true;
+    await show([message()]);
+    expect(document.documentElement.style.overflowAnchor).toBe('none');
+    to.mockClear();
+    await fireEvent.click(button('Show older messages'));
+    grown();
+    expect(to).not.toHaveBeenCalled();
+    cleanup();
+    expect(document.documentElement.style.overflowAnchor).toBe('');
+  });
+
+  it('is where the reader left it after a look at the cards', async () => {
+    let top = 0;
+    vi.stubGlobal('innerHeight', 600);
+    vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => 5000);
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => top);
+    const to = vi.fn();
+    vi.stubGlobal('scrollTo', to);
+    await show([message()]);
+    for (const y of [3000, 700]) {
+      top = y;
+      window.dispatchEvent(new Event('scroll'));
+    }
+    top = 0; // the browser is at the top as soon as the list is gone
+    cleanup();
+    await show([message()]);
+    await tick();
+    expect(to).toHaveBeenLastCalledWith(0, 700);
+  });
+
   it('looks again whether the chat is on', async () => {
     await show([], 'off');
     const before = vi.mocked(chat.open).mock.calls.length;
@@ -231,11 +268,21 @@ describe('what the screen says', () => {
     await tick();
     expect(container.querySelector('.reply')?.textContent).toContain('the live card');
     expect(container.querySelectorAll('.gone')).toHaveLength(1); // no card is called "constructor"
-    chat.openCards = new Set(['another']); // an answer from before it was made: the card stream knows better
+    store.apply(null, { version: 'v1.0', deleteSurface: { surfaceId: 'nous:chat:micro_app:a' } } as never);
+    chat.openCards = new Set(['another']);
+    await tick();
+    expect(container.querySelector('.reply')?.textContent).toContain('This is no longer available.');
+  });
+
+  it('closes a card by the answer of the chat while the card stream is away and still holds it', async () => {
+    live();
+    const { container } = await show([message({ parts: [surface()] })]);
+    chat.openCards = new Set(['nous:chat:micro_app:a']);
     await tick();
     expect(container.querySelector('.reply')?.textContent).toContain('the live card');
-    store.apply(null, { version: 'v1.0', deleteSurface: { surfaceId: 'nous:chat:micro_app:a' } } as never);
+    chat.openCards = new Set();
     await tick();
+    expect(container.querySelector('.reply')?.textContent).not.toContain('the live card');
     expect(container.querySelector('.reply')?.textContent).toContain('This is no longer available.');
   });
 
@@ -258,6 +305,7 @@ describe('what the screen says', () => {
     expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2);
     expect(screen.getByRole('status').textContent).toBe('Message not sent');
     await fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+    await tick();
     expect(chat.pending.map((p) => p.clientId)).toEqual(['b']);
     expect(document.activeElement).toBe(field());
   });
@@ -376,6 +424,13 @@ describe('a screen reader', () => {
     expect(said()).toBe('');
     await fireEvent.click(button('New chat'));
     await vi.waitFor(() => expect(said()).toBe('Could not start a new chat. Try again.'));
+  });
+
+  it('hears the end of one reply and the start of the next', async () => {
+    await show([running('writing', { id: 1 })]);
+    chat.messages = [message({ id: 1 }), running('thinking', { id: 2 })];
+    await tick();
+    expect(said()).toBe('Reply finished. Nous is replying');
   });
 
   it('hears once that a message is too long, not every step of the count', async () => {

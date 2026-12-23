@@ -145,15 +145,16 @@ export class Chat {
           this.seen = page.rev;
         } else {
           const seen = this.skipSeen ? '' : `&seen=${encodeURIComponent(this.seen)}`;
-          this.skipSeen = false;
           let page = await this.read(`after=${this.after()}${seen}`, ctl.signal);
+          this.skipSeen = false;
           const rev = page.rev;
           this.take(page);
+          this.noteCards(page);
           while (page.more && !page.reset) {
             page = await this.read(`after=${page.messages.at(-1)!.id}`, ctl.signal);
             this.take(page);
+            this.noteCards(page);
           }
-          this.noteCards(page);
           this.seen = rev; // what changed while paging is read at once
         }
         fails = 0;
@@ -226,8 +227,10 @@ export class Chat {
     for (const m of messages) held.set(m.id, m);
     this.messages = [...held.values()].sort((a, b) => a.id - b.id);
     const shown = new Set(this.messages.map((m) => m.client_id));
+    const before = this.pending.length;
     this.pending = this.pending.filter((p) => !shown.has(p.clientId));
     saveUnsent(this.pending);
+    if (this.pending.length < before) void this.pump(); // it had arrived after all: those behind it may go
   }
 
   /** Older messages, from one below the lowest id held. */
@@ -241,7 +244,12 @@ export class Chat {
       if (base !== this.base) return; // a reset emptied the list meanwhile
       this.take(page);
       if (!page.reset) this.hasOlder = page.more;
-      if (page.messages.some((m) => m.status === 'running')) this.skipSeen = true;
+      if (page.messages.some((m) => m.status === 'running') && this.ctl) {
+        // The waiting read asks from above this reply: begin again below it, without waiting.
+        this.skipSeen = true;
+        this.halt();
+        this.onVisible();
+      }
     } catch {
       // the screen may ask again; the loop finds a lost login or a switched-off chat by itself
     } finally {
@@ -311,18 +319,21 @@ export class Chat {
 
   /**
    * The next message starts a new chat; the "new" marker arrives through the loop. Repeated with the same id when
-   * nothing answered, which the server counts once; false when that did not help either. Nothing is sent meanwhile.
+   * nothing answered, which the server counts once; false when that did not help either. Nothing is sent meanwhile, and
+   * what was written meanwhile for the new chat does not go into the old one by itself.
    */
   async startNew(): Promise<boolean> {
     if (this.pumping) return false;
     this.pumping = this.starting = true;
     const body = { client_id: crypto.randomUUID() };
+    const earlier = new Set(this.pending.map((p) => p.clientId));
+    let started = false;
     try {
       for (const pause of [0, 1, 4]) {
         await sleep(pause * this.backoffMs, new AbortController().signal);
         try {
           await this.call('/conversation/new', 'POST', body);
-          return true;
+          return (started = true);
         } catch (err) {
           if (err instanceof Ended) this.status = err.status;
           const refused = (err as ApiAnswerError).status;
@@ -331,6 +342,14 @@ export class Chat {
       }
       return false;
     } finally {
+      if (!started) {
+        for (const p of this.pending) {
+          if (p.state !== 'sending' || earlier.has(p.clientId)) continue;
+          p.state = 'failed';
+          p.error = 'The new chat did not start. Send again puts it in this one.';
+        }
+        saveUnsent(this.pending);
+      }
       this.pumping = this.starting = false;
       void this.pump();
     }

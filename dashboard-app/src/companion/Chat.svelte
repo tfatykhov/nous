@@ -161,11 +161,6 @@
     return () => grown.disconnect();
   });
 
-  function remove(clientId: string) {
-    chat.discard(clientId);
-    field?.focus(); // the button that had it is gone
-  }
-
   /** The pressed button is about to go: a press by keyboard or screen reader (detail 0) goes on in the field. A
    * finger's does not, since the field would open the keyboard. */
   function refocus(e: MouseEvent) {
@@ -175,6 +170,7 @@
   async function older() {
     if (loadingOlder) return;
     loadingOlder = true;
+    atEnd = false; // whoever asks for older messages reads there, also when the list is shorter than the window
     const height = document.documentElement.scrollHeight;
     const top = scrollY;
     await chat.loadOlder();
@@ -192,11 +188,9 @@
     const messages = chat.messages;
     untrack(() => {
       if (now === replying) return;
-      if (now !== null) said = 'Nous is replying';
-      else {
-        const ended = messages.find((m) => m.id === replying);
-        if (ended) said = word(SAID, ended.status, 'Reply finished');
-      }
+      const ended = messages.find((m) => m.id === replying);
+      const words = [ended ? word(SAID, ended.status, 'Reply finished') : '', now !== null ? 'Nous is replying' : ''];
+      said = words.filter(Boolean).join('. ') || said;
       replying = now;
     });
   });
@@ -234,7 +228,7 @@
       void tick().then(() => scrollTo?.(0, place ?? 0));
     }
     return () => {
-      place = atEnd ? null : scrollY;
+      place = atEnd ? null : lastTop; // the list is gone by now, and the page is at its top
       chat.close();
     };
   });
@@ -294,7 +288,7 @@
               {:else if m.state === 'failed'}
                 <span class="bad">Not sent{m.error ? `. ${m.error}` : ''}</span>
                 {#if !m.final}<button class="link" onclick={(e) => (chat.retry(m.clientId), refocus(e))}>Send again</button>{/if}
-                <button class="link" onclick={() => remove(m.clientId)}>Remove</button>
+                <button class="link" onclick={(e) => (chat.discard(m.clientId), refocus(e))}>Remove</button>
               {:else if stuck >= 0 && m.state === 'sending' && chat.pending.indexOf(m) > stuck}
                 <span>Waits for the message above</span>
               {:else}
@@ -314,10 +308,10 @@
                 {@const id = String(part.surface_id)}
                 {#if newest[id] !== m.id}
                   {@render closed(part, 'Shown again further down.')}
-                {:else if part.state !== 'closed' && store.find(id)}
-                  {@render card(id)}
                 {:else if part.state === 'closed' || chat.openCards?.has(id) === false}
                   {@render closed(part, String(part.message ?? 'This is no longer available.'))}
+                {:else if store.find(id)}
+                  {@render card(id)}
                 {:else}
                   {@render closed(part, 'Loading this card.')}
                 {/if}

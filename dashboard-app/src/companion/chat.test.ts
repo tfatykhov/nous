@@ -513,7 +513,7 @@ describe('reset and older messages', () => {
     await c.loadOlder();
     await c.loadOlder();
     expect(c.messages.some((m) => m.status === 'running')).toBe(true);
-    s.note();
+    // at once, not only when the waiting read ends
     await until(() => s.reads.some((q) => q.get('after') === '1' && !q.has('seen')));
     await until(() => s.waiting.length === 1);
     expect(s.reads.at(-1)!.get('seen')).toBe(s.rev); // and then seen again
@@ -654,6 +654,32 @@ describe('sending', () => {
     expect(s.news).toHaveLength(3);
     expect(new Set(s.news).size).toBe(1);
     expect(c.messages.slice(-3).map((m) => m.role)).toEqual(['new', 'user', 'assistant']);
+  });
+
+  it('does not put what was written for a new chat into the old one when the new chat did not start', async () => {
+    const { s, c } = await live();
+    s.failNext = [503, 503, 503];
+    const started = c.startNew();
+    c.send('for the new chat');
+    expect(await started).toBe(false);
+    await wait(30);
+    expect(s.posts).toHaveLength(0);
+    expect(c.pending.map((p) => [p.text, p.state, p.final])).toEqual([['for the new chat', 'failed', false]]);
+    c.retry(c.pending[0].clientId); // the owner's own choice
+    await until(() => s.posts.length === 1);
+  });
+
+  it('sends what waits behind a message once the loop shows that this one had arrived', async () => {
+    const { s, c } = await live();
+    s.held = true; // the loop does not see it before the answer is lost
+    s.failNext = ['lost'];
+    c.send('one');
+    c.send('two');
+    await until(() => c.pending[0]?.state === 'failed');
+    expect(s.posts).toHaveLength(1);
+    s.release();
+    await until(() => s.posts.length === 2 && c.pending.length === 0);
+    expect(s.posts.map((p) => p.text)).toEqual(['one', 'two']);
   });
 
   it('gives a New chat up after three tries, and at once when the login has run out', async () => {

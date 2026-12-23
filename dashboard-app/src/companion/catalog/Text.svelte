@@ -101,7 +101,7 @@
   ul,
   ol {
     margin: 0;
-    padding-left: 1.2rem;
+    padding-inline-start: 1.2rem;
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
