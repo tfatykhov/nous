@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion
 
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -24,7 +25,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -37,8 +38,11 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -80,7 +84,7 @@ private const val MOVED = "Shown again further down"
 @Config(application = TestApp::class, sdk = [34], qualifiers = "w390dp-h844dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ChatScreenTest {
-    @get:Rule val rule = createComposeRule()
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private lateinit var graph: AppGraph
     private lateinit var held: Chat
     private val changes = mutableIntStateOf(0)
@@ -375,16 +379,48 @@ class ChatScreenTest {
         override val size: Int get() { reads++; return all.size }
         override fun get(index: Int): T { reads++; return all[index] }
         override fun iterator(): Iterator<T> { reads++; return all.iterator() }
+        override fun equals(other: Any?) = all == other
+        override fun hashCode() = all.hashCode()
     }
 
+    /** As the server sends it. */
+    private fun page(messages: List<ChatMessage>) = buildJsonObject {
+        put("rev", "r"); put("reset", false); put("more", false)
+        putJsonArray("messages") {
+            for (m in messages) addJsonObject {
+                put("id", m.id); put("role", m.role); put("origin", m.origin); put("status", m.status); put("reply_to", m.replyTo)
+                put("client_id", m.clientId); put("session", m.session); put("at", m.at)
+                if (m.activity != null) putJsonObject("activity") { put("state", m.activity) }
+                putJsonArray("parts") {
+                    for (p in m.parts) addJsonObject {
+                        if (p is ChatPart.Text) { put("type", "text"); put("text", p.text) }
+                        if (p is ChatPart.Surface) { put("type", "surface"); put("surface_id", p.surfaceId); put("title", p.title); put("kind", p.kind); put("state", p.state) }
+                    }
+                }
+            }
+        }
+    }.toString()
+
     @Test fun growing_text_draws_only_its_row_again() {
-        // Every change reads the parts of all replies to make the rows. The far one is never drawn: what the near one is read more often is its drawing.
-        val far = Counted<ChatPart>(listOf(text("far above"))); val near = Counted<ChatPart>(listOf(text("an older answer")))
-        val first = Counted(Markdown.parse("its first part")); val begun = ChatPart.Text("its first part", first); val card = app()
-        val before = listOf(yours(1, "q"), reply(2).copy(parts = far)) + talk(3L..60L) + yours(61, "q") + reply(62).copy(parts = near) + yours(63, "next")
-        fun words(more: String) = hold(before + growing(64, begun, card, text(more)))
-        fun drawn() = near.reads - far.reads to first.reads
+        // The real chat reads pages, and every page brings all messages again.
+        val pages = Channel<String>(Channel.UNLIMITED)
+        val server = object : Http by silent { override suspend fun get(path: String) = Http.Response(200, pages.receive(), emptyMap()) }
+        held = Chat(server, File(graph.appContext.cacheDir, "pages.json"), graph.mainScope, Dispatchers.Unconfined, hasDeviceToken = { true })
+        held.onChange { changes.intValue++ }
+        fun words(more: String) {
+            pages.trySend(page(talk(1L..61L) + reply(62, text("an older answer")) + yours(63, "next") + growing(64, text("its first part"), app(), text(more))))
+            rule.waitUntil { (held.messages.lastOrNull()?.parts?.last() as? ChatPart.Text)?.text == more }
+        }
+        rule.runOnIdle { held.onScreen(true) }
         words("It")
+        // The chat and the making of the rows read what every reply holds. The far one is never drawn: what the others are read more often is their drawing.
+        fun part(id: Long) = held.messages.first { it.id == id }.parts[0] as ChatPart.Text
+        val farBlocks = Counted(part(2).blocks); val first = Counted(part(64).blocks)
+        val far = Counted<ChatPart>(listOf(part(2).copy(blocks = farBlocks))); val near = Counted<ChatPart>(listOf(part(62)))
+        hold(held.messages.map {
+            when (it.id) { 2L -> it.copy(parts = far); 62L -> it.copy(parts = near); 64L -> it.copy(parts = listOf(part(64).copy(blocks = first)) + it.parts.drop(1)); else -> it }
+        })
+        fun drawn() = near.reads - far.reads to first.reads - farBlocks.reads
         open()
         for (shown in listOf("It", "an older answer")) rule.onNodeWithText(shown).assertIsDisplayed()
         val once = drawn()
@@ -393,6 +429,7 @@ class ChatScreenTest {
         rule.runOnIdle { held.draft = "typed" }
         rule.waitForIdle()
         assertEquals("a finished reply, and the finished part of the growing one", once, drawn())
+        assertTrue("the chat has not kept what it held", held.messages.first { it.id == 62L }.parts === near && part(64).blocks === first)
     }
 
     // ------------------------------------------------------------------ the end of the list
@@ -685,6 +722,11 @@ class ChatScreenTest {
         rule.runOnIdle { shown = true }
         rule.waitForIdle()
         assertEquals(1, reading)
+        for ((state, reads) in listOf(Lifecycle.State.STARTED to 0, Lifecycle.State.RESUMED to 1)) {   // another app in front, and back
+            rule.activityRule.scenario.moveToState(state)
+            rule.waitForIdle()
+            assertEquals("$state", reads, reading)
+        }
     }
 
     // ------------------------------------------------------------------ screen reader and large text
