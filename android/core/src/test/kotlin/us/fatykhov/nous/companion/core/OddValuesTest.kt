@@ -40,6 +40,13 @@ class OddValuesTest {
             assertFailsWith<IllegalStateException>(text.take(40)) { Functions().formatString(text, EvalContext(model)) }
     }
 
+    @Test fun aTextThatDoublesAtEachStepEndsSoon() {
+        for (end in listOf("", "x", "x".repeat(20_000))) {
+            val chain = (0 until 30).associate { "t$it" to JsonPrimitive("\${formatString(value: /t${it + 1})}".repeat(2)) } + ("t30" to JsonPrimitive(end))
+            assertFailsWith<IllegalStateException>("${end.length} letters") { Functions().formatString("\${formatString(value: /t0)}", EvalContext(JsonObject(chain))) }
+        }
+    }
+
     @Test fun textsWithinTextsAreFilledIn() {
         val chain = (0 until 50).associate { "t$it" to JsonPrimitive("\${formatString(value: /t${it + 1})}") } + ("t50" to JsonPrimitive("end"))
         assertEquals("end, end", Functions().formatString("\${formatString(value: /t0)}, \${formatString(value: /t0)}", EvalContext(JsonObject(chain))))
