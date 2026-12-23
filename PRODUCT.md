@@ -46,7 +46,7 @@ The companion is composed by the agent itself: Nous decides what the owner needs
 
 ## Capabilities and Constraints
 
-Two surfaces, with different owners and lifecycles (F092):
+Three surfaces, with different owners and lifecycles (F092, F097):
 
 - **Dashboard** at `/dashboard/v2/`:
   - fixed, human-designed and read-mostly; a Svelte 5 SPA in `dashboard-app/` with hash routes;
@@ -57,6 +57,9 @@ Two surfaces, with different owners and lifecycles (F092):
   - Nous describes the UI in the A2UI protocol, using a closed catalog of components (`dashboard-app/src/companion/catalog/`). No code crosses the boundary, and a new component is a catalog change, not agent freedom;
   - Nous pushes surfaces, such as a triage card waiting after an overnight heartbeat;
   - an escalation arrives as a recommendation with options: the recommendation is pre-selected and its reasoning is inline, and a click records the decision.
+- **Android app** in `android/`, a beta beside the web companion:
+  - a native app that shows the companion's surfaces on a phone, with a notification when one needs the owner;
+  - a tablet gets the phone's layout.
 
 Recorded data:
 
@@ -72,7 +75,6 @@ Terminology is the internal vocabulary, drawn from Minsky's Society of Mind:
 
 Out of scope or undecided:
 
-- **Native Android companion (F097):** a separate Kotlin app, not covered here.
 - **Actions in the dashboard:** acting on what Nous raised is a primary job, but today it happens in the companion and Telegram. Whether the dashboard should also carry actions is undecided.
 
 ## Brand Commitments
