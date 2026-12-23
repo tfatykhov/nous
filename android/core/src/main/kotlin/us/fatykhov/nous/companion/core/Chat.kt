@@ -176,6 +176,8 @@ class Chat(
     /** The `rev` up to which [messages] has every change above [seenAfter]. */
     private var seen: String? = null
     private var seenAfter = 0L
+    /** The messages to read again, each alone, before the next read for news. */
+    private val rereads = LinkedHashSet<Long>()
 
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     fun onChange(l: () -> Unit) { listeners += l }
@@ -197,6 +199,18 @@ class Chat(
         seen = null
         if (visible) onScreen(true)
         sendWaiting()
+    }
+
+    /**
+     * Reads the message [id] again, to learn whether its card is still open. It is the loop's own next read, so no
+     * answer of another read can come in after it; a lost one is asked again. Off screen it waits for the way back.
+     * Nothing for a message that is not held.
+     */
+    fun reread(id: Long) {
+        if (messages.none { it.id == id }) return
+        val first = rereads.isEmpty()
+        rereads += id
+        if (first) restart()   // the read that this starts takes every id that comes while it runs
     }
 
     /** Loads the page below the first message held, one at a time. A lost one is not asked for again by itself. */
@@ -398,6 +412,15 @@ class Chat(
     /** One answer with all its pages. False when a page is missing: the next round goes on from what is held. */
     private suspend fun round(): Boolean {
         if (messages.isEmpty() && seen == null) { newest(fetch("") ?: return false); return true }
+        while (true) {
+            val id = rereads.firstOrNull() ?: break
+            // Its `rev` and `more` say nothing about the list as a whole.
+            val page = fetch("?after=${id - 1}&limit=1") ?: return false
+            rereads -= id
+            // A message that is gone is answered with the one after it, or with none.
+            hold(page.messages.take(1).filter { it.id == id && !page.reset && messages.any { held -> held.id == id } })
+            say(ChatState.LIVE)
+        }
         val after = messages.firstOrNull { it.running }?.let { it.id - 1 } ?: messages.lastOrNull()?.id ?: 0
         // `seen` says nothing about what lies below the `after` it came with.
         val since = seen?.takeIf { after >= seenAfter }?.let { "&seen=" + encodeURIComponent(it) } ?: ""
@@ -414,7 +437,8 @@ class Chat(
     }
 
     private fun hold(new: List<ChatMessage>, complete: Boolean = false) {
-        messages = (messages + new).associateBy { it.id }.values.sortedBy { it.id }
+        val held = messages.associateBy { it.id }
+        messages = (messages + new.map { it.keepingClosed(held[it.id]) }).associateBy { it.id }.values.sortedBy { it.id }
         if (messages.none { it.id == stopping && it.running }) endStop()
         settle(complete)
     }
@@ -424,6 +448,7 @@ class Chat(
         older?.cancel()
         loadingOlder = false
         hasOlder = false
+        rereads.clear()
         messages = emptyList()
         seen = null
     }
@@ -556,6 +581,20 @@ private fun part(o: JsonObject, old: ChatPart?): ChatPart = when (val type = o.t
     "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
     else -> ChatPart.Unknown(type)
 }.orHeld(old)
+
+/**
+ * A card that was read as closed stays closed: an answer that was made earlier and comes in later still calls
+ * it open.
+ */
+private fun ChatMessage.keepingClosed(old: ChatMessage?): ChatMessage {
+    if (old == null) return this
+    val closed = old.parts.map { (it as? ChatPart.Surface)?.takeIf { card -> card.state == "closed" } }
+    if (closed.all { it == null }) return this
+    val kept = copy(parts = parts.mapIndexed { i, part ->
+        closed.getOrNull(i)?.takeIf { part is ChatPart.Surface && part.surfaceId == it.surfaceId && part.state != "closed" } ?: part
+    })
+    return if (kept == old) old else kept
+}
 
 /** The object already held when the new one is equal: a screen that compares by identity then draws only what changed. */
 private fun <T : Any> T.orHeld(old: T?): T = old?.takeIf { it == this } ?: this

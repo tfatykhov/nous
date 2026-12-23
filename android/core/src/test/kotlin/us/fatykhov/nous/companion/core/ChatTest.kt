@@ -1027,4 +1027,88 @@ class ChatTest {
         assertSame(question, chat.messages[2])
         assertSame(reply.parts[0], grown.parts[0], "its first part did not change either")
     }
+
+    private val closedCard = res(200, sample("app-2-finished").replace("\"state\": \"open\"", "\"state\": \"closed\", \"message\": \"This was answered or closed.\""))
+    private fun Chat.card() = messages.single { it.id == 106L }.parts.filterIsInstance<ChatPart.Surface>().single()
+
+    @Test fun the_reread_is_the_loops_own_read() = runTest {
+        val waiting = "$LIST?after=106&seen=k7-37"
+        val again = "$LIST?after=105&limit=1"
+        val (server, chat) = opened(page("app-2-finished"))
+        assertEquals("open", chat.card().state)
+
+        // It ends the waiting read and goes first. The same message twice is one read, one that is not held is none.
+        chat.reread(106); chat.reread(106); chat.reread(105); runCurrent()
+        assertEquals(listOf(LIST, waiting, again), server.log)
+        server.answer(again, closedCard); runCurrent()
+        assertEquals(listOf(LIST, waiting, again, waiting), server.log)
+        assertEquals("closed" to "This was answered or closed.", chat.card().state to chat.card().message)
+
+        // Off screen it waits for the way back.
+        chat.onScreen(false); chat.reread(106); runCurrent()
+        assertEquals(4, server.log.size)
+        chat.onScreen(true); runCurrent()
+        assertEquals(again, server.log.last())
+    }
+
+    @Test fun a_card_read_as_closed_stays_closed() = runTest {
+        val (server, chat) = opened(page("app-2-finished"))
+        server.answer("$LIST?after=105&limit=1", closedCard); chat.reread(106); runCurrent()
+        val held = chat.messages.single()
+        // An answer that was made before the card closed comes in after it.
+        server.answer("$LIST?after=106&seen=k7-37", page(messagesOf("app-2-finished"), "k7-38", more = false)); runCurrent()
+        assertEquals("$LIST?after=106&seen=k7-38", server.log.last())
+        assertEquals("closed", chat.card().state)
+        assertSame(held, chat.messages.single())
+    }
+
+    @Test fun a_lost_reread_goes_out_again() = runTest {
+        val waiting = "$LIST?after=106&seen=k7-37"
+        val again = "$LIST?after=105&limit=1"
+        val (server, chat) = opened(page(messagesOf("app-2-finished"), "k7-37", more = true))
+        server.answer(again, null); server.answer(again, error(503, "NOT_READ"))
+        chat.reread(106); runCurrent()
+        assertEquals(ChatState.NOT_CONNECTED, chat.state)
+        // It also survives a restart of the loop and an older page.
+        chat.restart(); runCurrent()
+        chat.loadOlder(); server.answer("$LIST?before=106", page("first-page")); runCurrent()
+        assertFalse(chat.hasOlder)
+        advanceTimeBy(1000); runCurrent()
+        assertEquals(listOf(again, again, "$LIST?before=106", again), server.log.drop(2))
+
+        // Its `rev` and `more` say nothing about the list: the read for news goes on with what it had.
+        server.answer(again, res(200, closedCard.body.replace("k7-37", "other").replace("\"more\": false", "\"more\": true"))); runCurrent()
+        assertEquals(waiting, server.log.last())
+        assertEquals(ChatState.LIVE to "closed", chat.state to chat.card().state)
+        assertFalse(chat.hasOlder)
+    }
+
+    @Test fun rereads_go_one_after_another_and_a_gone_message_takes_nothing() = runTest {
+        val (server, chat) = opened(page("reopened"))
+        val ids = (200L..209L).toList()
+        // Each call finds the request of the one before under way, and leaves it alone.
+        for (id in ids + 200L) { chat.reread(id); runCurrent() }
+        assertEquals(listOf("$LIST?after=199&limit=1"), server.log.drop(2), "one request at a time")
+        // 200 is gone: the server answers with the message after it, which is not taken in its place.
+        val held = chat.messages
+        val next = messagesOf("reopened").filter { it.id == 201L }.map { Json.parseToJsonElement(it.toString().replace("\"done\"", "\"failed\"")) }
+        server.answer("$LIST?after=199&limit=1", page(next, "x", more = true))
+        for (id in ids.drop(1)) server.answer("$LIST?after=${id - 1}&limit=1", page(emptyList(), "x", more = false))
+        runCurrent()
+        assertEquals(ids.map { "$LIST?after=${it - 1}&limit=1" } + "$LIST?after=218&seen=k7-152", server.log.drop(2))
+        assertEquals(held, chat.messages)
+
+        // A chat that was emptied reads nothing again.
+        chat.reread(205); chat.forget(); chat.onScreen(true); runCurrent()
+        assertEquals(LIST, server.log.last())
+    }
+
+    @Test fun a_reread_keeps_the_new_chat_line() = runTest {
+        val (server, chat) = opened(page("app-2-finished"))
+        server.answer(NEW, newAccepted); chat.newChat(); runCurrent()
+        assertTrue(chat.entries.single().accepted)
+        server.answer("$LIST?after=105&limit=1", closedCard); chat.reread(106); runCurrent()
+        assertEquals("closed", chat.card().state)
+        assertEquals(1, chat.entries.size, "only a complete answer ends the line")
+    }
 }
