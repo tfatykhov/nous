@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -28,19 +30,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-/**
- * Every button in the app, so they all look and respond like one.
- *
- * The first build's buttons read as static labels: the default variant was an
- * outline with a TRANSPARENT fill (the web fills it with `--surface-hover`),
- * and a press produced nothing visible — the app installed no ripple, so
- * Compose fell back to its debug indication, a faint black overlay that is
- * invisible on a dark surface. A button now has a fill at rest, and a press
- * answers three ways: a ripple, the surface easing down to 96 %, and the
- * border / fill shifting the way the web's `:hover` does.
- */
 enum class ButtonKind { Default, Primary, Borderless, Danger }
 
 /**
@@ -53,6 +47,17 @@ val LocalButtonInk = compositionLocalOf<Color?> { null }
 
 const val PRESSED_SCALE = 0.96f
 
+/** How strongly a paused button or field is drawn. */
+internal const val PAUSED = 0.45f
+
+/**
+ * Every button in the app, so they all look and respond like one. A press answers three ways: a ripple, the surface
+ * easing down to 96 %, and another fill or edge.
+ *
+ * With [enabled] false or [busy] true it is paused: pale, "disabled" for a screen reader, and a press does nothing. It is
+ * not switched off for Android, because that takes the keyboard's focus from the whole screen.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NousButton(
     onClick: () -> Unit,
@@ -61,13 +66,14 @@ fun NousButton(
     kind: ButtonKind = ButtonKind.Default,
     busy: Boolean = false,
     shape: Shape = CircleShape,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 21.dp, vertical = 14.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val t = LocalNousTheme.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val active = pressed && enabled
+    val on = enabled && !busy
+    val active = pressed && on
     val scale by animateFloatAsState(
         targetValue = if (active) PRESSED_SCALE else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
@@ -89,31 +95,27 @@ fun NousButton(
         ButtonKind.Borderless -> if (active) t.text else t.soft
     }
     val border = if (kind == ButtonKind.Default) BorderStroke(1.dp, if (active) t.accent else t.ctl) else null
-    Button(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = Dimens.touch).graphicsLayer { scaleX = scale; scaleY = scale },
-        enabled = enabled && !busy,
-        shape = shape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = container, contentColor = ink,
-            // The web's `:disabled { opacity: 0.5 }`: visibly the same button, visibly unavailable.
-            disabledContainerColor = container.copy(alpha = container.alpha * 0.5f),
-            disabledContentColor = ink.copy(alpha = 0.5f),
-        ),
-        border = border,
-        elevation = null,
-        interactionSource = interaction,
-        contentPadding = contentPadding,
-    ) {
-        CompositionLocalProvider(LocalButtonInk provides if (enabled && !busy) ink else ink.copy(alpha = 0.5f), LocalTextStyle provides NousType.label) {
-            if (busy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp).testTag("busy"),
-                    color = ink, strokeWidth = 2.dp,
-                )
-                Spacer(Modifier.width(8.dp))
+    CompositionLocalProvider(LocalRippleConfiguration provides pressLook(pressed = on)) {
+        Button(
+            onClick = { if (on) onClick() },
+            modifier = modifier.heightIn(min = Dimens.touch).graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (on) 1f else PAUSED }.semantics { if (!on) disabled() },
+            shape = shape,
+            colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = ink),
+            border = border,
+            elevation = null,
+            interactionSource = interaction,
+            contentPadding = contentPadding,
+        ) {
+            CompositionLocalProvider(LocalButtonInk provides ink, LocalTextStyle provides NousType.label.copy(textAlign = TextAlign.Center)) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp).testTag("busy"),
+                        color = ink, strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                content()
             }
-            content()
         }
     }
 }

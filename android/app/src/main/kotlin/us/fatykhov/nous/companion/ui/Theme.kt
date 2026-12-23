@@ -8,6 +8,7 @@ import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RippleConfiguration
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.ripple
@@ -16,11 +17,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -64,7 +67,7 @@ data class NousTheme(
         else -> muted
     }
     fun tone(t: Tone): Color = when (t) { Tone.OK -> ok; Tone.WARN -> warn; Tone.CRIT -> crit; Tone.NEUTRAL -> mark }
-    fun toneInk(t: Tone): Color = if (t == Tone.NEUTRAL) soft else tone(t)
+    fun toneInk(t: Tone): Color = if (t == Tone.NEUTRAL) text else tone(t)
 }
 
 private fun c(hex: Long) = Color(hex or 0xFF000000)
@@ -103,6 +106,7 @@ object NousType {
     private fun style(size: Int, weight: Int, line: Float, spacing: TextUnit = TextUnit.Unspecified, family: FontFamily = this.family) = TextStyle(
         fontFamily = family, fontSize = size.sp, fontWeight = FontWeight(weight), lineHeight = (size * line).sp,
         letterSpacing = spacing, fontFeatureSettings = "tnum",
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),   // as drawn: by default Compose cuts the first and the last line down to the letters
     )
     val headline = style(26, 700, 1.2f, (-0.01).em)      // Connect, Pair, a screen that only explains something
     val railTitle = style(21, 700, 1.25f, (-0.01).em)
@@ -120,6 +124,7 @@ object NousType {
     val pill = style(13, 550, 1.4f)
     val count = style(13, 650, 1.4f)
     val figure = style(22, 700, 1.25f, family = FontFamily(archivo(700, width = 82f)))
+    val strong = SpanStyle(fontWeight = section.fontWeight)   // bold words inside a text, in its own size
 }
 
 /** Distances: 4, 8, 12, 16, 24. These have a meaning of their own. */
@@ -132,6 +137,11 @@ object Dimens {
 }
 
 val LocalNousTheme = staticCompositionLocalOf { Themes.day }
+
+/** A press and the keyboard's focus, in the ink of the place: so they show on the navy bar and on a filled button too. A paused button keeps only the focus. */
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun pressLook(pressed: Boolean = true) =
+    RippleConfiguration(rippleAlpha = RippleAlpha(draggedAlpha = 0.18f, focusedAlpha = 0.14f, hoveredAlpha = 0.10f, pressedAlpha = if (pressed) 0.22f else 0f))
 
 /**
  * Installs the look, also for Material's own dialogs and fields, and the press feedback: without an
@@ -149,16 +159,14 @@ fun NousThemed(theme: NousTheme, content: @Composable () -> Unit) {
         surfaceContainerHigh = theme.surface, surfaceContainerHighest = theme.surfaceHover,
         outline = theme.field, outlineVariant = theme.border, error = theme.crit, errorContainer = theme.critTint, onErrorContainer = theme.crit,
     )
-    MaterialTheme(colorScheme = scheme) {
+    val type = Typography(bodyLarge = NousType.body, bodyMedium = NousType.body, bodySmall = NousType.small, labelLarge = NousType.label, headlineSmall = NousType.cardTitle)
+    MaterialTheme(colorScheme = scheme, typography = type) {
         CompositionLocalProvider(
             LocalNousTheme provides theme,
             LocalContentColor provides theme.text,
             LocalTextStyle provides NousType.body,
-            LocalIndication provides ripple(color = theme.text),
-            LocalRippleConfiguration provides RippleConfiguration(
-                color = theme.text,
-                rippleAlpha = RippleAlpha(draggedAlpha = 0.18f, focusedAlpha = 0.14f, hoveredAlpha = 0.10f, pressedAlpha = 0.22f),
-            ),
+            LocalIndication provides ripple(),
+            LocalRippleConfiguration provides pressLook(),
             content = content,
         )
     }

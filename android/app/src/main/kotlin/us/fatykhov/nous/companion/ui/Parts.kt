@@ -3,13 +3,15 @@ package us.fatykhov.nous.companion.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,24 +25,40 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import us.fatykhov.nous.companion.core.Connection
@@ -49,26 +67,64 @@ import us.fatykhov.nous.companion.core.Refusal
 /**
  * The navy bar every screen begins with. It lies under the status bar and keeps its own distance from it.
  * [second] is the line under the title: "Updated Dec 22 14:02 UTC" on an open card.
+ * In large text, what does not fit beside goes below: on an open card the title, since Back and the state keep the
+ * first row, on a list the state; the second line gets the whole width.
  */
 @Composable
 fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = null, onBack: (() -> Unit)? = null, second: @Composable () -> Unit = {}) {
     val t = LocalNousTheme.current
-    Row(
-        Modifier.fillMaxWidth().background(t.bar)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .heightIn(min = 56.dp).padding(start = if (onBack == null) Dimens.edge else 4.dp, end = Dimens.edge, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onBack != null) Box(
-            Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onBack).heightIn(min = Dimens.touch).padding(horizontal = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) { Text("Back", style = NousType.label, color = t.barInk) }
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(title, style = NousType.screenTitle, color = t.barInk, modifier = Modifier.weight(1f).semantics { heading() })
-                if (connection != null) LivePill(connection, refused)
+    CompositionLocalProvider(LocalContentColor provides t.barInk) {
+        Layout(
+            listOf(
+                {
+                    if (onBack != null) Box(
+                        Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onBack).heightIn(min = Dimens.touch).padding(horizontal = 13.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("Back", style = NousType.label) }
+                },
+                { Text(title, style = NousType.screenTitle, modifier = Modifier.semantics { heading() }) },
+                { if (connection != null) LivePill(connection, refused) },
+                { CompositionLocalProvider(LocalContentColor provides t.barSoft, LocalTextStyle provides NousType.small) { Column { second() } } },
+            ),
+            Modifier.fillMaxWidth().background(t.bar)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .heightIn(min = 56.dp).padding(vertical = 4.dp),
+        ) { (backs, titles, states, seconds), c ->
+            val edge = Dimens.edge.roundToPx(); val gap = 8.dp.roundToPx(); val small = 4.dp.roundToPx()
+            val whole = c.maxWidth - 2 * edge
+            fun Measurable.fits(width: Int) = maxIntrinsicWidth(Constraints.Infinity) <= width
+            val back = backs.firstOrNull()?.measure(Constraints(maxWidth = whole))
+            val state = states.firstOrNull()?.measure(Constraints(maxWidth = whole))
+            val left = if (back == null) edge else small + back.width + gap
+            val column = (c.maxWidth - left - edge).coerceAtLeast(0)
+            val room = (column - if (state == null) 0 else state.width + gap).coerceAtLeast(0)
+            // Beside Back and the state a long title may wrap, but only where a few words fit on a line.
+            val beside = titles.single().fits(room) || room > 7 * NousType.screenTitle.fontSize.toPx()
+            val name = titles.single().measure(Constraints(maxWidth = if (beside) room else whole))
+            val under = beside && seconds.single().fits(column)
+            val line = seconds.single().measure(Constraints(maxWidth = if (under) column else whole))
+            val right = c.maxWidth - edge - (state?.width ?: 0)
+            if (beside) {
+                val row = maxOf(name.height, state?.height ?: 0)
+                val block = if (under) row + line.height else row
+                val first = maxOf(c.minHeight, back?.height ?: 0, block)
+                layout(c.maxWidth, if (under) first else first + line.height + gap) {
+                    val top = (first - block) / 2
+                    back?.placeRelative(small, (first - back.height) / 2)
+                    name.placeRelative(left, top + (row - name.height) / 2)
+                    state?.placeRelative(right, top + (row - state.height) / 2)
+                    line.placeRelative(if (under) left else edge, if (under) top + row else first)
+                }
+            } else {
+                val first = if (back == null) 0 else maxOf(back.height, state?.height ?: 0)
+                val below = first + name.height + if (back == null && state != null) state.height + small else 0
+                layout(c.maxWidth, below + line.height + gap) {
+                    back?.placeRelative(small, (first - back.height) / 2)
+                    name.placeRelative(edge, first)
+                    if (back == null) state?.placeRelative(edge, name.height + small) else state?.placeRelative(right, (first - state.height) / 2)
+                    line.placeRelative(edge, below)
+                }
             }
-            second()
         }
     }
 }
@@ -80,47 +136,74 @@ fun LivePill(connection: Connection, refused: Refusal?) {
     val word = if (connection == Connection.ERROR && refused != null) "Not paired" else when (connection) {
         Connection.LIVE -> "Live"; Connection.CONNECTING -> "Connecting"; Connection.RESYNCING -> "Resyncing"; Connection.ERROR -> "Not connected"
     }
-    Text(word, style = NousType.pill, color = t.bar, modifier = Modifier.background(t.barSoft, CircleShape).padding(horizontal = 10.dp, vertical = 2.dp).semantics { contentDescription = "Connection: ${word.lowercase()}" })
+    Text(word, style = NousType.pill, color = t.bar, modifier = Modifier.background(t.barSoft, CircleShape).padding(horizontal = 10.dp, vertical = 3.dp).semantics { contentDescription = "Connection: ${word.lowercase()}" })
 }
 
 /** "Cards" and "Settings", on both screens. Chat becomes the first item when it exists. */
 @Composable
 fun BottomBar(route: Route, needsYou: Int, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
+    // The count is as wide as it is high, so that one digit stands in a circle in every text size. An item without a count is as high as one with it.
+    val round = with(LocalDensity.current) { (NousType.count.fontSize.toPx() * NousType.count.lineHeight.value / NousType.count.fontSize.value).toDp() } + 4.dp
+    val high = maxOf(Dimens.touch, round + 20.dp)
     Column(Modifier.fillMaxWidth().background(t.bg)) {
         Hairline()
-        Row(
-            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Dimens.edge, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            BarItem("Cards", route == Route.Inbox, spoken = "Cards" + (if (needsYou > 0) ", $needsYou ${if (needsYou == 1) "needs" else "need"} you" else ""), onClick = { navigate(Route.Inbox) }) {
+        EvenRow(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Dimens.edge, vertical = 8.dp)) {
+            BarItem("Cards", route == Route.Inbox, high, spoken = "Cards" + (if (needsYou > 0) ", $needsYou ${if (needsYou == 1) "needs" else "need"} you" else ""), onClick = { navigate(Route.Inbox) }) {
                 if (needsYou > 0) Text(
                     "$needsYou", style = NousType.count, color = t.onAccent, textAlign = TextAlign.Center,
-                    modifier = Modifier.background(t.accent, CircleShape).widthIn(min = 22.dp).padding(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.background(t.accent, CircleShape).widthIn(min = round).padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
-            BarItem("Settings", route == Route.Settings, spoken = "Settings", onClick = { navigate(Route.Settings) })
+            BarItem("Settings", route == Route.Settings, high, spoken = "Settings", onClick = { navigate(Route.Settings) })
         }
     }
 }
 
 @Composable
-private fun RowScope.BarItem(label: String, current: Boolean, spoken: String, onClick: () -> Unit, extra: @Composable () -> Unit = {}) {
+private fun BarItem(label: String, current: Boolean, high: Dp, spoken: String, onClick: () -> Unit, extra: @Composable () -> Unit = {}) {
     val t = LocalNousTheme.current
-    val shape = CircleShape
     Row(
-        Modifier.weight(1f)
-            .then(if (current && t.light) Modifier.shadow(2.dp, shape, ambientColor = t.bar, spotColor = t.bar) else Modifier)
-            .clip(shape)
+        Modifier
+            .then(if (current && t.light) Modifier.shadow(1.dp, CircleShape, ambientColor = t.bar.copy(alpha = 0.5f), spotColor = t.bar.copy(alpha = 0.5f)) else Modifier)
+            .clip(CircleShape)
             .then(if (current) Modifier.background(t.surface) else Modifier)
-            .then(if (current && !t.light) Modifier.border(1.dp, t.border, shape) else Modifier)
+            .then(if (current && !t.light) Modifier.border(1.dp, t.border, CircleShape) else Modifier)
             .clickable(role = Role.Tab, onClick = onClick)
-            .heightIn(min = Dimens.touch).padding(horizontal = 8.dp)
+            .heightIn(min = high).padding(10.dp)
             .semantics(mergeDescendants = true) { selected = current; contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
-        Text(label, style = if (current) NousType.label.copy(fontWeight = NousType.section.fontWeight) else NousType.label, color = if (current) t.text else t.muted)
+        Text(label, style = if (current) NousType.section else NousType.label, color = if (current) t.text else t.muted)
         extra()
+    }
+}
+
+/** How wide a part is in a horizontal list, where the width has no end. */
+internal val NO_END = 280.dp
+
+/** Equal columns while every part fits into one. Otherwise each part is as wide as its words, and what is too much for a row goes into the next. */
+@Composable
+internal fun EvenRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) = Layout(content, modifier) { parts, c ->
+    val gap = 4.dp.roundToPx()
+    val whole = if (c.hasBoundedWidth) c.maxWidth else NO_END.roundToPx()
+    val column = ((whole + gap) / parts.size.coerceAtLeast(1) - gap).coerceAtLeast(0)
+    val even = parts.all { it.maxIntrinsicWidth(Constraints.Infinity) <= column }
+    val rows = mutableListOf<MutableList<Placeable>>()
+    for (part in parts) {
+        val p = part.measure(if (even) Constraints.fixedWidth(column) else Constraints(maxWidth = whole))
+        if (rows.isEmpty() || rows.last().sumOf { it.width + gap } + p.width > whole) rows += mutableListOf<Placeable>()
+        rows.last() += p
+    }
+    val heights = rows.map { row -> row.maxOf { it.height } }
+    layout(whole, heights.sum() + gap * (rows.size - 1).coerceAtLeast(0)) {
+        var y = 0
+        rows.forEachIndexed { i, row ->
+            val free = if (row.size == 1) 0 else (whole - row.sumOf { it.width }) / (row.size - 1)
+            var x = 0
+            for (p in row) { p.placeRelative(x, y + (heights[i] - p.height) / 2); x += p.width + free }
+            y += heights[i] + gap
+        }
     }
 }
 
@@ -140,7 +223,8 @@ fun NousCard(modifier: Modifier = Modifier, quiet: Boolean = false, padding: Pad
     val lifted = t.light && !quiet
     Column(
         modifier.fillMaxWidth()
-            .then(if (lifted) Modifier.shadow(3.dp, shape, ambientColor = t.bar, spotColor = t.bar) else Modifier)
+            // Android's own shadow, set to look like the drawn one. `dropShadow` is exact, but paints a picture as large as the card, and an open app can be very long.
+            .then(if (lifted) Modifier.shadow(12.dp, shape, ambientColor = t.bar.copy(alpha = 0.4f), spotColor = t.bar.copy(alpha = 0.4f)) else Modifier)
             .background(if (quiet) t.surfaceHover else t.surface, shape)
             .then(if (lifted) Modifier else Modifier.border(1.dp, t.border, shape))
             .clip(shape).padding(padding),
@@ -160,14 +244,14 @@ fun GroupHeading(text: String, modifier: Modifier = Modifier, action: @Composabl
 @Composable
 fun Hairline(modifier: Modifier = Modifier) = HorizontalDivider(modifier, thickness = 1.dp, color = LocalNousTheme.current.border)
 
-enum class PillTone { Plain, Ok, Warn, Wait, Info }
+enum class PillTone { Plain, Ok, Warn, Crit, Wait, Info }
 
 @Composable
 fun Pill(text: String, tone: PillTone = PillTone.Plain, modifier: Modifier = Modifier) {
     val t = LocalNousTheme.current
     val (ground, ink) = when (tone) {
         PillTone.Plain -> t.surfaceHover to t.muted; PillTone.Ok -> t.okTint to t.ok; PillTone.Warn -> t.warnTint to t.warn
-        PillTone.Wait -> t.waitTint to t.wait; PillTone.Info -> t.infoTint to t.info
+        PillTone.Crit -> t.critTint to t.crit; PillTone.Wait -> t.waitTint to t.wait; PillTone.Info -> t.infoTint to t.info
     }
     Text(text, style = NousType.pill, color = ink, modifier = modifier.background(ground, CircleShape).padding(horizontal = 10.dp, vertical = 3.dp))
 }
@@ -176,9 +260,11 @@ fun Pill(text: String, tone: PillTone = PillTone.Plain, modifier: Modifier = Mod
 @Composable
 fun Notice(title: String, text: String, button: String? = null, onClick: () -> Unit = {}, below: @Composable ColumnScope.() -> Unit = {}) {
     val t = LocalNousTheme.current
-    Page(gap = 16.dp) {
-        Text(title, style = NousType.headline, color = t.text, modifier = Modifier.padding(top = 12.dp).semantics { heading() })
-        Text(text, style = NousType.body, color = t.text)
+    Page(gap = 24.dp) {
+        Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = NousType.headline, color = t.text, modifier = Modifier.semantics { heading() })
+            Text(text, style = NousType.body, color = t.text)
+        }
         if (button != null) NousButton(onClick, Modifier.fillMaxWidth(), kind = ButtonKind.Primary) { Text(button) }
         below()
     }
@@ -190,38 +276,88 @@ fun AskFirst(question: String, text: String, confirm: String, keep: String, onCo
     val t = LocalNousTheme.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(question, style = NousType.cardTitle, color = t.text) },
-        text = { Text(text, style = NousType.body, color = t.text) },
+        title = { Text(question, style = NousType.cardTitle, color = t.text, modifier = Modifier.semantics { heading() }) },
+        text = { Text(text, style = NousType.body, color = t.text, modifier = Modifier.verticalScroll(rememberScrollState())) },   // large text on a low screen
         confirmButton = { NousButton(onClick = onConfirm, kind = ButtonKind.Danger) { Text(confirm) } },
         dismissButton = { NousButton(onClick = onDismiss, kind = ButtonKind.Borderless) { Text(keep) } },
         containerColor = t.surface, shape = RoundedCornerShape(Dimens.card),
     )
 }
 
-/** A field with its name above it and a hint, or what is wrong, below. */
+/**
+ * A field with its name above it and a hint, or what is wrong, below. A screen reader reads name and hint with the field.
+ * An error is said at once when it takes the hint's place, so a field that can have one needs a hint.
+ */
 @Composable
 fun LabelledField(
     label: String, value: String, onValueChange: (String) -> Unit, hint: String = "", error: String = "",
-    style: TextStyle = NousType.body, keyboard: KeyboardOptions = KeyboardOptions.Default, enabled: Boolean = true,
+    style: TextStyle = NousType.body, keyboard: KeyboardOptions = KeyboardOptions.Default, enabled: Boolean = true, singleLine: Boolean = true,
 ) {
     val t = LocalNousTheme.current
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = NousType.label, color = t.text)
-        OutlinedTextField(
-            value = value, onValueChange = onValueChange, modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
-            enabled = enabled, isError = error.isNotEmpty(), singleLine = true, textStyle = style, keyboardOptions = keyboard,
-            shape = RoundedCornerShape(Dimens.tile), colors = fieldColors(),
-        )
-        if (error.isNotEmpty()) Text(error, style = NousType.small, color = t.crit) else if (hint.isNotEmpty()) Text(hint, style = NousType.small, color = t.muted)
+    val wrong = error.isNotEmpty()
+    NousField(
+        value, onValueChange, Modifier.fillMaxWidth().semantics { if (wrong) error(error) }, enabled, wrong, style, keyboard, singleLine = singleLine,
+        above = { FieldName(label) },
+        below = {
+            if (wrong || hint.isNotEmpty()) Text(
+                if (wrong) error else hint, style = NousType.small, color = if (wrong) t.crit else t.muted,
+                modifier = Modifier.semantics(mergeDescendants = wrong) { if (wrong) liveRegion = LiveRegionMode.Polite },
+            )
+        },
+    )
+}
+
+/** The name above a field. */
+@Composable
+internal fun FieldName(text: String) {
+    if (text.isNotEmpty()) Text(text, Modifier.padding(vertical = 2.dp), style = NousType.label, color = LocalNousTheme.current.text)
+}
+
+/**
+ * The box one types into, for a screen and for a card. Not Material's field: that one is 56 high.
+ * [above] and [below] belong to the field, so a tap on its name opens the keyboard and a screen reader reads them with it.
+ */
+@Composable
+internal fun NousField(
+    value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, wrong: Boolean = false,
+    style: TextStyle = NousType.body, keyboard: KeyboardOptions = KeyboardOptions.Default, visual: VisualTransformation = VisualTransformation.None,
+    readOnly: Boolean = false, singleLine: Boolean = true, minLines: Int = 1, placeholder: String = "", above: @Composable () -> Unit = {}, below: @Composable () -> Unit = {},
+) {
+    val t = LocalNousTheme.current
+    val shape = RoundedCornerShape(Dimens.tile)
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    BasicTextField(
+        value, onValueChange, modifier.widthIn(max = NO_END).alpha(if (enabled) 1f else PAUSED), enabled = enabled, readOnly = readOnly, textStyle = style.copy(color = t.text), keyboardOptions = keyboard,
+        singleLine = singleLine, minLines = minLines, maxLines = if (singleLine) 1 else 8, visualTransformation = visual, interactionSource = interaction, cursorBrush = SolidColor(t.accent),
+    ) { typed ->
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            above()
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = Dimens.touch).background(t.surface, shape)
+                    .border(if (focused || wrong) 2.dp else 1.dp, if (wrong) t.crit else if (focused) t.accent else t.field, shape)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, style = style, color = t.muted)
+                typed()
+            }
+            below()
+        }
     }
 }
 
-/** A name at the left, its value at the right. */
 @Composable
-fun ValueRow(name: String, value: String) {
-    val t = LocalNousTheme.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(name, style = NousType.row, color = t.text)
-        Text(value, style = NousType.rowValue, color = t.text, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+fun ValueRow(name: String, value: String) = ValueRow(name) { Text(value, style = NousType.rowValue, color = LocalNousTheme.current.text) }
+
+/** A name at the left and its value at the right, or under the name when both do not fit on a line. One stop for a screen reader. */
+@Composable
+fun ValueRow(name: String, least: Dp = 44.dp, value: @Composable () -> Unit) {
+    FlowRow(
+        Modifier.semantics(mergeDescendants = true) { }.fillMaxWidth().heightIn(min = least).padding(vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(name, style = NousType.row, color = LocalNousTheme.current.text, modifier = Modifier.padding(end = 12.dp))
+        value()
     }
 }
