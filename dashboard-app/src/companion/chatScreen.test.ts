@@ -178,6 +178,56 @@ describe('what the screen says', () => {
     await vi.waitFor(() => expect(moved).toHaveBeenCalledWith(0, 600));
   });
 
+  it('stays with the older messages in a list shorter than the window, and at the end when none came', async () => {
+    let height = 500;
+    let grown = () => {};
+    vi.stubGlobal('innerHeight', 600);
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { grown = cb; } observe() {} disconnect() {} }); // prettier-ignore
+    vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => height);
+    vi.stubGlobal('scrollBy', () => {});
+    const to = vi.fn();
+    vi.stubGlobal('scrollTo', to);
+    chat.hasOlder = true;
+    const load = vi.spyOn(chat, 'loadOlder').mockResolvedValue(undefined);
+    await show([message()]);
+    window.dispatchEvent(new Event('scroll')); // at the end, wherever the test before this one left the page
+    const older = async () => {
+      await fireEvent.click(button('Show older messages'));
+      await new Promise((r) => setTimeout(r, 0));
+      to.mockClear();
+      grown();
+      return to.mock.calls.length;
+    };
+    expect(await older()).toBe(1);
+    load.mockImplementation(async () => {
+      height = 2000;
+      grown(); // the browser tells of the growth before the place is held
+      expect(to).not.toHaveBeenCalled();
+    });
+    to.mockClear();
+    expect(await older()).toBe(0);
+    window.dispatchEvent(new Event('scroll'));
+  });
+
+  it('comes back to the place where the reader was after a look at the cards', async () => {
+    let top = 0;
+    vi.stubGlobal('innerHeight', 600);
+    vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => 5000);
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => top);
+    const to = vi.fn();
+    vi.stubGlobal('scrollTo', to);
+    const scroll = (y: number) => ((top = y), window.dispatchEvent(new Event('scroll')));
+    await show([message()]);
+    scroll(3000);
+    scroll(700);
+    top = 0; // the browser moves up as soon as the list is gone
+    cleanup();
+    await show([message()]);
+    await tick();
+    expect(to).toHaveBeenLastCalledWith(0, 700);
+    scroll(4400); // at the end again: the next test starts there
+  });
+
   it('follows a growing reply until the reader moves up, and again after a message of their own', async () => {
     let height = 1000;
     let top = 0;
@@ -543,6 +593,18 @@ describe('a screen reader', () => {
     await fireEvent.click(button('Send again'));
     await tick();
     expect(document.activeElement).toBe(field());
+  });
+
+  it('keeps its place after Remove by key or mouse; a finger does not get the keyboard', async () => {
+    for (const [detail, pointerType, there] of [[1, 'touch', false], [1, 'mouse', true], [0, '', true]] as const) {
+      chat.pending = [{ clientId: 'a', text: 'hello', at: 0, state: 'failed', final: false, error: '' }];
+      await show();
+      button('Remove').dispatchEvent(Object.assign(new MouseEvent('click', { bubbles: true, detail }), { pointerType }));
+      await tick();
+      expect(chat.pending).toEqual([]);
+      expect(document.activeElement === field()).toBe(there);
+      cleanup();
+    }
   });
 
   it('gets each message in its own direction', async () => {

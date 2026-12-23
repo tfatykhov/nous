@@ -420,6 +420,25 @@ describe('ModalView', () => {
     expect(trigger?.getAttribute('aria-label')).toBeNull();
   });
 
+  it('opens by key when the trigger is a picture, and is named by it', async () => {
+    seedSurface({}, [
+      { id: 'mt', component: 'Image', url: '/a.png', description: 'A trip' },
+      { id: 'mc', component: 'Text', text: 'the long detail' },
+    ]);
+    const { container } = render(ModalView, {
+      props: {
+        surfaceId: SURFACE,
+        comp: { id: 'm', component: 'Modal', trigger: 'mt', content: 'mc' },
+      },
+    });
+    await settle();
+    const trigger = container.querySelector('.trigger')!;
+    expect([trigger.getAttribute('role'), trigger.getAttribute('tabindex')]).toEqual(['button', '0']);
+    expect(trigger.getAttribute('aria-label')).toBeNull();
+    await fireEvent.keyDown(trigger, { key: 'Enter' });
+    expect(container.textContent).toContain('the long detail');
+  });
+
   it('defers keyboard semantics to an interactive trigger child', async () => {
     // codex round-4 on #626: a Button trigger (legal outside micro-apps)
     // is itself a keyboard control — its key activation synthesizes a
