@@ -50,7 +50,7 @@ describe('the companion prints words, not glyphs (review I6)', () => {
       'catalog/AppFooterView.svelte',
       'catalog/DagGraphView.svelte',
       'catalog/IconView.svelte',
-      'catalog/LineChartView.svelte',
+      'catalog/LinePlot.svelte',
       'catalog/MemoryGraphView.svelte',
       'catalog/SparkSvg.svelte',
     ]);

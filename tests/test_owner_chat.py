@@ -1672,3 +1672,16 @@ async def test_short_thinking_at_the_end_of_a_reply_is_dropped(env):
     await env.chat._take(turn, ev("work_start"))
     await env.chat.finish(turn, "done")
     assert (await row(env, turn.id)).steps is None
+
+
+async def test_chart_is_saved_before_a_stop(env):
+    data = {"kind": "figures", "title": "Orders", "items": [{"label": "Bowls", "value": "3"}]}
+    turn = (await telegram(env)).turn
+    await env.chat._take(turn, ev("tool_run", tool="show_chart"))
+    await env.chat._take(turn, StreamEvent(type="tool_end", tool_name="show_chart", tool_input=data))
+    before = (await row(env, turn.id)).parts
+    assert before == [{"type": "chart", "chart": data}]
+    turn.stopped = True
+    await env.chat.finish(turn, "interrupted")
+    after = await row(env, turn.id)
+    assert after.status == "stopped" and after.parts == before

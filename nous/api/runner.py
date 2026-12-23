@@ -3662,6 +3662,7 @@ class AgentRunner:
         platform: str | None = None,
         system_prompt_prefix: str | None = None,
         channel: str | None = None,  # F098: where the conversation lives
+        extra_tools: dict[str, tuple[dict, Any]] | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Full chat turn with streaming, including tool loops.
 
@@ -3859,6 +3860,7 @@ class AgentRunner:
                 is_subtask=False,
                 tool_filter=None,
                 refuse_active=getattr(turn_context, "refuse_active", False),
+                extra_tools=extra_tools,
             )
             # Harness Phase 1a: exactly what the model is offered this turn.
             offered_names = frozenset(t["name"] for t in tools)
@@ -4541,6 +4543,11 @@ class AgentRunner:
                                             turn_id=_stream_turn_id,  # F111
                                             # Passed only when it differs, so every other call is as before.
                                             **({"received": received} if received.changed else {}),
+                                            **(
+                                                {"executor": extra_tools[tool_name][1]}
+                                                if extra_tools and tool_name in extra_tools
+                                                else {}
+                                            ),
                                         ):
                                             if isinstance(item, StreamEvent):
                                                 yield item
@@ -6386,6 +6393,8 @@ You are answering in the chat of the companion app. Format accordingly:
 - Not shown: lists inside lists, quotes, rules, strikethrough, images and HTML.
 - Answer a yes or no question in one sentence. Use a table for three or more items with two or more properties each.
   Keep cells short and use at most four columns. Do not repeat in words what the table shows.
+- Use show_chart for numbers over time, a comparison of up to 12 values, or up to four key figures.
+  State the result in one sentence without repeating the numbers in the text.
 - An app or card you make in this turn is shown inside your reply. Do not paste a link to it.
 - Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
   An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.
@@ -6409,6 +6418,7 @@ For structured information, use this style:
 • Key: value
 
 Rules:
+- When available, show_chart returns the lines to send.
 - NEVER use markdown tables (| col | col |). Use bullet lists instead.
 - NEVER use ## headers in your response. Use emoji + **bold** for section headers.
 - Use bullet points (• or -) for all lists.
@@ -7220,6 +7230,7 @@ Rules:
         outcome: CallOutcome | None = None,  # harness Phase 2b
         turn_id: UUID | None = None,  # F111: commit's idempotency key
         received: ReceivedCall | None = None,
+        executor: Callable[..., Awaitable[tuple[str, bool]]] | None = None,
     ) -> AsyncGenerator[StreamEvent | DispatchOutcome, None]:
         """Execute a tool, yielding keepalive events during long execution.
 
@@ -7233,9 +7244,12 @@ Rules:
         timeout = self._settings.tool_timeout
         self._note_ingress(session_id, name, args)
 
+        # As in the non-streaming loop, a per-turn tool has no global dispatcher registration.
         task = asyncio.create_task(
             asyncio.wait_for(
-                self._dispatcher.dispatch(
+                executor(**args)
+                if executor is not None
+                else self._dispatcher.dispatch(
                     name,
                     args,
                     session_id=session_id,

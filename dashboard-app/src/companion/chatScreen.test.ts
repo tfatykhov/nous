@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { axis, sentence, numbers, type Chart } from './chartData';
 import Text from './catalog/Text.svelte';
 import { parseMarkdown, type TableBlock } from './markdown';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -887,5 +888,63 @@ describe('Chat tables', () => {
     const src = 'a|'.repeat(width) + '\n' + '-|'.repeat(width) + '\n' + 'x|y\n'.repeat(width);
     const [table] = parseMarkdown(src, { tables: true });
     expect(table.type === 'table' && table.cells.flat().length).toBe(2 * width);
+  });
+});
+
+
+const charts: { name: string; part?: {type: string; chart?: Chart; text?: string}; error?: string;
+  table?: string; sentence?: string; axis?: number[] }[] = fixture('charts.json');
+
+describe('charts in the chat', () => {
+  for (const sample of charts) {
+    it(sample.name, async () => {
+      if (sample.error) {
+        await show([running('tool', { parts: [], steps: {seconds: 2, items: [
+          {kind: 'chart', label: 'Drew a chart', detail: null, state: 'failed', seconds: 1, count: 1},
+        ]} })]);
+        expect(screen.getByText('Drew a chart. It did not work.')).toBeTruthy();
+        expect(screen.queryByRole('figure')).toBeNull();
+        return;
+      }
+      const {container} = await show([message({ parts: [sample.part!] })]);
+      const chart = sample.part?.chart;
+      if (chart) {
+        expect(sentence(chart)).toBe(sample.sentence);
+        const expected = parseMarkdown(sample.table!, {tables: true}).find((block) => block.type === 'table');
+        expect(numbers(chart)).toEqual(expected);
+        expect(container.querySelector('[aria-label="' + sample.sentence + '"]') ||
+          container.querySelector('figure .sr')?.textContent === sample.sentence).toBeTruthy();
+        if (chart.kind !== 'figures') expect(axis(chart)?.ticks ?? []).toEqual(sample.axis);
+        if (sample.name === 'Four') {
+          const lines = [...container.querySelectorAll('polyline')];
+          expect(new Set(lines.map((line) => line.getAttribute('stroke-dasharray'))).size).toBe(4);
+          expect(new Set(lines.map((line) => line.getAttribute('stroke'))).size).toBe(4);
+        }
+        if (sample.name === 'Gap') expect(container.querySelectorAll('polyline')).toHaveLength(2);
+        if (sample.name === 'Mixed') {
+          const [negative, positive] = [...container.querySelectorAll<HTMLElement>('.vtrack i')];
+          expect(parseFloat(negative.style.height) + parseFloat(negative.style.bottom)).toBe(parseFloat(positive.style.bottom));
+        }
+        if (sample.name !== 'Empty') {
+          const control = button('Show numbers');
+          control.focus();
+          await fireEvent.click(control, {detail: 0});
+          expect(button('Hide numbers')).toBe(document.activeElement);
+        }
+      }
+      const table = screen.getByRole('table');
+      expect(table.querySelectorAll('tbody tr')).toHaveLength(chart ? numbers(chart).cells.length : 13);
+    });
+  }
+
+  it('moves the rule to earlier and later dates and reads every series', async () => {
+    const {container} = await show([message({parts: [charts.find((c) => c.name === 'Four')!.part!]})]);
+    const plot = screen.getByRole('slider');
+    plot.focus();
+    await fireEvent.keyDown(plot, {key:'ArrowLeft'});
+    expect(plot.getAttribute('aria-valuetext')).toBe('Dec 11: Cups 5 pcs, Bowls 8 pcs, Plates 6 pcs, Jugs 4 pcs');
+    expect(container.querySelectorAll('circle')).toHaveLength(4);
+    await fireEvent.keyDown(plot, {key:'ArrowRight'});
+    expect(plot.getAttribute('aria-valuetext')).toContain('Dec 12: Cups 8 pcs');
   });
 });
