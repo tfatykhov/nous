@@ -78,11 +78,14 @@ internal val LocalCardList = staticCompositionLocalOf<CardList?> { null }
 @Composable
 internal fun Spoken(words: String) = Box(Modifier.size(1.dp).clearAndSetSemantics { liveRegion = LiveRegionMode.Polite; if (words.isNotEmpty()) contentDescription = words })
 
+/** A card that asks for an answer: it stands whole under "Needs you" and counts in the bar. A notification alerts only from 2 on. */
+internal fun needsYou(card: SurfaceState) = card.priority >= 1
+
 @Composable
 fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
     val conn = graph.store.connection
-    val (whole, rest) = graph.store.ordered().partition { it.priority >= 2 }
+    val (whole, rest) = graph.store.ordered().partition(::needsYou)
     val (apps, others) = rest.partition { Shell.kindOf(it.surfaceId) == "micro_app" }
     val answered = graph.store.answered
     DisposableEffect(Unit) { onDispose { graph.store.forgetAnswered() } }

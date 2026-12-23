@@ -184,7 +184,18 @@ class CardsScreenTest {
 
     // ----------------------------------------------------------------- the list
 
-    @Test fun needs_you_is_priority_2_and_the_rest_are_rows() {
+    /** The list and the count in the bar follow one rule. */
+    @Test fun needs_you_starts_at_priority_1() {
+        card("nous:refine:check_audit:1", "Findings", 1, "{}", text("root", "Two notes to look at."))
+        card("nous:continuation:intention_active:1", "Active intentions", 0, "{}", text("root", "Inside of a row."))
+        show()
+        val down = listOf("Needs you", "Two notes to look at.", "Also from Nous", "Active intentions")
+        assertEquals(down, down.sortedBy { bounds(it).top })
+        words("Inside of a row.").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Cards, 1 needs you").assertExists()
+    }
+
+    @Test fun what_needs_you_stands_whole_and_the_rest_are_rows() {
         val intentions = "nous:continuation:intention_active:1"
         app("1", "Lisbon trip budget")
         card(intentions, "Active intentions", 0, "{}", text("root", "Cancel stops everything under that intention."))
