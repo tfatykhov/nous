@@ -17,11 +17,15 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.then
@@ -31,8 +35,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,6 +60,8 @@ import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** The Cards screen: what needs the person stands there whole and is answered in its place, everything else is a row. */
 @RunWith(RobolectricTestRunner::class)
@@ -182,6 +193,88 @@ class CardsScreenTest {
         words("Apps").assertExists()
         listOf("Needs you", "Also from Nous", "Connecting…").forEach { words(it).assertDoesNotExist() }
         nothing.assertDoesNotExist()
+    }
+
+    // -------------------------------------------------------------- the answers
+
+    /** Every press that came to Nous, as card, event and context. */
+    private val presses = CopyOnWriteArrayList<Triple<String, String, JsonObject>>()
+    /** What Nous says to a press, by card. */
+    private val replies = ConcurrentHashMap<String, Pair<Int, String>>()
+
+    private fun answering() { nous.dispatcher = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            val action = Json.parseToJsonElement(request.body!!.utf8()).jsonObject["action"]!!.jsonObject
+            val card = action["surfaceId"]!!.jsonPrimitive.content
+            presses += Triple(card, action["name"]!!.jsonPrimitive.content, action["context"]!!.jsonObject)
+            val (code, body) = replies[card] ?: (200 to """{"ok":true,"message":"recorded","resolved":true}""")
+            return MockResponse.Builder().code(code).body(body).build()
+        }
+    } }
+
+    /** A reply comes from another thread, and only an idle screen takes it up. */
+    private fun await(done: () -> Boolean) = rule.waitUntil(5_000) { rule.waitForIdle(); done() }
+    private fun awaitText(words: String) = await { rule.onAllNodesWithText(words, substring = true).fetchSemanticsNodes().isNotEmpty() }
+
+    @Test fun buttons_sit_in_halves_and_a_long_one_takes_the_row() {
+        approval("1", "Send the December newsletter?", "Send it (recommended)", "Don't send")
+        show()
+        val (send, dont, later) = listOf("Send it (recommended)", "Don't send", "Ask me later").map(::bounds)
+        assertTrue("the long one has a row of its own", send.left == dont.left && send.right == later.right && send.bottom < dont.top)
+        assertTrue("two halves", dont.top == later.top && dont.right < later.left)
+        assertEquals(dont.width.value, later.width.value, 1f)
+        rule.runOnIdle { textSize = 2f }
+        assertAllTextIsWhole()
+        assertTrue("one under another at 200%", bounds("Ask me later").top > bounds("Don't send").bottom)
+    }
+
+    @Test fun ask_me_later_comes_last_and_has_a_row_if_no_half_is_free() {
+        approval("1", "Which story should lead the page?", "Harbour at night", "Old town stairs")
+        show()
+        val (harbour, stairs, later) = listOf("Harbour at night", "Old town stairs", "Ask me later").map(::bounds)
+        assertTrue("two halves", harbour.top == stairs.top && harbour.right < stairs.left)
+        assertTrue("then the quiet one", later.top > stairs.bottom && later.left == harbour.left && later.right == stairs.right)
+    }
+
+    /** Nous sends the buttons of an approval one under another, those of a proposal in a row. */
+    @Test fun buttons_that_come_in_a_row_sit_in_halves_too() {
+        card("nous:continuation:intention_proposal:1", "Plan the dinner?", 2, "{}", """{"id":"root","component":"Column","children":["ask","row"]}""", text("ask", "Shall I plan it?"),
+            """{"id":"row","component":"Row","children":["yes","no","never"]}""", button("yes", "Yes", "a", variant = "primary"), button("no", "No", "b"), button("never", "Never ask me about dinners again", "c", variant = "borderless"))
+        show()
+        val (yes, no, never) = listOf("Yes", "No", "Never ask me about dinners again").map(::bounds)
+        assertTrue("two halves", yes.top == no.top && yes.right < no.left)
+        assertEquals(yes.width.value, no.width.value, 1f)
+        assertTrue("the long one has a row of its own", never.top > no.bottom && never.left == yes.left && never.right == no.right)
+    }
+
+    /** The answer is on its way: the sign for it finds room beside the words, so no button grows or moves. */
+    @Test fun a_press_moves_no_button_and_a_refusal_is_told_below_them() {
+        approval("1", "Which story should lead the page?", "Harbour at night", "Old town stairs")
+        show()
+        val answers = listOf("Harbour at night", "Old town stairs", "Ask me later")
+        val before = answers.map(::bounds)
+        words("Harbour at night").performClick()   // Nous does not answer yet
+        rule.onNodeWithTag("busy", useUnmergedTree = true).assertExists()
+        assertEquals(before, answers.map(::bounds))
+        answers.forEach { words(it).assertIsNotEnabled() }
+        nous.enqueue(MockResponse.Builder().code(409).body("""{"error":{"message":"This choice was taken back a moment ago, so nothing was recorded."}}""").build())
+        val refusal = "This choice was taken back a moment ago, so nothing was recorded."
+        awaitText(refusal)
+        assertTrue("below all buttons", bounds(refusal).top >= before.last().bottom)
+        assertTrue("over more than a half", bounds(refusal).width > before.first().width)
+        answers.forEach { words(it).assertIsEnabled() }
+        assertEquals(before, answers.map(::bounds))
+    }
+
+    /** Two fingers can lift before the screen is drawn again, so the pause of the buttons alone comes too late. */
+    @Test fun two_presses_at_once_send_one_answer() {
+        answering()
+        approval("1", "Send the December newsletter?", "Send it", "Don't send")
+        show()
+        val press = listOf("Send it", "Don't send").map { words(it).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
+        rule.runOnIdle { press.forEach { it() } }
+        await { graph.sending.isEmpty() && presses.isNotEmpty() }
+        assertEquals(listOf("0"), presses.map { it.third["optionId"]!!.jsonPrimitive.content })
     }
 
     // ------------------------------------------------------- the parts of a card
