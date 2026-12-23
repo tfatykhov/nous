@@ -42,6 +42,7 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -87,6 +88,7 @@ import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.PushManager
+import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 import us.fatykhov.nous.companion.ui.Themes
@@ -414,6 +416,31 @@ class CardsScreenTest {
     }
 
     /** The person has gone on before Nous replies. The next look at the list says how it went, once. */
+    /** The alert asked for this answer. "Ask me later" is none, so that alert stays. */
+    @Test fun an_answer_that_nous_took_ends_its_alert() {
+        answering()
+        replies[gate("2")] = 200 to later()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        for (id in listOf("1", "2")) {
+            approval(id, "Question $id", "Yes $id", "No $id")
+            Notifications.post(ctx, gate(id), "Question $id", "Nous asks", priority = 2, expiresAt = null)
+        }
+        show()
+        words("Yes 1").performClick()
+        awaitText("You answered: Yes 1.")
+        still()
+        rule.onAllNodesWithText("Ask me later").onFirst().performClick()
+        await { presses.size == 2 && graph.sending.isEmpty() }
+        assertEquals(listOf(gate("2")), ctx.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag })
+    }
+
+    @Test fun a_button_that_this_phone_cannot_follow_says_so() {
+        card(gate("1"), "Open the map", 2, "{}", """{"id":"root","component":"Button","child":"l","action":{"functionCall":{"call":"@index","args":{}}}}""", text("l", "Open it"))
+        show()
+        words("Open it").performClick()
+        words("This phone could not do that.").assertExists()
+    }
+
     @Test fun a_reply_after_leaving_is_there_on_return() {
         approval("1", "Send the December newsletter?", "Send it", "Don't send")
         show()
