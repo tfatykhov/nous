@@ -195,7 +195,7 @@ class CardsScreenTest {
         val down = listOf("Needs you", "Send the December newsletter?", "It is ready for 214 readers.", "Don't send", "Also from Nous", "Active intentions", "Apps", "Lisbon trip budget", "Energy use")
         assertEquals(down, down.sortedBy { bounds(it).top })
         listOf("Needs you", "Also from Nous", "Apps").forEach { words(it).assert(isHeading) }
-        listOf("Updated Dec 22 14:04 UTC", "Updated Dec 22 14:02 UTC", "Updated Dec 20 18:30 UTC").forEach { words(it).assertHasClickAction() }
+        listOf("Updated Dec 22 14:04", "Updated Dec 22 14:02", "Updated Dec 20 18:30").forEach { words(it).assertHasClickAction() }
         words("Inside of Energy use").assertDoesNotExist()
         rule.onNodeWithContentDescription("Cards, 1 needs you").assertExists()
     }
@@ -203,7 +203,7 @@ class CardsScreenTest {
     @Test fun a_row_is_one_stop_and_its_time_goes_below_when_the_text_is_large() {
         app("1", "Lisbon trip budget")
         show()
-        val name = "Lisbon trip budget"; val time = "Updated Dec 22 14:02 UTC"
+        val name = "Lisbon trip budget"; val time = "Updated Dec 22 14:02"
         fun part(words: String) = rule.onNodeWithText(words, useUnmergedTree = true).getUnclippedBoundsInRoot()
         words(name).assertHeightIsAtLeast(48.dp)
         assertEquals("one stop", listOf(name, time), words(name).fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text })
@@ -659,7 +659,7 @@ class CardsScreenTest {
         graph.store.createdAt[gate("1")] = "2026-12-22T13:40:00+00:00"
         show()
         val since = rule.onNodeWithText("Waiting since", substring = true)   // fails if there are two
-        since.assertTextEquals("Waiting since Dec 22 13:40 UTC")
+        since.assertTextEquals("Waiting since Dec 22 13:40")
         assertTrue(since.getUnclippedBoundsInRoot().top >= bounds("It is ready for 214 readers.").bottom)
         assertTrue(since.getUnclippedBoundsInRoot().bottom <= bounds("Send it").top)
     }

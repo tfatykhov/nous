@@ -146,7 +146,7 @@ class OpenCardTest {
     @Test fun the_bar_has_the_whole_title_and_the_time() {
         openApp(header = ""","subtitle":"Five days to go","note":"Bookings until Sunday"""", composedAt = "2126-12-22T14:02:00+00:00")
         rule.onNodeWithText(TITLE).assert(isHeading)   // fails also when the title stands in the card a second time
-        rule.onNodeWithTag("stamp").assertTextEquals("Updated Dec 22 14:02 UTC")
+        rule.onNodeWithTag("stamp").assertTextEquals("Updated Dec 22 14:02")
         for (kept in listOf("Five days to go", "Bookings until Sunday")) rule.onNodeWithText(kept).assertExists()
     }
 
@@ -166,7 +166,7 @@ class OpenCardTest {
         assertEquals("", said())
         change("/meta/actionError", "\"Show by day: the action failed\"")
         assertEquals("No update", said())
-        assertTrue("the bar shows the time again", textOf("stamp").startsWith("Updated Dec 1 07:00 UTC, "))
+        assertTrue("the bar shows the time again", textOf("stamp").startsWith("Updated Dec 1 07:00, "))
     }
 
     // ------------------------------------------------------------ one card
@@ -330,7 +330,7 @@ class OpenCardTest {
         rule.runOnIdle { graph.store.keepAnswered(GATE, Answered("Which story should lead?", "Harbour at night", "2026-12-22T14:05:00+00:00")) }
         gone(GATE)
         rule.onNodeWithText("Which story should lead?").assert(isHeading)
-        for (words in listOf("You answered: Harbour at night.", "Nous has your answer. Dec 22 14:05 UTC")) rule.onNodeWithText(words).assertExists()
+        for (words in listOf("You answered: Harbour at night.", "Nous has your answer. Dec 22 14:05")) rule.onNodeWithText(words).assertExists()
         rule.onNodeWithText(GONE).assertDoesNotExist()
         rule.runOnIdle { graph.store.keepAnswered(GATE, Answered("Which story should lead?", "The harbour, please!", "2026-12-22T14:05:00+00:00")) }
         rule.onNodeWithText("You answered: The harbour, please!").assertExists()

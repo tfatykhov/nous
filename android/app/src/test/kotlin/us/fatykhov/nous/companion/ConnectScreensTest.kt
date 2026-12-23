@@ -341,7 +341,7 @@ class ConnectScreensTest {
             waitFor { expected.matches(speaking().words()) }
             assertEquals("the part that was there says it", before.id, speaking().id)
         }
-        sent({ null }, Regex("""Test sent [A-Z][a-z]{2} \d{1,2} \d\d:\d\d UTC\."""))
+        sent({ null }, Regex("""Test sent [A-Z][a-z]{2} \d{1,2} \d\d:\d\d\."""))
         sent({ if (it == "/a2ui/push/test") json(503, "") else null }, Regex("""Not sent: Nous could not send it \(HTTP 503\)\."""))
         sent({ if (it == "/a2ui/push/test") json(403, notPaired) else null }, Regex("Not sent: this phone is not paired\\."))
         server.close()

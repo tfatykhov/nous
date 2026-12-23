@@ -261,7 +261,7 @@ class LookBaseTest {
 
     /** At normal size everything stands as drawn. At 200% "Not connected" goes under the title; on an open card Back and the state come first, then the title, then the time. */
     @Test fun top_bar_wraps_at_200() {
-        val time = "Updated Dec 20 18:30 UTC, 2 days ago"
+        val time = "Updated Dec 20 18:30, 2 days ago"
         var open by mutableStateOf(false)
         show {
             Column {
