@@ -249,6 +249,7 @@ fun SectionView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val layout = node.props.str("layout")?.takeIf { it in setOf("stack", "hero", "grid-2", "grid-3", "rail", "accordion", "cards") } ?: "stack"   // R14 fallback
     val model = rememberShown(host, node) { node.props.str("provenance") == "model" && !figuresFromNous(host) }
+    val title = node.props.str("title").orEmpty()
     val caption = host.text(node.props["caption"], node.scope)
     val now = rememberNow(fast = false)
     // Read through rememberShown: a Section that reads the store itself is built again with every change, and Compose then
@@ -260,12 +261,12 @@ fun SectionView(node: Node.Render) {
     // A layer of its own: a change in one section does not paint the others again.
     Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (dimmed) 0.72f else 1f }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!first) Hairline(Modifier.padding(top = 8.dp, bottom = 2.dp))   // with the 8 dp between the parts of a card: 16 above the line, 12 below
-        Row(
+        if (collapsible || title.isNotBlank() || model || caption.isNotEmpty()) Row(
             Modifier.fillMaxWidth().then(if (collapsible) Modifier.clickable(role = Role.Button) { open = !open }.heightIn(min = Dimens.touch) else Modifier),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(Modifier.weight(1f)) {
-                Text(node.props.str("title") ?: "", style = if (layout == "hero") NousType.cardTitle else NousType.section, color = t.text, modifier = Modifier.semantics { heading() })
+                if (title.isNotBlank()) Text(title, style = if (layout == "hero") NousType.cardTitle else NousType.section, color = t.text, modifier = Modifier.semantics { heading() })
                 if (model) Text(FIGURES, style = NousType.small, color = t.warn)
                 if (caption.isNotEmpty()) Text(caption, style = NousType.small, color = t.muted)
             }

@@ -196,6 +196,14 @@ class OpenCardTest {
         button("What would help").assertTextContains("Hide")
     }
 
+    @Test fun a_section_without_a_title_has_no_empty_heading() {
+        openApp()
+        val headings = rule.onAllNodes(isHeading).fetchSemanticsNodes().size
+        rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"$APP","components":[{"id":"help","component":"Section","title":" ","child":"tip"}]}}""") }
+        assertEquals(headings - 1, rule.onAllNodes(isHeading).fetchSemanticsNodes().size)
+        assertLineBetween(box("€1,840"), box(TIP))
+    }
+
     // --------------------------------------------------- figures from Nous
 
     private val figures = "Figures from Nous, not from a data source"
