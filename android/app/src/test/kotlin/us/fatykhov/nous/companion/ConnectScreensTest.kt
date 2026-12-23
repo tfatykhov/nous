@@ -65,6 +65,7 @@ import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Endpoints
+import us.fatykhov.nous.companion.push.NoAlerts
 import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.push.TokenState
 import us.fatykhov.nous.companion.ui.CompanionApp
@@ -372,7 +373,7 @@ class ConnectScreensTest {
             assertEquals("the part that was there says it", before.id, speaking().id)
         }
         sent({ null }, Regex("""Test sent [A-Z][a-z]{2} \d{1,2} \d\d:\d\d\."""))
-        sent({ if (it == "/a2ui/push/test") json(503, "") else null }, Regex("""Not sent: Nous could not send it \(HTTP 503\)\."""))
+        sent({ if (it == "/a2ui/push/test") json(503, "") else null }, Regex("""Not sent: Nous could not send it\. Try again later\."""))
         sent({ if (it == "/a2ui/push/test") json(403, notPaired) else null }, Regex("Not sent: this phone is not paired\\."))
         server.close()
         sent({ null }, Regex("Not sent: no connection to Nous\\."))
@@ -384,10 +385,38 @@ class ConnectScreensTest {
         rule.onNodeWithText(cannot).assertExists()   // Nous never gave the app what it needs for them
         rule.runOnIdle { graph.settings.firebaseOptions = options; graph.push.initialiseIfConfigured() }
         rule.onNodeWithText("On when Nous needs you").assertExists()
-        rule.runOnIdle { TokenState.lastError = "register: HTTP 409"; graph.store.connection = Connection.ERROR }
-        rule.onNodeWithText("On when Nous needs you").assertExists()   // no connection: Nous still has the registration before this one
-        rule.runOnIdle { graph.store.connection = Connection.LIVE }
+        rule.runOnIdle { graph.push.settle(NoAlerts.NOT_SENT) }
         rule.onNodeWithText(cannot).assertExists()
+        rule.runOnIdle { graph.push.settle(null); graph.store.connection = Connection.ERROR }
+        rule.onNodeWithText("On when Nous needs you").assertExists()   // no connection: Nous still has the registration
+        rule.runOnIdle { graph.push.settle(NoAlerts.NOT_PAIRED) }
+        rule.onNodeWithText("Off, because this phone is not paired.").assertExists()
+    }
+
+    @Test fun a_phone_that_may_not_answer_is_not_told_that_alerts_come() {
+        graph(base, paired = true); graph.settings.firebaseOptions = options; route = Route.Settings; show()
+        rule.onNodeWithText("On when Nous needs you").assertExists()
+        answer = { if (it == "/a2ui/surfaces") json(403, rejected) else null }
+        rule.runOnIdle { graph.engine.connect() }
+        waitForText("Not allowed")
+        rule.onNodeWithText("On when Nous needs you").assertDoesNotExist()
+        rule.onNodeWithText("Off, because this phone is not paired.").assertExists()
+        rule.onNodeWithText("Send a test").assertDoesNotExist()   // nothing to send it to
+    }
+
+    @Test fun when_nous_cannot_send_the_button_checks_again() {
+        graph(base, paired = true); route = Route.Settings; show()
+        rule.onNodeWithText("Send a test").assertDoesNotExist()
+        answer = { if (it == "/a2ui/push/test") json(503, "") else null }
+        button("Check again").performClick()
+        waitFor { speaking().words() == "Nous still cannot send them." }
+        assertTrue("it asks Nous for the settings anew", seen.any { it.url.encodedPath == "/a2ui/push/config" })
+        rule.runOnIdle { graph.settings.firebaseOptions = options; graph.push.settle(null) }
+        rule.onNodeWithText("On when Nous needs you").assertExists()
+        rule.onNodeWithText("Nous still cannot send them.").assertDoesNotExist()   // no longer true
+        answer = { null }
+        button("Send a test").performClick()
+        waitFor { speaking().words().startsWith("Test sent ") }
     }
 
     @Test fun notifications_that_android_blocks_lead_to_its_settings() {

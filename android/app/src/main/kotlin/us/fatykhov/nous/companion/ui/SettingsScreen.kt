@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,9 +28,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import us.fatykhov.nous.companion.appVersion
-import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.core.Words
@@ -37,6 +39,7 @@ import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.PairingActions
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.lastCrash
+import us.fatykhov.nous.companion.push.NoAlerts
 import us.fatykhov.nous.companion.push.TokenState
 
 /** This phone, what it may do, and its notifications. What only helps to find a fault is behind "Connection details". */
@@ -97,11 +100,14 @@ private fun ThisPhone(graph: AppGraph, onDisconnect: () -> Unit) {
     )
 }
 
-/** Allowed means a token is held for the origin of the configured address, and Nous has not refused it. */
+/** A token is held for the origin of the configured address, and Nous has not refused it. */
+@Composable
+private fun mayAnswer(graph: AppGraph) = rememberPaired(graph) != null && graph.engine.refused == null
+
 @Composable
 private fun MayDo(graph: AppGraph) {
     val refused = graph.engine.refused
-    val allowed = rememberPaired(graph) != null && refused == null
+    val allowed = mayAnswer(graph)
     GroupHeading("What this phone may do", Modifier.padding(top = 12.dp))
     NousCard(padding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = if (allowed) 4.dp else 16.dp), gap = 0.dp) {
         ValueRow("Answer cards") { Pill(if (allowed) "Allowed" else "Not allowed", if (allowed) PillTone.Ok else PillTone.Warn) }
@@ -122,9 +128,7 @@ private fun Notifications(graph: AppGraph) {
     val focused = LocalWindowInfo.current.isWindowFocused
     val allowed = remember(focused) { graph.push.notificationsEnabled() }
     val rings = remember(focused) { graph.push.approvalsRing() }
-    // Reading the status has the options looked up again when it changes: they are in a file. A registration that failed
-    // without a connection says nothing: Nous still has the one before it.
-    val sends = graph.push.status.let { graph.settings.firebaseOptions != null } && (TokenState.lastError == null || graph.store.connection != Connection.LIVE)
+    val why = if (rings && !mayAnswer(graph)) NoAlerts.NOT_PAIRED else graph.push.noAlerts(rings)
     var sending by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
     val large = largeText()
@@ -134,32 +138,38 @@ private fun Notifications(graph: AppGraph) {
     NousCard(padding = PaddingValues(start = 16.dp, top = 12.dp, end = edge, bottom = edge), gap = 0.dp) {
         FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(
-                when {
-                    !rings && allowed -> "Approvals are off or silent in Android's settings."
-                    !rings -> "Off, because Android blocks them. Allow notifications for Nous in Android's settings."
-                    !sends -> "Off, because Nous cannot send them right now."
-                    else -> "On when Nous needs you"
+                when (why) {
+                    NoAlerts.BLOCKED ->
+                        if (allowed) "Approvals are off or silent in Android's settings." else "Off, because Android blocks them. Allow notifications for Nous in Android's settings."
+                    NoAlerts.NOT_PAIRED -> "Off, because this phone is not paired."   // the way to pair stands right above
+                    NoAlerts.NOT_SENT -> "Off, because Nous cannot send them right now."
+                    null -> "On when Nous needs you"
                 },
                 style = NousType.row, color = t.text, modifier = Modifier.padding(end = 12.dp),
             )
-            if (rings) NousButton(onClick = { sending = true; result = ""; scope.launch { result = sendTest(graph); sending = false } }, modifier = wide, busy = sending) {
-                Text("Send a test", Modifier.semantics { contentDescription = "Send a test notification" })
+            if (why == null || why == NoAlerts.NOT_SENT) NousButton(onClick = { sending = true; result = ""; scope.launch { result = sendTest(graph); sending = false } }, modifier = wide, busy = sending) {
+                if (why == null) Text("Send a test", Modifier.semantics { contentDescription = "Send a test notification" }) else Text("Check again")
             }
-            else NousButton(onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }, modifier = wide) { Text("Open notification settings") }
+            if (!rings) NousButton(onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }, modifier = wide) { Text("Open notification settings") }
         }
-        Outcome(result, t.muted, PaddingValues(top = 12.dp))
+        Outcome(if (why == null && result == STILL_OFF) "" else result, t.muted, PaddingValues(top = 12.dp))
     }
 }
 
-/** Asks Nous for a test notification; the sentence says what came of it. */
+private const val STILL_OFF = "Nous still cannot send them."
+
+/** Asks Nous for its settings anew and then for a test notification; the sentence says what came of it. */
 private suspend fun sendTest(graph: AppGraph): String {
     graph.push.refreshConfig()
+    // When alerts did not come, the new registration has to end before a test can arrive.
+    if (graph.settings.firebaseOptions != null) withTimeoutOrNull(5_000) { snapshotFlow { graph.push.noAlerts(rings = true) }.first { it == null } }
     val r = runCatching { graph.http.postJson("/a2ui/push/test", """{"installation_id":"${graph.settings.installationId}"}""") }.getOrNull()
     return when {
         r == null -> "Not sent: no connection to Nous."
         r.ok -> "Test sent ${Words.time(System.currentTimeMillis())}."
         Refusal.of(r.status, r.body) != null -> "Not sent: this phone is not paired."
-        else -> "Not sent: Nous could not send it (HTTP ${r.status})."
+        graph.push.noAlerts(rings = true) != null -> STILL_OFF
+        else -> "Not sent: Nous could not send it. Try again later."
     }
 }
 
