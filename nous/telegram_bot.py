@@ -32,6 +32,7 @@ from nous.brain.commitments import format_short_id, parse_short_id
 from nous import telegram_intake
 from nous.log_redaction import configure_logging
 from nous.owner_actions import ANSWER_REFUSALS, CANCEL_REFUSALS, DECISION_REFUSALS, parse_callback
+from nous.tables_to_lists import table_cells
 
 logger = logging.getLogger(__name__)
 
@@ -365,14 +366,9 @@ def _restore(text: str, kind: str, stash: list[str]) -> str:
 
 
 def _table_row_to_bullet(match: re.Match) -> str:
-    """Convert a markdown table row to a bullet point."""
-    cells = [c.strip() for c in match.group(1).split("|") if c.strip()]
-    if len(cells) == 1:
-        return f"• {cells[0]}"
-    elif len(cells) == 2:
-        return f"• {cells[0]} — {cells[1]}"
-    else:
-        return "• " + " — ".join(cells)
+    """Convert a markdown table row to a bullet point: an empty cell is written "–", an empty row is left out."""
+    cells = table_cells(match[0])
+    return "• " + " — ".join(c or "–" for c in cells) if any(cells) else ""
 
 
 def format_telegram_html(text: str) -> str:

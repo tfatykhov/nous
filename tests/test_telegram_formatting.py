@@ -45,6 +45,11 @@ class TestSanitizeTelegram:
         assert "B" in result
         assert "C" in result
 
+    @pytest.mark.parametrize("convert", [sanitize_telegram, format_telegram_html])
+    def test_an_empty_cell_and_an_escaped_pipe_keep_the_columns(self, convert):
+        text = "| | a | b |\n|---|---|---|\n| 1 |  | 3 |\n| x \\| y | 2 | |\n| | | |"
+        assert convert(text) == "• – — a — b\n\n• 1 — – — 3\n• x | y — 2 — –"
+
     def test_header_to_bold(self):
         """## headers converted to **bold**."""
         text = "## My Header\nSome text\n### Sub Header"

@@ -82,9 +82,10 @@ Rules for parts:
 - A card can be in several messages, once in each: `title` is as old as the message, the card shows what it is now.
 
 The text of a reply is Markdown: headings, bold, italic, code, code blocks, flat bullet and numbered lists, and links.
-Tables are turned into lists before a client gets them; one in a code block, a quote or a list item can stay as
-written. A numbered list starts with the number of its first line. Other marks can still occur (quotes, nested lists):
-show them as written, never drop them. The text of a `user` message is not Markdown: show it as it was typed.
+Tables are turned into lists before a client gets them, with `–` for an empty cell; one in a code block, a quote or a
+list item can stay as written. A numbered list starts with the number of its first line. Other marks can still occur
+(quotes, nested lists): show them as written, never drop them. The text of a `user` message is not Markdown: show it as
+it was typed.
 
 ## Newer servers and older clients
 
