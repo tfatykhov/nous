@@ -105,8 +105,9 @@ start, and a single line that is only a figure (`> 100`, `> 5 %`).
 
 **Text blocks.** A code block is words to use elsewhere, such as a drafted message, when its language is `text`, `txt`,
 `plain`, `plaintext`, `markdown`, `md` or `email`, or when it has none and a line is longer than 80 characters. A tab, a
-box-drawing character or two spaces between words in any line make it code. The web chat draws it in the reading font
-with wrapped lines and no Markdown read inside, and both kinds have a Copy button. While a block without a language is
+box-drawing character or two spaces between words in any line make it code, but not two spaces after `.`, `!`, `?` or
+`:`. The web chat draws it in the reading font with no Markdown read inside. Lines wrap in both kinds, except in a block
+with such aligned content. Both have a Copy button, which waits until the block is complete. While a block without a language is
 still being written it is drawn as text until something in it says code, so it changes its look once at most.
 
 ## Files

@@ -37,7 +37,8 @@ export type BlockNode =
   // `start`: the number of the first item, when it is not 1.
   | { type: 'list'; ordered: boolean; items: InlineNode[][]; start?: number }
   // `text`: words to be used elsewhere, such as a drafted message; only where the chat asks.
-  | { type: 'codeblock'; value: string; lang?: string; text?: true }
+  // `open`: the end of the block is still to come.
+  | { type: 'codeblock'; value: string; lang?: string; text?: true; open?: true }
   | { type: 'quote'; children: BlockNode[] };
 
 // Reading time stays in step with the length of the text: `(?!\s)` keeps
@@ -62,17 +63,18 @@ function fenceOf(line: string): RegExpExecArray | null {
   return match && !/[^`]`/.test(match[1]) ? match : null;
 }
 
-// The last line of a growing text that is, or may become, the mark of a fence.
-const HALF_FENCE = /^\s*(?:`{1,2}|`{3,}[^`]*|~{1,2}|~{3,}.*)$/;
+// The last line of a growing text that may become the mark of a fence.
+const HALF_FENCE = /^\s*(?:`{1,2}|~{1,2})$/;
 const TEXT_LANG = /^(?:text|txt|plain|plaintext|markdown|md|email)$/i;
-// A tab, a line of a drawing, or a gap between words: the columns need one width for every sign.
-const ALIGNED = /\t|[\u2500-\u257f]|\S {2,}\S/;
+// A tab, a line of a drawing, or a gap between words that does not follow a sentence: the columns need
+// one width for every sign, and lines that do not wrap.
+export const ALIGNED = /\t|[\u2500-\u257f]|[^\s.!?:] {2,}\S/;
 
 // `open`: the block is still being written. Without a language it is text until something in it says
 // code, so that it changes its look once at most.
-function isText(lang: string, body: string[], open: boolean): boolean {
-  if (body.some((line) => ALIGNED.test(line))) return false;
-  return lang ? TEXT_LANG.test(lang) : open || body.some((line) => line.length > 80);
+function isText(lang: string, value: string, open: boolean): boolean {
+  if (ALIGNED.test(value)) return false;
+  return lang ? TEXT_LANG.test(lang) : open || /[^\n]{81}/.test(value);
 }
 
 // A line of a quote; ">=" is a limit. The same rules as in the app's reader (Markdown.kt).
@@ -325,6 +327,7 @@ export function parseMarkdown(src: string, { tables = false, streaming = false, 
     const fence = (tables && /^\s*~~~(.*)$/.exec(line)) || fenceOf(line);
     if (fence) {
       flushParagraph();
+      if (streaming && i === lines.length - 1) break; // its language is still being written
       const body: string[] = [];
       const ticks = /^(`+|~+)/.exec(line.trim())![0];
       // Only the same marks end it, at least as many as began it: "```bash" in
@@ -336,9 +339,11 @@ export function parseMarkdown(src: string, { tables = false, streaming = false, 
         i += 1;
       }
       const lang = fence[1].trim();
-      const text = tables && isText(lang, body, streaming && i === lines.length);
+      const value = body.join('\n');
+      const open = streaming && i === lines.length;
+      const text = tables && isText(lang, value, open);
       i += 1; // consume the closing fence (or run off the end unterminated)
-      blocks.push({ type: 'codeblock', value: body.join('\n'), ...(lang ? { lang } : {}), ...(text ? { text } : {}) });
+      blocks.push({ type: 'codeblock', value, ...(lang ? { lang } : {}), ...(text ? { text } : {}), ...(open ? { open } : {}) });
       continue;
     }
 

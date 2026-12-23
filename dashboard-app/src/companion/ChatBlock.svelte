@@ -1,7 +1,10 @@
 <script lang="ts">
   // F127: a fenced block of a chat reply, words to use elsewhere or code, with its Copy button. The reader
   // (markdown.ts) says which of the two it is.
-  let { value, lang = '', text = false }: { value: string; lang?: string; text?: boolean } = $props();
+  // `open`: it is still being written, so nobody copies half a draft.
+  import { ALIGNED } from './markdown';
+
+  let { value, lang = '', text = false, open = false }: { value: string; lang?: string; text?: boolean; open?: boolean } = $props();
 
   let body: HTMLElement | null = $state(null);
   let copied = $state(false);
@@ -9,6 +12,7 @@
   let timer = 0;
 
   async function copy() {
+    if (open) return;
     clearTimeout(timer);
     note = '';
     try {
@@ -25,10 +29,10 @@
   }
 </script>
 
-<div class="block" class:text>
+<div class="block" class:text class:aligned={ALIGNED.test(value)}>
   <div class="head">
     <span class="lang">{note || (text ? '' : lang)}</span>
-    <button type="button" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+    <button type="button" aria-disabled={open} onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
   </div>
   <!-- One line: a <pre> shows every space of its markup. -->
   <!-- prettier-ignore -->
@@ -40,12 +44,7 @@
   .block {
     position: relative; /* holds .sr */
     min-width: 0;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-  }
-  .block.text {
-    background: var(--surface);
+    background: var(--surface-hover);
     border-radius: var(--radius-md);
   }
   .head {
@@ -53,7 +52,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    padding-inline-start: 0.9rem;
+    padding-inline-start: 1rem;
   }
   .lang {
     min-width: 0;
@@ -64,9 +63,9 @@
   }
   button {
     flex: none;
-    min-width: 4.75rem; /* Copy and Copied keep one width */
+    min-width: 5rem; /* Copy and Copied keep one width */
     min-height: 44px;
-    padding: 0 0.9rem;
+    padding: 0 1rem;
     font: inherit;
     font-size: 0.8125rem;
     font-weight: 600;
@@ -77,7 +76,11 @@
     border-radius: var(--radius-sm);
     cursor: pointer;
   }
-  button:hover {
+  button[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: default;
+  }
+  button:hover:not([aria-disabled='true']) {
     text-decoration: underline;
     text-underline-offset: 2px;
   }
@@ -87,15 +90,18 @@
   }
   pre {
     margin: 0;
-    padding: 0 0.9rem 0.8rem;
-    overflow-x: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--muted) transparent;
+    padding: 0 1rem 1rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .text pre {
     font: inherit;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+  }
+  .aligned pre {
+    white-space: pre;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--muted) transparent;
   }
   code {
     font-family: var(--font-mono);

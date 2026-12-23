@@ -72,7 +72,7 @@
     {:else if block.type === 'quote'}
       <blockquote>{@render draw(block.children)}</blockquote>
     {:else if block.type === 'codeblock' && tables}
-      <ChatBlock value={block.value} lang={block.lang} text={block.text} />
+      <ChatBlock value={block.value} lang={block.lang} text={block.text} open={block.open} />
     {:else if block.type === 'codeblock'}
       <pre><code>{block.value}</code></pre>
     {/if}

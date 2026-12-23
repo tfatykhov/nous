@@ -894,6 +894,22 @@ describe('Copy on a block of a reply', () => {
     expect(words.querySelector('[role=status]')?.textContent).toBe('');
   });
 
+  it('waits while the block is still being written', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const text = '```bash\nnpm test\n```\n\n```text\nHello Al';
+    const { container } = await show([running('writing', { parts: [{ type: 'text', text }] })]);
+    const [ready, growing] = [...container.querySelectorAll('.block button')];
+    expect(ready.getAttribute('aria-disabled')).toBe('false');
+    expect(growing.getAttribute('aria-disabled')).toBe('true');
+    await fireEvent.click(growing);
+    expect(writeText).not.toHaveBeenCalled();
+    chat.messages[0].status = 'stopped';
+    await tick();
+    await fireEvent.click(growing);
+    expect(writeText).toHaveBeenCalledWith('Hello Al');
+  });
+
   it('selects the words and says so where there is no clipboard', async () => {
     const { container } = await reply();
     const words = container.querySelector('.block')!;

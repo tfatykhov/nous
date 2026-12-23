@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseInline, parseMarkdown, type BlockNode, type InlineNode } from './markdown';
+import { ALIGNED, parseInline, parseMarkdown, type BlockNode, type InlineNode } from './markdown';
 
 // Inlined rather than imported across the repo root: this is the exact `text`
 // value of the `markdown_content` component in
@@ -238,6 +238,13 @@ describe('parseMarkdown — text blocks of the chat', () => {
     }
   });
 
+  it('takes two spaces after a sentence as text', () => {
+    for (const line of ['One.  Two', 'One!  Two', 'One?  Two', 'Place:  here']) {
+      expect(isText(line, 'text'), line).toBe(true);
+    }
+    expect(isText('One.  Two  three', 'text')).toBe(false);
+  });
+
   it('is never marked in a card', () => {
     expect(parseMarkdown('```text\n' + long + '\n```')).toEqual([{ type: 'codeblock', value: long, lang: 'text' }]);
   });
@@ -257,7 +264,7 @@ describe('parseMarkdown — text blocks of the chat', () => {
     it(`changes the look of ${name} once at most while the reply grows`, () => {
       const look = (block: BlockNode | undefined): string =>
         !block ? '' : block.type === 'quote' ? `quote ${look(block.children[0])}`.trim() :
-        block.type === 'codeblock' ? (block.text ? 'text' : `code ${block.lang ?? ''}`) : block.type;
+        block.type === 'codeblock' ? (block.text ? 'text' : ALIGNED.test(block.value) ? 'aligned' : 'code') : block.type;
       const looks: string[] = [];
       for (let end = 1; end <= src.length; end += 1) {
         const now = look(parseMarkdown(src.slice(0, end), { tables: true, streaming: true })[0]);
@@ -269,12 +276,17 @@ describe('parseMarkdown — text blocks of the chat', () => {
     });
   }
 
-  it('does not show the mark that is about to close a block', () => {
-    for (const end of ['`', '``', '```']) {
-      expect(parseMarkdown('```\nHi\n' + end, { tables: true, streaming: true })).toEqual([
-        { type: 'codeblock', value: 'Hi', text: true },
-      ]);
+  it('is open until its closing mark is there, and does not show half of that mark', () => {
+    const growing = (src: string) => parseMarkdown(src, { tables: true, streaming: true });
+    expect(growing('```te')).toEqual([]);
+    for (const end of ['', '\n`', '\n``']) {
+      expect(growing('```\nHi' + end)).toEqual([{ type: 'codeblock', value: 'Hi', text: true, open: true }]);
     }
+    expect(growing('```\nHi\n```')).toEqual([{ type: 'codeblock', value: 'Hi' }]);
+    expect(parseMarkdown('```\nHi', { tables: true })).toEqual([{ type: 'codeblock', value: 'Hi' }]);
+    expect(growing('> ```text\n> Hi\n\nNext')).toMatchObject([
+      { children: [{ type: 'codeblock', value: 'Hi', lang: 'text', text: true }] }, { type: 'paragraph' },
+    ]);
   });
 });
 
