@@ -12,6 +12,7 @@ import pytest
 from nous.telegram_bot import (
     CHAT_INTERRUPTED,
     CHAT_NO_ANSWER,
+    CHAT_NOT_ACCEPTED,
     CHAT_NOT_ANSWERED,
     CHAT_NOT_REACHED,
     CHAT_NOT_SHOWN,
@@ -333,6 +334,29 @@ async def test_a_server_error_status_is_answered_in_fixed_words(streaming: bool)
     bot = _bot(api)
     await (bot._chat_streaming(42, "hello") if streaming else bot._chat(42, "hello"))
     assert _sent(bot) == [CHAT_NOT_ANSWERED]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("status", [400, 404, 413, 429])
+async def test_a_message_that_was_not_accepted_is_said_to_be_not_accepted(streaming: bool, status: int) -> None:
+    bot = _bot(_Api({("POST", "/chat"): (status, "hunter2"), ("POST", "/chat/stream"): (status, "hunter2")}))
+    await (bot._chat_streaming(42, "hello") if streaming else bot._chat(42, "hello"))
+    assert _sent(bot) == [CHAT_NOT_ACCEPTED]
+
+
+@pytest.mark.parametrize(
+    ("nous_url", "asked", "ours"),
+    [
+        ("http://nous:80", "http://nous/chat", True),
+        ("http://NOUS:8000", "http://nous:8000/chat", True),
+        ("http://nous:8000", "http://nous:8001/chat", False),
+        ("https://api.telegram", "https://api.telegram.org/botX/sendMessage", False),
+    ],
+)
+def test_a_failed_request_is_told_apart_by_its_host(nous_url: str, asked: str, ours: bool) -> None:
+    bot = _bot(_Api())
+    bot.nous_url = nous_url
+    assert bot._asked_nous(httpx.ConnectError("down", request=httpx.Request("POST", asked))) is ours
 
 
 async def test_a_stream_error_event_is_answered_in_fixed_words() -> None:

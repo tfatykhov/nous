@@ -128,8 +128,9 @@ def build_card_summary(
     return head + "\n\n" + "\n\n".join(blocks)
 
 
-def risk_line(deadline: datetime | None, default_label: str) -> str:
-    return f"If nobody answers by {fmt_time(deadline)}, '{default_label}' applies."
+def risk_line(default_label: str) -> str:
+    """No time here: the card's own deadline line shows it in the reader's zone, and "Decide later" repeats this."""
+    return f"If nobody answers in time, '{default_label}' applies."
 
 
 def button_label(label: str, outcome: str) -> str:
@@ -138,7 +139,8 @@ def button_label(label: str, outcome: str) -> str:
 
 def notify_text(title: str, question: str, deadline: datetime | None, default_label: str) -> str:
     """The Telegram ping body before the link (the service appends it). The
-    ping is the only notice, and in prod its link is not tappable."""
+    ping is the only notice, and in prod its link is not tappable. The phone's
+    notification shows the same text, so the server writes the time, in UTC."""
     first_line = (question.strip().splitlines() or [""])[0][:NOTIFY_QUESTION_CHARS]
     return f"{title}\n{first_line}\nNo answer by {fmt_time(deadline)} → '{default_label}'."
 

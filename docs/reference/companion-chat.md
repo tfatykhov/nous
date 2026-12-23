@@ -77,14 +77,21 @@ Rules for parts:
   open now, wherever they are shown. A card you hold as `open` that the newest answer of the loop does not name was
   closed: show "This is no longer available.", or read a message with it again (`after` = its `id` - 1, `limit` 1, no
   `seen`) for the sentence in `message`. Go by the answers of the loop only: a page of older messages can come in late.
-  A read that waits ends when a card is closed. A card that is replaced stays in the list. A card once read as `closed`
-  never opens again. The card stream (`/a2ui/stream`) is needed only to draw the open cards.
+  When the newest answer has no `open_surfaces`, no card counts as closed for lack of a list: only a part read with
+  `state` `closed` is. Work this out anew with every answer and do not store it. A read that waits ends when a card is
+  closed. The card stream (`/a2ui/stream`) is needed only to draw the open cards. A `deleteSurface` there does not close
+  the part: a card that is replaced gets one too, followed by its `createSurface`, and stays in the list.
 - A card can be in several messages, once in each: `title` is as old as the message, the card shows what it is now.
 
 The text of a reply is Markdown: headings, bold, italic, code, code blocks, flat bullet and numbered lists, and links.
-Tables are turned into lists before a client gets them; one in a code block, a quote or a list item can stay as
-written. A numbered list starts with the number of its first line. Other marks can still occur (quotes, nested lists):
-show them as written, never drop them. The text of a `user` message is not Markdown: show it as it was typed.
+Tables are turned into lists before a client gets them, with `–` for an empty cell; one in a code block, a quote or a
+list item can stay as written. A numbered list starts with the number of its first line. Other marks can still occur
+(quotes, nested lists): show them as written, never drop them. The text of a `user` message is not Markdown: show it as
+it was typed.
+
+A file Nous sends goes to Telegram only; the text of the reply then has the line `Sent to Telegram: <name>` (not in a
+reply to `POST /chat`, which is not streamed).
+What the owner attached in Telegram is a line of their text, `Picture` or `File: <name>`, without the file itself.
 
 ## Newer servers and older clients
 

@@ -191,10 +191,9 @@ def create_app(
         return bool(clen and clen.isdigit() and int(clen) > max_body)
 
     def _kept_text(message: Any, attachments: list[Attachment]) -> str:
-        """What the owner's chat keeps of a message: their text, and the names of what they attached."""
+        """What the owner's chat keeps of a message: their text, and a line for each thing they attached."""
         lines = [str(message)] if message else []
-        if attachments:
-            lines.append("Attached: " + ", ".join(a.filename for a in attachments))
+        lines += ["Picture" if a.content_type == "image" else f"File: {a.filename}" for a in attachments]
         return "\n".join(lines)
 
     async def chat(request: Request) -> JSONResponse:
@@ -258,8 +257,13 @@ def create_app(
                     "recalled_procedure_ids": list(turn_context.recalled_procedure_ids),
                 }
             if turn is not None:
-                await owner_chat.finish(turn, "done", response_text)
+                await asyncio.shield(owner_chat.finish(turn, "done", response_text))  # a stop must not cut off the save
             return JSONResponse(result)
+        except asyncio.CancelledError:
+            # A stopping server ends the call: how far the work got is not known, so the reply is not "failed".
+            if turn is not None:
+                await owner_chat.finish(turn, "interrupted")  # does nothing once the reply is done
+            raise
         except Exception as e:
             logger.error("Chat error: %s", e)
             return JSONResponse({"error": str(e)}, status_code=500)
@@ -305,6 +309,9 @@ def create_app(
             ping_interval = settings.sse_ping_interval
             pending: asyncio.Task | None = None
             try:
+                if turn is not None and owner_chat.behind_the_app(turn):
+                    pending = asyncio.create_task(aiter.__anext__())  # started first, so it keeps its place
+                    yield 'data: {"type": "waiting"}\n\n'
                 while True:
                     if pending is None:
                         pending = asyncio.create_task(aiter.__anext__())

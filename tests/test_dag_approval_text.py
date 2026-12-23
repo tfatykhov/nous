@@ -48,9 +48,7 @@ def test_summary_leads_with_the_whole_question_and_marks_each_cut():
 
 
 def test_card_texts():
-    assert ap.risk_line(AT, "Don't send") == (
-        "If nobody answers by 2026-09-25 12:00 UTC, 'Don't send' applies."
-    )
+    assert ap.risk_line("Don't send") == "If nobody answers in time, 'Don't send' applies."
     assert ap.button_label("Send it", "proceed") == "Send it — continues"
     assert ap.button_label("Don't send", "stop") == "Don't send — stops here"
     ping = ap.notify_text("dag · approve", "Line one?\nline two", AT, "Don't send")

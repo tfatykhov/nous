@@ -219,17 +219,29 @@ async def _web_fetch(
 # ---------------------------------------------------------------------------
 
 
+def _without_elements(html: str, *names: str) -> str:
+    """``html`` without the elements of these names, each removed up to its first closing tag."""
+    left, kept, at = list(names), [], 0
+    while left:
+        # re.ASCII: the name found has to be one of `left`, and without the flag another letter could stand for the s
+        element = re.compile(rf"<({'|'.join(left)})[^>]*(?:>.*?(</\1>))?", re.DOTALL | re.IGNORECASE | re.ASCII)
+        while (m := element.search(html, at)) and m[2]:
+            kept.append(html[at : m.start()])
+            at = m.end()
+        if m is None:
+            break
+        left.remove(m[1].lower())  # nothing more to remove for this name
+    return "".join(kept) + html[at:]
+
+
 def _extract_readable(html: str) -> str:
     """Extract readable text from HTML using stdlib."""
     # Remove script, style, noscript, nav, header, footer tags
-    text = re.sub(
-        r'<(script|style|noscript|nav|header|footer)[^>]*>.*?</\1>',
-        '', html, flags=re.DOTALL | re.IGNORECASE
-    )
+    text = _without_elements(html, "script", "style", "noscript", "nav", "header", "footer")
     # Remove HTML comments
-    text = re.sub(r'<!--.*?-->', '', text, flags=re.DOTALL)
+    text = re.sub(r'<!--.*?(-->|\Z)', lambda m: '' if m[1] else m[0], text, flags=re.DOTALL)
     # Remove HTML tags
-    text = re.sub(r'<[^>]+>', ' ', text)
+    text = re.sub(r'<[^>]+(>?)', lambda m: ' ' if m[1] else m[0], text)
     # Decode entities
     text = html_module.unescape(text)
     # Clean whitespace

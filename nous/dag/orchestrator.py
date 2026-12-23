@@ -3780,7 +3780,8 @@ class DAGOrchestrator:
                 "summary": build_card_summary(
                     node.instructions or "", context_results(node, dag.nodes, dag.edges)
                 ),
-                "risk": risk_line(deadline, default_label),
+                "risk": risk_line(default_label),
+                "deadline": deadline,
                 "options": [
                     {
                         "id": o["id"],

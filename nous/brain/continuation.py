@@ -5154,7 +5154,9 @@ async def newest_reports(session: AsyncSession, agent_id: str, root_ids: Sequenc
         )
     ).all()
     return {
-        str(row.root_id): {"id": str(row.source_id), "body": row.body, "created_at": _iso(row.created_at) or ""}
+        str(row.root_id): {
+            "id": str(row.source_id), "body": row.body, "created_at": row.created_at.isoformat(timespec="seconds"),
+        }
         for row in rows
     }
 

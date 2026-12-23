@@ -22,7 +22,7 @@ from uuid import UUID
 
 from nous.brain import continuation
 
-from ..dsl import BuiltSurface, Button, Card, Column, Divider, Row, Surface, Text, TextField, event
+from ..dsl import BuiltSurface, Button, Card, Column, Divider, Row, Surface, Text, TextField, event, local_time
 from .heartbeat_findings import _escape_pointer
 
 # What a card shows of each model-authored string, in UTF-16 units (contract section 4.3).
@@ -106,7 +106,7 @@ def intention_proposal(
             "root_id": str(root_id),
             "arrival_id": str(arrival_id) if arrival_id else "",
             "tool": tool,
-            "deadline": deadline.astimezone(UTC).isoformat(),
+            "deadline": deadline.astimezone(UTC).isoformat(timespec="seconds"),
             "intent_text": fence(continuation.card_text(intent, INTENT_CHARS)),
             "rationale_text": fence(_whole(rationale, RATIONALE_CHARS, "rationale")),
             "arguments_text": fence(_whole(continuation.shown_call(tool, arguments), ARGUMENTS_CHARS, "call")),
@@ -119,7 +119,7 @@ def intention_proposal(
         body.append("line")
     if shown_note:
         body += ["note_h", "note"]
-    body += ["intent_h", "intent", "deadline", "status", "acts"]
+    body += ["intent_h", "intent", "deadline", "default", "status", "acts"]
     s.add(
         Column("root", children=body, align="stretch"),
         Text("header", f"## {words.lead if words else 'Approval needed'} {short}"),
@@ -136,11 +136,8 @@ def intention_proposal(
     s.add(
         Text("intent_h", "For:", variant="caption"),
         Text("intent", {"path": "/intent_text"}),
-        Text(
-            "deadline",
-            f"Expires {deadline.astimezone(UTC):%Y-%m-%d %H:%M} UTC. If you do nothing, it is rejected.",
-            variant="caption",
-        ),
+        Text("deadline", local_time({"path": "/deadline"}, "'Expires 'MMM d HH:mm'.'"), variant="caption"),
+        Text("default", "If you do nothing, it is rejected.", variant="caption"),
         Text("status", {"path": "/status"}, variant="caption"),
         Row("acts", children=["approve", "reject"], justify="spaceBetween"),
         Button(
@@ -193,7 +190,7 @@ def intention_question(
             "arrival_id": str(arrival_id) if arrival_id else "",
             "intent_text": fence(continuation.card_text(intent, INTENT_CHARS)),
             "question_text": fence(continuation.card_text(question, QUESTION_CHARS)),
-            "deadline": deadline.astimezone(UTC).isoformat(),
+            "deadline": deadline.astimezone(UTC).isoformat(timespec="seconds"),
             "answer": "",
             "status": STATUS_QUESTION,
         }
@@ -219,7 +216,7 @@ def intention_question(
         Text("status", {"path": "/status"}, variant="caption"),
         Text(
             "deadline",
-            f"You can answer until {deadline.astimezone(UTC):%Y-%m-%d %H:%M} UTC.",
+            local_time({"path": "/deadline"}, "'You can answer until 'MMM d HH:mm'.'"),
             variant="caption",
         ),
     )
@@ -329,10 +326,10 @@ def intention_active(params: dict[str, Any]) -> BuiltSurface:
             inner.append(f"{p}_wait")
             body.append(Text(f"{p}_wait", {"path": f"{at}/awaiting_text"}, variant="caption"))
         if report:
-            inner += [f"{p}_report_h", f"{p}_report"]
-            stamp = report["created_at"][:16].replace("T", " ")
+            inner += [f"{p}_report_h", f"{p}_report_at", f"{p}_report"]
             body += [
-                Text(f"{p}_report_h", f"Latest report, {stamp} UTC", variant="caption"),
+                Text(f"{p}_report_h", "Latest report", variant="caption"),
+                Text(f"{p}_report_at", local_time(report["created_at"], "MMM d HH:mm"), variant="caption"),
                 Text(f"{p}_report", {"path": f"{at}/report_text"}),
             ]
         inner += [f"{p}_status", f"{p}_cancel"]

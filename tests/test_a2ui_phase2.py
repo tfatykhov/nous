@@ -25,6 +25,7 @@ JSON = "application/json"
 
 DECISION_A = "3f2a1b4c-5d6e-4f70-8192-a3b4c5d6e7f8"
 DECISION_B = "aa11bb22-cc33-4d44-8e55-ff6677889900"
+DECISION_C = "bb22cc33-dd44-4e55-9f66-001122334455"
 
 SWEEP_PARAMS = {
     "decisions": [
@@ -480,6 +481,36 @@ async def test_decision_resolve_resolves_surface_on_last_decision(
     assert status == 200
     assert payload["resolved"] is True
     assert (await _surface_row(db, surface_id)).status == "resolved"
+
+
+@pytest.mark.parametrize(
+    "presses",
+    [
+        [(DECISION_A, "success"), (DECISION_A, "success"), (DECISION_B, "noise")],
+        [(DECISION_A, "success"), (DECISION_B, "success"), (DECISION_B, "failure"), (DECISION_C, "noise")],
+    ],
+    ids=["two-decisions", "three-decisions"],
+)
+async def test_decision_resolve_stays_live_until_every_decision_is_answered(
+    router: ActionRouter, service, db, brain: FakeBrain, presses: list[tuple[str, str]]
+) -> None:
+    """A decision can be answered again; the card closes with the last open one."""
+    ids = dict.fromkeys(decision_id for decision_id, _ in presses)
+    surface_id = await service.push_built(decision_sweep({"decisions": [{"id": i} for i in ids]}))
+    nonce = (await _surface_row(db, surface_id)).nonce
+
+    for n, (decision_id, outcome) in enumerate(presses, start=1):
+        status, payload = await router.handle(
+            _action_body("decision.resolve", surface_id, nonce, {"decisionId": decision_id, "outcome": outcome}),
+            content_type=JSON,
+        )
+
+        last = n == len(presses)
+        surface = await _surface_row(db, surface_id)
+        assert (status, payload.get("resolved"), surface.status) == (200, last, "resolved" if last else "live")
+        assert surface.data_model["decisions"][decision_id] == outcome
+
+    assert [review[:2] for review in brain.reviews] == presses
 
 
 async def test_decision_resolve_rejects_a_decision_not_on_the_surface(

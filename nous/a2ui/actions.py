@@ -58,6 +58,9 @@ OWNER_PROOF_TEXT = "This action needs the owner's sign-in. Use the web companion
 RATE_CEILING_FACTOR = 4
 RATE_WINDOW_SECONDS = 60.0
 
+# The second press of the active card's Cancel counts when it arrives this many seconds after the question.
+CANCEL_AGAIN_MIN_SECONDS, CANCEL_AGAIN_MAX_SECONDS = 0.5, 30
+
 
 def is_expired_unanswered(action_name: str | None) -> bool:
     """True if an a2ui_actions row records an expiry nobody answered.
@@ -77,6 +80,10 @@ class ActionContext:
     # Harness Phase 3: who acted, as the router recorded it for the audit
     # row — 'unattributed' unless forwarded identity is trusted.
     actor: str = "unattributed"
+    # The router's clock when the action arrived, before any wait (0.0 for a function call).
+    received_at: float = 0.0
+    # The client's ``action.timestamp``: new for every press, equal when the same request is sent again.
+    timestamp: Any = None
 
 
 @dataclass
@@ -328,6 +335,7 @@ class ActionRouter:
         # cannot carry application/json without a preflight.
         if not json_media_type(content_type):
             return 415, _err("UNSUPPORTED_MEDIA_TYPE", "", "Content-Type must be application/json")
+        received_at = self._clock()
 
         action = body.get("action") or {}
         name = action.get("name") or ""
@@ -357,6 +365,7 @@ class ActionRouter:
                 owner_verified=owner_verified,
                 caller=caller,
                 proof_refusal=proof_refusal,
+                received_at=received_at,
             )
 
     async def _handle_locked(
@@ -371,6 +380,7 @@ class ActionRouter:
         owner_verified: bool = False,
         caller: str = "anonymous",
         proof_refusal: str | None = None,
+        received_at: float = 0.0,
     ) -> tuple[int, dict]:
         # Status is read INSIDE the surface lock — a terminal action that
         # just resolved this surface makes the second request 404 here.
@@ -467,6 +477,8 @@ class ActionRouter:
             data_model=data_model,
             services=self,
             actor=actor,
+            received_at=received_at,
+            timestamp=action.get("timestamp"),
         )
         try:
             result = await meta.fn(ctx)
@@ -913,7 +925,7 @@ def _register_phase2_handlers(router: ActionRouter) -> None:
         except Exception:
             logger.warning("F092 decision.resolve: brain.review failed", exc_info=True)
             return ActionResult(ok=False, message="could not record the outcome — try again")
-        remaining = sum(1 for status in offered.values() if status == "pending") - 1
+        remaining = sum(1 for key, status in offered.items() if key != decision_id and status == "pending")
         return ActionResult(
             message=f"{outcome} recorded",
             data_patches=[(f"/decisions/{_escape_pointer(decision_id)}", outcome)],
@@ -969,6 +981,9 @@ def _register_intention_handlers(router: ActionRouter) -> None:
     an approve runs an outward call. There is no client-side confirmation step."""
     not_running = "continuation is not running"  # the routes' 503, as a card refusal
     not_this_card = "this button does not belong to this card"
+    # The press ``cancel`` asked to repeat, when, and the timestamps of the presses it answered with the question.
+    # In memory: after a restart the next press just asks again.
+    asked: tuple[tuple[str, UUID] | None, float, tuple[Any, ...]] = (None, 0.0, ())
     answer_required = f"an answer is required (at most {continuation.ANSWER_MAX_CHARS} characters)"
 
     def _runner() -> Any:
@@ -1047,8 +1062,13 @@ def _register_intention_handlers(router: ActionRouter) -> None:
         """The active card's Cancel: the owner's cancel of one listed root, the same ``cancel_root`` the REST route and
         the bot call (no agent tool reaches it). The root is the one the BUTTON names, accepted only if it is a key
         of the card's server copy of ``/roots`` (the ``_heartbeat_verb`` rule): the card is one surface for several
-        subjects, so the dedup key alone cannot name it. ``irreversible=True`` is registry metadata: there is no
-        client-side confirmation step."""
+        subjects, so the dedup key alone cannot name it.
+
+        No client asks for confirmation, so this does: the first press stops nothing and is refused with a sentence
+        (every client shows a refusal under the button). The second counts for the same root on the same build of the
+        card: a replacement rotates the nonce, and the card asks anew. An equal ``timestamp`` is the same press and gets
+        the same answer; a press without one is judged by its arrival alone, so such a client can still cancel."""
+        nonlocal asked
         runner = _runner()
         if runner is None:
             return ActionResult(ok=False, message=not_running)
@@ -1063,6 +1083,17 @@ def _register_intention_handlers(router: ActionRouter) -> None:
         listed = (ctx.surface.data_model or {}).get("roots")
         if root_id is None or not isinstance(listed, dict) or str(root_id) not in listed:
             return ActionResult(ok=False, message="that intention is not on this card")
+        press, since = (ctx.surface.nonce, root_id), ctx.received_at - asked[1]
+        answered = asked[2] if asked[0] == press else ()
+        same_press = bool(ctx.timestamp) and ctx.timestamp in answered
+        if asked[0] != press or same_press or not CANCEL_AGAIN_MIN_SECONDS <= since <= CANCEL_AGAIN_MAX_SECONDS:
+            if not same_press:
+                asked = (press, router._clock(), (*answered, ctx.timestamp))
+            return ActionResult(
+                ok=False,
+                message=f"This press stopped nothing. Press Cancel again within {CANCEL_AGAIN_MAX_SECONDS} seconds "
+                f"to stop this work ({root_id.hex[:8]}).",
+            )
         try:
             outcome = await runner.cancel_root(root_id, reason="cancelled from companion", actor=_actor(ctx))
         except continuation.RootNotFound:

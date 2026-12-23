@@ -4665,7 +4665,10 @@ class AgentRunner:
                                 started_at=call_started,
                             )
 
-                        yield StreamEvent(type="tool_end", tool_name=tool_name)
+                        # Its input only when it worked: the owner's chat names the file of a send_file.
+                        yield StreamEvent(
+                            type="tool_end", tool_name=tool_name, tool_input={} if is_error else dispatch_input
+                        )
 
                     # F120 On: the loads' words after the results, in a block of their own
                     messages.append(

@@ -15,15 +15,18 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import select
 from test_entry_gate_routes import OWNER_DIGEST, OWNER_VALUE, _send
 
+from nous.api.owner_chat import Turn
 from nous.api.rest import create_app
 from nous.api.runner import AgentRunner, StreamEvent
 from nous.cognitive.schemas import FrameSelection, TurnContext
 from nous.config import Settings
 from nous.storage.models import ChatMessage
+from nous.telegram_bot import NousTelegramBot
 
 OWNER_CHAT = "4242"
 HEADERS = {"X-Nous-Owner-Secret": OWNER_VALUE, "content-type": "application/json"}
@@ -210,6 +213,61 @@ async def test_messages_sent_at_the_same_moment_are_answered_one_after_the_other
     assert second == [first, f"re: {first}", second[-1]]
 
 
+def test_only_a_running_reply_of_the_app_in_the_same_session_is_ahead(world: World) -> None:
+    chat = world.app.state.owner_chat
+    mine = Turn(5, "telegram", "s")
+    for other, ahead in (
+        (Turn(4, "companion", "s"), True),
+        (Turn(6, "companion", "s"), False),
+        (Turn(4, "companion", "another"), False),
+        (Turn(4, "telegram", "s"), False),
+        (Turn(4, "companion", "s", finished=True), False),
+    ):
+        chat._turns = {other.id: other, mine.id: mine}
+        assert chat.behind_the_app(mine) is ahead, other
+
+
+@pytest.mark.parametrize("line_fails", [False, True])
+@pytest.mark.asyncio
+async def test_telegram_is_told_when_a_reply_for_the_app_comes_first(world: World, line_fails: bool) -> None:
+    line = "Nous is still answering a message from the companion app. Yours has arrived and waits its turn."
+    chat = int(OWNER_CHAT)
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        async def slow(message: Any) -> None:
+            if b'"waiting"' in message.get("body", b""):
+                await world.say("while the line is on its way")
+            await send(message)
+
+        await world.app(scope, receive, slow)
+
+    async def telegram(_method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if line_fails and params.get("text") == line:
+            raise httpx.ConnectError("no network for a moment")
+        return {"message_id": 1}
+
+    bot = NousTelegramBot("t", "http://nous", {chat}, owner_chat_id=chat, owner_route_secret=OWNER_VALUE)
+    bot._http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app))
+    bot._tg = AsyncMock(side_effect=telegram)
+
+    def sent() -> list[str]:
+        return [call.kwargs["params"]["text"] for call in bot._tg.await_args_list if call.args[0] == "sendMessage"]
+
+    world.model.held.add("from the app")
+    await world.say("from the app")
+    await until(lambda: world.model.running == 1)
+    waiting = asyncio.create_task(bot._chat_streaming(chat, "from telegram"))
+    await until(lambda: len(world.begun) == 3)
+    world.model.release.set()
+    await waiting
+    assert len(sent()) == 2 and sent()[0] == line and sent()[1].startswith("re: ")  # then the answer
+    await world.settled()
+    asked = [call[-1][1] for call in world.model.calls]
+    assert asked == ["from the app", "from telegram", "while the line is on its way"]
+    await bot._chat_streaming(chat, "nothing is ahead")
+    assert sent().count(line) == 1
+
+
 @pytest.mark.asyncio
 async def test_new_chat_during_a_reply_lets_it_finish_and_starts_the_next_message_empty(world: World) -> None:
     world.model.held.add("running")
@@ -274,6 +332,44 @@ async def test_telegram_stream_is_the_same_with_the_switch_on_and_off(db: Any, c
             assert kept == {"tool call": "done", "model error": "failed", "refused": "done"}[case]
     assert streams[0] == streams[1] and streams[0]
     assert streams[0][-1]["type"] == {"tool call": "done", "model error": "error", "refused": "done"}[case]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("given", "failed", "sent"),
+    [
+        ({"file_path": "/work/week_2.pdf"}, False, ["Sent to Telegram: week_2.pdf"]),
+        ({"file_path": "/work/week_2.pdf"}, True, []),
+        ({"caption": "a call that names no file"}, False, []),
+    ],
+)
+async def test_a_reply_says_which_file_went_to_telegram(
+    world: World, given: dict[str, str], failed: bool, sent: list[str]
+) -> None:
+    saved: list[str] = []
+
+    async def sends_a_file(model: Model, _last: str) -> AsyncIterator[StreamEvent]:
+        if len(model.calls) == 1:
+            yield ev("text_delta", "Here is the week.")
+            yield ev("tool_start", tool_name="send_file", tool_id="t1", block_index=1)
+            yield ev("tool_input_delta", json.dumps(given), block_index=1)
+            yield ev("block_stop", block_index=1)
+            yield ev("done", stop_reason="tool_use")
+        else:
+            saved.extend(r.parts[0]["text"] for r in await world.rows() if r.role == "assistant")
+            yield ev("text_delta", "Anything else?")
+            yield ev("done", stop_reason="end_turn")
+
+    world.model.script = sends_a_file
+    world.dispatcher.available_tools.return_value = [{"name": "send_file", "description": "s", "input_schema": {}}]
+    world.dispatcher.dispatch.return_value = ("the tool's own words", failed)
+    await world.say("send me the week")
+    answer = (await world.settled())[-1]
+    assert answer["status"] == "done"
+    assert answer["parts"] == [{"type": "text", "text": "\n\n".join(["Here is the week.", *sent, "Anything else?"])}]
+    assert saved == ["\n\n".join(["Here is the week.", *sent])]  # at once, before the model goes on
+    # No goal's delivery is bound to a chat call, so none is answered "Already delivered" with nothing sent.
+    assert world.dispatcher.dispatch.await_args.kwargs["outcome"].telegram_delivery is None
 
 
 @pytest.mark.asyncio

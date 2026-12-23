@@ -1,7 +1,7 @@
 """Markdown tables to lists, for chat clients that cannot draw a table.
 
 Not the Telegram converter (``sanitize_telegram``): that one turns the header row into a bullet, also rewrites headers
-and rules, and ignores escaped pipes. This one changes tables only.
+and rules. This one changes tables only.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 _SEP_CELLS = frozenset("-:")
 
 
-def _cells(line: str) -> list[str]:
+def table_cells(line: str) -> list[str]:
     """Split one table line on pipes that are not escaped; one linear pass, no regular expression."""
     s = line.strip()
     if s.startswith("|"):
@@ -36,16 +36,22 @@ def _cells(line: str) -> list[str]:
 
 
 def _is_separator(line: str, width: int) -> bool:
-    cells = _cells(line)
+    cells = table_cells(line)
     return len(cells) == width and "|" in line and all(c and "-" in c and set(c) <= _SEP_CELLS for c in cells)
+
+
+def _is_fence(line: str) -> bool:
+    """Whether the line opens or closes a code block. One with a further backtick (```npm i```) is text."""
+    s = line.lstrip()
+    return s.startswith("~~~") or (s.startswith("```") and "`" not in s.lstrip("`"))
 
 
 def tables_to_lists(text: str) -> str:
     """Return ``text`` with every Markdown table outside a code fence written as a list.
 
-    The header becomes a bold line and each row a ``- a — b`` item (empty cells are left out). A header line without
-    its separator line is plain text, so while a table is being written its header changes once, and then the rows grow
-    like any other text.
+    The header becomes a bold line and each row a ``- a — b`` item. An empty cell is written "–", so no value moves
+    under another heading; a header or row with nothing in it is left out. A header line without its separator line is
+    plain text, so while a table is being written its header changes once, and then the rows grow like any other text.
     """
     if "|" not in text:
         return text
@@ -55,23 +61,24 @@ def tables_to_lists(text: str) -> str:
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.lstrip().startswith(("```", "~~~")):
+        if _is_fence(line):
             in_fence = not in_fence  # an unclosed fence keeps the rest of the text as code
         if in_fence or "|" not in line or i + 1 >= len(lines):
             out.append(line)
             i += 1
             continue
-        header = _cells(line)
+        header = table_cells(line)
         if not _is_separator(lines[i + 1], len(header)):
             out.append(line)
             i += 1
             continue
-        names = (" ".join(cell.replace("**", " ").split()) for cell in header)
-        out.append("**" + " — ".join(name for name in names if name) + "**")
+        names = [" ".join(cell.replace("**", " ").split()) for cell in header]
+        if any(names):
+            out.append("**" + " — ".join(name or "–" for name in names) + "**")
         i += 2
         while i < len(lines) and lines[i].strip() and "|" in lines[i]:
-            cells = [c for c in _cells(lines[i]) if c]
-            if cells:
-                out.append("- " + " — ".join(cells))
+            cells = table_cells(lines[i])
+            if any(cells):
+                out.append("- " + " — ".join(c or "–" for c in cells))
             i += 1
     return "\n".join(out)

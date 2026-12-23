@@ -70,7 +70,7 @@ def test_the_proposal_card_is_the_contract_shape():
     assert built.expires_in == timedelta(hours=24)
     assert [c["id"] for c in built.components] == [
         "root", "header", "tool", "why_h", "why", "call_h", "call", "note_h", "note",
-        "intent_h", "intent", "deadline", "status", "acts", "approve", "approve_l", "reject", "reject_l",
+        "intent_h", "intent", "deadline", "default", "status", "acts", "approve", "approve_l", "reject", "reject_l",
     ]  # fmt: skip
     assert set(built.data_model) == {
         "proposal_id", "short_id", "root_id", "arrival_id", "tool", "deadline",
@@ -105,6 +105,29 @@ def test_the_question_card_is_the_contract_shape():
         "event": {"name": "intention.answer", "context": {"questionId": str(QID), "text": {"path": "/answer"}}}
     }
     built.validate()
+
+
+@pytest.mark.parametrize(
+    ("make", "words"),
+    [
+        (_proposal, "'Expires 'MMM d HH:mm'.'"),
+        (_question, "'You can answer until 'MMM d HH:mm'.'"),
+    ],
+)
+def test_the_client_writes_the_deadline_in_its_readers_own_zone(make, words):
+    built = make()
+    assert _comp(built, "deadline")["text"] == {
+        "call": "formatDate",
+        "args": {"value": {"path": "/deadline"}, "format": words},
+    }
+    assert built.data_model["deadline"] == "2026-10-13T12:00:00+00:00"
+    assert "UTC" not in json.dumps(built.components)
+
+
+def test_what_happens_without_an_answer_stays_when_the_time_cannot_be_read():
+    built = _proposal()
+    assert _comp(built, "default")["text"] == "If you do nothing, it is rejected."
+    assert "rejected" not in json.dumps(_comp(built, "deadline"))  # an unreadable time empties that whole text
 
 
 def test_an_empty_note_has_no_note_components():
