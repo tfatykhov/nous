@@ -187,12 +187,22 @@ class Chat(
     fun onScreen(visible: Boolean) {
         this.visible = visible
         loop?.cancel()
+        // It may have been paired since: until the answer says so again, nothing is known.
+        if (visible && state == ChatState.NOT_PAIRED) say(ChatState.LOADING)
         if (visible) loop = scope.launch { read() }
         else if (stopper?.isActive == true) { endStop(); changed() }   // it has no answer yet, so it can be tapped again
     }
 
-    /** After a change of network: ends the waiting read, or the pause after a lost one, and reads at once. */
-    fun restart() { if (loop?.isActive == true) onScreen(true) }
+    /**
+     * After a change of network: ends the waiting read, or the pause after a lost one, and reads at once, also
+     * when an answer had ended the reading. What waits to be sent is tried at once, too.
+     */
+    fun restart() {
+        endSendPause()
+        readNow()
+    }
+
+    private fun readNow() { if (visible) onScreen(true) }
 
     /** "Try again": sends what waits, and reads at once and without `seen`, so the answer does not wait for news. */
     fun retry() {
@@ -210,7 +220,7 @@ class Chat(
         if (messages.none { it.id == id }) return
         val first = rereads.isEmpty()
         rereads += id
-        if (first) restart()   // the read that this starts takes every id that comes while it runs
+        if (first) readNow()   // the read that this starts takes every id that comes while it runs
     }
 
     /** Loads the page below the first message held, one at a time. A lost one is not asked for again by itself. */
@@ -224,7 +234,7 @@ class Chat(
             if (page != null) {
                 hasOlder = page.more
                 hold(page.messages)
-                if (page.messages.any { it.running }) restart()   // the waiting read does not reach down to it
+                if (page.messages.any { it.running }) readNow()   // the waiting read does not reach down to it
             }
             changed()
         }
@@ -348,7 +358,7 @@ class Chat(
         when {
             taken != null && entry.text == null -> {
                 replace(entry.clientId) { it.copy(accepted = true) }
-                restart()   // the next complete answer has the marker, or there is none to come
+                readNow()   // the next complete answer has the marker, or there is none to come
             }
             // It was read as a new chat, so the list will never show it.
             (taken?.get("new") as? JsonPrimitive)?.booleanOrNull == true -> replace(entry.clientId) { null }
@@ -426,8 +436,9 @@ class Chat(
             say(ChatState.LIVE)
         }
         val after = messages.firstOrNull { it.running }?.let { it.id - 1 } ?: messages.lastOrNull()?.id ?: 0
-        // `seen` says nothing about what lies below the `after` it came with.
-        val since = seen?.takeIf { after >= seenAfter }?.let { "&seen=" + encodeURIComponent(it) } ?: ""
+        // `seen` says nothing about what lies below the `after` it came with. After a read without an answer it
+        // is left out once, so that this one is answered at once and not only when there is news.
+        val since = seen?.takeIf { after >= seenAfter && state == ChatState.LIVE }?.let { "&seen=" + encodeURIComponent(it) } ?: ""
         var page = fetch("?after=$after$since") ?: return false
         val rev = page.rev
         while (!page.reset) {
@@ -509,7 +520,7 @@ class Chat(
             clear()
             kept = kept.copy(entries = entries.filter { !it.accepted })
         }
-        if (end == ChatState.NOT_ALLOWED || end == ChatState.OFF) {
+        if (end == ChatState.NOT_ALLOWED || end == ChatState.OFF || end == ChatState.NO_CHAT) {
             kept = kept.copy(entries = entries.map { if (it.waits) it.copy(setAside = true) else it })
         }
         say(end, answer.message)

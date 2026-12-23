@@ -200,12 +200,12 @@ class ChatTest {
         assertEquals(listOf(LIST, "$LIST?after=102&seen=k7-31", "$LIST?after=218&seen=k7-152"), server.log)
     }
 
-    @Test fun reading_on_cut_off_keeps_the_old_seen() = runTest {
+    @Test fun reading_on_cut_off_is_taken_up_where_it_stopped() = runTest {
         val requests = listOf(
             LIST to page("sent-2-comes-back"),
             "$LIST?after=107&seen=k7-39" to page("missed-1"),
             "$LIST?after=157" to null,
-            "$LIST?after=157&seen=k7-39" to page("missed-2"),
+            "$LIST?after=157" to page("missed-2"),
             // Changes that came in between the pages: they are read next, with the `rev` of the first page.
             "$LIST?after=207" to res(200, sample("missed-3").replace("k7-152", "k7-155")),
         )
@@ -232,7 +232,7 @@ class ChatTest {
             val (server, chat) = answered(answer, token = true)
             assertEquals(ChatState.NOT_CONNECTED to listOf(101L, 102L), chat.state to chat.ids, "${answer.status} ${answer.body}")
             advanceTimeBy(1000); runCurrent()
-            assertEquals(listOf(LIST, read, read), server.log, "is asked again")
+            assertEquals(listOf(LIST, read, "$LIST?after=102"), server.log, "is asked again, and this time without waiting for news")
         }
 
         val ends = listOf(
@@ -254,7 +254,7 @@ class ChatTest {
             assertEquals(state, chat.state, case)
             assertEquals(if (state == ChatState.NOT_ALLOWED) emptyList() else listOf(101L, 102L), chat.ids, case)
             assertEquals(Regex("Words for [A-Z_]+\\.").find(answer.body)?.value, chat.reason, case)
-            chat.restart(); advanceTimeBy(3_600_000); runCurrent()
+            advanceTimeBy(3_600_000); runCurrent()
             assertEquals(listOf(LIST, read), server.log, "$case ends the reading")
             chat.onScreen(false); chat.onScreen(true); runCurrent()
             assertEquals(3, server.log.size, "$case, on screen again")
@@ -302,7 +302,7 @@ class ChatTest {
         assertEquals(ChatState.LIVE, chat.state)
 
         // During a pause it does not wait for its end, and the pauses start again from the first.
-        repeat(3) { server.answer(waiting, null) }
+        server.answer(waiting, null); repeat(2) { server.answer("$LIST?after=102", null) }
         runCurrent(); advanceTimeBy(1000); runCurrent()
         assertEquals(4, server.log.size)
         chat.restart(); runCurrent()
@@ -616,7 +616,7 @@ class ChatTest {
     }
 
     @Test fun after_chat_off_an_old_entry_goes_only_by_its_own_tap() = runTest {
-        for (off in listOf(error(404, "CHAT_OFF"), error(403, "DEVICE_CHAT_NOT_ALLOWED"))) for (byRead in listOf(false, true)) {
+        for (off in listOf(error(404, "CHAT_OFF"), error(403, "DEVICE_CHAT_NOT_ALLOWED"), res(404, "Not Found"), res(405, ""))) for (byRead in listOf(false, true)) {
             file.delete()
             val server = ChatServer(LIST to page("first-page"), SEND to if (byRead) null else off)
             val before = chat(server)
@@ -955,7 +955,7 @@ class ChatTest {
         after("stopped again") { chat.onScreen(true); chat.stop() }
         after("not stopped") { server.answer(stopOf(220), error(409, "TELEGRAM_REPLY")) }
         after("not connected") { server.answer("$LIST?after=219&seen=k7-155", null) }
-        after("switched off") { chat.restart(); server.answer("$LIST?after=219&seen=k7-155", error(404, "CHAT_OFF")) }
+        after("switched off") { chat.restart(); server.answer("$LIST?after=219", error(404, "CHAT_OFF")) }
         after("taken back") { chat.takeBack(chat.entries.single().clientId) }
         after("forgotten") { chat.forget() }
     }
@@ -1165,5 +1165,46 @@ class ChatTest {
         server.answer(SEND, null); chat.send("Yes"); runCurrent()
         chat.onScreen(false); advanceTimeBy(1000); runCurrent()
         assertEquals(List(2) { "Yes" to chat.entries.single().clientId }, server.sent)
+    }
+
+    @Test fun a_read_after_a_lost_one_does_not_wait_for_news() = runTest {
+        val (server, chat) = opened(page("first-page"))
+        server.answer("$LIST?after=102&seen=k7-31", null); runCurrent()
+        assertEquals(ChatState.NOT_CONNECTED, chat.state)
+        advanceTimeBy(1000); runCurrent()
+        assertEquals("$LIST?after=102", server.log.last())
+        server.answer("$LIST?after=102", page(emptyList(), "k7-31", more = false)); runCurrent()
+        assertEquals(ChatState.LIVE, chat.state)
+        assertEquals("$LIST?after=102&seen=k7-31", server.log.last())
+    }
+
+    @Test fun back_on_screen_pair_this_phone_is_asked_anew() = runTest {
+        val (server, chat) = opened(page("first-page"))
+        chat.forget(); chat.forget()
+        assertEquals(ChatState.NOT_PAIRED, chat.state)
+        chat.onScreen(true)
+        assertEquals(ChatState.LOADING, chat.state)
+        server.answer(LIST, error(403, "OWNER_PROOF_REQUIRED")); runCurrent()
+        assertEquals(ChatState.NOT_PAIRED, chat.state)
+    }
+
+    @Test fun restart_reads_again_after_the_reading_ended() = runTest {
+        // A login page on one network; the phone moves to another.
+        val (server, chat) = opened(res(302, ""))
+        assertEquals(ChatState.SIGN_IN, chat.state)
+        server.answer(LIST, page("first-page")); chat.restart(); runCurrent()
+        assertEquals(ChatState.LIVE, chat.state)
+        chat.onScreen(false); chat.restart(); runCurrent()
+        assertEquals(listOf(LIST, LIST, "$LIST?after=102&seen=k7-31"), server.log)
+    }
+
+    @Test fun restart_sends_at_once_what_waits_in_a_pause() = runTest {
+        val server = ChatServer(SEND to null, SEND to null)
+        val chat = chat(server)
+        chat.send("Yes"); runCurrent(); advanceTimeBy(1000); runCurrent()
+        assertEquals(2, server.sent.size)
+        // The network is back in the middle of the 2 s pause.
+        advanceTimeBy(500); chat.restart(); runCurrent()
+        assertEquals(List(3) { "Yes" to chat.entries.single().clientId }, server.sent)
     }
 }
