@@ -13,6 +13,7 @@ Revert button exists at all.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -158,6 +159,22 @@ def test_approval_gate_allowed_actions_are_exact() -> None:
 
     assert built.allowed_actions == ["approval.choose", "approval.defer"]
     assert _action_names(built) == {"approval.choose", "approval.defer"}
+
+
+def test_approval_gate_shows_a_deadline_it_is_given_in_the_readers_own_zone() -> None:
+    built = approval_gate({**APPROVAL_PARAMS, "deadline": datetime(2026, 9, 26, 12, tzinfo=UTC)})
+
+    assert built.data_model["deadline"] == "2026-09-26T12:00:00+00:00"
+    assert _text_of(built, "deadline") == {  # the client writes the time
+        "call": "formatDate",
+        "args": {"value": {"path": "/deadline"}, "format": "'You can answer until 'MMM d HH:mm'.'"},
+    }
+    assert _by_id(built, "root")["children"] == ["panel", "deadline", "opt_0", "opt_1", "defer"]
+
+    for params in (APPROVAL_PARAMS, {**APPROVAL_PARAMS, "deadline": "2026-09-26T12:00:00+00:00"}):  # an agent's text
+        plain = approval_gate(params)
+        assert "deadline" not in plain.data_model
+        assert _by_id(plain, "root")["children"] == ["panel", "opt_0", "opt_1", "defer"]
 
 
 def test_approval_gate_is_top_priority() -> None:

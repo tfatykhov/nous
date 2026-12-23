@@ -166,6 +166,7 @@ async def test_launch_parks_pushes_one_card_and_links_it(store, subtask_mgr, sur
     deadline = node.answer_deadline
     deadline = deadline.replace(tzinfo=UTC) if deadline.tzinfo is None else deadline
     assert datetime.now(UTC) + card["built"].expires_in > deadline
+    assert datetime.fromisoformat(data["deadline"]) == deadline.replace(microsecond=0)
 
 
 async def test_the_card_carries_the_draft(store, subtask_mgr, surfaces):
