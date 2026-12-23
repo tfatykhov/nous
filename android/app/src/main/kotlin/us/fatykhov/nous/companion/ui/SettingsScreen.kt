@@ -120,6 +120,7 @@ private fun Notifications(graph: AppGraph) {
     val scope = rememberCoroutineScope()
     // Asked again when the window gets the focus back: the answer changes in the system's settings.
     val focused = LocalWindowInfo.current.isWindowFocused
+    val allowed = remember(focused) { graph.push.notificationsEnabled() }
     val rings = remember(focused) { graph.push.approvalsRing() }
     // Reading the status has the options looked up again when it changes: they are in a file. A registration that failed
     // without a connection says nothing: Nous still has the one before it.
@@ -134,6 +135,7 @@ private fun Notifications(graph: AppGraph) {
         FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(
                 when {
+                    !rings && allowed -> "Approvals are off or silent in Android's settings."
                     !rings -> "Off, because Android blocks them. Allow notifications for Nous in Android's settings."
                     !sends -> "Off, because Nous cannot send them right now."
                     else -> "On when Nous needs you"

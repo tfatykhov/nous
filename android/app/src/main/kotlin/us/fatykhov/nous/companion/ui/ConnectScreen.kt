@@ -68,11 +68,16 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
         Opening("Connect this phone", "The phone reaches Nous through Tailscale. Keep Tailscale on while you use the app.")
         // Said while it is typed, as soon as the beginning cannot become right any more.
         val begun = "https://".startsWith(url, ignoreCase = true) || "http://".startsWith(url, ignoreCase = true)
-        val wrong = !begun && (graph.needsHttps(url) || Endpoints.of(url) == null && !url.startsWith("https://", ignoreCase = true))
+        val wrong = when {
+            begun -> ""
+            Endpoints.of(url) == null && url.startsWith("https://", ignoreCase = true) -> "This is not an address. It looks like https://nous.example."
+            Endpoints.of(url) == null || graph.needsHttps(url) -> "The address has to start with https://."
+            else -> ""
+        }
         // Several lines, so that all of a long address can be read, also in large text.
         LabelledField(
             "Address of Nous", url, { url = it.filterNot(Char::isWhitespace).replace(PASTED_BEHIND, ""); error = ""; reason = "" },
-            hint = "Tailscale shows it. It ends in ts.net.", error = if (wrong) "The address has to start with https://." else "",
+            hint = "Tailscale shows it. It ends in ts.net.", error = wrong,
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), singleLine = false,
         )
         LabelledField("Name of this phone", name, { name = it }, hint = "The dashboard shows this name, unless you type another one there.")
@@ -80,7 +85,7 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
                 error = ""; reason = ""; busy = true
                 scope.launch {
                     try {
-                        val base = url.trim().trimEnd('/')
+                        val base = Endpoints.address(url)
                         graph.settings.baseUrl = base
                         val probe = runCatching { graph.http.get("/health") }
                         val res = probe.getOrNull()
@@ -108,10 +113,10 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
             if (reason.isNotEmpty()) Text(reason, style = NousType.small, color = t.muted, modifier = Modifier.padding(bottom = 12.dp))
             NousButton(
                 onClick = {
-                    val base = url.trim().trimEnd('/')
+                    val base = Endpoints.address(url)
                     if (needsLocalNetworkPermission(base)) { afterLocalNet = runProbe; askLocalNet.launch(LOCAL_NETWORK_PERMISSION) } else runProbe()
                 },
-                enabled = !wrong && Endpoints.of(url) != null, busy = busy, kind = ButtonKind.Primary, modifier = Modifier.fillMaxWidth(),
+                enabled = wrong.isEmpty() && Endpoints.of(url) != null, busy = busy, kind = ButtonKind.Primary, modifier = Modifier.fillMaxWidth(),
             ) { Text(if (busy) "Connecting…" else "Connect") }
         }
         Text("Next, you pair the phone with a code from the dashboard. After that, you can answer cards on it.", style = NousType.small, color = t.muted, modifier = Modifier.padding(top = 4.dp))

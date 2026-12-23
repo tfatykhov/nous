@@ -37,11 +37,11 @@ class PushManager(private val context: Context, private val settings: Settings, 
         fun channelFor(priority: Int) = when { priority >= 2 -> CHANNEL_APPROVALS; priority == 1 -> CHANNEL_UPDATES; else -> CHANNEL_GENERAL }
     }
 
-    var status by mutableStateOf("not configured"); private set
+    var status by mutableStateOf("Not set up yet"); private set
 
     fun initialiseIfConfigured() {
         ensureChannels()
-        val o = settings.firebaseOptions ?: run { status = "push not configured"; return }
+        val o = settings.firebaseOptions ?: run { status = "Not set up yet"; return }
         if (FirebaseApp.getApps(context).isNotEmpty()) return
         try {
             FirebaseApp.initializeApp(
@@ -50,25 +50,25 @@ class PushManager(private val context: Context, private val settings: Settings, 
                     .setProjectId(o["project_id"]).setApplicationId(o["application_id"]!!)
                     .setApiKey(o["api_key"]!!).setGcmSenderId(o["sender_id"]).build(),
             )
-            status = "firebase ready"
-        } catch (e: Exception) { status = "firebase init failed: ${e.message}" }
+            status = "Ready"
+        } catch (e: Exception) { status = "Could not start: ${e.message}" }
     }
 
     /** Fetch `/a2ui/push/config` (404 == disabled) and cache validated options; then register. */
     suspend fun refreshConfig() {
         val asked = settings.baseUrl
-        val res = try { http.get("/a2ui/push/config") } catch (_: Exception) { status = "server unreachable"; return }
+        val res = try { http.get("/a2ui/push/config") } catch (_: Exception) { status = "Nous was not reached"; return }
         // Disconnected, or connected elsewhere, while the request waited: these options are not for this phone's server.
         if (!settings.configured || settings.baseUrl != asked) return
-        if (res.status == 404) { status = "push unavailable (server has no push)"; return }
-        if (!res.ok) { status = "push config HTTP ${res.status}"; return }
+        if (res.status == 404) { status = "Nous does not offer notifications"; return }
+        if (!res.ok) { status = "Nous answered HTTP ${res.status}"; return }
         val o = runCatching { Json.parseToJsonElement(res.body).jsonObject }.getOrNull() ?: return
-        if (o["enabled"]?.jsonPrimitive?.content != "true") { status = "push disabled: ${o["reason"]?.jsonPrimitive?.content ?: "server"}"; return }
+        if (o["enabled"]?.jsonPrimitive?.content != "true") { status = "Switched off in Nous" + (o["reason"]?.jsonPrimitive?.content?.let { ": $it" } ?: ""); return }
         val opts = listOf("project_id", "application_id", "api_key", "sender_id").associateWith { o[it]?.jsonPrimitive?.content ?: "" }
-        if (!Settings.validFirebaseOptions(opts)) { status = "push config invalid"; return }
+        if (!Settings.validFirebaseOptions(opts)) { status = "Nous sent settings that cannot be used"; return }
         val changed = settings.firebaseOptions != opts
         settings.firebaseOptions = opts
-        if (changed && FirebaseApp.getApps(context).isNotEmpty()) { status = "firebase project changed — restart the app"; return }
+        if (changed && FirebaseApp.getApps(context).isNotEmpty()) { status = "New settings from Nous. Close the app and open it again."; return }
         initialiseIfConfigured()
         registerIfPossible()
     }

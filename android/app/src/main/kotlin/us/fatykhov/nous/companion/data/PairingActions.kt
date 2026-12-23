@@ -75,6 +75,7 @@ class PairingActions(private val graph: AppGraph) {
      * is left when Nous did not confirm the revoke is shown by the Connect screen.
      */
     fun disconnect(onDone: () -> Unit) = enqueue(Op.DISCONNECT) {
+        if (!graph.settings.configured) { onDone(); return@enqueue null }   // asked twice: the first one's sentence stays
         graph.engine.stop()
         graph.push.cancelRegistration()   // a registration still waiting must not put the row back
         val paired = graph.credential.pairedFor(graph.settings.baseUrl) != null
@@ -100,7 +101,7 @@ class PairingActions(private val graph: AppGraph) {
             var result: State? = null
             try {
                 oneAtATime.withLock {
-                    state = State(busy = true, running = op)
+                    state = State(busy = true, note = state.note, isError = state.isError, running = op)
                     result = work()
                 }
             } finally {

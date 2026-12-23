@@ -94,7 +94,7 @@ class PairingTest {
         assertEquals("Too many tries. Wait 37 seconds, then try again.", PairingWords.of(PairingError.TooManyTries(37)))
         assertEquals("Too many tries. Wait a minute, then try again.", PairingWords.of(PairingError.TooManyTries(null)))
         assertEquals("This server does not support pairing yet.", PairingWords.of(PairingError.Unsupported))
-        assertEquals("Ten devices are paired already. Revoke one in the dashboard, then try again.", PairingWords.of(PairingError.TooManyDevices))
+        assertEquals("Ten devices are paired already. Revoke one in the dashboard, then show a new code there.", PairingWords.of(PairingError.TooManyDevices))
         assertEquals("Couldn't reach Nous. Check Tailscale and try again.", PairingWords.of(PairingError.Unreachable))
         assertTrue(PairingWords.of(PairingError.NoHttps).contains("https address"))
         assertTrue(PairingWords.of(PairingError.Failed(500)).contains("HTTP 500"))

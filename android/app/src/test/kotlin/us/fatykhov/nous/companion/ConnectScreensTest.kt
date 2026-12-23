@@ -1,6 +1,7 @@
 package us.fatykhov.nous.companion
 
 import android.app.Application
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -63,6 +64,8 @@ import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Endpoints
+import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.push.TokenState
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
@@ -241,7 +244,8 @@ class ConnectScreensTest {
         fun typed(text: String, wrong: Boolean, connect: Boolean) {
             field("Address of Nous").performTextReplacement(text)
             val error = rule.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config.getOrNull(SemanticsProperties.Error)
-            assertEquals(text, if (wrong) "The address has to start with https://." else null, error)
+            val sentence = if (text.startsWith("https://") && "http://" !in text) "This is not an address. It looks like https://nous.example." else "The address has to start with https://."
+            assertEquals(text, if (wrong) sentence else null, error)
             button("Connect").run { if (connect) assertIsEnabled() else assertIsNotEnabled() }
         }
         for (begun in listOf("", "h", "http", "http://", "https:/", "https://")) typed(begun, wrong = false, connect = false)
@@ -250,11 +254,26 @@ class ConnectScreensTest {
             field("Address of Nous").performTextReplacement("")
         }
         for (good in listOf("https://nous.example.ts.net", "HTTPS://nous.example.ts.net:8443")) typed(good, wrong = false, connect = true)
+        for (text in listOf("https://nous.example:99999", "https://nous example%")) typed(text, wrong = true, connect = false)
         // Pasted behind the "https://" that the field begins with.
         typed("https://https://nous.example.ts.net", wrong = false, connect = true)
         field("Address of Nous").assertTextContains("https://nous.example.ts.net")
         typed("https://http://nous.example.ts.net", wrong = true, connect = false)
         assertTrue("nothing is sent", seen.isEmpty())
+    }
+
+    @Test fun of_an_address_of_the_dashboard_only_host_and_port_are_kept() {
+        for (page in listOf("/dashboard", "/dashboard/v2/#/integrations", "/?a=b", "/")) {
+            assertEquals("https://nous.example:8443", Endpoints.address("https://nous.example:8443$page"))
+            assertEquals("https://nous.example", Endpoints.address("https://nous.example$page"))
+        }
+        graph(); show()
+        field("Address of Nous").performTextReplacement("$base/dashboard/v2/#/integrations")
+        button("Connect").performClick()
+        waitForText("Code from the dashboard")
+        assertEquals(base, graph.settings.baseUrl)
+        assertEquals("/health", seen.first().url.encodedPath)
+        pair()
     }
 
     @Test fun a_refused_code_is_named_at_its_field() {
@@ -263,7 +282,7 @@ class ConnectScreensTest {
         connect()
         field("Code from the dashboard").performTextInput("K7QM-2XRD")
         button("Pair this phone").performClick()
-        val sentence = "Ten devices are paired already. Revoke one in the dashboard, then try again."
+        val sentence = "Ten devices are paired already. Revoke one in the dashboard, then show a new code there."
         waitForText(sentence)
         assertEquals(sentence, speaking().words())
         assertEquals(sentence, rule.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.Error])
@@ -309,6 +328,17 @@ class ConnectScreensTest {
         pair()
         remove()   // this time Nous confirms
         rule.onNodeWithText(PairingWords.UNPAIRED_UNCONFIRMED).assertDoesNotExist()
+    }
+
+    @Test fun remove_pressed_twice_still_says_that_nous_did_not_confirm() {
+        answer = { if (it == "/a2ui/devices/unpair") json(500, "") else null }
+        graph(base, paired = true)
+        var done = 0
+        rule.runOnIdle { repeat(2) { graph.pairing.disconnect { done++ } } }
+        waitFor { !graph.pairing.state.busy }
+        assertEquals(PairingWords.UNPAIRED_UNCONFIRMED, graph.pairing.state.note)
+        assertEquals("both lead to Connect", 2, done)
+        assertEquals(1, seen.count { it.url.encodedPath == "/a2ui/devices/unpair" })
     }
 
     @Test fun settings_offer_pairing_when_answering_is_not_allowed() {
@@ -369,6 +399,16 @@ class ConnectScreensTest {
         assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, shadowOf(ctx as Application).nextStartedActivity.action)
     }
 
+    @Test fun approvals_that_are_silent_in_android_are_not_called_blocked() {
+        val manager = ctx.getSystemService(NotificationManager::class.java)
+        graph(base, paired = true); route = Route.Settings
+        manager.deleteNotificationChannel(PushManager.CHANNEL_APPROVALS)
+        manager.createNotificationChannel(NotificationChannel(PushManager.CHANNEL_APPROVALS, "Approvals", NotificationManager.IMPORTANCE_LOW))
+        show()
+        rule.onNodeWithText("Approvals are off or silent in Android's settings.").assertExists()
+        button("Open notification settings").assertExists()
+    }
+
     @Test fun connection_details_open_over_settings_and_back_returns() {
         graph(base, paired = true); route = Route.Settings; show()
         rule.runOnIdle { graph.engine.connect() }
@@ -377,6 +417,7 @@ class ConnectScreensTest {
         heading("Connection details").assertExists()
         rule.onNode(hasText("Last problem") and hasText("stream ended")).assertExists()
         rule.onNode(hasText("Installation") and hasText(graph.settings.installationId.take(8))).assertExists()
+        rule.onNode(hasText("Service") and hasText("Not set up yet")).assertExists()
         button("Back").performClick()
         heading("Settings").assertExists()
     }

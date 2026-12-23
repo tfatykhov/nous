@@ -162,7 +162,7 @@ object PairingWords {
         PairingError.NotValid -> "That code is not valid or has run out. Show a new one in the dashboard."
         is PairingError.TooManyTries -> "Too many tries. " + (error.retryAfterSeconds?.let { "Wait $it seconds, then try again." } ?: "Wait a minute, then try again.")
         PairingError.Unsupported -> "This server does not support pairing yet."
-        PairingError.TooManyDevices -> "Ten devices are paired already. Revoke one in the dashboard, then try again."
+        PairingError.TooManyDevices -> "Ten devices are paired already. Revoke one in the dashboard, then show a new code there."
         PairingError.NoHttps -> "Pairing needs the https address of Nous. Remove this phone, then connect again with the https address."
         PairingError.BadAddress -> "This address cannot be used for pairing. Remove this phone, then connect again with the https address of Nous."
         PairingError.Unreachable -> "Couldn't reach Nous. Check Tailscale and try again."
