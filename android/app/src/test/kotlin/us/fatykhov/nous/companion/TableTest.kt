@@ -49,7 +49,7 @@ class TableTest {
     private fun show(text: String, room: Dp = 300.dp) {
         words = text
         rule.setContent { NousThemed(Themes.day) { Box(Modifier.width(room)) {
-            MarkdownBlocks(Markdown.parse(words, tables = true), Themes.day.text, NousType.body) { links += it }
+            MarkdownBlocks(Markdown.parse(words, tables = true, quotes = true), Themes.day.text, NousType.body) { links += it }
         } } }
         rule.waitForIdle()
     }
@@ -69,6 +69,15 @@ class TableTest {
         assertEquals(bounds("1,204").right, bounds("96").right)
         rule.onAllNodesWithText("*", substring = true).assertCountEquals(0)
         assertEquals("what fits does not move sideways", 0f, scrolled.maxValue())
+    }
+
+    /** The same drawing, for the other blocks that hold blocks. */
+    @Test fun a_quote_stands_indented_and_is_named_for_a_screen_reader() {
+        show("Before\n\n> **First** line\n>\n> Second\n\nAfter")
+        rule.onNodeWithText("Quote").assertExists()
+        assertEquals(bounds("First line").left, bounds("Second").left)
+        assertEquals("indented", 14f, (bounds("Second").left - bounds("After").left).value, 0.5f)
+        rule.onAllNodesWithText(">", substring = true).assertCountEquals(0)
     }
 
     @Test fun each_row_is_one_stop_for_a_screen_reader() {

@@ -90,13 +90,14 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     NousThemed(t) {
         CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }, LocalOpenPairing provides openPairing, LocalZone provides zone) {
             // Before the screens: what these have open goes first.
-            val bothShown = route == Route.Inbox && chat && windowLayout() == WindowLayout.TWO_PANES   // the cards beside the chat: Back leaves the app
+            val bothShown = route == Route.Inbox && chat && windowLayout(graph.settings) == WindowLayout.TWO_PANES   // the cards beside the chat: Back leaves the app
             BackHandler(enabled = configured && !pairing && route !is Route.Surface && route != home && !bothShown) { navigate(home) }
             AppShell(graph, route, alone = pairing || !configured, chat, navigate) { shown ->
                 if (pairing) PairScreen(graph, onBack = { pairing = false }) { pairing = false; configured = true }
                 else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }
                 else screen(shown)
             }
+            graph.viewing?.let { Viewer(graph, it) }
         }
     }
 }

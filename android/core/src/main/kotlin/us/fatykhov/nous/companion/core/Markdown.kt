@@ -18,7 +18,22 @@ sealed interface Block {
     data class Heading(val level: Int, val children: List<Inline>) : Block
     data class Paragraph(val children: List<Inline>) : Block
     data class ListBlock(val ordered: Boolean, val items: List<List<Inline>>, val start: Int = 1) : Block
-    data class CodeBlock(val value: String, val lang: String? = null) : Block
+    data class CodeBlock(val value: String, val lang: String? = null) : Block {
+        /** Tabs, drawn lines or gaps between words, but not the gap after a sentence: its columns fit together only in letters of one width and on whole lines. */
+        val aligned: Boolean by lazy(LazyThreadSafetyMode.NONE) { ALIGNED.containsMatchIn(value) }
+
+        /** A drafted message or another text to read, not code. The web has the same rule. */
+        val isText: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+            (if (lang == null) value.lineSequence().any { it.length > 80 } else lang.substringBefore(' ').lowercase() in TEXTS) && !aligned
+        }
+
+        private companion object {
+            val ALIGNED = JsRegex.compile("""[\t\u2500-\u257f]|[^\s.!?:] {2,}\S""")
+            val TEXTS = setOf("text", "txt", "plain", "plaintext", "markdown", "md", "email")
+        }
+    }
+    /** What stands behind ">", with blocks of its own. */
+    data class Quote(val blocks: List<Block>) : Block
     /** A row has as many cells as it was written with, fewer or more than [header]. */
     data class Table(val header: List<List<Inline>>, val alignment: List<Align>, val cells: List<List<List<Inline>>>) : Block
     enum class Align { LEFT, CENTER, RIGHT }
@@ -166,9 +181,25 @@ object Markdown {
         return Block.Table(header.map { parseInline(it) }, alignment, cells.map { row -> row.map { parseInline(it) } }) to next
     }
 
-    /** [tables]: this text can have tables. [growing]: more of it is to come, so lines at its end that may become a table wait until they are one. */
-    fun parse(src: String, tables: Boolean = false, growing: Boolean = false): List<Block> {
-        val lines = src.split(JsRegex.compile("\r?\n"))
+    private const val DEPTH = 4
+
+    /** What a line of a quote says without its mark, or null. As in CommonMark up to three spaces may stand before ">" and one after it is the mark's; but ">=" is no mark. */
+    private fun quoted(line: String): String? {
+        val at = line.until(0) { it != ' ' }
+        return if (at <= 3 && line.startsWith(">", at) && !line.startsWith(">=", at)) line.substring(at + 1).removePrefix(" ") else null
+    }
+
+    /** A figure alone in its line is a limit, not a quote: "> 100", "> 5 %". */
+    private fun quotedAt(lines: List<String>, at: Int): Boolean {
+        val text = quoted(lines[at]) ?: return false
+        return !NUMBER.matches(text.trim()) || at > 0 && quoted(lines[at - 1]) != null || at + 1 < lines.size && quoted(lines[at + 1]) != null
+    }
+
+    /** [quotes]: only in a reply. In a card a line can begin with ">" and mean more than. [tables]: this text can have tables. [growing]: more of it is to come, so lines at its end that may become a table wait until they are one. */
+    fun parse(src: String, tables: Boolean = false, growing: Boolean = false, quotes: Boolean = false): List<Block> = read(src.split(JsRegex.compile("\r?\n")), tables, growing, if (quotes) 0 else DEPTH)
+
+    /** [depth]: in how many quotes these lines stand. From [DEPTH] on the mark is text, so that a line of nothing else does no harm. */
+    private fun read(lines: List<String>, tables: Boolean, growing: Boolean, depth: Int): List<Block> {
         var tail = lines.size
         if (tables && growing) {
             while (tail > 0 && lines[tail - 1].isBlank()) tail -= 1
@@ -196,6 +227,13 @@ object Markdown {
                 i += 1
                 val lang = fence.groupValues[1].trim()
                 blocks.add(Block.CodeBlock(body.joinToString("\n"), lang.ifEmpty { null }))
+                continue
+            }
+            if (depth < DEPTH && quotedAt(lines, i)) {
+                flushParagraph()
+                val inside = mutableListOf<String>()
+                while (i < lines.size) { inside.add(quoted(lines[i]) ?: break); i += 1 }
+                blocks.add(Block.Quote(read(inside, tables, growing && i == lines.size, depth + 1)))
                 continue
             }
             if (tables) {

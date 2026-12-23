@@ -2,7 +2,15 @@ package us.fatykhov.nous.companion.ui
 
 import android.content.res.Configuration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,9 +30,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -39,33 +49,56 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.VerticalDragHandle
+import androidx.compose.material3.VerticalDragHandleDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.delay
@@ -73,6 +106,9 @@ import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Settings
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class WindowLayout { PHONE, ONE_PANE, TWO_PANES }
 
@@ -86,11 +122,19 @@ fun layoutFor(width: Dp, height: Dp): WindowLayout = when {
     else -> WindowLayout.TWO_PANES
 }
 
+/** What the window has room for. */
 @Composable
-internal fun windowLayout(): WindowLayout = LocalWindowInfo.current.containerDpSize.let { layoutFor(it.width, it.height) }
+internal fun roomFor(): WindowLayout = LocalWindowInfo.current.containerDpSize.let { layoutFor(it.width, it.height) }
 
-/** The chat's pane beside another one, in the [room] beside the rail. */
+/** What is shown: two panes only while the owner wants them. */
+@Composable
+internal fun windowLayout(settings: Settings): WindowLayout = roomFor().let { if (it == WindowLayout.TWO_PANES && !settings.sideBySide) WindowLayout.ONE_PANE else it }
+
+/** The chat's pane beside another one, in the [room] beside the rail, while the owner has not dragged the line. */
 private fun chatWidth(room: Dp): Dp = (room * 0.4f).coerceIn(360.dp, 520.dp)
+
+/** Both panes stay as wide as a phone. */
+private fun fit(chat: Dp, room: Dp): Dp = chat.coerceIn(360.dp, maxOf(360.dp, room - 361.dp))
 
 /** How a screen's head is drawn: the navy bar of a phone, the head of the one or left pane, or that of the right pane, with "Hide". */
 enum class Head { BAR, PANE, BESIDE }
@@ -130,7 +174,7 @@ private fun AskForTheChat(graph: AppGraph) {
 @Composable
 fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navigate: (Route) -> Unit, screen: @Composable (Route) -> Unit) {
     val t = LocalNousTheme.current
-    val layout = windowLayout()
+    val layout = windowLayout(graph.settings)
     val wide = !alone && layout != WindowLayout.PHONE
     val two = !alone && chat && layout == WindowLayout.TWO_PANES
     val card = if (alone) null else route as? Route.Surface
@@ -143,21 +187,36 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             val direction = LocalLayoutDirection.current; val end = covered.only(WindowInsetsSides.End)
             val room = maxWidth - with(LocalDensity.current) { (end.getLeft(this, direction) + end.getRight(this, direction)).toDp() }
+            // The place under the finger. It is kept as a share only when the finger lets go; another window begins without it.
+            var dragged by remember(room) { mutableStateOf<Dp?>(null) }
+            // Not a function: two references to a local one are equal, whatever they hold, and the handle would go on with the old room.
+            val chatNow = { fit(dragged ?: graph.settings.chatShare?.let { room * it } ?: chatWidth(room), room) }
+            val chatPane = chatNow()
             val bar = card == null && !wide && !alone && !WindowInsets.isImeVisible   // the keyboard needs the room more
             val low = if (bar) Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)) else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
             Column(if (wide) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier) {
                 // The status bar has light signs over its whole width, so it is navy above the pale panes too.
                 if (wide) Spacer(Modifier.fillMaxWidth().background(t.bar).windowInsetsTopHeight(WindowInsets.safeDrawing))
-                Row(Modifier.weight(1f).then(if (wide) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier)) {
+                Box(Modifier.weight(1f).then(if (wide) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier)) { Row {
                     if (two || route == Route.Chat) Pane(
-                        if (wide) Head.PANE else Head.BAR, if (two) chatWidth(room) else room, shownBeside = card?.id,
-                        modifier = (if (two) Modifier.width(chatWidth(room)).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier.weight(1f)).then(low),
+                        if (wide) Head.PANE else Head.BAR, if (two) chatPane else room, shownBeside = card?.id,
+                        modifier = (if (two) Modifier.width(chatPane).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier.weight(1f)).then(low),
                     ) { screen(Route.Chat) }
                     if (two) VerticalDivider(thickness = 1.dp, color = t.border)
                     if (beside != Route.Chat) Pane(
-                        if (two && card != null) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatWidth(room) - 1.dp else room,
+                        if (two && card != null) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
                         line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low),
                     ) { screen(beside) }
+                }
+                    // After the panes, so that it lies above them, and in the middle of what the keyboard leaves.
+                    if (two) PaneHandle(
+                        chatNow, room, Modifier.align(Alignment.CenterStart).then(low).offset { IntOffset((chatNow() - 23.5.dp).roundToPx(), 0) }, drag = { dragged = it },
+                        keep = { width ->
+                            dragged = null
+                            val to = width?.let { fit(it, room) }
+                            if (to != chatNow()) graph.settings.chatShare = to?.let { it / room }   // at the limit nothing moves, and the choice for a wider window stays
+                        },
+                    )
                 }
                 if (bar) BottomBar(route, waiting, navigate)
             }
@@ -165,11 +224,76 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
     }
 }
 
+/** What lies below gets the touches too, after this one: a list can be scrolled with a finger that began on the handle. */
+private object SharesTouches : ModifierNodeElement<SharesTouches.Node>() {
+    class Node : Modifier.Node(), PointerInputModifierNode {
+        override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) = Unit
+        override fun onCancelPointerInput() = Unit
+        override fun sharePointerInputWithSiblings() = true
+    }
+    override fun create() = Node()
+    override fun update(node: Node) = Unit
+    override fun hashCode() = 1
+    override fun equals(other: Any?) = other === this
+}
+
+/** What the line between the panes is dragged by. [width] is the chat's at the moment; [drag] follows the finger, [keep] is where it stays, null for the usual width. */
+@Composable
+private fun PaneHandle(width: () -> Dp, room: Dp, modifier: Modifier, drag: (Dp) -> Unit, keep: (Dp?) -> Unit) {
+    val t = LocalNousTheme.current
+    val now by rememberUpdatedState(width); val follow by rememberUpdatedState(drag); val stay by rememberUpdatedState(keep)
+    val place = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    fun step(by: Float): Boolean { keep(width() + room * by); return true }
+    Box(
+        modifier.size(Dimens.touch, 72.dp).then(SharesTouches)
+            .onPlaced { place[0] = it }
+            // By the finger's place in the window. Its steps on the handle, which moves along, do not add up: one that ends where it was on the handle is not reported.
+            .pointerInput(rtl) {
+                var line = 0f; var from = Float.NaN
+                fun end() { if (!from.isNaN()) stay(line.toDp()); from = Float.NaN }
+                detectHorizontalDragGestures(onDragEnd = ::end, onDragCancel = ::end) { change, step ->
+                    val at = place[0]!!.localToRoot(change.position).x
+                    if (from.isNaN()) { from = at - step; line = now().toPx() }
+                    line += (at - from) * if (rtl) -1 else 1; from = at
+                    follow(line.toDp())
+                }
+            }
+            .pointerInput(Unit) {
+                val first = PointerEventPass.Initial   // before what lies below, so that a tap does not press that
+                // Only on the line, where nothing else stands. Further out a tap is meant for the words or the button there, a drag still for the line.
+                fun PointerInputChange.taken() = (abs(position.x - size.width / 2) <= Dimens.edge.toPx()).also { if (it) consume() }
+                awaitEachGesture {
+                    if (!awaitFirstDown(requireUnconsumed = false, first).taken()) return@awaitEachGesture
+                    waitForUpOrCancellation(first) ?: return@awaitEachGesture
+                    if (withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown(requireUnconsumed = false, first) }?.taken() != true) return@awaitEachGesture
+                    if (waitForUpOrCancellation(first) != null) stay(null)
+                }
+            }
+            .onKeyEvent { it.type == KeyEventType.KeyDown && when (it.key) { Key.DirectionRight -> step(if (rtl) -STEP else STEP); Key.DirectionLeft -> step(if (rtl) STEP else -STEP); else -> false } }
+            .focusable(interactionSource = source)
+            .semantics {
+                contentDescription = "Width of the chat"; stateDescription = "${(width() / room * 100).roundToInt()} percent"
+                customActions = listOf(CustomAccessibilityAction("Wider") { step(STEP) }, CustomAccessibilityAction("Narrower") { step(-STEP) }, CustomAccessibilityAction("Usual width") { keep(null); true })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(if (focused) Modifier.border(2.dp, t.accent, RoundedCornerShape(Dimens.tile)).padding(8.dp) else Modifier) {
+            VerticalDragHandle(colors = VerticalDragHandleDefaults.colors(t.field, t.accent, t.accent), interactionSource = source)
+        }
+    }
+}
+
+/** How much of the room one press of an arrow key moves the line. */
+private const val STEP = 0.05f
+
 /** One screen and its share of the window. The parts of a card ask how wide the screen is; in a pane they are told [width]. */
 @Composable
 private fun Pane(head: Head, width: Dp, modifier: Modifier, shownBeside: String? = null, line: Dp = Dimens.line, content: @Composable () -> Unit) {
     val device = LocalConfiguration.current
-    val own = remember(device, head, width) { if (head == Head.BAR) device else Configuration(device).apply { screenWidthDp = width.value.toInt() } }
+    val own = remember(device, head, width.value.toInt()) { if (head == Head.BAR) device else Configuration(device).apply { screenWidthDp = width.value.toInt() } }
     Box(modifier.fillMaxHeight().then(if (head == Head.BAR) Modifier else Modifier.semantics { isTraversalGroup = true })) {
         CompositionLocalProvider(LocalHead provides head, LocalShownBeside provides shownBeside, LocalLine provides line, LocalConfiguration provides own, content = content)
     }

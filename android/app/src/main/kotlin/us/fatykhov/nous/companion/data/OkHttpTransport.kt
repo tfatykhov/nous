@@ -38,6 +38,11 @@ class OkHttpTransport(
         .followRedirects(false).followSslRedirects(false)
         .addNetworkInterceptor(DeviceTokenInterceptor(credential, debuggable))
         .build()
+    /** For the files of the chat, with the device token like any other call. */
+    val files: OkHttpClient get() = plain
+    /** For what a card shows from any address, Nous's own included: this one never has the device token. */
+    val elsewhere: OkHttpClient = base.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build()
     private val call = plain.newBuilder().readTimeout(200, TimeUnit.SECONDS).build()
     private val news = plain.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
     private val stream = plain.newBuilder().readTimeout(45, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build()

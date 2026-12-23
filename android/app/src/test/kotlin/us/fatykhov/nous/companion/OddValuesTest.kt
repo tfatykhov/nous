@@ -238,7 +238,8 @@ class OddValuesTest {
     /** Every kind of part with every property that it reads. A second word in the name is another form of the same kind. */
     private val samples: Map<String, JsonObject> = mapOf(
         "Text" to card("""{"text":"# Head\n\nSome *words*, `code` and a [link](https://example.com).\n\n- one\n- two"}""", """{"variant":"caption"}""", """{"loop":"${'$'}{formatString(value: /loop)}"}"""),
-        "Image" to card("""{"url":"https://example.com/a.png","description":"A picture"}"""),
+        "Image" to card("""{"url":"https://example.com/a.png","description":"A picture"}""", """{"fit":"cover","variant":"header"}"""),
+        "Video" to card("""{"url":"https://example.com/a.mp4","posterUrl":"https://example.com/a.png"}"""),
         "Icon" to card("""{"name":{"svgPath":"M1 1h9v9z"}}"""),
         "Row" to card(fixed = """{"children":["first","second"],"justify":"spaceBetween","align":"center"}"""),
         "Column" to card(fixed = """{"children":{"componentId":"row","path":"/rows"},"justify":"center","align":"end"}""", data = """{"rows":[{"name":"a"},$CUT]}"""),

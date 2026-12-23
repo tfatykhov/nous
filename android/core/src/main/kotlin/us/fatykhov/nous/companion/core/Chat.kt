@@ -62,7 +62,8 @@ sealed interface ChatPart {
     /** A card or app; [message] is the sentence to show in its place once [state] is `closed`. */
     data class Surface(val surfaceId: String, val title: String, val kind: String, val state: String, val message: String?) : ChatPart
     data class Chart(val chart: ChatChart) : ChatPart
-    /** A part that this app cannot show: of a type it does not know, or a chart that it cannot read. */
+    data class File(val file: ChatFile) : ChatPart
+    /** A part that this app cannot show: of a type it does not know, or a chart or file that it cannot read. */
     data class Unknown(val type: String) : ChatPart
 }
 
@@ -136,6 +137,8 @@ class Chat(
     private val hasDeviceToken: () -> Boolean,
     /** A clock that never jumps and goes on while the phone sleeps, for [Steps.at]. */
     private val steadyMs: () -> Long = nowMs,
+    /** The messages have gone, because the pairing has ended or this device may not chat: so must what was fetched for them. */
+    private val onCleared: () -> Unit = {},
 ) {
     /** By rising id, and only what a read has brought. What a read leaves as it was stays the same object. */
     var messages: List<ChatMessage> = emptyList(); private set
@@ -426,6 +429,7 @@ class Chat(
     fun forget() {
         end()
         clear()
+        onCleared()
         kept = Kept()
         pageRead = false   // the next server may be another one
         newChatLost = false
@@ -530,7 +534,7 @@ class Chat(
 
     private suspend fun fetch(query: String): Page? {
         // With these the server sends tables and charts as they are; without, it makes lists and tables of them.
-        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1") } ?: return null
+        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1&files=1") } ?: return null
         val body = answer.body ?: return null
         val held = messages
         return withContext(parsing) { try { Page(body, held.associateBy { it.id }, answer.at) } catch (_: Exception) { null } }?.also { pageRead = true }
@@ -566,6 +570,7 @@ class Chat(
         seen = null   // so the next read is answered at once, not when there is news
         if (end == ChatState.NOT_ALLOWED) {
             clear()
+            onCleared()
             kept = kept.copy(entries = entries.filter { !it.accepted })
         }
         giveUp()
@@ -644,10 +649,11 @@ private fun message(o: JsonObject, held: Map<Long, ChatMessage>, at: Long): Chat
 private fun part(o: JsonObject, old: ChatPart?, growing: Boolean): ChatPart = when (val type = o.text("type")) {
     "text" -> {
         val blocks = (old as? ChatPart.Text)?.blocks
-        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
+        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing, quotes = true).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
     }
     "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
     "chart" -> (o["chart"] as? JsonObject)?.let(ChatChart::of)?.let(ChatPart::Chart) ?: ChatPart.Unknown(type)
+    "image", "video", "file" -> ChatFile.of(type, o)?.let(ChatPart::File) ?: ChatPart.Unknown(type)
     else -> ChatPart.Unknown(type)
 }.orHeld(old)
 

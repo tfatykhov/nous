@@ -43,7 +43,7 @@ private class ChatServer(vararg answers: Pair<String, Http.Response?>) {
     }
     val log: List<String> get() = http.log.map(::asked)
     /** Every read asks for tables and charts, so that is checked here once and left out. */
-    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(18).also { assertTrue(line == "$it?tables=1&charts=1" || line == "$it&tables=1&charts=1", line) }
+    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(26).also { assertTrue(line == "$it?tables=1&charts=1&files=1" || line == "$it&tables=1&charts=1&files=1", line) }
     /** What was sent, each as its text (null for a New chat) and its client_id. */
     val sent get() = http.bodies.map { Json.parseToJsonElement(it).jsonObject }.map { it["text"]?.stringOrNull to it["client_id"]?.stringOrNull }
     fun answer(request: String, with: Http.Response?) { left.value += request to with }
@@ -442,6 +442,13 @@ class ChatTest {
             assertEquals(ChatState.LIVE, chat.state, steps)
             assertTrue(chat.messages.all { it.steps == null }, steps)
         }
+    }
+
+    @Test fun a_reply_can_quote() = runTest {
+        val chat = chat(ChatServer(LIST to res(200, """{"rev":"r1","reset":false,"more":false,"messages":[
+            {"id":4,"role":"assistant","origin":"companion","status":"done","at":"2026-01-05T09:00:00+00:00","parts":[{"type":"text","text":"> one"}]}]}""")))
+        chat.onScreen(true); runCurrent()
+        assertTrue((chat.messages.single().parts.single() as ChatPart.Text).blocks.single() is Block.Quote)
     }
 
     @Test fun a_table_waits_while_a_reply_grows_and_is_whole_at_its_end() = runTest {

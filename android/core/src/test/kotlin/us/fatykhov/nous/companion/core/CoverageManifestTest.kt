@@ -33,6 +33,6 @@ class CoverageManifestTest {
     }
 
     @Test fun notPortedStayUnsupported() {
-        assertTrue("Video" !in Registry.ported && "AudioPlayer" !in Registry.ported)
+        assertTrue("AudioPlayer" !in Registry.ported)
     }
 }

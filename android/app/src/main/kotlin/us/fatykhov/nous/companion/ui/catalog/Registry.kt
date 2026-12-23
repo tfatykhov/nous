@@ -12,6 +12,7 @@ object Registry {
         // basic
         "Text" to { n -> TextView(n) },
         "Image" to { n -> ImageView(n) },
+        "Video" to { n -> VideoView(n) },
         "Icon" to { n -> IconView(n) },
         "Row" to { n -> RowView(n) },
         "Column" to { n -> ColumnView(n) },

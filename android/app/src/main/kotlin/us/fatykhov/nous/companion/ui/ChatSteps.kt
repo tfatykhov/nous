@@ -40,11 +40,11 @@ import us.fatykhov.nous.companion.core.Steps
 
 /** What Nous is doing: the sign, and beside it [words] with the time since the question ([asked]) until there are [steps]. */
 @Composable
-internal fun Working(words: String, asked: Long?, steps: Steps?, writing: Boolean, canStop: Boolean) {
+internal fun Working(words: String, asked: Long?, steps: Steps?, writing: Boolean, canStop: Boolean, sign: SignPlace? = null) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val since = steps?.let { rememberSince(it) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(BESIDE)) {
-            WorkSign(pictureOf(steps?.items?.last()?.takeIf { it.running }?.kind, writing))
+            WorkSign(pictureOf(steps?.items?.last()?.takeIf { it.running }?.kind, writing), sign)
             if (since != null) Line("Nous is working", NousType.rowValue, LocalNousTheme.current.text, LocalNousTheme.current.muted) { steps.seconds + since() }
             else Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(words, style = NousType.body, color = LocalNousTheme.current.text)
@@ -87,13 +87,13 @@ private fun StepsNow(steps: Steps, since: () -> Double, canStop: Boolean) {
 
 /** One line for a reply that has ended, which opens to all its steps with a bar for the time of each. */
 @Composable
-internal fun StepsDone(steps: Steps) {
+internal fun StepsDone(steps: Steps, sign: SignPlace? = null) {
     val t = LocalNousTheme.current
     var open by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StillSign()
+                StillSign(sign)
                 Text(steps.summary, style = NousType.small, color = t.muted)
             }
             // Its words end where the line ends, or begin under those of the summary.
