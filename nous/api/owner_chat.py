@@ -361,6 +361,8 @@ class OwnerChat:
                 await asyncio.shield(self.finish(turn, status))
 
     async def _take(self, turn: Turn, event: Any) -> None:
+        # A tool can run long, so the text before it is saved as it starts: once, not for each of several in a row.
+        text_ends = event.type == "tool_start" and not turn.new_paragraph
         changed = True
         if event.type in ("text_delta", "text"):  # "text" is a censor's refusal
             turn.write(event.text)
@@ -374,7 +376,7 @@ class OwnerChat:
         if changed:
             self._note_change()
         # On every event, also a keepalive: a long tool call must not leave the text before it unsaved.
-        if turn.parts and time.monotonic() - turn.saved_at > SAVE_SECONDS:
+        if turn.parts and (text_ends or time.monotonic() - turn.saved_at > SAVE_SECONDS):
             turn.saved_at = time.monotonic()
             await self._save(turn, "running")
 
