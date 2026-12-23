@@ -493,23 +493,27 @@ class CompanionProof:
         def wrap(handler: Callable[[Request, Caller], Awaitable[Response]]) -> Handler:
             @functools.wraps(handler)
             async def checked(request: Request) -> Response:
-                caller = await self._guard.resolve(request, COMPANION)
-                if not caller.granted:
-                    body, status = {
-                        DEVICE_TOKEN_REJECTED: (REJECTED, 403),
-                        DEVICE_TOKEN_UNCHECKED: (UNCHECKED, 503),
-                    }.get(caller.refusal or "", (NO_PROOF, 403))
-                    if path == "/a2ui/call":  # its errors ride in its own envelope
-                        body = {"version": "v1.0", "agentFunctionResponse": {"functionCallId": "", **body}}
-                    refused = self._without(request, path, _missing(request, caller), body, status)
-                    if refused is not None:
-                        return refused
-                return await handler(request, caller)
+                caller, refused = await self.admit(request, path)
+                return refused if refused is not None else await handler(request, caller)
 
             checked.companion_proof = True  # type: ignore[attr-defined]  # the route-table tests read it
             return checked
 
         return wrap
+
+    async def admit(self, request: Request, path: str) -> tuple[Caller, Response | None]:
+        """The caller as of now, and the refusal when the proof is required and the caller has none. The card calls
+        ask again once the body is there: it can arrive long after the check of the call."""
+        caller = await self._guard.resolve(request, COMPANION)
+        if caller.granted:
+            return caller, None
+        body, status = {
+            DEVICE_TOKEN_REJECTED: (REJECTED, 403),
+            DEVICE_TOKEN_UNCHECKED: (UNCHECKED, 503),
+        }.get(caller.refusal or "", (NO_PROOF, 403))
+        if path == "/a2ui/call":  # its errors ride in its own envelope
+            body = {"version": "v1.0", "agentFunctionResponse": {"functionCallId": "", **body}}
+        return caller, self._without(request, path, _missing(request, caller), body, status)
 
     def not_own(self, request: Request, path: str, caller: Caller, installation_id: str) -> Response | None:
         """The refusal of a phone that names another phone's installation. The owner and the proxy may name any."""

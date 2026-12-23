@@ -4334,7 +4334,7 @@ def create_app(
         return JSONResponse(envelope, headers={"X-A2UI-Upto-Seq": str(upto_seq)})
 
     @companion.needed("/a2ui/action")
-    async def a2ui_action(request: Request, caller: Caller) -> JSONResponse:
+    async def a2ui_action(request: Request, caller: Caller) -> Response:
         """POST /a2ui/action — renderer->agent user action."""
         resolved = _a2ui_services()
         if resolved is None:
@@ -4358,7 +4358,11 @@ def create_app(
         # Every call reaches the router; a verb registered with owner_proof=True needs the owner's or the proxy's
         # secret (a proxy-only call also needs the media type exactly application/json) or a paired device's token.
         # The router takes the call's one slot of the action limiter, in the caller's window; the route takes none.
-        # GRANTS gives COMPANION and CARD_DECISION to the same three proofs, so the decorator's caller is the one.
+        # GRANTS gives COMPANION and CARD_DECISION to the same three proofs, so this caller is the one. It is looked up
+        # again once the body is there, also while companion_proof_required is off: the verbs ask for the proof always.
+        caller, refused = await companion.admit(request, "/a2ui/action")
+        if refused is not None:
+            return refused
         status_code, payload = await router.handle(
             body,
             content_type=request.headers.get("content-type", ""),
@@ -4370,7 +4374,7 @@ def create_app(
         return JSONResponse(payload, status_code=status_code)
 
     @companion.needed("/a2ui/call")
-    async def a2ui_call(request: Request, caller: Caller) -> JSONResponse:
+    async def a2ui_call(request: Request, caller: Caller) -> Response:
         """POST /a2ui/call — renderer->agent callAgentFunction (synchronous RPC).
 
         Same trust pipeline as /a2ui/action (Content-Type, agent-scoped
@@ -4393,6 +4397,9 @@ def create_app(
                 or request.headers.get("x-forwarded-email")
                 or "unattributed"
             )
+        caller, refused = await companion.admit(request, "/a2ui/call")  # again: the body took its time
+        if refused is not None:
+            return refused
         status_code, payload = await router.handle_call(
             body, content_type=request.headers.get("content-type", ""), actor=actor
         )

@@ -59,6 +59,7 @@ class Svc:
 
 class Router(FakeActionRouter):
     async def handle_call(self, body, **kwargs):
+        self.calls.append(kwargs)
         return 200, {}
 
 
@@ -79,13 +80,16 @@ class Push:
         return 200, {"ok": True}
 
 
-def app_(monkeypatch, on):
+def app_(monkeypatch, on, router=None):
+    revoked = []
+
     async def verify(self, token):
         if token == ERR:
             raise RuntimeError("db " + token)
-        return DEV if token == GOOD else None
+        return DEV if token == GOOD and not revoked else None
 
     async def revoke(self, device_id):
+        revoked.append(device_id)
         await self._run_hooks(DEV)
         return True
 
@@ -108,7 +112,7 @@ def app_(monkeypatch, on):
         x,
         s,
         surface_service=svc,
-        action_router=Router(),
+        action_router=router or Router(),
         push_service=push,
     )
     return app, s, svc, push
@@ -215,6 +219,31 @@ async def test_body_is_not_read_without_proof(monkeypatch):
         yield b""
 
     assert (await call(app, "PUT", "/a2ui/push/tokens", content=body(), headers=J)).status_code == 403
+
+
+async def revoked_before_the_body(monkeypatch, on, path):
+    router = Router()
+    app, *_ = app_(monkeypatch, on, router)
+
+    async def body():
+        assert (await call(app, "DELETE", f"/a2ui/devices/{DEV.id}", headers=OWN)).status_code == 200
+        yield b"{}"
+
+    r = await call(app, "POST", path, content=body(), headers={"X-Nous-Device-Token": GOOD, **J})
+    return r.status_code, r.json(), router.calls
+
+
+async def test_the_caller_is_looked_up_again_once_the_body_is_there(monkeypatch):
+    status, answer, calls = await revoked_before_the_body(monkeypatch, True, "/a2ui/action")
+    assert (status, answer["error"]["code"], calls) == (403, "DEVICE_TOKEN_REJECTED", [])
+    status, answer, calls = await revoked_before_the_body(monkeypatch, True, "/a2ui/call")
+    assert (status, answer["agentFunctionResponse"]["error"]["code"], calls) == (403, "DEVICE_TOKEN_REJECTED", [])
+
+
+async def test_the_router_is_told_the_caller_as_of_the_body_with_the_setting_off(monkeypatch):
+    status, _, calls = await revoked_before_the_body(monkeypatch, False, "/a2ui/action")
+    told = [(c["owner_verified"], c["caller"], c["proof_refusal"]) for c in calls]
+    assert (status, told) == (200, [(False, "anonymous", "device_token_rejected")])
 
 
 async def frames(app, headers):
