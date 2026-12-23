@@ -64,6 +64,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Chat
+import us.fatykhov.nous.companion.core.ChatChart
 import us.fatykhov.nous.companion.core.ChatMessage
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.ChatState
@@ -269,7 +270,7 @@ class ChatScreenTest {
     @Test fun a_reply_that_waits_is_named_under_its_question() {
         hold(listOf(yours(1, "first"), growing(2, text("so far")), yours(3, "second"), growing(4, activity = "waiting")))
         open()
-        says("Waits its turn")
+        says("Waits its turn", "Nous is writing")
         rule.onNode(hasContentDescription("You: second")).assert(hasText("Waits its turn"))
         hold(listOf(yours(1, "first"), reply(2, text("so far")), yours(3, "second"), growing(4, activity = "waiting")))
         says("Nous is thinking")
@@ -556,6 +557,29 @@ class ChatScreenTest {
         list.performTouchInput { advanceEventTime(1_000); move(); up() }
         staysPut("answer 28") { hold(talk + growing(32, lines(60))) }
     }
+
+    private val plot = ChatPart.Chart(ChatChart.Plot("Workshop energy", false, "kWh", List(40) { "reading $it" }, listOf(ChatChart.Series("Meter", List(40) { it + 100.0 }))))
+
+    private fun opensWhereOneReads(show: String, hide: String, reply: ChatMessage) {
+        hold(talk(1L..19L) + reply)
+        open()
+        atTheEnd()
+        val before = top(show)
+        rule.onNodeWithText(show).performClick()
+        rule.waitForIdle()
+        assertEquals(before.value, top(hide).value, 1f)
+        assertTrue("it goes on below", place.list.canScrollForward && !place.following)
+        rule.onNodeWithText(hide).performClick()
+        rule.waitForIdle()
+        assertTrue("the end is in view again, and followed", place.following)
+        atTheEnd()
+    }
+
+    @Test fun the_numbers_of_the_last_chart_open_where_one_reads() = opensWhereOneReads("Show numbers", "Hide numbers", reply(20, plot))
+
+    @Test fun the_steps_of_the_last_reply_open_where_one_reads() = opensWhereOneReads(
+        "Show steps", "Hide steps", reply(20, text("some text")).copy(steps = Steps(74.0, List(30) { Step("page", "Read page $it", null, "done", 2.0, 1) }, 0)),
+    )
 
     @Test fun a_finger_that_rests_at_the_end_does_not_stop_the_following() {
         val talk = talk(1L..30L) + yours(31, "a long one")
@@ -957,6 +981,14 @@ class ChatScreenTest {
         assertEquals(emptyList<String>(), aloud())
         hold(talk + yours(3, "q") + reply(4, text("It **grows** and grows.")), hasOlder = true)
         assertEquals("only once", emptyList<String>(), aloud())
+    }
+
+    @Test fun a_chart_is_said_with_the_reply() {
+        open()
+        hold(listOf(yours(1, "q"), growing(2)))
+        aMomentLater()
+        hold(listOf(yours(1, "q"), reply(2, text("Here."), ChatPart.Chart(ChatChart.Figures("Week", listOf(ChatChart.Item("Fired", "42", "", "")))), text("Done."))))
+        assertEquals(listOf("Nous has answered. Here.\nWeek, Fired 42.\nDone."), aloud())
     }
 
     @Test fun a_long_reply_and_one_that_broke_off_are_said_in_short() {

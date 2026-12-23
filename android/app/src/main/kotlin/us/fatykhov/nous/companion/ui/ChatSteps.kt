@@ -132,8 +132,10 @@ private fun Time(style: TextStyle, ink: Color, seconds: () -> Double) {
 }
 
 @Composable
-private fun StepsButton(words: String, modifier: Modifier, onClick: () -> Unit) =
-    NousButton(onClick, modifier, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) { Text(words) }
+private fun StepsButton(words: String, modifier: Modifier, onClick: () -> Unit) {
+    val list = LocalCardList.current
+    NousButton({ list?.opens?.invoke(); onClick() }, modifier, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) { Text(words) }
+}
 
 /** Under the middle of the sign, in the middle of the first line of the words beside it. */
 @Composable

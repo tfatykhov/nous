@@ -80,7 +80,7 @@ internal fun WorkSign(picture: Picture) {
     var seen by remember { mutableStateOf(false) }
     val life = LocalLifecycleOwner.current
     if (seen) LaunchedEffect(film, life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { film.run() } }
-    Canvas(Modifier.size(40.dp).onVisibilityChanged(minFractionVisible = 0f) { seen = it }) {
+    Canvas(Modifier.size(40.dp).onVisibilityChanged(minFractionVisible = 0f, viewportBounds = LocalCardList.current?.view) { seen = it }) {
         val fade = film.fade.value
         onPlate(plate) {
             film.leaving?.takeIf { fade < 1f }?.let { (old, stopped) -> layer(1 - fade) { draw(old, stopped, plate) } }

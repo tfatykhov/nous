@@ -36,6 +36,7 @@ import us.fatykhov.nous.companion.ui.catalog.StatTile
 @Composable
 internal fun ReplyChart(chart: ChatChart) {
     var open by rememberSaveable { mutableStateOf(false) }
+    val list = LocalCardList.current
     Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = chart.sentence; role = Role.Image }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(chart.title, style = NousType.rowValue, color = LocalNousTheme.current.text)
@@ -44,7 +45,7 @@ internal fun ReplyChart(chart: ChatChart) {
                 is ChatChart.Plot -> if (chart.drawable) PlotView(chart)
             }
         }
-        if (chart.drawable) NousButton({ open = !open }, Modifier.offset(x = (-12).dp), kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) {
+        if (chart.drawable) NousButton({ list?.opens?.invoke(); open = !open }, Modifier.offset(x = (-12).dp), kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) {
             Text(if (open) "Hide numbers" else "Show numbers")
         }
         if (open || !chart.drawable) ReplyTable(chart.numbers) {}
