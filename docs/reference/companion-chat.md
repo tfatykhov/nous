@@ -6,12 +6,24 @@ the routes are in [rest-api.md](rest-api.md) (`/conversation/*`).
 
 ## The switch
 
-`NOUS_COMPANION_CHAT_ENABLED` (default off). Every route needs the owner's or the login proxy's secret: 403
-`{"error": "forbidden"}` without one (a device token is not one), whatever the switch says. A 403 to a call with a device
-token: say that the chat is not available on this device, and keep its pairing. A POST with only the proxy's secret also
-needs `Content-Type: application/json`, even with no body (Stop, New chat): else 415 with a text in `error`.
+`NOUS_COMPANION_CHAT_ENABLED` (default off). Every route needs the owner's or the login proxy's secret, or the device
+token (`X-Nous-Device-Token`) of a paired phone the owner has allowed (Integrations, Devices, "Chat with Nous").
+That permission is off for every phone, those paired earlier included; pairing never switches it on, a phone paired again
+starts without it, and only the owner's page sets it. The checks run in this order, whatever the switch says, and every
+refusal is `{"error": {"code", "message"}}`:
 
-After both checks, with the switch off, every `/conversation` route answers 404 `CHAT_OFF` and keeps no new message. On,
+- no proof at all, a secret that does not match, a device token of more than 200 characters, or any device token while
+  `NOUS_A2UI_ENABLED` is off: 403 `OWNER_PROOF_REQUIRED`;
+- a device token that no live device holds (revoked, unpaired, not a token): 403 `DEVICE_TOKEN_REJECTED`: forget the
+  pairing, as for the card routes;
+- a paired phone that is not allowed: 403 `DEVICE_CHAT_NOT_ALLOWED`: clear the conversation, keep the pairing and the
+  cards, and show the `message`;
+- the token could not be looked up: 503 `PROOF_NOT_CHECKED`, no `Retry-After`: as any 5xx, try again after a moment.
+
+A POST with only the proxy's secret also needs `Content-Type: application/json`, even with no body (Stop, New chat):
+else 415 with a text in `error` (the one refusal that is not coded; a phone never gets it).
+
+After these checks, with the switch off, every `/conversation` route answers 404 `CHAT_OFF` and keeps no new message. On,
 messages are kept for a year; what is older is deleted by a daily sweep (at start, then every 24 hours), which also runs while the switch is off. What the
 owner writes in Telegram while it is off is another conversation and never shows up here. Other errors have the shape
 `{"error": {"code", "message"}}`; a 5xx can have any body.
@@ -25,8 +37,8 @@ again. Nothing tells a client when that is: offer a button that reads again.
 |---|---|
 | `id` | Whole number (up to 64 bits). Messages are ordered by it. |
 | `role` | `user`, `assistant` or `new` (a "new chat" marker with no parts). `result` (the result of background work, with parts like any other message) is reserved; the server does not send it yet. |
-| `origin` | `telegram` or `companion`: where it was written. A reply has the origin of the message it answers. |
-| `status` | `done`, `running`, `stopped`, `failed` or `interrupted` (a reply that was cut off, for example by a restart). |
+| `origin` | `telegram`, `companion` (the web page) or `phone` (a paired phone): where it was written. A reply has the origin of the message it answers. |
+| `status` | `done`, `running`, `stopped`, `failed` or `interrupted` (a reply that was cut off, for example by a restart, or because the owner switched the chat off for the phone that asked, or revoked it; `stopped` is only for Stop). |
 | `reply_to` | On a reply, the `id` of the message it answers; else null. |
 | `client_id` | On a user message and a `new` marker, the `client_id` it was sent with; null when there was none. |
 | `session` | The id of the session it belongs to; null on a `new` marker. |
@@ -109,12 +121,14 @@ The loop, while the chat is on the screen:
    becomes `seen`: what changed meanwhile is then read at once. If a page fails, keep the old `seen` and go to step 2.
 5. `reset` true: drop what you hold and use this answer, the newest page, as a first read (`more` then means older
    messages). The server does not send it for a restart, but may send it at any time for another reason.
-6. Look at the status before the body. 404 `CHAT_OFF`: stop and show that the chat is off. 401, 403, a redirect, or
-   a 2xx that is not JSON (a login page in between): stop and say that the owner has to sign in again (for a 403 to a
-   device token see "The switch").
-7. Connection lost, a timeout, a server restart, or any 5xx, whatever its body: wait a moment (a second or two, growing)
-   and read again with the same `seen`. After a restart no message stays `running`: a reply that was cut off reads as
-   `interrupted`.
+6. Look at the status before the body. 404 `CHAT_OFF`: stop and show that the chat is off. 403 with the code
+   `DEVICE_CHAT_NOT_ALLOWED`: stop and say that this phone may not use the chat. 403 with `DEVICE_TOKEN_REJECTED`: stop,
+   delete the token, say that the phone is no longer paired. Any other 401 or 403, a redirect, or a 2xx that is not JSON
+   (a login page in between): stop and say that the owner has to sign in again. The owner can take the permission back
+   while a read waits: that read then ends at once with the 403, and carries no messages.
+7. Connection lost, a timeout, a server restart, or any 5xx (also 503 `PROOF_NOT_CHECKED`), whatever its body: wait a
+   moment (a second or two, growing) and read again with the same `seen`. After a restart no message stays `running`: a
+   reply that was cut off reads as `interrupted`.
 8. Stop the loop and end its read when the chat is not on the screen. When it is again, go on at step 2 (at step 1 if
    you have no `seen`).
 
@@ -156,9 +170,10 @@ Otherwise two messages can change places, or one sent again lands in the new cha
   would skip it.
 - 202 `{"new": true}`: the text was `/new` (never in the list); a new chat starts, as with `POST /conversation/new`.
 - No answer (lost connection, timeout), 429 or any 5xx: send again after a few seconds, with the same `client_id`.
-  Nothing is sent twice.
+  Nothing is sent twice. After a 503 `PROOF_NOT_CHECKED` a new message can be in the chat already, with an
+  `interrupted` reply; replies that were running before go on.
 - 404 `CHAT_OFF`, 401, 403, a redirect, or a 2xx that is not JSON: as in step 6 of Reading. Keep the message and send it
-  later with the same `client_id`.
+  later with the same `client_id`: one refused while it was on its way can be in the chat already.
 - Any other 4xx is final: do not send again; its `message` can be shown to the owner.
 
 ## Stop and new chat
@@ -177,12 +192,15 @@ Otherwise two messages can change places, or one sent again lands in the new cha
 | Status | Code | Meaning |
 |---|---|---|
 | 400 | `BAD_REQUEST` | No text or only blanks, a `client_id` that is not 1 to 64 characters, has one that cannot be stored or was already used for the other kind (message or new chat), or `before`, `after`, `limit` not a whole number (or beyond 64 bits). |
-| 403 | `forbidden` (`{"error": "forbidden"}`) | No valid secret, also for a device token. |
+| 403 | `OWNER_PROOF_REQUIRED` | No valid secret and no device token, or a device token while `NOUS_A2UI_ENABLED` is off. |
+| 403 | `DEVICE_TOKEN_REJECTED` | The device token is held by no live device (revoked, unpaired, or not a token). Forget the pairing. |
+| 403 | `DEVICE_CHAT_NOT_ALLOWED` | A paired phone the owner has not allowed to use the chat, or no longer allows. Keep the pairing; show that this phone may not use the chat. Sent before the switch is looked at, so also while the chat is off. |
 | 404 | `CHAT_OFF` | The chat is switched off. |
 | 409 | `TELEGRAM_REPLY` | Stop: the reply is being written for Telegram. |
 | 413 | `TOO_LONG` | The text is over 32,000 characters (Unicode code points). |
 | 415 | none (`{"error": "Content-Type must be application/json"}`) | A call with only the proxy's secret that is not `application/json`. |
 | 422 | `TELEGRAM_ONLY` | A command only the Telegram bot runs (`/start`, `/debug`, `/identity`, `/goal`, ...). |
-| 429 | `BUSY` | Four replies with `origin` `companion` are already running or waiting (Telegram's do not count). Send again every few seconds until it is accepted, with the same `client_id`. |
+| 429 | `BUSY` | Four replies with `origin` `companion` or `phone` (the web page and the phones share them) are already running or waiting (Telegram's do not count). Send again every few seconds until it is accepted, with the same `client_id`. |
+| 503 | `PROOF_NOT_CHECKED` | A phone's token could not be looked up. Try again after a moment, as for any 5xx. |
 | 503 | `NOT_READ` | Reading: the messages could not be read. Read again after a moment. |
 | 503 | `NOT_SAVED` | The message or the new chat could not be saved. Send again with the same `client_id`: an earlier try may have gone through. |

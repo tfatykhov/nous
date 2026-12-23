@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  END_TEXT, FORBIDDEN_TEXT, NO_ANSWER_TEXT, UNREACHABLE_TEXT, UNSUPPORTED_TEXT, codeEnd, deviceLine, lastSeenWords, listDevices,
+  END_TEXT, FORBIDDEN_TEXT, NO_ANSWER_TEXT, UNREACHABLE_TEXT, UNSUPPORTED_TEXT, codeEnd, deviceLine, exactTime, lastSeenWords, listDevices,
   listGate, localDayText, openPairing, pairingLine, problemText, readStamped, revokeDevice, revokedLine, triesText, validForText,
   type CodeEnd, type Pairing,
 } from './devices';
@@ -241,6 +241,7 @@ describe('a refused or failed request in words', () => {
     expect(problemText(err(404, { error: 'not found' }), 'pair')).toBe(UNSUPPORTED_TEXT);
     expect(UNSUPPORTED_TEXT).toBe('Device pairing is not available on this server.');
     expect(problemText(err(404, { error: 'no such device' }), 'revoke')).toBe('No such device.');
+    expect(problemText(err(404, { error: 'no such device' }), 'chat')).toBe('No such device.'); // not "not available"
   });
 
   it('the server\'s own sentence, capitalised and ended; never an object; else the status', () => {
@@ -266,5 +267,21 @@ describe('the words follow the owner\'s rules', () => {
     expect(texts.length).toBeGreaterThan(12);
     for (const t of texts) expect(t, t).not.toMatch(GLYPH);
     for (const t of Object.values(END_TEXT)) expect(t.text).toMatch(/\.$/);
+  });
+});
+
+describe('exact times, for two devices with one name', () => {
+  it('reads a moment in UTC as "Dec 22 14:05 UTC", with the year when it is not this year', () => {
+    const now = Date.parse('2026-12-22T18:00:00Z');
+    expect(exactTime('2026-12-22T14:05:00Z', now)).toBe('Dec 22 14:05 UTC');
+    expect(exactTime('2026-01-02T09:07:00Z', now)).toBe('Jan 2 09:07 UTC');
+    expect(exactTime('2025-12-31T23:59:00Z', now)).toBe('Dec 31, 2025 23:59 UTC');
+    expect(exactTime(null, now)).toBe('—');
+  });
+  it('is the device line with exact times, and still "Not seen yet." for a device never seen', () => {
+    const now = Date.parse('2026-12-22T18:00:00Z');
+    const d = deviceRow({ created_at: '2026-12-22T14:05:00Z', last_seen_at: '2026-12-22T17:31:00Z' });
+    expect(deviceLine(d, now, true)).toBe('Paired on Dec 22 14:05 UTC. Last seen Dec 22 17:31 UTC.');
+    expect(deviceLine({ ...d, last_seen_at: null }, now, true)).toBe('Paired on Dec 22 14:05 UTC. Not seen yet.');
   });
 });

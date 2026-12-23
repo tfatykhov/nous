@@ -9,8 +9,9 @@ running or that changed within the idle timeout. Turns of one session run one at
 the runner's own session lock.
 
 A turn started in the app is a task of the server: closing the page does not end it, the owner's Stop does. Only a
-caller with the owner's or the login proxy's secret takes part. Any other caller of the chat routes that names the
-owner's chat or one of its sessions gets a new session of its own.
+caller with the owner's or the login proxy's secret, or the token of a paired phone the owner has allowed, takes part
+in the ``/conversation`` routes (``OwnerGuard.protect_chat``); a phone's turn runs exactly as the owner's own. Any
+other caller of the chat routes that names the owner's chat or one of its sessions gets a new session of its own.
 
 Parts are only added at the end of a message and keep their position, so a client can use the position as the part's
 identity (the last text part grows).
@@ -36,7 +37,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from nous.api.owner_guard import OWNER, OwnerGuard
+from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
 from nous.heart.result_inbox import derive_channel
 from nous.storage.models import A2uiSurface, ChatMessage
 from nous.tables_to_lists import tables_to_lists
@@ -70,6 +71,7 @@ class Turn:
     id: int
     origin: str
     session_id: str
+    device_id: Any = None  # the paired phone that sent it: taking its permission back ends the reply
     parts: list[dict[str, Any]] = field(default_factory=list)
     activity: str = "waiting"
     tool: str = ""
@@ -101,6 +103,15 @@ class Entry(NamedTuple):
 
 class NotSaved(Exception):
     """The message could not be stored, so its turn was not started."""
+
+
+class Refused(Exception):
+    """The phone that called does not hold ``chat`` now. ``answer`` is what it is told. ``denied``: it was refused,
+    rather than not looked up because of a fault."""
+
+    def __init__(self, answer: JSONResponse, denied: bool) -> None:
+        self.answer = answer
+        self.denied = denied
 
 
 class Busy(Exception):
@@ -210,16 +221,34 @@ class OwnerChat:
 
     # ---- a turn ----------------------------------------------------------------------------------------------------
 
-    async def send(self, text: str, client_id: str | None, *, origin: str = "companion") -> int:
+    async def send(
+        self,
+        text: str,
+        client_id: str | None,
+        *,
+        origin: str = "companion",
+        device_id: Any = None,
+        recheck: Callable[[], Awaitable[None]] | None = None,
+    ) -> int:
         """Start a turn for a message written in the app. The id of its reply; a repeated ``client_id`` gives the
-        first one's."""
-        turn = await self._begin(origin, text, client_id)
-        if isinstance(turn, int):
-            return turn
-        turn.task = asyncio.create_task(self._drive(turn, text), name=f"owner-chat-{turn.id}")
-        return turn.id
+        first one's. ``device_id``: the paired phone it came from (``origin`` ``phone``). ``recheck`` is awaited
+        once the message is kept and before its reply takes a step: what a reply has done cannot be undone. When it
+        raises, a reply this call has made ends without having run, never an earlier one."""
+        turn = await self._begin(origin, text, client_id, device_id)
+        try:
+            if recheck is not None:
+                await recheck()
+        except BaseException:
+            if isinstance(turn, Turn):
+                self._cut(turn)
+            raise
+        finally:
+            if isinstance(turn, Turn):
+                # Also for a reply that is cut: its task saves its end.
+                turn.task = asyncio.create_task(self._drive(turn, text), name=f"owner-chat-{turn.id}")
+        return turn.id if isinstance(turn, Turn) else turn
 
-    async def _begin(self, origin: str, text: str, client_id: str | None = None) -> Turn | int:
+    async def _begin(self, origin: str, text: str, client_id: str | None = None, device_id: Any = None) -> Turn | int:
         """Keep the message and open its reply. The id of the reply it already has when ``client_id`` is known."""
         self._listen()
         async with self._accept:
@@ -244,7 +273,7 @@ class OwnerChat:
                     reply = ChatMessage(role="assistant", status="running", reply_to=asked.id, **row)
                     s.add(reply)
                     await s.flush()
-                    turn = Turn(id=reply.id, origin=origin, session_id=session_id)
+                    turn = Turn(id=reply.id, origin=origin, session_id=session_id, device_id=device_id)
                     await s.commit()
             except (Busy, BadId):
                 raise
@@ -410,10 +439,20 @@ class OwnerChat:
         turn = self._turns.get(message_id)
         if turn is None:
             return True
-        if turn.task is None:
+        if turn.origin == "telegram":
             return False
         turn.stopped = self._cut(turn) or turn.stopped
         return True
+
+    async def device_denied(self, device: Any) -> None:
+        """A phone's chat permission was taken back, or it was revoked: its waiting reads end now (each checks again
+        and is refused) and the replies it started, running or waiting, end as ``interrupted``: ``stopped`` is only for
+        the owner's Stop. What a reply did before it ended stays done."""
+        for turn in list(self._turns.values()):
+            if turn.device_id == device.id:
+                self._cut(turn)
+        self._changed.set()  # not _note_change: nothing changed for the other readers, so their rev stays
+        self._changed = asyncio.Event()
 
     async def start_new(self, origin: str, client_id: str | None = None) -> None:
         """The next message starts a new session. The one so far ends once its turns are done. A repeated
@@ -450,7 +489,7 @@ class OwnerChat:
     async def close(self) -> None:
         """End the app's turns and wait until every reply is saved, while the database is still there."""
         for turn in self._turns.values():
-            if turn.task is not None:
+            if turn.origin != "telegram":
                 self._cut(turn)
         for task in self._closing:
             task.cancel()
@@ -501,24 +540,36 @@ class OwnerChat:
         self._changed = asyncio.Event()
 
     async def page(
-        self, *, before: int | None = None, after: int | None = None, seen: str | None = None, limit: int = 50
+        self,
+        *,
+        before: int | None = None,
+        after: int | None = None,
+        seen: str | None = None,
+        limit: int = 50,
+        recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
         ``rev`` as ``seen``, the answer waits for a change; without ``seen`` it never waits. A ``seen`` of an earlier
         run of the server never matches, so nothing is waited for: ids survive a restart. ``reset`` is always false for
         now; true would tell the client to drop what it holds and use this page. ``open_surfaces`` names every card
-        and app that is open now, so a client learns that one was closed without reading its message again."""
+        and app that is open now, so a client learns that one was closed without reading its message again. ``recheck``
+        is awaited after any waiting and before the read: a phone whose permission was taken back meanwhile gets
+        ``Refused`` from it and no messages."""
         self._listen()
         if after is not None and seen is not None:
             if seen == self._rev:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._changed.wait(), WAIT_SECONDS)
+                if recheck is not None:
+                    await recheck()
             if self._turns:
                 # Also when something had changed already: while a reply is written, something always has.
                 chars = sum(len(p["text"]) for t in self._turns.values() for p in t.parts if p["type"] == "text")
                 await asyncio.sleep(
                     GATHER_SECONDS + (GATHER_MAX_SECONDS - GATHER_SECONDS) * min(chars / GATHER_MAX_CHARS, 1)
                 )
+                if recheck is not None:
+                    await recheck()
         query = select(ChatMessage).where(self._mine, ChatMessage.status != "deleted").limit(limit + 1)
         if after is not None:
             query = query.where(ChatMessage.id > after).order_by(ChatMessage.id)
@@ -625,13 +676,32 @@ def _client_id(body: dict[str, Any]) -> str | None:
     return client_id
 
 
+def _phone(request: Request) -> Any:
+    """The device id of a call made with a phone's token, else None (the owner's or the proxy's secret)."""
+    caller: Caller | None = getattr(request.state, "caller", None)
+    return caller.device.id if caller is not None and caller.proof == "device" and caller.device is not None else None
+
+
 def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
+    def origin(request: Request) -> str:
+        return "phone" if _phone(request) is not None else "companion"
+
+    async def recheck(request: Request, path: str) -> None:
+        """After a wait: ``Refused`` when a phone no longer holds ``chat``. The owner's and the proxy's calls pass."""
+        if _phone(request) is None:
+            return
+        caller = await guard.resolve(request, CHAT)
+        if not caller.granted:
+            raise Refused(guard.chat_refusal(request, caller, path), caller.refusal != DEVICE_TOKEN_UNCHECKED)
+
     def while_on(handler: Callable[[Request], Awaitable[JSONResponse]]) -> Callable[[Request], Awaitable[JSONResponse]]:
         async def checked(request: Request) -> JSONResponse:
             if not chat.enabled:
                 return _refuse(404, "CHAT_OFF", "Chat in the companion app is switched off.")
             try:
                 return await handler(request)
+            except Refused as refused:
+                return refused.answer
             except NotSaved:
                 return _refuse(503, "NOT_SAVED", "Nous could not save this. Try again.")
             except BadId as exc:
@@ -647,8 +717,17 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         except ValueError:
             return _refuse(400, "BAD_REQUEST", "before, after and limit must be whole numbers.")
         limit = 50 if limit is None else min(max(limit, 1), PAGE_MAX)
+
         try:
-            page = await chat.page(before=before, after=after, seen=request.query_params.get("seen"), limit=limit)
+            page = await chat.page(
+                before=before,
+                after=after,
+                seen=request.query_params.get("seen"),
+                limit=limit,
+                recheck=lambda: recheck(request, "/conversation/messages"),
+            )
+        except Refused:
+            raise
         except Exception as exc:
             logger.warning("the owner's chat could not be read (%s)", type(exc).__name__)
             return _refuse(503, "NOT_READ", "Nous could not read the chat. Try again.")
@@ -657,6 +736,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
     async def send(request: Request) -> JSONResponse:
         """POST /conversation/messages"""
         body = await _body(request)
+        await recheck(request, "/conversation/messages")  # the body can arrive long after the check of the call
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             return _refuse(400, "BAD_REQUEST", "Write a message first.")
@@ -664,12 +744,26 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         if len(text) > TEXT_MAX_CHARS:
             return _refuse(413, "TOO_LONG", f"This message is too long. The limit is {TEXT_MAX_CHARS:,} characters.")
         if text.strip().lower() == "/new":
-            await chat.start_new("companion", client_id)
+            await chat.start_new(origin(request), client_id)
             return JSONResponse({"new": True}, status_code=202)
         if _BOT_COMMAND.match(text.strip()):
             return _refuse(422, "TELEGRAM_ONLY", "This command works in Telegram only.")
         try:
-            return JSONResponse({"id": await chat.send(text.strip(), client_id)}, status_code=202)
+            reply = await chat.send(
+                text.strip(),
+                client_id,
+                origin=origin(request),
+                device_id=_phone(request),
+                recheck=lambda: recheck(request, "/conversation/messages"),
+            )
+            return JSONResponse({"id": reply}, status_code=202)
+        except Refused as refused:
+            # The permission may have been taken back after the check and before the reply was there to be ended. A
+            # phone that cannot be looked up now is refused too (503), but its other replies go on. The message stays:
+            # a repeat gets the same reply's id.
+            if refused.denied:
+                await chat.device_denied(request.state.caller.device)
+            raise
         except Busy:
             return _refuse(429, "BUSY", "Nous is still answering your last messages. Try again in a moment.")
 
@@ -684,13 +778,16 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
 
     async def new(request: Request) -> JSONResponse:
         """POST /conversation/new"""
-        client_id = _client_id(await _body(request))
-        await chat.start_new("telegram" if guard.proof(request) == "owner" else "companion", client_id)
+        body = await _body(request)
+        await recheck(request, "/conversation/new")
+        client_id = _client_id(body)
+        # A marker written in the moment after the permission was taken back is accepted on purpose.
+        await chat.start_new("telegram" if guard.proof(request) == "owner" else origin(request), client_id)
         return JSONResponse({"ok": True}, status_code=202)
 
     return [
-        guard.route("/conversation/messages", while_on(read), methods=["GET"]),
-        guard.route("/conversation/messages", while_on(send), methods=["POST"]),
-        guard.route("/conversation/messages/{id}/stop", while_on(stop), methods=["POST"]),
-        guard.route("/conversation/new", while_on(new), methods=["POST"]),
+        guard.chat_route("/conversation/messages", while_on(read), methods=["GET"]),
+        guard.chat_route("/conversation/messages", while_on(send), methods=["POST"]),
+        guard.chat_route("/conversation/messages/{id}/stop", while_on(stop), methods=["POST"]),
+        guard.chat_route("/conversation/new", while_on(new), methods=["POST"]),
     ]

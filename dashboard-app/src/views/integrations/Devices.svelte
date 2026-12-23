@@ -4,11 +4,13 @@
   import { Button } from '../../lib/ui/button';
   import { makePollStore } from '../../lib/stores/registry';
   import { usePoll } from '../../lib/poll';
+  import { routeHref } from '../../lib/router';
   import {
+    CHAT_ALL_OFF_LINK, CHAT_ALL_OFF_REST, CHAT_CONFIRM_TEXT, CHAT_EXPLAIN_TEXT, CHAT_LABEL, CHAT_OFF_TEXT, CHAT_ON_ALL_OFF_TEXT, CHAT_SAVING_TEXT,
     CODE_HELP, EMPTY_TEXT, END_TEXT, FORBIDDEN_TEXT, INTRO_TEXT, LIMITED_TEXT, NAME_HINT, NAME_MAX, REPLACED_TEXT,
     REVOKE_TEXT, UNSUPPORTED_TEXT,
-    codeEnd, deviceLine, listGate, openPairing, pairingLine, problemText, readStamped, revokeDevice, revokedLine,
-    triesText, validForText,
+    chatOnText, codeEnd, deviceLine, goneText, listGate, openPairing, pairingLine, problemText, readStamped,
+    revokeDevice, revokedLine, setDeviceChat, sharedNames, triesText, validForText,
     type CodeEnd, type Device, type StampedList,
   } from '../../lib/devices';
 
@@ -34,7 +36,8 @@
   }
 
   type Shown = { code: string; deadline: number; made: number; replaced: boolean };
-  type Note = { text: string; ok: boolean };
+  /** `id`: the device whose row says it (its chat switch); none: the end of the section. */
+  type Note = { text: string; ok: boolean; id?: string };
   let shown = $state<Shown | null>(null);
   /** How the code on screen ended: said in its place until Done, a new try, or two minutes, whichever is first. */
   let ended = $state<CodeEnd | null>(null);
@@ -45,12 +48,20 @@
   let note = $state<Note | null>(null);
   /** The device whose Revoke asks its sentence. */
   let confirming = $state<string | null>(null);
+  /** The device whose chat switch asks its sentence before it goes on. */
+  let allowing = $state<string | null>(null);
+  /** The device whose chat switch is being saved. */
+  let saving = $state<string | null>(null);
 
   // 403 and 404 of the list replace the section; read before the data, so an older list never hides them.
   let gate = $derived(listGate($store.error));
   let list = $derived($store.data?.list ?? null);
   let live = $derived(list?.devices.filter((d) => !d.revoked_at) ?? []);
   let revoked = $derived(list?.devices.filter((d) => d.revoked_at) ?? []);
+  /** Live devices that share a name: their lines give exact times. */
+  let same = $derived(sharedNames(live));
+  /** Whether the server knows the chat permission at all (an older one sends none: no switch, no sentence). */
+  let hasChat = $derived(live.some((d) => d.chat_allowed !== undefined));
   /** The read that speaks of the code on screen, if any has landed. */
   let current = $derived(shown && $store.data?.made === shown.made ? $store.data.list.pairing : undefined);
   let tries = $derived(current === undefined ? '' : triesText(current));
@@ -155,6 +166,7 @@
 
   async function askRevoke(id: string) {
     confirming = id;
+    allowing = null;
     note = null;
     await tick();
     // The focus goes to the sentence, which is read first, never to Yes.
@@ -166,6 +178,52 @@
     confirming = null;
     await tick();
     if (id) byId(`dev-r.${id}`)?.focus();
+  }
+
+  /** The chat switch: turning it on asks first; turning it off is done at once. */
+  async function toggleChat(d: Device) {
+    if (busy) return;
+    if (d.chat_allowed) return void setChat(d, false);
+    allowing = d.id;
+    confirming = null;
+    note = null;
+    await tick();
+    byId(`dev-cs.${d.id}`)?.focus();
+  }
+
+  async function cancelChat() {
+    const id = allowing;
+    allowing = null;
+    await tick();
+    if (id) byId(`dev-chat.${id}`)?.focus();
+  }
+
+  async function setChat(d: Device, allowed: boolean) {
+    if (busy) return;
+    busy = d.id;
+    saving = d.id;
+    allowing = null;
+    note = null;
+    pairError = null;
+    let outcome: Note;
+    let gone = false;
+    try {
+      await setDeviceChat(d.id, allowed);
+      outcome = { text: allowed ? chatOnText(d.name) : CHAT_OFF_TEXT, ok: true, id: d.id };
+    } catch (err) {
+      outcome = { text: problemText(err, 'chat'), ok: false, id: d.id };
+      gone = (err as { status?: number } | null)?.status === 404;
+    }
+    await store.refresh(); // after a lost answer too: the switch shows what the server holds
+    const data = get(store).data?.list;
+    if (outcome.ok && allowed && data?.chat?.enabled === false) outcome.text = CHAT_ON_ALL_OFF_TEXT;
+    // A 404 for a device that is now among the revoked: it was revoked meanwhile, and its row has no switch any more.
+    if (gone && data?.devices.some((x) => x.id === d.id && x.revoked_at)) outcome = { text: goneText(d.name), ok: false };
+    saving = null;
+    busy = null;
+    note = outcome;
+    await tick();
+    (byId(`dev-chat.${d.id}`) ?? byId('dev-top'))?.focus();
   }
 
   async function revoke(d: Device) {
@@ -192,7 +250,11 @@
 </script>
 
 <!-- Escape closes an open Revoke question, as Cancel does. -->
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && confirming && busy === null) void cancel(); }} />
+<svelte:window onkeydown={(e) => {
+  if (e.key !== 'Escape' || busy !== null) return;
+  if (confirming) void cancel();
+  else if (allowing) void cancelChat();
+}} />
 
 <section class="card" aria-labelledby="dev-top">
   <h2 id="dev-top" tabindex="-1">Devices</h2>
@@ -248,17 +310,46 @@
     {#if live.length === 0}
       <p class="hint">{EMPTY_TEXT}</p>
     {:else}
+      {#if hasChat}
+        <p class="lead">{CHAT_EXPLAIN_TEXT}</p>
+        {#if list.chat?.enabled === false}
+          <p class="line tone-warn"><a href={routeHref('settings', ['heartbeat-alerts-and-companion', 'companion-app'])}>{CHAT_ALL_OFF_LINK}</a>{CHAT_ALL_OFF_REST}</p>
+        {/if}
+      {/if}
       <ul class="devices">
         {#each live as d (d.id)}
           <li class="device">
             <div class="device-text">
               <span class="device-name">{d.name}</span>
-              <p class="device-line">{deviceLine(d)}</p>
+              <p class="device-line">{deviceLine(d, Date.now(), same.has(d.id))}</p>
             </div>
             <Button id="dev-r.{d.id}" variant="outline" size="sm"
               class="max-md:min-h-11 max-md:px-4 hover:border-[var(--err-text)] hover:text-[var(--err-text)]"
               disabled={busy !== null} aria-label="Revoke {d.name}" aria-expanded={confirming === d.id}
-              onclick={() => void askRevoke(d.id)}>{busy === d.id ? 'Revoking…' : 'Revoke'}</Button>
+              onclick={() => void askRevoke(d.id)}>{busy === d.id && saving !== d.id ? 'Revoking…' : 'Revoke'}</Button>
+            {#if d.chat_allowed !== undefined}
+              <div class="chat-row">
+                <span class="chat-label">{CHAT_LABEL}</span>
+                <Button id="dev-chat.{d.id}" role="switch" aria-checked={d.chat_allowed} aria-label="{CHAT_LABEL}, {d.name}"
+                  variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4"
+                  disabled={busy !== null} onclick={() => void toggleChat(d)}>{d.chat_allowed ? 'On' : 'Off'}</Button>
+              </div>
+              {#if allowing === d.id}
+                <div class="confirm" id="dev-cc.{d.id}" role="group" aria-label="Confirm switching on {CHAT_LABEL} for {d.name}" aria-describedby="dev-cs.{d.id}">
+                  <p id="dev-cs.{d.id}" tabindex="-1">{CHAT_CONFIRM_TEXT}</p>
+                  <div class="actions">
+                    <Button variant="destructive" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
+                      onclick={() => void setChat(d, true)}>Yes, switch on</Button>
+                    <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" onclick={() => void cancelChat()}>Cancel</Button>
+                  </div>
+                </div>
+              {/if}
+              {#if saving === d.id}
+                <p class="line row-note" role="status">{CHAT_SAVING_TEXT}</p>
+              {:else if note?.id === d.id}
+                <p class="note row-note" class:note-err={!note.ok} role={note.ok ? 'status' : 'alert'}>{note.text}</p>
+              {/if}
+            {/if}
             {#if confirming === d.id}
               <div class="confirm" id="dev-c.{d.id}" role="group" aria-label="Confirm revoking {d.name}" aria-describedby="dev-s.{d.id}">
                 <p id="dev-s.{d.id}" tabindex="-1">{REVOKE_TEXT}</p>
@@ -285,7 +376,7 @@
         {/each}
       </ul>
     {/if}
-    {#if note}<p class="note" class:note-err={!note.ok} role={note.ok ? 'status' : 'alert'}>{note.text}</p>{/if}
+    {#if note && !note.id}<p class="note" class:note-err={!note.ok} role={note.ok ? 'status' : 'alert'}>{note.text}</p>{/if}
   {:else if $store.error}
     <p class="note note-err" role="alert">Could not load the devices: {problemText($store.error, 'see')}</p>
   {:else}
@@ -307,6 +398,7 @@
   .tone-ok { color: var(--save-ok); }
   .tone-warn { color: var(--warn-text); }
   .tone-neutral { color: var(--muted); }
+  .line a { text-decoration: underline; text-underline-offset: 0.15em; }
   .note { font-size: 0.8125rem; color: var(--save-ok); margin: 0.5rem 0 0; overflow-wrap: anywhere; }
   .note-err { color: var(--save-err); }
   form { display: flex; flex-direction: column; gap: 0.5rem; }
@@ -335,6 +427,11 @@
     padding: 0.5rem 0; border-top: 1px solid var(--border); min-width: 0; }
   .device:first-child { border-top: 0; }
   .device .confirm { grid-column: 1 / -1; }
+  .chat-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 0.75rem;
+    margin-top: 0.375rem; }
+  .chat-label { font-size: 0.8125rem; font-weight: 500; }
+  .row-note { grid-column: 1 / -1; margin-top: 0.375rem; }
+  .row-note.line { color: var(--muted); }
   .device-text { min-width: 0; }
   .device-name { font-size: 0.875rem; font-weight: 500; overflow-wrap: anywhere; }
   .device-line { font-size: 0.75rem; color: var(--muted); margin: 0.125rem 0 0; }

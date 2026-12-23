@@ -2609,6 +2609,8 @@ class A2uiDevice(Base):
     )
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Migration 161: the owner has allowed this device to use the owner's chat. Off by default; only the owner sets it.
+    chat_allowed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
 
 
 class A2uiOutbox(Base):

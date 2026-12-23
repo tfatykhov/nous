@@ -141,9 +141,10 @@ def create_app(
 
     # The owner routes require the owner's or the proxy's secret (nous/api/owner_guard.py). A paired companion
     # device's token is looked up in the device store (nous/api/companion_devices.py), which reads the database only
-    # when a call carries a device token.
+    # when a call carries a device token. Only while the companion is on: its device routes, revoke among them, are
+    # mounted only then.
     devices = DeviceStore(database, settings.agent_id)
-    owner_guard = OwnerGuard(settings, devices=devices)
+    owner_guard = OwnerGuard(settings, devices=devices if settings.a2ui_enabled else None)
     if not owner_guard.configured:
         logger.warning(
             "Neither NOUS_OWNER_ROUTE_SECRET_SHA256 nor NOUS_MCP_CLIENT_UI_SECRET_SHA256 is set to a SHA-256 digest, "
@@ -4763,9 +4764,18 @@ def create_app(
                     lambda session: push.deregister(device.installation_id, session=session),
                 )
 
-        devices.revoke_hooks.extend([drop_device_window, drop_device_push])
+        # First: a revoked phone's waiting chat reads and running replies end, before the hooks that wait for
+        # the database. The same when the owner switches its chat permission off (on_chat_denied).
+        devices.revoke_hooks.extend([owner_chat.device_denied, drop_device_window, drop_device_push])
         routes.extend(
-            build_device_routes(store=devices, desk=PairingDesk(), guard=owner_guard, settings=settings, bus=bus)
+            build_device_routes(
+                store=devices,
+                desk=PairingDesk(),
+                guard=owner_guard,
+                settings=settings,
+                bus=bus,
+                on_chat_denied=owner_chat.device_denied,
+            )
         )
     if service_store is not None and sandbox_services is not None:
         from nous.api.service_credential_routes import build_service_credential_routes

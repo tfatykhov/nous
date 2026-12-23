@@ -296,7 +296,7 @@ async def test_the_list_has_live_devices_and_the_twenty_latest_revoked_and_no_se
     assert len(gone) == 20
     assert {entry["name"] for entry in gone} == {d.name for d in revoked[2:]}
     for entry in listed:
-        assert set(entry) == {"id", "name", "created_at", "last_seen_at", "revoked_at"}
+        assert set(entry) == {"id", "name", "created_at", "last_seen_at", "revoked_at", "chat_allowed"}
     text = repr(listed)
     assert live_token not in text and hashlib.sha256(live_token.encode()).hexdigest() not in text
     assert "inst-" not in text
@@ -780,7 +780,8 @@ async def test_the_list_reports_the_pairing_state_and_the_redeem_limit(make_rig)
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
         return response.json()
 
-    assert await listed() == {"devices": [], "pairing": None, "redeem": {"limited": False}}
+    empty = {"devices": [], "pairing": None, "redeem": {"limited": False}, "chat": {"enabled": False}}
+    assert await listed() == empty
     code = await _open(rig, "Desk phone")
     assert (await listed())["pairing"] == {"state": "open", "expires_in": CODE_TTL_SECONDS, "tries_left": 5}
     await _redeem(rig, _wrong(code))
@@ -789,7 +790,7 @@ async def test_the_list_reports_the_pairing_state_and_the_redeem_limit(make_rig)
     body = await listed()
     assert body["pairing"] == {"state": "used"}
     assert [d["name"] for d in body["devices"]] == ["Desk phone"]
-    assert set(body["devices"][0]) == {"id", "name", "created_at", "last_seen_at", "revoked_at"}
+    assert set(body["devices"][0]) == {"id", "name", "created_at", "last_seen_at", "revoked_at", "chat_allowed"}
 
     shut = await _open(rig)
     for n in range(5):
