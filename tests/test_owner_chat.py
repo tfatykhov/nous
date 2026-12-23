@@ -1189,7 +1189,7 @@ async def test_the_sweep_deletes_rows_older_than_a_year_of_this_agent_with_the_s
     old = await put(env, "user", age=year)
     hidden = await put(env, "user", age=year, status="deleted")
     stranger = await put(env, "user", age=year, agent=other)
-    recent = await put(env, "user", age=3600)
+    recent = await put(env, "user", age=364 * 86400)
     assert await env.chat.sweep() == 2
     assert {r.id for r in await rows(env)} >= {recent} and not {old, hidden} & {r.id for r in await rows(env)}
     async with env.db.inner.session() as s:

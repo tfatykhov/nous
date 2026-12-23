@@ -328,3 +328,18 @@ async def test_the_shared_sender_keeps_its_own_failure_line_for_its_other_caller
     assert await M._telegram_text_push(settings)("x") is False
     lines = [r for r in caplog.records if r.name == "nous.main"]
     assert len(lines) == 1 and lines[0].exc_info is not None
+
+
+async def test_the_app_runs_the_sweep_of_old_chat_messages_from_start_to_stop(tmp_path, stand_ins) -> None:
+    app = M.build_app(_settings(tmp_path))
+    swept = asyncio.Event()
+
+    async def sweep() -> int:
+        swept.set()
+        return 0
+
+    app.state.owner_chat.sweep = sweep
+    async with app.router.lifespan_context(app):
+        await asyncio.wait_for(swept.wait(), 5)
+        assert not app.state.chat_retention_task.done()
+    assert app.state.chat_retention_task.done()
