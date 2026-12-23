@@ -41,6 +41,12 @@ class ChatChartTest {
             """{"kind":"bar","title":"T","unit":"","labels":["A"],"series":[]}""")) assertNull(of(bad), bad)
     }
 
+    @Test fun a_chart_has_at_most_four_lines() {
+        fun lines(n: Int) = of("""{"kind":"line","title":"T","unit":"","labels":["A"],"series":[${List(n) { """{"name":"N$it","values":[$it]}""" }.joinToString()}]}""")
+        assertEquals(4, (lines(4) as ChatChart.Plot).series.size)
+        assertNull(lines(5))
+    }
+
     @Test fun numbers_without_an_end_or_too_far_apart_are_not_drawn() {
         assertEquals(listOf(1.0, null), (of(line("[1,1e999]")) as ChatChart.Plot).series[0].values)
         val far = of(line("[1e308,-1e308]"))!!

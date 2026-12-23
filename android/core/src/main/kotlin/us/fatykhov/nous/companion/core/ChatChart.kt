@@ -77,7 +77,7 @@ sealed interface ChatChart {
                     val series = o.getValue("series").jsonArray.map { it.jsonObject }.map { line ->
                         Series(line.words("name"), line.getValue("values").jsonArray.map { v -> (v as JsonPrimitive).takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() } })
                     }
-                    Plot(title, kind == "bar", o["unit"]?.stringOrNull.orEmpty(), labels, series).takeIf { series.isNotEmpty() && series.all { it.values.size == labels.size } }
+                    Plot(title, kind == "bar", o["unit"]?.stringOrNull.orEmpty(), labels, series).takeIf { series.size in 1..4 && series.all { it.values.size == labels.size } }
                 }
                 "figures" -> Figures(title, o.getValue("items").jsonArray.map { it.jsonObject }.map { Item(it.words("label"), it.words("value"), it["delta"]?.stringOrNull.orEmpty(), it["tone"]?.stringOrNull.orEmpty()) })
                 else -> null
