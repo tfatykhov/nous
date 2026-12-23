@@ -95,14 +95,14 @@ class PairingScreenTest {
     /** From Settings to the Pair screen, and back once the phone is paired. */
     private fun pairIn(g: AppGraph, code: String = "K7QM2XRD") {
         rule.setContent { CompanionApp(g, Route.Settings) { } }
-        rule.onNodeWithText("Not allowed").assertExists()
+        rule.onNode(hasText("Answer cards") and hasText("Not allowed")).assertExists()
         rule.onNodeWithText("Pair this phone").performScrollTo().performClick()
         typeCode(code)
     }
 
     private fun assertStillNotPaired() {
         rule.onNodeWithText("Back").performClick()
-        rule.onNodeWithText("Not allowed").assertExists()
+        rule.onNode(hasText("Answer cards") and hasText("Not allowed")).assertExists()
     }
 
     @Test fun settings_pairs_with_a_typed_code_and_unpairs() {
