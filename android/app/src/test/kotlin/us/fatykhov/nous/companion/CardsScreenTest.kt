@@ -25,6 +25,7 @@ import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -41,8 +42,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -87,8 +88,8 @@ import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.data.AppGraph
-import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.push.Notifications
+import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 import us.fatykhov.nous.companion.ui.Themes
@@ -415,7 +416,6 @@ class CardsScreenTest {
         rule.onNodeWithText("You answered", substring = true).assertDoesNotExist()
     }
 
-    /** The person has gone on before Nous replies. The next look at the list says how it went, once. */
     /** The alert asked for this answer. "Ask me later" is none, so that alert stays. */
     @Test fun an_answer_that_nous_took_ends_its_alert() {
         answering()
@@ -441,6 +441,7 @@ class CardsScreenTest {
         words("This phone could not do that.").assertExists()
     }
 
+    /** The person has gone on before Nous replies. The next look at the list says how it went, once. */
     @Test fun a_reply_after_leaving_is_there_on_return() {
         approval("1", "Send the December newsletter?", "Send it", "Don't send")
         show()
@@ -614,6 +615,32 @@ class CardsScreenTest {
         assertEquals(listOf(gate("2")), presses.map { it.first })
     }
 
+    /** The buttons were grey until now, and the card may have waited since long ago. */
+    @Test fun buttons_that_only_now_came_alive_take_no_answer_at_first() {
+        answering()
+        approval("1", "Send the December newsletter?", "Send it", "Don't send")
+        graph.store.connection = Connection.CONNECTING
+        show()
+        rule.runOnIdle { graph.store.connection = Connection.LIVE }
+        words("Send it").performClick()
+        assertNothingSent()
+        words(moved).assertExists()
+    }
+
+    /** The line can come below the edge of the screen. To bring it up would move the buttons that the person is about to press again. */
+    @Test fun a_press_that_did_not_count_moves_nothing() {
+        answering()
+        long("1"); long("2")
+        show()
+        words("Yes 1").performScrollTo()
+        rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"${gate("1")}","components":[${text("opt_0_l", "Oui 1")}]}}""") }
+        val before = bounds("Oui 1")
+        words("Oui 1").performClick()
+        words(moved).assertExists()
+        assertEquals(before, bounds("Oui 1"))
+        assertNothingSent()
+    }
+
     @Test fun a_button_with_new_words_takes_no_answer_at_first() {
         answering()
         approval("1", "Send the December newsletter?", "Send it", "Don't send")
@@ -701,6 +728,14 @@ class CardsScreenTest {
     }
 
     /** Only the list knows since when. A card that came while the app was open has no such line, and no time is made up. */
+    /** A screen reader would stop at a heading that says nothing. */
+    @Test fun an_approval_without_a_title_has_no_empty_heading() {
+        approval("1", "", "Send it", "Don't send", summary = "It is ready.")
+        show()
+        words("It is ready.").assertExists()
+        rule.onAllNodes(isHeading and hasText("", substring = false)).assertCountEquals(0)
+    }
+
     @Test fun an_approval_says_since_when_it_waits_or_nothing() {
         approval("1", "Send the December newsletter?", "Send it", summary = "It is ready for 214 readers.")
         approval("2", "Which story should lead the page?", "Harbour at night")

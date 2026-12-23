@@ -60,7 +60,7 @@ import us.fatykhov.nous.companion.ui.rememberShown
 import us.fatykhov.nous.companion.ui.str
 
 @Composable
-private fun CardTitle(words: String) = Text(words, style = NousType.cardTitle, color = LocalNousTheme.current.text, modifier = Modifier.semantics { heading() })
+private fun CardTitle(words: String) = if (words.isEmpty()) Unit else Text(words, style = NousType.cardTitle, color = LocalNousTheme.current.text, modifier = Modifier.semantics { heading() })
 
 @Composable
 fun ApprovalPanelView(node: Node.Render) {

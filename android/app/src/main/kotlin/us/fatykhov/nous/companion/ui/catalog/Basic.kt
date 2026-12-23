@@ -320,8 +320,8 @@ fun IconView(node: Node.Render) {
 
 // --------------------------------------------------------------- Button
 
-/** What became of a press, in words. They are shown when it was not [taken], and spoken always. */
-private data class Pressed(val words: String, val taken: Boolean = false, val refusal: Refusal? = null)
+/** What became of a press, in words. They are shown when it was not [taken], and spoken always. A press that was [held] back did not count. */
+private data class Pressed(val words: String, val taken: Boolean = false, val refusal: Refusal? = null, val held: Boolean = false)
 
 /** Buttons that stand together share one, so that its words get the whole width below them. */
 private val LocalPressed = compositionLocalOf<MutableState<Pressed?>?> { null }
@@ -343,7 +343,8 @@ private fun BelowButtons(pressed: Pressed?) {
     if (pressed != null && !pressed.taken) {
         val view = remember { BringIntoViewRequester() }
         Column(Modifier.padding(top = 8.dp).bringIntoViewRequester(view)) { ActionError(pressed.words, pressed.refusal) }
-        LaunchedEffect(pressed) { list.scrollTo(view) }   // it may be below the edge of the screen
+        // It may be below the edge of the screen. After a press that was held back the buttons stay where they are: the next press is about to come.
+        LaunchedEffect(pressed) { if (!pressed.held) list.scrollTo(view) }
     }
     if (list == null) Spoken(pressed?.words.orEmpty())
 }
@@ -416,7 +417,7 @@ fun ButtonView(node: Node.Render) {
         val action = node.props["action"] as? JsonObject
         val fc = action?.get("functionCall") as? JsonObject
         val ev = action?.get("event") as? JsonObject
-        if (steady?.tooSoon() == true) tell(Pressed("This card just moved or changed. Check it and press again."))
+        if (steady?.tooSoon() == true) tell(Pressed("This card just moved or changed. Check it and press again.", held = true))
         else if (fc != null) {
             try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { tell(Pressed("This phone could not do that.")) }
         } else if (ev != null && !paused()) {   // asked again: a second finger can be faster than the drawing of the pause
@@ -439,8 +440,8 @@ fun ButtonView(node: Node.Render) {
                 } finally {
                     host.graph.sending.remove(host.surfaceId)
                     host.store.replied(host.surfaceId, answered)
-                    busy = false
                     if (host.surfaceId in host.store.answered) Notifications.cancel(host.graph.appContext, host.surfaceId)   // not that of a new question under this id
+                    busy = false
                 }
             }
         }

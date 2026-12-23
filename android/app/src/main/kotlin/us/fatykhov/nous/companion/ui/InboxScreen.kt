@@ -101,6 +101,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
             shown = value; height = room
         }
     }
+    LaunchedEffect(conn) { list.movedAt = SystemClock.uptimeMillis() }   // the buttons come alive again
     // While this screen is open a card keeps its place and a new one comes last, so that nothing slides under a finger.
     val places = remember { LinkedHashSet<String>() }
     places += answered.keys   // also one whose reply came after the person had left
