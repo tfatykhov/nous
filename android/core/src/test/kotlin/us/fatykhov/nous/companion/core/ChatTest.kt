@@ -1264,12 +1264,13 @@ class ChatTest {
         assertTrue(chat.newChatLost)
         assertEquals(emptyList(), server.sent.filter { it.first != null })
 
-        // One that is refused is dropped as well, and what was typed behind it goes on.
-        server.answer(NEW, error(400, "BAD_REQUEST")); server.answer(SEND, accepted(104))
+        // One that is refused is dropped as well, and what was typed behind it is set aside in the same way.
+        server.answer(NEW, error(400, "BAD_REQUEST"))
         chat.newChat(); chat.send("Next"); runCurrent()
         assertTrue(chat.newChatLost)
-        assertEquals(listOf("Hello", "Next"), chat.entries.map { it.text })
-        assertEquals("Next", server.sent.last().first)
+        assertEquals(listOf("Hello" to true, "Next" to true), chat.entries.map { it.text to it.setAside })
+        assertEquals(emptyList(), server.sent.filter { it.first != null })
+        assertFalse(chat.sending)
     }
 
     @Test fun a_second_reread_of_one_message_asks_again() = runTest {
@@ -1345,5 +1346,16 @@ class ChatTest {
             assertEquals(if (origin == "telegram") ChatButton.SEND_OFF else ChatButton.STOP, chat.button, origin)
             chat.onScreen(false)
         }
+    }
+
+    @Test fun after_forget_the_next_server_is_asked_as_a_first_one() = runTest {
+        val (server, chat) = opened(page("first-page"))
+        server.answer(NEW, error(400, "BAD_REQUEST")); chat.newChat(); runCurrent()
+        assertTrue(chat.newChatLost)
+        chat.forget()
+        assertFalse(chat.newChatLost)
+        // It is paired again, with a server that has no chat: nothing read before says that there is one.
+        server.answer(LIST, res(404, "Not Found")); chat.onScreen(true); runCurrent()
+        assertEquals(ChatState.NO_CHAT, chat.state)
     }
 }

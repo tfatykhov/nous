@@ -380,7 +380,8 @@ class Chat(
             (taken?.get("new") as? JsonPrimitive)?.booleanOrNull == true -> replace(entry.clientId) { null }
             reply != null -> replace(entry.clientId) { it.copy(accepted = true, replyId = reply) }
             answer == null || busy || answer.status < 400 -> return false
-            entry.text == null -> { newChatLost = true; replace(entry.clientId) { null } }
+            // What was typed behind it was meant for the new chat: it does not go into the old one by itself.
+            entry.text == null -> { newChatLost = true; replace(entry.clientId) { null }; giveUp() }
             else -> replace(entry.clientId) { it.copy(refusal = answer.refusal) }
         }
         return true
@@ -419,6 +420,9 @@ class Chat(
         end()
         clear()
         kept = Kept()
+        pageRead = false   // the next server may be another one
+        newChatLost = false
+        busy = false
         say(ChatState.NOT_PAIRED)
     }
 
