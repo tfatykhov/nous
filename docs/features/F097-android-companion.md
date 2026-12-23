@@ -341,7 +341,7 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 - **First stored, then sent.** A tap on Send stores the message with an id of its own and empties the field, both in one write. Only then does the request go out. Every try carries the same id (`client_id`), so the server counts them as one message.
 - **One at a time, in the order of the taps.** The next one goes when the server has accepted or refused the one before, not when its reply is there. Otherwise two messages could change places, or one could land on the wrong side of a New chat.
 - **By itself only for a minute after the last tap.** Without an answer, or after an error of the server, the app tries again after 1, 2, 4 … s; while Nous is busy (429), every 5 s. Then the message reads "Not sent. Tap to try again". An old "yes, do it" must not go into a conversation that has moved on. For the same reason a new start of the app sends nothing by itself.
-- A new tap on Send, New chat or "Try again" sends all that waits. What waited when the chat was switched off goes only when it is tapped itself.
+- A new tap on Send, New chat or "Try again" sends all that waits. What waited when the chat was off, missing or not for this phone goes only when it is tapped itself.
 - **A refusal of the message itself is final,** for example when it is too long. The server's sentence stands below it, and a tap puts the text back into the empty field.
 - Under a question whose reply failed or was cut off without a word stands "Send again". It sends the same text as a new message.
 
