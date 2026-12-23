@@ -38,4 +38,16 @@ class BarUnitTest {
         rule.onAllNodesWithText("-€5").assertCountEquals(3)
         rule.onAllNodesWithText("920 kWh").assertCountEquals(1)
     }
+
+    private fun show(model: String, parts: String) {
+        val graph = AppGraph(ApplicationProvider.getApplicationContext())
+        graph.store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":$model,"components":[{"id":"root","component":"Column","children":["a","b"]},$parts]}}""").jsonObject)
+        rule.setContent { NousThemed(Themes.day) { CompositionLocalProvider(LocalSurfaceHost provides SurfaceHost(graph, "s")) { Render("root", null, 0, emptyList()) } } }
+    }
+
+    @Test fun a_tile_shows_the_sign_of_a_currency_before_the_number() {
+        show("{}", """{"id":"a","component":"MetricCard","label":"to pay","value":"64","unit":"€"},{"id":"b","component":"ScoreCard","title":"Left","value":"-5","unit":"€","items":[]}""")
+        rule.onAllNodesWithText("€64").assertCountEquals(1)
+        rule.onAllNodesWithText("-€5").assertCountEquals(1)
+    }
 }

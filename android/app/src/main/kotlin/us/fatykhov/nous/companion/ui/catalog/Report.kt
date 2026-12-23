@@ -79,8 +79,6 @@ private fun rows(host: us.fatykhov.nous.companion.ui.SurfaceHost, node: Node.Ren
 @Composable
 private fun Omitted(omitted: Int?) { if (omitted != null) Text(Functions.omittedNote(omitted), style = NousType.small, color = LocalNousTheme.current.muted) }
 
-private fun unitJoin(value: String, unit: String) = if (unit.isEmpty()) value else if (Figure.isTightUnit(unit)) "$value$unit" else "$value $unit"
-
 @Composable
 fun MetricCardView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
@@ -90,7 +88,7 @@ fun MetricCardView(node: Node.Render) {
     val label = host.text(node.props["label"], node.scope)
     Tile {
         Column(Modifier.semantics(mergeDescendants = true) { }) {   // one stop for a screen reader
-            Text(unitJoin(host.text(node.props["value"], node.scope), host.text(node.props["unit"], node.scope)), style = NousType.figure, color = t.text)
+            Text(Figure.withUnit(host.text(node.props["value"], node.scope), host.text(node.props["unit"], node.scope)), style = NousType.figure, color = t.text)
             Text(label, style = NousType.pill, color = t.muted)
             host.text(node.props["delta"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.pill, color = t.toneInk(tone)) }
         }
@@ -109,7 +107,7 @@ fun ScoreCardView(node: Node.Render) {
     val prose = when (cardFormat) { "figure" -> false; "prose" -> true; else -> items.any { r -> val f = r.str("format"); f == "prose" || (f != "figure" && !Figure.isFigureValue(Functions.toDisplayString(r["value"]))) } }
     Tile {
         Head(host.text(node.props["title"], node.scope), host.text(node.props["status"], node.scope), tone)
-        host.text(node.props["value"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(unitJoin(it, host.text(node.props["unit"], node.scope)), style = NousType.figure, color = t.text) }
+        host.text(node.props["value"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(Figure.withUnit(it, host.text(node.props["unit"], node.scope)), style = NousType.figure, color = t.text) }
         host.text(node.props["caption"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted) }
         if (items.isNotEmpty()) Hairline()
         for (r in items) {
