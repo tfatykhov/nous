@@ -614,6 +614,9 @@ class ConnectScreensTest {
         answer = { if (it == "/a2ui/surfaces") json(403, rejected) else null }
         rule.runOnIdle { graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "My phone", null), base); graph.engine.connect() }
         reach(PairingWords.INBOX_UNPAIRED_TITLE, "Pair this phone")
+        answer = { if (it == "/a2ui/surfaces") json(403, notPaired) else null }   // as when cards are switched off
+        rule.runOnIdle { graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "My phone", null), base); graph.engine.connect() }
+        reach(PairingWords.UNCHECKED_TITLE, "Try again")
         answer = { if (it == "/a2ui/surfaces") json(503, "") else null }
         rule.runOnIdle { graph.engine.connect() }
         reach("Can't reach Nous", "Try again")

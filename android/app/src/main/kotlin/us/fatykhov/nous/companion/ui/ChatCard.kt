@@ -219,13 +219,16 @@ private fun CloseForGood(name: String, footer: String, failed: (ActionResult?) -
     ) { Text("Close for good") }
     if (asked) AskFirst("Close $name for good?", "Nous would have to build it again.", "Close for good", "Keep it", onDismiss = { asked = false }, onConfirm = {
         asked = false
-        if (host.surfaceId !in graph.sending) {
+        if (host.surfaceId !in graph.sending && graph.store.connection == Connection.LIVE) {
             failed(null)
             graph.sending[host.surfaceId] = Unit
             // Not the screen's own scope: the call goes on when the chat is left.
             graph.mainScope.launch {
                 try {
-                    graph.engine.postAction(host.surfaceId, "app.close", footer, JsonObject(emptyMap())).let { if (!it.ok) failed(it) }
+                    graph.engine.postAction(host.surfaceId, "app.close", footer, JsonObject(emptyMap())).let {
+                        // Nous can take the press and still not close the app. Only `resolved` says that it is gone.
+                        if (!it.ok || it.resolved != true) failed(it.copy(message = it.message.ifEmpty { "Nous did not close this app. Press again to retry." }))
+                    }
                 } finally {
                     graph.sending.remove(host.surfaceId)
                 }

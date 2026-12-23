@@ -341,6 +341,9 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 - The list keeps its end in view while a reply grows. For a reader who has scrolled up it stays where it is.
 - The text of a reply can be selected. Its web and mail links open outside the app.
 - What Nous is doing stands in words below the reply ("Nous is thinking", "40 seconds since you asked"). A reply that ended early says "Stopped", "Nous could not finish this reply" or "This reply was cut off". While the chat is off, one still being written says "Nous finishes this reply. You see it when chat is on again." A screen reader hears that work has begun and that the reply is there (one under 300 characters in full), not the text as it grows; also "No connection to Nous", "Connected again" and "New chat started".
+- When the server sends the steps of a reply, they stand in place of those words: "Nous is working" with the whole time, the running step with its reason and time, and the last three before it; earlier ones are behind a button. The app counts the time on from the moment the values came in, once a second and only while the reply is on the screen. A step of a minute or more says "This step is taking long.", and "You can wait or press Stop." while the button is Stop and ends this reply. An ended reply shows one line ("7 steps, 4 min 12 sec. 1 did not work.") that opens to all its steps. A screen reader hears the name of each new step once, never the time.
+- When Nous answers but cannot check a paired phone, as when cards are switched off, the chat and the list say "Nous can't check this phone" and that the connection works, and the app goes on trying.
+- The app asks for `tables=1` and draws a table with the layout of the cards' `DataTable`, without its limit of six columns. One wider than the text moves sideways; columns past the widest table the phone can draw are left out, and a line below says how many. While a reply grows, a table that has only begun is held back until its second line is there.
 
 **Sending**
 
@@ -377,7 +380,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 - **The app opens on the chat,** and Back leads there from the cards and Settings; without a chat, Back leads to the cards. When the first answer says that the chat is off or that the server has none, the app goes to the cards once, unless a message or a draft is held or the person has gone somewhere else. A phone that is not paired, or may not chat, stays on the chat, where the notice says what helps. "Chat" is always in the bar at the bottom, so nothing appears by itself later.
 - **Removing the phone,** or a token that Nous rejects (§7.5), ends every request of the chat and deletes messages, draft and unsent messages. "Remove this phone" does this first, so nothing goes out while Nous is asked.
 
-**Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. The app does not show the timed steps of a reply yet, and tables reach it as lists (it does not ask for `tables=1`). A tablet shows the phone's one column. A micro-app appears when it is finished, not part by part.
+**Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. A tablet shows the phone's one column. A micro-app appears when it is finished, not part by part.
 
 ## 8. Rendering parity
 

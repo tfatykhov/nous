@@ -70,6 +70,8 @@ import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.Markdown
+import us.fatykhov.nous.companion.core.Step
+import us.fatykhov.nous.companion.core.Steps
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.ChatPlace
 import us.fatykhov.nous.companion.ui.ChatScreen
@@ -319,6 +321,48 @@ class ChatScreenTest {
         }
         hold(talk, ChatState.NOT_CONNECTED)
         says("Nous is working on it")
+    }
+
+    private fun steps(vararg items: Step) = Steps(20.0, items.toList(), SystemClock.elapsedRealtime())
+    private val searching = Step("search", "Searching the web", null, "running", 11.0, 1)
+
+    @Test fun steps_stand_in_place_of_the_words_for_what_nous_is_doing() {
+        val asked = Instant.ofEpochMilli(System.currentTimeMillis() - 41_000).toString()
+        val running = reply(2, text("so far"), status = "running", activity = "tool", at = asked).copy(steps = steps(searching))
+        open()
+        hold(listOf(yours(1, "q"), running))
+        says()
+        rule.onAllNodesWithText("since you asked", substring = true).assertCountEquals(0)
+        assertTrue(top("so far") < top("Nous is working"))
+        rule.onNodeWithText("press Stop", substring = true).assertDoesNotExist()
+
+        hold(listOf(yours(1, "q"), running.copy(steps = null)))
+        says("Nous is working on it")
+
+        hold(listOf(yours(1, "q"), running), ChatState.OFF)
+        says("Nous finishes this reply. You see it when chat is on again.")
+        assertEquals(0, count("Nous is working"))
+
+        hold(listOf(yours(1, "q"), running.copy(status = "stopped", steps = steps(searching.copy(state = "stopped")))))
+        says("Stopped")
+        assertEquals(1, count("1 step, 20 sec."))
+    }
+
+    @Test fun only_the_reply_that_stop_ends_speaks_of_stop() {
+        val slow = searching.copy(seconds = 70.0)
+        val old = reply(2, status = "running").copy(steps = steps(slow))
+        hold(listOf(yours(1, "q"), old))
+        open()
+        assertEquals(1, count("This step is taking long. You can wait or press Stop."))
+        rule.runOnIdle { held.draft = "Als" }
+        assertEquals("the button is Send now", 1, count("This step is taking long."))
+        rule.runOnIdle { held.draft = "" }
+        assertEquals(1, count("This step is taking long. You can wait or press Stop."))
+        hold(listOf(yours(1, "q"), old, newChat(3), yours(4, "next"), reply(5, status = "running").copy(session = "s-2", steps = steps(searching))))
+        assertEquals(0, count("This step is taking long. You can wait or press Stop."))
+        assertEquals(1, count("This step is taking long."))
+        hold(listOf(yours(1, "q"), old.copy(origin = "telegram")))
+        assertEquals(1, count("This step is taking long."))
     }
 
     // ------------------------------------------------------------------ New chat
@@ -603,7 +647,7 @@ class ChatScreenTest {
     @Test fun older_messages_are_asked_for_near_the_top() {
         hold(talk(51L..100L), hasOlder = true)
         open()
-        fun olderPages() = asked.count { it.endsWith("?before=51") }
+        fun olderPages() = asked.count { it.endsWith("?before=51&tables=1") }
         assertEquals(0, olderPages())
         repeat(12) { list.performTouchInput { swipeDown() }; rule.waitForIdle() }
         assertEquals("one at a time", 1, olderPages())
@@ -882,6 +926,19 @@ class ChatScreenTest {
 
     private fun aMomentLater() { rule.mainClock.advanceTimeBy(3_000); rule.waitForIdle() }
 
+    @Test fun each_step_is_said_once_without_its_time_or_a_later_reason() {
+        fun working(vararg items: Step) = hold(listOf(yours(1, "q"), growing(2, activity = "tool").copy(steps = steps(*items))))
+        hold(listOf(yours(1, "q")))
+        open()
+        working(searching)
+        assertEquals(listOf("Nous is working on it. Searching the web"), aloud())
+        aMomentLater()
+        working(searching.copy(seconds = 14.0, detail = "To find a cabin"))
+        assertEquals(emptyList<String>(), aloud())
+        working(searching.copy(label = "Searched the web", state = "done"), Step("browser", "Using the browser", null, "running", 0.0, 1))
+        assertEquals(listOf("Using the browser"), aloud())
+    }
+
     @Test fun growing_text_announces_nothing_and_the_end_is_said_once() {
         val talk = talk(1L..2L)
         open()
@@ -945,6 +1002,16 @@ class ChatScreenTest {
         aMomentLater()
         rule.onNodeWithText("New chat").assertHasClickAction().performClick()
         assertEquals(listOf("New chat started"), aloud())
+    }
+
+    @Test fun a_phone_that_is_not_checked_has_a_connection() {
+        open()
+        hold(talk(1L..2L))
+        rule.runOnIdle { set("unchecked", true) }
+        hold(talk(1L..2L), ChatState.NOT_CONNECTED)
+        rule.onNodeWithText("cards may be switched off", substring = true).assertIsDisplayed()
+        rule.onAllNodesWithText("No connection to Nous").assertCountEquals(0)
+        assertEquals(listOf("Nous can't check this phone"), aloud())
     }
 
     @Test fun an_old_reply_is_no_news_when_the_connection_comes_late() {
