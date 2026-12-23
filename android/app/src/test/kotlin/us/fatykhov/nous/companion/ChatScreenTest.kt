@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion
 
+import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -69,6 +71,7 @@ import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.ChatChart
+import us.fatykhov.nous.companion.core.ChatFile
 import us.fatykhov.nous.companion.core.ChatMessage
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.ChatState
@@ -332,6 +335,21 @@ class ChatScreenTest {
 
     private fun steps(vararg items: Step) = Steps(20.0, items.toList(), SystemClock.elapsedRealtime())
     private val searching = Step("search", "Searching the web", null, "running", 11.0, 1)
+
+    @Test fun what_the_owner_attached_stands_at_the_right_also_without_words() {
+        fun file(kind: ChatFile.Kind, name: String, type: String, side: Int? = null) = ChatPart.File(ChatFile(kind, "00000000-0000-4000-8000-00000000000${kind.ordinal}", name, type, 9, side, side, null))
+        val picture = file(ChatFile.Kind.IMAGE, "kiln.png", "image/png", 200); val paper = file(ChatFile.Kind.FILE, "plan.pdf", "application/pdf")
+        open()
+        File(graph.appContext.cacheDir, "chat-files").run { deleteRecursively(); mkdirs(); File(this, picture.file.id).outputStream().use { Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        hold(listOf(yours(1, "").copy(parts = listOf(picture, paper)), reply(2, text("Thank you."))))
+        val at = rule.onNodeWithContentDescription("You: Picture: kiln.png").getUnclippedBoundsInRoot()
+        assertEquals("at the right edge", 374f, at.right.value, 1f); assertEquals(200f, (at.right - at.left).value, 1f)
+        rule.onNodeWithText("plan.pdf").assertExists()
+        rule.onNodeWithText("This needs a newer app.").assertDoesNotExist()
+        hold(listOf(yours(1, "").copy(parts = listOf(picture, text("Is it hot?"))), reply(2, status = "failed")))
+        assertTrue(rule.onNodeWithText("Is it hot?").getUnclippedBoundsInRoot().top >= rule.onNodeWithContentDescription("You: Picture: kiln.png").getUnclippedBoundsInRoot().bottom)
+        says("Nous could not finish this reply")   // no "Send again": the picture would be missing
+    }
 
     /** Top and height of every sign on the screen, looked for at the left edge of a reply, below the bar. */
     private fun signs(): List<Pair<Int, Int>> {

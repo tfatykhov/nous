@@ -50,17 +50,17 @@ import us.fatykhov.nous.companion.data.Viewing
 
 internal fun ChatFile.saveable() = Saveable(FileSource.of(this), name, openAs ?: mediaType.ifEmpty { "application/octet-stream" }, openAs)
 
-/** What Nous attached to a reply. */
+/** What Nous attached to a reply, or, when it is [mine], the owner to a message: then a picture stands at the right. */
 @Composable
-internal fun ReplyFile(file: ChatFile, graph: AppGraph) {
+internal fun ReplyFile(file: ChatFile, graph: AppGraph, mine: Boolean = false) {
     val saveable = remember(file) { file.saveable() }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), if (mine) Alignment.End else Alignment.Start) {
         when (file.kind) {
-            ChatFile.Kind.IMAGE -> ReplyPicture(file, saveable, graph)
-            ChatFile.Kind.VIDEO -> FileRow(saveable, file.info, graph) {
+            ChatFile.Kind.IMAGE -> ReplyPicture(file, saveable, graph, mine)
+            ChatFile.Kind.VIDEO -> FileRow(saveable, file.info, graph, mine) {
                 PlayButton("Play video: ${file.description}") { graph.view(Viewing(saveable, file.description, VideoPlayer(graph.appContext))) }
             }
-            ChatFile.Kind.FILE -> FileRow(saveable, file.info, graph)
+            ChatFile.Kind.FILE -> FileRow(saveable, file.info, graph, mine)
         }
         if (!file.caption.isNullOrEmpty()) Text(file.caption!!, style = NousType.small, color = LocalNousTheme.current.muted)
     }
@@ -68,7 +68,7 @@ internal fun ReplyFile(file: ChatFile, graph: AppGraph) {
 
 /** At the width of the reply, at most 320 high and never larger than the picture is. The room is there before it comes. */
 @Composable
-private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: Boolean) = BoxWithConstraints(Modifier.fillMaxWidth(), if (mine) Alignment.TopEnd else Alignment.TopStart) {
     val t = LocalNousTheme.current
     val ratio = (file.width!! / file.height!!.toFloat()).coerceIn(0.2f, 5f)
     val width = min(min(maxWidth, file.width!!.dp), 320.dp * ratio); val height = width / ratio
@@ -77,7 +77,7 @@ private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph) = 
     val shape = RoundedCornerShape(Dimens.tile)
     val picture = look.picture
     val trouble = look.trouble
-    if (trouble != null) Column(Modifier.fillMaxWidth().heightIn(min = height), verticalArrangement = Arrangement.Center) {
+    if (trouble != null) Column(Modifier.fillMaxWidth().heightIn(min = height), Arrangement.Center, if (mine) Alignment.End else Alignment.Start) {
         if (trouble == Trouble.GONE) Text("No longer kept", style = NousType.small, color = t.muted)
         else {
             Text(if (trouble == Trouble.NO_ROOM) NO_ROOM else "This picture could not be loaded.", style = NousType.small, color = t.muted)
@@ -86,13 +86,13 @@ private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph) = 
     } else Box(
         Modifier.minimumInteractiveComponentSize().size(width, height).clip(shape).background(if (picture == null) t.surfaceHover else Color.Transparent)
             .clickable(enabled = picture != null, onClickLabel = "Open the picture", role = Role.Image) { graph.view(Viewing(saveable, file.description)) }
-            .semantics { contentDescription = file.spoken },
+            .semantics { contentDescription = if (mine) "You: ${file.spoken}" else file.spoken },
     ) { if (picture != null) PictureView(picture, null, Modifier.fillMaxSize()) }
 }
 
 /** The name with its end always in view, what it is, and the way to Downloads. */
 @Composable
-private fun FileRow(file: Saveable, info: String, graph: AppGraph, first: @Composable () -> Unit = {}) {
+private fun FileRow(file: Saveable, info: String, graph: AppGraph, mine: Boolean, first: @Composable () -> Unit = {}) {
     val t = LocalNousTheme.current
     val save = graph.downloads[file.source]
     val gone = (save as? Save.Failed)?.trouble == Trouble.GONE
@@ -101,6 +101,7 @@ private fun FileRow(file: Saveable, info: String, graph: AppGraph, first: @Compo
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!gone) first()
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                if (mine) Box(Modifier.size(1.dp).semantics { contentDescription = "You:" })
                 Text(file.name, style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                 Text(if (gone) "No longer kept" else info, style = NousType.small, color = t.muted)
             }

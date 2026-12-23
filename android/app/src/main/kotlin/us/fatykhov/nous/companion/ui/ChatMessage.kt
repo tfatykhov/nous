@@ -105,7 +105,7 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
             working = m.running && status != null && chat.state.open,
             steps = steps, canStop = m === written,
             sign = m === last && m.role != "user" && !m.running,
-            again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty(),
+            again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty() && m.parts.none { it is ChatPart.File },   // only words can be sent again
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
         )
     } + chat.entries.map { ChatRow(it.clientId, it.at, entry = it) }
@@ -151,7 +151,7 @@ internal fun ChatRowView(row: ChatRow, graph: AppGraph, chat: () -> Chat, place:
         row.dayAbove?.let { Day(it) }
         if (row.entry != null) EntryRow(chat, row.entry)
         if (row.message != null) when (row.message.role) {
-            "user" -> Question(row, row.message, chat)
+            "user" -> Question(row, row.message, graph, chat)
             "new" -> NewChatLine(row.at) { row.status?.let { Quiet(it, align = TextAlign.Center) } }
             else -> Reply(row, row.message, graph, chat, place, toNewest, openCard)
         }
@@ -197,10 +197,15 @@ internal fun NewChatLine(atMs: Long?, modifier: Modifier = Modifier, below: @Com
 }
 
 @Composable
-private fun Question(row: ChatRow, message: ChatMessage, chat: () -> Chat) {
+private fun Question(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () -> Chat) {
     val words = message.parts.filterIsInstance<ChatPart.Text>().joinToString("\n\n") { it.text }
-    YourWords(words) {
-        if (message.parts.any { it !is ChatPart.Text }) Quiet(NEWER_APP)
+    val files = message.parts.filterIsInstance<ChatPart.File>()
+    val odd = message.parts.any { it !is ChatPart.Text && it !is ChatPart.File }
+    if (files.isNotEmpty()) Column(Modifier.fillMaxWidth().wrapContentWidth(Alignment.End).fillMaxWidth(0.84f), Arrangement.spacedBy(12.dp)) {
+        for (one in files) ReplyFile(one.file, graph, mine = true)
+    }
+    if (words.isNotEmpty() || odd || row.status != null || row.again) YourWords(words) {
+        if (odd) Quiet(NEWER_APP)
         row.status?.let { Quiet(it) }
         // Its words end where the bubble ends, the button's own room lies beside it.
         if (row.again) NousButton(
