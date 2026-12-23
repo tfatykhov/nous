@@ -55,7 +55,7 @@ def world(db, tmp_path):
     w.chat = w.app.state.owner_chat
     w.root = tmp_path / "kept"
     w.chat.files = chat_files.ChatFiles(db, w.settings.agent_id, w.root)
-    w.source = tmp_path / 'café "bleu".png'
+    w.source = tmp_path / "blue.png"
     w.source.write_bytes(picture())
     w.http = AsyncMock()
     w.http.post.return_value = httpx.Response(200, json={"ok": True, "result": {"message_id": 87}})
@@ -106,6 +106,12 @@ async def test_tokenless_app_and_access(world):
     key = saved["id"]
     path = "files/" + key
     w.source.write_bytes(b"changed")
+    async with w.db.session() as s:
+        row = await s.get(ChatFile, UUID(key))
+        row.name = 'café "bleu".png'
+        await s.commit()
+    head = await _send(w.app, "HEAD", "/conversation/" + path, headers=HEADERS)
+    assert head.status_code == 200 and not head.content and int(head.headers["content-length"]) == len(picture())
     r = await read(w, path)
     assert r.status_code == 200 and r.content == picture()
     assert r.headers["content-type"] == "image/png"
@@ -267,6 +273,19 @@ def test_only_app_success_backs_a_claim_about_attaching_here():
     assert result.verified and result.claims[0].evidence == "exact"
 
 
+def test_app_attachment_backs_a_send_to_the_owner_only():
+    ledger = ExecutionLedger("files")
+    verifier = ClaimVerifier()
+    claim = "I've sent you the report"
+    ledger.record("send_file", {}, CHAT_FILE_SHOWN, "error")
+    assert not verifier.verify(claim, [], ledger).verified
+    ledger.record("send_file", {}, CHAT_FILE_SHOWN, "success")
+    result = verifier.verify(claim, [], ledger)
+    assert result.verified and result.claims[0].evidence == "exact"
+    for other in ("I emailed you the report.", "I sent the report via Telegram.", "I sent the report to Kim."):
+        assert not verifier.verify(other, [], ledger).verified
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("telegram", [True, False])
 async def test_refused_before_delivery(world, telegram):
@@ -303,6 +322,47 @@ async def test_non_chat_dispatch_has_no_injected_destination(world):
         with pytest.raises(ValueError):
             ExecutionContext(kind=kind, chat_delivery=ChatDelivery(True, AsyncMock()))
     assert w.http.post.await_count == 3 and not w.root.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [True, False])
+async def test_unavailable_volume_keeps_file_rows(world, caplog, missing):
+    w = world
+    turn = await w.chat._begin("companion", "Picture")
+    key = await w.chat.delivery(turn).save("blue.png", picture(), None)
+    await w.chat.finish(turn, "done")
+    async with w.db.session() as s:
+        row = await s.get(ChatFile, UUID(key))
+        row.created_at = datetime.now(UTC) - timedelta(days=2)
+        await s.commit()
+    w.root.rename(w.root.with_name("unmounted"))
+    if not missing:
+        w.root.mkdir()
+    with caplog.at_level("WARNING", logger=chat_files.__name__):
+        await w.chat.sweep()
+    async with w.db.session() as s:
+        assert await s.get(ChatFile, UUID(key)) is not None
+    assert len([r for r in caplog.records if r.name == chat_files.__name__]) == 1
+
+
+@pytest.mark.asyncio
+async def test_file_database_failure_does_not_stop_message_retention(world, caplog):
+    w = world
+    async with w.db.session() as s:
+        s.add(
+            ChatMessage(
+                agent_id=w.settings.agent_id,
+                role="user",
+                origin="companion",
+                status="done",
+                parts=[],
+                created_at=datetime.now(UTC) - timedelta(days=366),
+            )
+        )
+        await s.commit()
+    w.chat.files.sweep = AsyncMock(side_effect=RuntimeError("database unavailable"))
+    assert await w.chat.sweep() == 1
+    assert "Could not sweep chat files (RuntimeError)" in caplog.text
 
 
 @pytest.mark.asyncio

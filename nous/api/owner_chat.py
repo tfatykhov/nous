@@ -607,7 +607,7 @@ class OwnerChat:
         before = datetime.now(UTC) - timedelta(days=KEEP_DAYS)
         try:
             await self.files.sweep(before)
-        except OSError as exc:
+        except Exception as exc:
             logger.warning("Could not sweep chat files (%s)", type(exc).__name__)
         async with self._db.session() as s:
             result = await s.execute(

@@ -1828,21 +1828,20 @@ def evidence_level(claim: Claim, ev: Evidence) -> str:
     kind = CLAIM_KINDS[claim.kind]
     if ev.tool_name not in kind.capable_tools:
         return "none"
-    # a rule that reads no arguments is judged by the claim alone (its target;
-    # for a Telegram send its clause too), whether the arguments were kept ({}
-    # from the runner: a producer or a Telegram send carries none the verifier
-    # uses) or never given
     if ev.tool_name in _PRODUCERS:  # writes to memory or the companion: no destination
         return "none" if claim.target else "plausible"
     if ev.tool_name == "send_file":
         if claim.kind == "chat_file":
             return "exact" if ev.args.get("destination") == "reply" else "none"
-        if ev.args.get("destination") == "reply":
-            return "none"  # an attachment in the app proves no external send
+        attached = ev.args.get("destination") == "reply"
         if claim.target:
             return "none"
         # the whole sentence from the claim's clause on: "to the user — Bob", "to the user: Bob"
         sentence = claim.sentence or claim.clause or claim.text
+        # Both deliveries reach the owner. Only Telegram may have reached a different chat.
+        if attached and re.search(r"\b(?:telegram|send_telegram)\b", sentence, re.I):
+            return "none"
+        elsewhere = "none" if attached else "plausible"
         clause = claim.clause or ""
         if (clause and sentence.startswith(clause) and not _MAIN_RECIPIENT.search(sentence)
                 and not _NEW_SELF_HEAD.search(sentence)):
@@ -1852,15 +1851,15 @@ def evidence_level(claim: Claim, ev: Evidence) -> str:
             sentence = clause + _NOT_DONE.sub("", sentence[len(clause):])
         sentence = _STYLED.sub(r"\2", sentence)
         if _ELSEWHERE.search(sentence):
-            return "plausible"
+            return elsewhere
         # main's verdict, on main's input: each place it found must start a new self head
         read = claim.clause or claim.text
         if any(not _NEW_SELF_HEAD.match(read, m.start()) for m in _MAIN_ELSEWHERE.finditer(read)):
-            return "plausible"
+            return elsewhere
         head = _NEW_SELF_HEAD.search(sentence)
         if head and not (_OWNER_ONLY_REST.fullmatch(sentence, head.end())
                          and _BEFORE_HEAD.fullmatch(claim.opening + sentence[:head.start()])):
-            return "plausible"
+            return elsewhere
         return "exact"
     if not ev.args:  # names-only evidence from a legacy caller
         return "plausible"
