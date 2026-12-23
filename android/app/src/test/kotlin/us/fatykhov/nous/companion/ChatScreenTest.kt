@@ -579,11 +579,11 @@ class ChatScreenTest {
     }
 
     /** A card that is live here, with ten lines of its own. */
-    private fun receiveCard() = graph.store.apply(null, kotlinx.serialization.json.Json.parseToJsonElement(
-        """{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{},"components":[{"id":"root","component":"Column","children":["a","b","c","d","e"]},
+    private fun receiveCard(root: String = """"component":"Column","children":["a","b","c","d","e"]""") = graph.store.apply(null, kotlinx.serialization.json.Json.parseToJsonElement(
+        """{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{},"components":[{"id":"root",$root},
         ${"abcde".toList().joinToString { """{"id":"$it","component":"Text","text":"row $it\n\nsecond $it"}""" }}]}}""") as kotlinx.serialization.json.JsonObject)
 
-    private fun card() = ChatPart.Surface("s", "Three rooms", "report", "open", null)
+    private fun card(state: String = "open") = ChatPart.Surface("s", "Three rooms", "report", state, null)
 
     @Test fun a_move_leaves_the_text_below_in_place() {
         receiveCard()
@@ -608,6 +608,37 @@ class ChatScreenTest {
         rule.runOnIdle { place.following = false; place.list.requestScrollToItem(21) }
         staysPut("question 23") { rule.runOnIdle { graph.store.keepAnswered("s", Answered("Three rooms", "Yes", "2026-12-22T14:05:00+00:00")) } }
         rule.onNodeWithText("You answered: Yes", substring = true).assertIsDisplayed()
+    }
+
+    /** A closed card stays as it is until the reply to its answer is here, so it can get lower long after its message has changed. */
+    @Test fun a_card_that_closes_late_leaves_the_text_below_in_place() {
+        receiveCard()
+        fun talk(state: String) = talk(1L..20L) + yours(21, "q") + reply(22, card(state)) + talk(23L..26L)
+        hold(talk("open"))
+        open()
+        rule.runOnIdle { graph.sending["s"] = Unit }
+        hold(talk("closed"))
+        atTheEnd()
+        rule.onNodeWithText("row a", substring = true).assertExists()
+        rule.runOnIdle { place.following = false }
+        hold(talk("closed") + talk(27L..60L))
+        staysPut("question 23") { rule.runOnIdle { graph.sending.remove("s") } }
+        rule.onNodeWithText("row a", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun a_section_that_the_reader_folds_gets_lower() {
+        receiveCard(root = """"component":"Section","layout":"accordion","title":"Details","child":"a"""")
+        hold(talk(1L..20L) + yours(21, "q") + reply(22, card()) + talk(23L..60L))
+        open()
+        rule.runOnIdle { place.following = false; place.list.requestScrollToItem(21) }
+        rule.waitForIdle()
+        val folded = top("question 23")
+        rule.onNodeWithText("Details").performClick()
+        assertTrue("it has not opened", top("question 23") > folded)
+        rule.runOnIdle { graph.sending["s"] = Unit }   // a button of the card that leaves it as it is
+        rule.runOnIdle { graph.sending.remove("s") }
+        rule.onNodeWithText("Details").performClick()
+        assertEquals(folded, top("question 23"))
     }
 
     @Test fun at_the_end_the_old_place_is_small_at_once() {

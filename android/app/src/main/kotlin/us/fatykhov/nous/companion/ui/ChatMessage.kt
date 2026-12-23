@@ -247,16 +247,18 @@ internal fun SinceAsked(at: Long, nowMs: () -> Long = System::currentTimeMillis)
 }
 
 /**
- * A card in its reply. If it gets lower while the reader has scrolled up, because it is answered, gone or lives on in a newer
- * reply, its place stays as high as it was until the row has left the screen: nothing below jumps under the finger.
+ * A card in its reply. If it gets lower while the reader has scrolled up, because it is answered, closed, gone or lives on in a
+ * newer reply, its place stays as high as it was until the row has left the screen: nothing below jumps under the finger.
  * shortcut: an app that grows in the top row moves the text below it, measure it before drawing if that is ever a nuisance
  */
 @Composable
 private fun CardPlace(graph: AppGraph, part: ChatPart.Surface, messageId: Long, moved: Boolean, place: ChatPlace, toNewest: (String) -> Unit, open: (String) -> Unit) {
     val here = rememberShown(graph, part.surfaceId) { part.surfaceId in graph.store.surfaces }
     val answered = rememberShown(graph, part.surfaceId) { part.surfaceId in graph.store.answered }
+    val closed = rememberShown(graph, part) { part.state == "closed" && part.surfaceId !in graph.sending }
     val height = remember { intArrayOf(0) }
-    val least = remember(moved, here, answered, part.state) { if (place.following) 0 else height[0] }
+    // By all that [ChatCard] chooses by. Not with every change of height: a section that the reader folds has to get lower.
+    val least = remember(moved, here, answered, closed) { if (place.following) 0 else height[0] }
     Box(Modifier.heightIn(min = with(LocalDensity.current) { least.toDp() }).onSizeChanged { height[0] = it.height }, propagateMinConstraints = true) {
         ChatCard(graph, part, messageId, moved, { toNewest(part.surfaceId) }, open)
     }
