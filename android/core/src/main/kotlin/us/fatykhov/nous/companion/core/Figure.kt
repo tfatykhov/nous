@@ -2,7 +2,8 @@ package us.fatykhov.nous.companion.core
 
 /**
  * ScoreCard value classifier (port of `figure.ts`): is a row value a FIGURE
- * (preformatted scalar datum) or PROSE? Length is never a criterion. The
+ * (preformatted scalar datum) or PROSE? Length is no criterion, except that a
+ * text far longer than any figure is PROSE: matching it takes too much memory. The
  * regexes are copied verbatim and compiled through [JsRegex], which spells
  * out `\s` (NBSP/NNBSP…) and `\d` (ASCII) the way JS reads them on BOTH the
  * JVM and Android; `\p{L}`/`\p{Nd}`/`\p{Sc}`/`\p{M}` are portable as written.
@@ -62,6 +63,6 @@ object Figure {
 
     fun isFigureValue(value: String): Boolean {
         val v = value.replace(BIDI, "").trim()
-        return v == "" || PATTERNS.any { it.matches(v) }
+        return v == "" || v.length <= 200 && PATTERNS.any { it.matches(v) }
     }
 }

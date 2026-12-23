@@ -5,6 +5,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /** What the app makes of values that no card should have. The app's test of the same name draws them. */
 class OddValuesTest {
@@ -23,5 +25,10 @@ class OddValuesTest {
         val nodes = List(5_000) { DagNode("n$it", null, null) }
         assertEquals(30_000.0, Graphs.dagLayout(nodes, emptyList()).height)
         assertEquals(30_000.0, Graphs.dagLayout(nodes, nodes.zipWithNext { a, b -> DagEdge(a.name, b.name) }).width)
+    }
+
+    @Test fun aTextFarLongerThanAnyFigureIsProse() {
+        assertTrue(Figure.isFigureValue("1".repeat(200)))
+        for (long in listOf("1", "W", "1 h ")) assertFalse(Figure.isFigureValue(long.repeat(12_000)), long)
     }
 }
