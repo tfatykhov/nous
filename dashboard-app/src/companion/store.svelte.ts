@@ -10,7 +10,7 @@
 
 import { pendingActionOf, recomposedAfter } from './activity';
 import type { Activity, ActivityKind } from './activity';
-import { setPointer } from './pointer';
+import { getPointer, setPointer } from './pointer';
 
 export interface A2uiComponent {
   id: string;
@@ -33,7 +33,7 @@ export interface SurfaceState {
   title: string;
 }
 
-export type Connection = 'connecting' | 'live' | 'resyncing' | 'error';
+export type Connection = 'connecting' | 'live' | 'resyncing' | 'error' | 'refused';
 
 interface Envelope {
   version?: string;
@@ -52,6 +52,8 @@ interface Envelope {
 export class SurfaceStore {
   surfaces = $state<Record<string, SurfaceState>>({});
   connection = $state<Connection>('connecting');
+  /** Cards the last load could not fetch (not counting a gone card). */
+  skipped = $state(0);
   /** F092.4: what a micro-app's footer has in flight, keyed by surface.
    * refresh / refine are synchronous transport calls the footer brackets
    * with beginActivity/endActivity; an agent action's activity is instead
@@ -81,6 +83,11 @@ export class SurfaceStore {
    * shows its success notice: only the latest press, so Acknowledge then
    * Resolve on one finding does not leave two contradictory notices. */
   noticeOwner = $state<Record<string, string>>({});
+  /** What the person changed on each card, as JSON, kept across a reload of
+   * the card: `base` is the server's value when the first edit began, so a
+   * field the server changed meanwhile is not overwritten. Valid only for
+   * the nonce it was typed under (a new or replaced card has a new one). */
+  private typed: Record<string, { nonce: string; fields: Record<string, { base: string; value: string }> }> = {};
   /** Highest seq seen — the resume point, NOT the dedupe test. */
   lastSeq = 0;
   /** Membership dedupe: seqs can legitimately arrive OUT OF ORDER (two
@@ -124,6 +131,22 @@ export class SurfaceStore {
     this.settleModelHold(surfaceId);
   }
 
+  /** A person's edit of a field: write it, and note it for a reload. */
+  edit(surfaceId: string, path: string, value: unknown): void {
+    const surface = this.surfaces[surfaceId];
+    if (!surface) return;
+    let t = this.typed[surfaceId];
+    if (t?.nonce !== surface.nonce) t = this.typed[surfaceId] = { nonce: surface.nonce, fields: {} };
+    const base = JSON.stringify(getPointer(surface.dataModel, path) ?? null);
+    t.fields[path] = { base: t.fields[path]?.base ?? base, value: JSON.stringify(value) };
+    setPointer(surface.dataModel, path, value);
+  }
+
+  /** A card is answered: what was typed has been sent, do not bring it back. */
+  clearTyped(surfaceId: string): void {
+    delete this.typed[surfaceId];
+  }
+
   private targetOf(envelope: Envelope): string | null {
     return (
       envelope.createSurface?.surfaceId ??
@@ -151,12 +174,20 @@ export class SurfaceStore {
       const ext = cs.metadata?.extensions ?? {};
       const components: Record<string, A2uiComponent> = {};
       for (const comp of cs.components ?? []) components[comp.id] = comp;
+      const nonce = String(ext['com_nous_nonce'] ?? '');
+      const dataModel = (cs.dataModel ?? {}) as Record<string, unknown>;
+      const t = this.typed[cs.surfaceId];
+      if (t && nonce !== '' && t.nonce === nonce) {
+        for (const [path, f] of Object.entries(t.fields)) {
+          if (JSON.stringify(getPointer(dataModel, path) ?? null) === f.base) setPointer(dataModel, path, JSON.parse(f.value));
+        }
+      } else delete this.typed[cs.surfaceId];
       this.surfaces[cs.surfaceId] = {
         surfaceId: cs.surfaceId,
         catalogId: cs.catalogId ?? '',
         components,
-        dataModel: (cs.dataModel ?? {}) as Record<string, unknown>,
-        nonce: String(ext['com_nous_nonce'] ?? ''),
+        dataModel,
+        nonce,
         priority: Number(ext['com_nous_priority'] ?? 0),
         theme: String(ext['com_nous_theme'] ?? ''),
         title: String(ext['com_nous_title'] ?? ''),
@@ -179,6 +210,7 @@ export class SurfaceStore {
       this.observe(ud.surfaceId, seq);
     } else if (envelope.deleteSurface) {
       delete this.surfaces[envelope.deleteSurface.surfaceId];
+      delete this.typed[envelope.deleteSurface.surfaceId];
       // A removed surface has nothing in flight any more: the record ends
       // HERE, not in a footer's teardown — the deletion can arrive while
       // the user is on another surface and no footer is mounted, and a
@@ -246,6 +278,7 @@ export class SurfaceStore {
       if (!liveIds.has(id)) {
         delete this.surfaces[id];
         delete this.surfaceUpto[id];
+        delete this.typed[id];
         delete this.activity[id];
       }
     }
@@ -362,6 +395,7 @@ export class SurfaceStore {
     this.tappedAt = {};
     this.stampSeen = {};
     this.noticeOwner = {};
+    this.typed = {};
   }
 
   /** A server-forced resync (control: resync) or reconnect: the surfaces

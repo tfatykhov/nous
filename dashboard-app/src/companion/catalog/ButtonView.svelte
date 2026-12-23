@@ -48,7 +48,7 @@
     if (!action) return;
     if (action.functionCall) {
       try {
-        callFunction(action.functionCall.call, action.functionCall.args ?? {}, ctx);
+        callFunction(action.functionCall.call, action.functionCall.args ?? {}, { ...ctx, press: true });
       } catch {
         error = 'action failed';
       }

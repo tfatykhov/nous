@@ -125,28 +125,30 @@
   async function act(actionId: string) {
     if (locked) return;
     error = '';
-    const token = store.beginActivity(surfaceId, 'act', actionId);
+    const id = surfaceId; // the prop moves on if another card opens during the wait
+    const token = store.beginActivity(id, 'act', actionId);
     let held = false;
     try {
-      const res = await transport.postAction(surfaceId, 'app.act', comp.id, { actionId });
-      if (res.ok) held = store.holdForStamp(surfaceId, token);
+      const res = await transport.postAction(id, 'app.act', comp.id, { actionId });
+      if (res.ok) held = store.holdForStamp(id, token);
       else error = res.message;
     } finally {
-      if (!held) store.endActivityIf(surfaceId, token, false);
+      if (!held) store.endActivityIf(id, token, false);
     }
   }
 
   async function call(name: string, args: Record<string, unknown>, kind: ActivityKind, id: string) {
     if (locked) return;
     error = '';
-    const token = store.beginActivity(surfaceId, kind, id);
+    const sid = surfaceId; // the prop moves on if another card opens during the wait
+    const token = store.beginActivity(sid, kind, id);
     let held = false;
     try {
-      const res = await transport.callAgentFunction(surfaceId, name, args);
-      if (res.ok) held = store.holdForModel(surfaceId, token, responseSeq(res.value));
+      const res = await transport.callAgentFunction(sid, name, args);
+      if (res.ok) held = store.holdForModel(sid, token, responseSeq(res.value));
       else error = res.message;
     } finally {
-      if (!held) store.endActivityIf(surfaceId, token, false);
+      if (!held) store.endActivityIf(sid, token, false);
     }
   }
 

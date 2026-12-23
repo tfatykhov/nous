@@ -428,4 +428,33 @@ describe('companion service worker', () => {
       expect(caches.open).toHaveBeenCalledWith('nous-companion-v2');
     },
   );
+
+  it('never keeps a login page: not for the shell, not for a card', async () => {
+    const kept: string[] = [];
+    const store = { open: async () => ({ put: (request: { url: string }) => void kept.push(new URL(request.url).pathname) }) };
+    const answers: Record<string, Response> = {};
+    const listeners = loadWorker(store, vi.fn(async (request: { url: string }) => answers[new URL(request.url).pathname]));
+    const get = async (path: string, response: Response, redirected = false) => {
+      Object.defineProperty(response, 'redirected', { value: redirected });
+      answers[path] = response;
+      let answered: Promise<Response> | undefined;
+      const request = { url: `https://t${path}`, method: 'GET', mode: path.endsWith('.html') ? 'navigate' : 'cors', headers: new Headers() };
+      for (const listener of listeners.fetch ?? []) {
+        listener({ request, respondWith: (r: Promise<Response>) => (answered = r), waitUntil: () => {} } as never);
+      }
+      await answered;
+      return kept.splice(0);
+    };
+    const page = () => new Response('<html>Sign in</html>', { headers: { 'content-type': 'text/html' } });
+    const json = () => new Response('{}', { headers: { 'content-type': 'application/json' } });
+    expect(await get('/a2ui/surfaces', page())).toEqual([]);
+    expect(await get('/a2ui/surfaces/s1', page(), true)).toEqual([]);
+    expect(await get('/dashboard/v2/companion.html', page(), true)).toEqual([]);
+    expect(await get('/dashboard/v2/companion.html', page())).toEqual([]);
+    const shell = '<script src="/dashboard/v2/assets/companion-abc.js"></script>';
+    expect(await get('/dashboard/v2/companion.html', new Response(shell, { headers: { 'content-type': 'text/html' } }))).toEqual([
+      '/dashboard/v2/companion.html',
+    ]);
+    expect(await get('/a2ui/surfaces', json())).toEqual(['/a2ui/surfaces']);
+  });
 });

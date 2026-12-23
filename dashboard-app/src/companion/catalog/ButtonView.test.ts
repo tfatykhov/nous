@@ -79,3 +79,40 @@ describe('ButtonView notices', () => {
     expect(notices()).toEqual(['done: heartbeat.resolve', 'done: heartbeat.dismiss']);
   });
 });
+
+describe('a link opens when its button is pressed', () => {
+  const url = 'https://example.com/a';
+  const call = { call: 'openUrl', args: { url } };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('opens nothing at draw time and one window per press', async () => {
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    store.apply(null, {
+      version: 'v1.0',
+      createSurface: {
+        surfaceId: SURFACE,
+        catalogId: 'nous-core',
+        components: [
+          { id: 'root', component: 'Column', children: ['t', 'i', 'g', 'b', 'c'] },
+          { id: 't', component: 'Text', text: call },
+          { id: 'i', component: 'Image', url: call },
+          { id: 'g', component: 'Text', text: { call: 'formatString', args: { value: { path: '/tmpl' } } } },
+          { id: 'b', component: 'Button', child: 'bl', checks: [{ condition: call, message: 'no' }], action: { functionCall: call } },
+          { id: 'bl', component: 'Text', text: 'go' },
+          { id: 'c', component: 'Button', child: 'cl', action: { functionCall: call } },
+          { id: 'cl', component: 'Text', text: 'open' },
+        ],
+        dataModel: { tmpl: `\${openUrl(url: '${url}')}` },
+        metadata: { extensions: { com_nous_nonce: 'n' } },
+      },
+    } as never);
+    const { getByText } = render(Renderer, { props: { surfaceId: SURFACE, componentId: 'root' } });
+    await settle();
+    expect(open).not.toHaveBeenCalled();
+
+    await fireEvent.click(getByText('open'));
+    await settle();
+    expect(open).toHaveBeenCalledExactlyOnceWith(url, '_blank', 'noopener,noreferrer');
+  });
+});

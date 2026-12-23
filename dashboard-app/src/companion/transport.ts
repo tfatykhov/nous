@@ -44,6 +44,22 @@ const defaultStreamFactory: StreamFactory = (url, handlers) => {
   return { close: () => es.close() };
 };
 
+/** The server (401/403) or a login page in between (a redirect, or HTML where
+ * JSON belongs) did not let this page read. Not "offline", not "empty". */
+class Refused extends Error {}
+
+function isRefusal(res: Response): boolean {
+  const html = /text\/html/i.test(res.headers.get('content-type') ?? '');
+  // The reads ask for redirects by hand, so one to a login page on another address shows as `opaqueredirect`.
+  const sentAway = res.redirected || res.type === 'opaqueredirect';
+  return res.status === 401 || res.status === 403 || sentAway || (res.ok && html);
+}
+
+function checkAnswer(res: Response, what: string): void {
+  if (isRefusal(res)) throw new Refused(`refused: ${what}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${what}`);
+}
+
 export interface TransportOptions {
   streamFactory?: StreamFactory;
   fetchImpl?: typeof fetch;
@@ -85,7 +101,8 @@ export class Transport {
     if (this.stopped) return;
     this.stream?.close();
     this.stream = null;
-    store.connection = this.attempt === 0 ? 'connecting' : 'resyncing';
+    // A refusal stays on screen through the retries; only an answer clears it.
+    if (store.connection !== 'refused') store.connection = this.attempt === 0 ? 'connecting' : 'resyncing';
     try {
       // 1. Hydrate the live index; prune anything the server no longer lists.
       const index = (await this.getJson('/a2ui/surfaces')) as {
@@ -96,15 +113,23 @@ export class Transport {
         partial?: boolean;
         surfaces: { surface_id: string }[];
       };
+      if (store.connection === 'refused') store.connection = 'resyncing';
       const liveIds = new Set(index.surfaces.map((s) => s.surface_id));
       store.pruneAbsent(liveIds);
       // 2. Snapshot every live surface (full createSurface envelopes). The
       //    X-A2UI-Upto-Seq header is the surface's own watermark, read in
       //    the same DB statement as its state — envelopes at/below it must
       //    never be re-applied over local edits (codex P2).
+      let skipped = 0;
       for (const { surface_id } of index.surfaces) {
-        const res = await this.fetchImpl(`/a2ui/surfaces/${encodeURIComponent(surface_id)}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status} for surface ${surface_id}`);
+        const res = await this.fetchImpl(`/a2ui/surfaces/${encodeURIComponent(surface_id)}`, { redirect: 'manual' });
+        // A refused page (checkAnswer) ends the round; a card that is bad on its own does not.
+        if (!res.ok && !isRefusal(res)) {
+          if (res.status === 404) store.apply(null, { deleteSurface: { surfaceId: surface_id } });
+          else skipped += 1;
+          continue;
+        }
+        checkAnswer(res, `surface ${surface_id}`);
         const snapshot = await res.json();
         const upto = Number(res.headers.get('x-a2ui-upto-seq') ?? 0);
         // Re-applying createSurface for an existing surface replaces it —
@@ -112,6 +137,7 @@ export class Transport {
         store.apply(null, snapshot as never);
         if (upto > 0) store.setSurfaceUpto(surface_id, upto);
       }
+      store.skipped = skipped;
       store.setDeliveredFloor(index.latest_seq);
       // 3. Tail the stream from the index watermark.
       const wasPartial = index.partial === true;
@@ -160,8 +186,14 @@ export class Transport {
           if (!this.stopped) setTimeout(() => void this.cycle(), delay);
         },
       });
-    } catch {
-      store.connection = 'error';
+    } catch (err) {
+      store.skipped = 0; // the count belongs to a round that ended
+      if (err instanceof Refused) {
+        // Cards from before the refusal are not current: drop them, as a
+        // resync does; the next answered cycle rehydrates them.
+        store.resync();
+        store.connection = 'refused';
+      } else store.connection = 'error';
       this.attempt += 1;
       const delay = Math.min(this.backoffMs * 2 ** Math.min(this.attempt, 4), 30000);
       if (!this.stopped) setTimeout(() => void this.cycle(), delay);
@@ -177,8 +209,8 @@ export class Transport {
   }
 
   private async getJson(path: string): Promise<unknown> {
-    const res = await this.fetchImpl(path);
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${path}`);
+    const res = await this.fetchImpl(path, { redirect: 'manual' });
+    checkAnswer(res, path);
     return res.json();
   }
 
@@ -224,6 +256,7 @@ export class Transport {
       if (!res.ok) {
         return { ok: false, message: payload.error?.message ?? `HTTP ${res.status}` };
       }
+      store.clearTyped(surfaceId);
       return { ok: true, message: payload.message ?? '', resolved: payload.resolved };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : 'network error' };

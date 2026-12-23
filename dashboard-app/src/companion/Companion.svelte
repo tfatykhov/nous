@@ -422,10 +422,20 @@
     <InstallPrompt />
 
     <main>
-      {#if route.view === 'surface'}
+      {#if store.skipped > 0}
+        <p class="skipped" role="status">{store.skipped === 1 ? '1 card' : `${store.skipped} cards`} could not be loaded.</p>
+      {/if}
+      {#if store.connection === 'refused'}
+        <p class="empty" role="status">
+          Nous refused this page. Open the companion through your login page.
+        </p>
+        <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
+      {:else if route.view === 'surface'}
         {#if focused}
           <section class="surface" data-theme={focused.theme || null} aria-label={focused.surfaceId}>
-            <Renderer surfaceId={focused.surfaceId} componentId="root" />
+            {#key focused.surfaceId}
+              <Renderer surfaceId={focused.surfaceId} componentId="root" />
+            {/key}
           </section>
         {:else}
           <p class="empty">
@@ -583,6 +593,7 @@
     color: var(--ok);
   }
   .conn.error,
+  .conn.refused,
   .conn.resyncing {
     color: var(--warn);
   }
@@ -833,6 +844,12 @@
     outline-offset: 2px;
     border-radius: 6px;
   }
+  .skipped {
+    margin: 0;
+    color: var(--warn);
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
   .empty {
     color: var(--muted);
     text-align: center;
@@ -840,5 +857,25 @@
   }
   .empty a {
     color: var(--accent);
+  }
+  .again {
+    display: block;
+    margin: -1.5rem auto 0;
+    min-height: var(--tap-min);
+    padding: 0.45rem 1.1rem;
+    font: inherit;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--ctl-border);
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .again:hover {
+    border-color: var(--accent);
+  }
+  .again:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 </style>

@@ -3,13 +3,16 @@
   // may become — a <video>, an iframe embed built from a parsed id, or
   // nothing — and this view only renders that verdict. Every src comes from
   // the verdict, never from `url` itself, and the iframe attributes are fixed
-  // here, never taken from input. A non-empty rejected url shows a quiet
+  // here, never taken from input. A video, embed or poster on another host
+  // waits behind a button (RemoteGate); nothing is requested until the press. A non-empty rejected url shows a quiet
   // placeholder that never echoes it; an empty url renders nothing (as Image).
   import { store } from '../store.svelte';
   import { flexGrow, resolveDynamic, toDisplayString } from '../functions';
   import { classifyVideoUrl, isSafePosterUrl } from '../video';
   import type { Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
+  import { foreignHost } from '../remote';
+  import RemoteGate from './RemoteGate.svelte';
 
   let {
     surfaceId,
@@ -29,36 +32,51 @@
   const source = $derived(classifyVideoUrl(url));
   // undefined, not '': Svelte omits the attribute only for null/undefined.
   const posterSrc = $derived(isSafePosterUrl(poster) ? poster.trim() : undefined);
+  const hosts = $derived(
+    source.kind === 'none'
+      ? []
+      : [...new Set([foreignHost(source.src), source.kind === 'video' && posterSrc ? foreignHost(posterSrc) : null])].filter(
+          (h): h is string => h !== null,
+        ),
+  );
 </script>
 
 {#if url}
-  {#if source.kind === 'video'}
-    <!-- An agent-supplied clip has no caption track to point at. -->
-    <!-- svelte-ignore a11y_media_has_caption -->
-    <video
-      class="vid"
-      src={source.src}
-      poster={posterSrc}
-      controls
-      playsinline
-      preload="metadata"
-      aria-label="Video"
-      style:flex-grow={flexGrow(comp.weight)}
-    ></video>
-  {:else if source.kind === 'embed'}
-    <div class="frame" style:flex-grow={flexGrow(comp.weight)}>
-      <iframe
-        src={source.src}
-        title="Video"
-        sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
-        allow="encrypted-media; picture-in-picture; fullscreen"
-        allowfullscreen
-        referrerpolicy="strict-origin-when-cross-origin"
-        loading="lazy"
-      ></iframe>
-    </div>
-  {:else}
+  {#if source.kind === 'none'}
     <span class="ph">Video unavailable</span>
+  {:else}
+    <RemoteGate what="video" {hosts} key={source.src + '|' + posterSrc} size="video" grow={flexGrow(comp.weight)}>
+      {#snippet children(focusAfterPress)}
+        {#if source.kind === 'video'}
+          <!-- An agent-supplied clip has no caption track to point at. -->
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video
+            class="vid"
+            src={source.src}
+            poster={posterSrc}
+            controls
+            playsinline
+            preload="metadata"
+            aria-label="Video"
+            style:flex-grow={flexGrow(comp.weight)}
+            {@attach focusAfterPress}
+          ></video>
+        {:else if source.kind === 'embed'}
+          <div class="frame" style:flex-grow={flexGrow(comp.weight)}>
+            <iframe
+              src={source.src}
+              title="Video"
+              sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
+              allow="encrypted-media; picture-in-picture; fullscreen"
+              allowfullscreen
+              referrerpolicy="strict-origin-when-cross-origin"
+              loading="lazy"
+              {@attach focusAfterPress}
+            ></iframe>
+          </div>
+        {/if}
+      {/snippet}
+    </RemoteGate>
   {/if}
 {/if}
 

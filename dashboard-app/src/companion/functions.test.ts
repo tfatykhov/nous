@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   callFunction,
   formatDateCldr,
@@ -366,5 +366,35 @@ describe('formatDateCldr — date-only calendar semantics', () => {
     // date-only values in LOCAL time.
     expect(formatDateCldr('2025-12-15', 'yyyy-MM-dd')).toBe('2025-12-15');
     expect(formatDateCldr('2025-12-15', 'd')).toBe('15');
+  });
+});
+
+describe('a link opens when its button is pressed', () => {
+  const url = 'https://example.com/a';
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('gives back nothing outside a press', () => {
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    expect(callFunction('openUrl', { url }, ctxOf({}))).toBeUndefined();
+    // Nested in a pure function, or inside a ${} template (bound from the data).
+    resolveDynamic({ call: 'not', args: { value: { call: 'openUrl', args: { url } } } }, ctxOf({}));
+    expect(formatString(`x \${openUrl(url: '${url}')}`, ctxOf({}))).toBe('x ');
+    expect(
+      resolveDynamic({ call: 'formatString', args: { value: { path: '/t' } } }, ctxOf({ t: `\${openUrl(url: '${url}')}` })),
+    ).toBe('');
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('opens http(s) with noopener on a press, and refuses other schemes', () => {
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    const press = { ...ctxOf({}), press: true };
+    callFunction('openUrl', { url }, press);
+    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+    for (const bad of ['javascript:alert(1)', ' JavaScript:alert(1)', 'data:text/html,x', 'file:///etc/passwd']) {
+      callFunction('openUrl', { url: bad }, press);
+    }
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });
