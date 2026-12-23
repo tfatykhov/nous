@@ -88,7 +88,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
                     else -> Connection.LIVE   // the server answers, also that there is no chat
                 },
                 Refusal.NOT_PAIRED.takeIf { state == ChatState.NOT_PAIRED },
-                action = { if (state.open) BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { chat().newChat() } },
+                action = if (state.open) { { BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { chat().newChat() } } } else null,
             )
             if (state.open || !empty) Conversation(graph, chat, place, openCard, Modifier.weight(1f))
             if (state.open) Composer(chat) else ChatClosed(chat, openCards, openSettings)
