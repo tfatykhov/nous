@@ -346,7 +346,7 @@ class LookBaseTest {
         val graph = graph()
         val buttons = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 96, 0)).build()   // 48 dp
         rule.setContent { DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(buttons)) { CompanionApp(graph, Route.Settings) { } } }
-        assertEquals("16 dp beside them, and 10 in the pill", 844f - 48 - 16 - 10, bounds("Live").right.value, 0.6f)
+        assertTrue("the rail stands at the other side", bounds("Live").right < 112.dp)
         for (node in rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes())
             assertTrue("${node.config.getOrNull(SemanticsProperties.Text)}", node.boundsInRoot.right <= (844 - 48) * 2f)
     }
