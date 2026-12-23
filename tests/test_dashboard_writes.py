@@ -9,21 +9,24 @@ any segment, so every route of that shape and method must apply a check. Reads (
 The helpers must be seen to be read: ``lib/api.ts`` exports exactly the three helpers below, they are imported by
 their own names (no alias, no namespace import, no re-export), a write helper is only ever called (never taken as a
 value), and no source calls ``fetch``, ``navigator.sendBeacon`` or ``XMLHttpRequest`` itself. The web companion
-(``src/companion``) is scanned too: its one ``fetch`` is its transport's default ``fetchImpl``, and its writes go
-through that transport to a route whose rule is a check (its two card routes check per verb and per function)."""
+(``src/companion``) is scanned too: its transport and its chat each have one ``fetch``, the default ``fetchImpl``, and
+its writes go through these two to a route whose rule is a check (its two card routes check per verb and per
+function)."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
+from test_route_policy import CHAT as CHAT_RULE
 from test_route_policy import OWNER, PER_FUNCTION, PER_VERB, PROXY_SECRET, ROUTE_RULE
 
 SRC = Path(__file__).resolve().parents[1] / "dashboard-app" / "src"
 API = SRC / "lib" / "api.ts"
 TRANSPORT = SRC / "companion" / "transport.ts"
+CHAT = SRC / "companion" / "talk.svelte.ts"
 CHECKED = {OWNER, PROXY_SECRET}
-COMPANION_CHECKED = CHECKED | {PER_VERB, PER_FUNCTION}
+COMPANION_CHECKED = CHECKED | {CHAT_RULE, PER_VERB, PER_FUNCTION}
 HELPERS = {"apiGet", "apiSend", "apiRequest"}  # every function lib/api.ts exports
 WRITE_HELPERS = {"apiSend", "apiRequest"}
 
@@ -76,10 +79,18 @@ KNOWN_WRITES = {
     ("DELETE", "/entity-profiles/{}/not-entity"),
     ("POST", "/entity-profiles/rebuild"),
 }
-KNOWN_COMPANION_WRITES = {("POST", "/a2ui/action"), ("POST", "/a2ui/call")}
+KNOWN_COMPANION_WRITES = {
+    ("POST", "/a2ui/action"),
+    ("POST", "/a2ui/call"),
+    # F127: the chat with the owner
+    ("POST", "/conversation/messages"),
+    ("POST", "/conversation/messages/{}/stop"),
+    ("POST", "/conversation/new"),
+}
 
 _CALL = re.compile(r"\b(apiSend|apiRequest)\s*(?:<[^()]*?>)?\s*\(")
 _TRANSPORT_CALL = re.compile(r"\bthis\.fetchImpl\s*\(")
+_CHAT_CALL = re.compile(r"\bthis\.call\s*(?:<[^()]*?>)?\s*\(")
 _CONST = re.compile(r"\bconst\s+([A-Za-z_]\w*)\s*=\s*'([^']*)'\s*;")
 _TEMPLATE_FN = re.compile(r"\bconst\s+([A-Za-z_]\w*)\s*=\s*\([^)]*\)\s*(?::\s*\w+\s*)?=>\s*(`[^`]*`)\s*;")
 _PARAM = re.compile(r"\{[^}]*\}")
@@ -246,6 +257,26 @@ def _writes() -> list[tuple[str, str, str]]:
     return [write for path, text in _sources_text() if not _is_companion(path) for write in _helper_writes(path, text)]
 
 
+def _chat_writes(path: Path, text: str) -> list[tuple[str, str, str]]:
+    """The chat's writes: ``this.call(path, method, ...)`` calls with a method other than GET. That method holds the
+    chat's only ``this.fetchImpl`` call."""
+    if path != CHAT:
+        return []
+    # Its default, the option that replaces it, and the one call in call(): under another name it would not be seen.
+    assert len(re.findall(r"\.fetchImpl\b", text)) == 3, "the chat must reach the server through its method call() only"
+    assert len(_TRANSPORT_CALL.findall(text)) == 1, "the chat must reach the server through its method call() only"
+    assert len(re.findall(r"\bcall\b", text)) == len(_CHAT_CALL.findall(text)) + 1, "call() is called, never passed on"
+    writes = []
+    for match in _CHAT_CALL.finditer(text):
+        args = _arguments(text, match.end())
+        where = _where(path, text, match.start())
+        method = _literal(args[1]) if len(args) > 1 else "GET"
+        assert method, f"{where}: a method the test cannot read; write it as a literal"
+        if method.upper() != "GET":
+            writes.append((method.upper(), _resolve(args[0], {}, {}), where))
+    return writes
+
+
 def _is_companion(path: Path) -> bool:
     return path.relative_to(SRC).as_posix().startswith("companion/")
 
@@ -289,12 +320,12 @@ def _helper_problems(path: Path, text: str) -> list[str]:
 
 
 def _banned_calls(path: Path, text: str) -> list[str]:
-    """The fetch, sendBeacon and XMLHttpRequest uses of a source (the companion transport's default fetchImpl
-    aside)."""
+    """The fetch, sendBeacon and XMLHttpRequest uses of a source (the default fetchImpl of the companion's transport
+    and chat aside)."""
     allowed = None
-    if path == TRANSPORT:
+    if path in (TRANSPORT, CHAT):
         defaults = list(re.finditer(r"\(\.\.\.args\)\s*=>\s*(fetch)\(\.\.\.args\)", text))
-        assert len(defaults) == 1, "the companion transport's default fetchImpl moved: update this test"
+        assert len(defaults) == 1, f"{path.name}: the default fetchImpl moved: update this test"
         allowed = defaults[0].start(1)
     return [
         f"{_where(path, text, m.start())}: {m.group(0).strip()}" for m in _BANNED.finditer(text) if m.start() != allowed
@@ -367,7 +398,7 @@ def test_every_companion_write_names_a_route_that_applies_a_check() -> None:
         write
         for path, text in _sources_text()
         if _is_companion(path)
-        for write in [*_helper_writes(path, text), *_transport_writes(path, text)]
+        for write in [*_helper_writes(path, text), *_transport_writes(path, text), *_chat_writes(path, text)]
     ]
     assert {(method, path) for method, path, _where in writes} >= KNOWN_COMPANION_WRITES
     assert _unchecked(writes, COMPANION_CHECKED) == []

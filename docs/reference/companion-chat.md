@@ -94,7 +94,10 @@ them:
 - Ignore any field you do not know. `rev` is a text with no meaning for a client: only give it back as `seen`.
 - Show an unknown `role` or `origin` as a plain message, an unknown `status` as a finished one, and an unknown activity
   `state` as "working".
-- A route that answers 404 without the code `CHAT_OFF`, or 405, does not exist on that server: hide what needs it.
+- A 404 without the code `CHAT_OFF`, or a 405, is no answer of the chat (a proxy gives one while the server restarts):
+  treat it as a lost connection, in the loop (step 7 of Reading) and for a message, which stays and can be sent again.
+  Only `CHAT_OFF` means switched off. A client that has never had an answer of the chat may keep the way to it hidden
+  (the server can be older than the chat), but asks again from time to time.
 
 ## Reading
 
@@ -174,7 +177,8 @@ Otherwise two messages can change places, or one sent again lands in the new cha
   `interrupted` reply; replies that were running before go on.
 - 404 `CHAT_OFF`, 401, 403, a redirect, or a 2xx that is not JSON: as in step 6 of Reading. Keep the message and send it
   later with the same `client_id`: one refused while it was on its way can be in the chat already.
-- Any other 4xx is final: do not send again; its `message` can be shown to the owner.
+- Any other 4xx but a 404 or 405 without `CHAT_OFF` (no answer, see above) is final: do not send again; its
+  `message` can be shown to the owner.
 
 ## Stop and new chat
 

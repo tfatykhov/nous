@@ -578,6 +578,19 @@ describe('Transport — the server refuses the page (401/403, a login page)', ()
     answer(response(refusal, 403));
   });
 
+  it('stays refused when a later try gets no answer at all', async () => {
+    vi.useFakeTimers();
+    let tries = 0;
+    const { impl } = fakeFetch(() => {
+      if (++tries > 1) throw new TypeError('no network');
+      return response(refusal, 403);
+    });
+    active = new Transport({ streamFactory: fakeStream().factory, fetchImpl: impl, backoffMs: 1000 });
+    await active.connect();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect([tries, store.connection]).toEqual([2, 'refused']);
+  });
+
   it.each([404, 500])('a card that leads to a login page is a refusal, also with a %i at its end', async (status) => {
     const { impl } = fakeFetch((url) =>
       url === '/a2ui/surfaces'
@@ -645,6 +658,18 @@ describe('Transport — what a person typed survives a reload of the cards', () 
     expect(store.surfaces.s1.dataModel.formData).toEqual({ choice: 'maybe', answer: 'half a sentence' });
   });
 
+  it('goes on from the server value when that one won, by a load or by a change on the stream', async () => {
+    const loaded = () => reload({ formData: { choice: 'maybe', answer: 'from the server' } }, 'n1');
+    await loaded();
+    store.edit('s1', '/formData/choice', 'typed after it');
+    await loaded();
+    expect(store.surfaces.s1.dataModel.formData).toEqual({ choice: 'typed after it', answer: 'from the server' });
+    store.apply(null, { updateDataModel: { surfaceId: 's1', path: '/formData', value: { choice: 'maybe', answer: 'from the server' } } });
+    store.edit('s1', '/formData/answer', 'typed after that');
+    await loaded();
+    expect(store.surfaces.s1.dataModel.formData).toEqual({ choice: 'maybe', answer: 'typed after that' });
+  });
+
   it('does not bring back text that was sent', async () => {
     const { impl } = fakeFetch(() => response({ ok: true }));
     await new Transport({ fetchImpl: impl }).postAction('s1', 'send', 'btn', {});
@@ -684,6 +709,136 @@ describe('Transport — a card that cannot be loaded does not stop the start', (
     expect(Object.keys(store.surfaces).sort()).toEqual(['a', 'c']);
     expect(stream.opened).toEqual(['/a2ui/stream?since=3']);
     expect(store.skipped).toBe(1);
+  });
+
+  describe('and is asked for again', () => {
+    afterEach(() => void vi.useRealTimers());
+
+    /** A bad card whose answers come from `next`, one by one; the last one stays. */
+    async function again(...next: (() => FakeResponse)[]) {
+      vi.useFakeTimers();
+      const stream = fakeStream();
+      const { impl, calls } = fakeFetch((url) => {
+        if (url === '/a2ui/surfaces') return response({ latest_seq: 3, surfaces: [{ surface_id: 'a' }, { surface_id: 'bad' }] });
+        if (url === '/a2ui/surfaces/a') return response(createEnvelope('a'));
+        return (next.length > 1 ? next.shift()! : next[0])();
+      });
+      active = new Transport({ streamFactory: stream.factory, fetchImpl: impl, backoffMs: 1000 });
+      await active.connect();
+      stream.state.handlers!.onOpen();
+      const asked = (id: string) => calls.filter((c) => c.url === `/a2ui/surfaces/${id}`).length;
+      return { stream, asked };
+    }
+    const broken = () => response({}, 500);
+
+    it('alone, with growing pauses, until it is there', async () => {
+      const { stream, asked } = await again(broken, broken, () => response(createEnvelope('bad'), 200, { 'x-a2ui-upto-seq': '9' }));
+      expect(store.skipped).toBe(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect([asked('bad'), store.skipped]).toEqual([2, 1]);
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(asked('bad')).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect([store.surfaces.bad !== undefined, store.skipped, store.connection]).toEqual([true, 0, 'live']);
+      stream.state.handlers!.onA2ui(8, { deleteSurface: { surfaceId: 'bad' } });
+      expect(store.surfaces.bad).toBeDefined(); // its own watermark counts
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect([asked('bad'), asked('a'), stream.opened.length]).toEqual([3, 1, 1]);
+    });
+
+    it('until it is gone', async () => {
+      const { asked } = await again(broken, () => response({}, 404));
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect([asked('bad'), store.skipped]).toEqual([2, 0]);
+    });
+
+    it('until the page is refused', async () => {
+      const { asked } = await again(broken, () => response({}, 403));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(store.connection).toBe('refused');
+      const n = asked('bad');
+      active!.stop();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(asked('bad')).toBe(n);
+    });
+
+    it('once more when a change came on the stream while its copy was on the way', async () => {
+      const { stream, asked } = await again(
+        broken,
+        () => (stream.state.handlers!.onA2ui(4, { updateDataModel: { surfaceId: 'bad', path: '/x', value: 'new' } }), response(createEnvelope('bad'))),
+        () => response(createEnvelope('bad', 'n2')),
+      );
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(store.surfaces.bad).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect([store.surfaces.bad.nonce, asked('bad')]).toEqual(['n2', 3]);
+    });
+
+    it('also when that change came late, with a number below the highest', async () => {
+      const change = (seq: number) => stream.state.handlers!.onA2ui(seq, { updateDataModel: { surfaceId: 'bad', path: '/x', value: seq } });
+      const { stream, asked } = await again(broken, () => (change(4), response(createEnvelope('bad'))), () => response(createEnvelope('bad', 'n2')));
+      change(5);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(store.surfaces.bad).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect([store.surfaces.bad.nonce, asked('bad')]).toEqual(['n2', 3]);
+    });
+
+    it('and a login that runs out meanwhile leaves one chain of retries, not two', async () => {
+      vi.useFakeTimers();
+      const stream = fakeStream();
+      let refused = false;
+      const { impl, calls } = fakeFetch((url) => {
+        if (refused) return response({}, 403);
+        return url === '/a2ui/surfaces' ? response({ latest_seq: 3, surfaces: [{ surface_id: 'bad' }] }) : broken();
+      });
+      active = new Transport({ streamFactory: stream.factory, fetchImpl: impl, backoffMs: 1000 });
+      await active.connect();
+      refused = true;
+      stream.state.handlers!.onError(); // it asks again for the page, and the card's own try is refused
+      await vi.advanceTimersByTimeAsync(100_000);
+      const before = calls.length;
+      await vi.advanceTimersByTimeAsync(160_000); // the longest pause is 16 s here
+      expect(calls.length - before).toBe(10);
+    });
+
+    it('not after a new round has begun', async () => {
+      const { stream, asked } = await again(broken, () => response(createEnvelope('bad')));
+      stream.state.handlers!.onControl({ type: 'resync' });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(asked('bad')).toBe(2);
+    });
+  });
+
+  it('a round that a later one overtook opens no stream of its own', async () => {
+    const stream = fakeStream();
+    const answers: (() => void)[] = [];
+    const impl = ((url: string) => {
+      if (url === '/a2ui/surfaces') return Promise.resolve(response({ latest_seq: 3, surfaces: [{ surface_id: 'a' }] }));
+      return new Promise((resolve) => answers.push(() => resolve(response(createEnvelope('a')))));
+    }) as unknown as typeof fetch;
+    active = new Transport({ streamFactory: stream.factory, fetchImpl: impl, backoffMs: 60000 });
+    void active.connect();
+    await flush(); // the first waits for its card
+    void active.connect();
+    await flush();
+    answers.forEach((answer) => answer());
+    await flush();
+    expect([answers.length, stream.opened.length]).toEqual([2, 1]);
+  });
+
+  it('a round that begins early takes the place of the one that was to come', async () => {
+    vi.useFakeTimers();
+    const stream = fakeStream();
+    const { impl } = fakeFetch(() => response({ latest_seq: 3, surfaces: [] }));
+    active = new Transport({ streamFactory: stream.factory, fetchImpl: impl, backoffMs: 1000 });
+    await active.connect();
+    stream.state.handlers!.onError();
+    await active.connect();
+    stream.state.handlers!.onOpen();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(stream.opened.length).toBe(2);
+    vi.useRealTimers();
   });
 
   it('still repeats the whole round on a network error', async () => {

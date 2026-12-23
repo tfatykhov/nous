@@ -74,6 +74,9 @@ export class Transport {
   private stream: A2uiStream | null = null;
   private stopped = false;
   private attempt = 0;
+  private round = 0; // which cycle is current: one that began later has asked for every card itself
+  private timer: ReturnType<typeof setTimeout> | undefined; // the next cycle: never more than one waits
+  private received = 0; // envelopes of the stream, also one that comes late with a lower seq
   // One partial-triggered refresh at a time: a partial index means the SW
   // served its degraded offline warm, and the stream opening proves the
   // network is back — but if the refreshed index is somehow partial again,
@@ -93,12 +96,16 @@ export class Transport {
 
   stop(): void {
     this.stopped = true;
+    clearTimeout(this.timer);
     this.stream?.close();
     this.stream = null;
   }
 
   private async cycle(): Promise<void> {
     if (this.stopped) return;
+    clearTimeout(this.timer);
+    const round = ++this.round;
+    const current = () => !this.stopped && round === this.round;
     this.stream?.close();
     this.stream = null;
     // A refusal stays on screen through the retries; only an answer clears it.
@@ -113,37 +120,22 @@ export class Transport {
         partial?: boolean;
         surfaces: { surface_id: string }[];
       };
+      if (!current()) return;
       if (store.connection === 'refused') store.connection = 'resyncing';
       const liveIds = new Set(index.surfaces.map((s) => s.surface_id));
-      store.pruneAbsent(liveIds);
-      // 2. Snapshot every live surface (full createSurface envelopes). The
-      //    X-A2UI-Upto-Seq header is the surface's own watermark, read in
-      //    the same DB statement as its state — envelopes at/below it must
-      //    never be re-applied over local edits (codex P2).
-      let skipped = 0;
-      for (const { surface_id } of index.surfaces) {
-        const res = await this.fetchImpl(`/a2ui/surfaces/${encodeURIComponent(surface_id)}`, { redirect: 'manual' });
-        // A refused page (checkAnswer) ends the round; a card that is bad on its own does not.
-        if (!res.ok && !isRefusal(res)) {
-          if (res.status === 404) store.apply(null, { deleteSurface: { surfaceId: surface_id } });
-          else skipped += 1;
-          continue;
-        }
-        checkAnswer(res, `surface ${surface_id}`);
-        const snapshot = await res.json();
-        const upto = Number(res.headers.get('x-a2ui-upto-seq') ?? 0);
-        // Re-applying createSurface for an existing surface replaces it —
-        // idempotent by construction.
-        store.apply(null, snapshot as never);
-        if (upto > 0) store.setSurfaceUpto(surface_id, upto);
-      }
-      store.skipped = skipped;
+      store.pruneAbsent(liveIds, index.partial === true);
+      // 2. Snapshot every live surface.
+      const skipped: string[] = [];
+      for (const { surface_id } of index.surfaces) if (!(await this.load(surface_id, current))) skipped.push(surface_id);
+      if (!current()) return; // a later cycle opens its own stream
+      store.skipped = skipped.length;
       store.setDeliveredFloor(index.latest_seq);
       // 3. Tail the stream from the index watermark.
       const wasPartial = index.partial === true;
       if (!wasPartial) this.partialRetried = false;
       this.stream = this.streamFactory(`/a2ui/stream?since=${store.lastSeq}`, {
         onA2ui: (seq, envelope) => {
+          this.received++;
           store.apply(seq, envelope as never);
         },
         onControl: (data) => {
@@ -181,22 +173,74 @@ export class Transport {
           store.connection = 'error';
           this.stream?.close();
           this.stream = null;
-          this.attempt += 1;
-          const delay = Math.min(this.backoffMs * 2 ** Math.min(this.attempt, 4), 30000);
-          if (!this.stopped) setTimeout(() => void this.cycle(), delay);
+          this.cycleLater();
         },
       });
+      void this.askAgain(skipped, current);
     } catch (err) {
+      if (!current()) return;
       store.skipped = 0; // the count belongs to a round that ended
       if (err instanceof Refused) {
         // Cards from before the refusal are not current: drop them, as a
         // resync does; the next answered cycle rehydrates them.
         store.resync();
         store.connection = 'refused';
-      } else store.connection = 'error';
-      this.attempt += 1;
-      const delay = Math.min(this.backoffMs * 2 ** Math.min(this.attempt, 4), 30000);
-      if (!this.stopped) setTimeout(() => void this.cycle(), delay);
+      } else if (store.connection !== 'refused') store.connection = 'error'; // no answer does not take a refusal back
+      this.cycleLater();
+    }
+  }
+
+  private cycleLater(): void {
+    this.attempt += 1;
+    if (!this.stopped) this.timer = setTimeout(() => void this.cycle(), this.pause(this.attempt));
+  }
+
+  private pause(attempt: number): number {
+    return Math.min(this.backoffMs * 2 ** Math.min(attempt, 4), 30000);
+  }
+
+  /** Load one card (a full createSurface envelope), or drop one that is gone; false: it has to be asked for again. */
+  private async load(surfaceId: string, wanted: () => boolean): Promise<boolean> {
+    const res = await this.fetchImpl(`/a2ui/surfaces/${encodeURIComponent(surfaceId)}`, { redirect: 'manual' });
+    // A refused page (checkAnswer) ends the round; a card that is bad on its own does not.
+    if (!res.ok && !isRefusal(res)) {
+      if (res.status !== 404 || !wanted()) return false;
+      store.apply(null, { deleteSurface: { surfaceId } });
+      return true;
+    }
+    checkAnswer(res, `surface ${surfaceId}`);
+    const snapshot = await res.json();
+    if (!wanted()) return false;
+    // The X-A2UI-Upto-Seq header is the surface's own watermark, read in
+    // the same DB statement as its state — envelopes at/below it must
+    // never be re-applied over local edits (codex P2).
+    const upto = Number(res.headers.get('x-a2ui-upto-seq') ?? 0);
+    // Re-applying createSurface for an existing surface replaces it —
+    // idempotent by construction.
+    store.apply(null, snapshot as never);
+    if (upto > 0) store.setSurfaceUpto(surfaceId, upto);
+    return true;
+  }
+
+  /** Ask again for the cards that could not be loaded, beside the open stream, until each is there or gone. */
+  private async askAgain(ids: string[], current: () => boolean): Promise<void> {
+    for (let n = 1; ids.length > 0; n++) {
+      await new Promise((resolve) => setTimeout(resolve, this.pause(n)));
+      const left: string[] = [];
+      for (const id of ids) {
+        if (!current()) return;
+        const received = this.received;
+        try {
+          // A change that came on the stream meanwhile may be missing in this copy, and found no card: take the next one.
+          if (!(await this.load(id, () => current() && received === this.received))) left.push(id);
+        } catch (err) {
+          if (err instanceof Refused) return void (current() && this.cycle()); // a new round says what the page is
+          left.push(id);
+        }
+      }
+      if (!current()) return;
+      ids = left;
+      store.skipped = ids.length;
     }
   }
 

@@ -1,8 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
 import VideoView from './VideoView.svelte';
 import { registry } from './index';
+import Renderer from '../Renderer.svelte';
 import { store } from '../store.svelte';
+import { transport } from '../transport';
 
 // Render-level companion to video.test.ts: the classifier's verdict reaches
 // the DOM as exactly one media element (or a quiet placeholder), every src
@@ -57,6 +59,30 @@ describe('VideoView', () => {
     const video = container.querySelector('video')!;
     expect(video.getAttribute('src')).toBe('https://cdn.example.com/v/clip.mp4');
     expect(video.hasAttribute('poster')).toBe(false);
+  });
+
+  it.each([
+    ['a video', { url: 'https://cdn.example.com/v/clip.mp4' }],
+    ['its preview picture', { url: '/dashboard/v2/trip/a.mp4', posterUrl: 'https://cdn.example.com/p.jpg' }],
+  ])('the press that shows %s leaves the Button around it alone', async (_, video) => {
+    const post = vi.spyOn(transport, 'postAction').mockResolvedValue({ ok: true, message: 'sent' });
+    store.apply(null, {
+      version: 'v1.0',
+      createSurface: {
+        surfaceId: SURFACE,
+        catalogId: 'basic',
+        components: [
+          { id: 'root', component: 'Button', child: 'v', action: { event: { name: 'send' } } },
+          { id: 'v', component: 'Video', ...video },
+        ],
+        dataModel: {},
+      },
+    } as never);
+    const { container } = render(Renderer, { props: { surfaceId: SURFACE, componentId: 'root' } });
+    await fireEvent.click(container.querySelector('button.gate')!);
+    expect(container.querySelector('video')).not.toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    post.mockRestore();
   });
 
   it('drops a poster that fails the url check', () => {

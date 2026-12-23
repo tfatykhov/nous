@@ -366,7 +366,7 @@ describe('Companion shell — the first screen', () => {
     seed('nous:chat:micro_app:ccc003', 0, undefined, 'Trip Plan');
     const { container } = render(Companion);
     const full = [...container.querySelectorAll('main section.surface')].map((s) => s.getAttribute('aria-label'));
-    expect(full).toEqual(['nous:sweep:decision_sweep:bbb002']);
+    expect(full).toEqual(['decisions']);
     const rows = [...container.querySelectorAll('main .apps a.app-row')];
     // the whole name, not the list's cut one
     expect(rows.map((r) => r.querySelector('.app-name')?.textContent)).toEqual([title, 'Trip Plan']);
@@ -379,7 +379,7 @@ describe('Companion shell — the first screen', () => {
     seed('nous:future:some_new_ask:bbb002');
     const { container } = render(Companion);
     const full = [...container.querySelectorAll('main section.surface')].map((s) => s.getAttribute('aria-label'));
-    expect(full).toEqual(['nous:future:some_new_ask:bbb002']);
+    expect(full).toEqual(['some_new_ask']);
   });
 
   it('a lone app is shown in full: there is no list to open it from', () => {

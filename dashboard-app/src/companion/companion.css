@@ -547,7 +547,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
-  font-size: 15px;
+  font-size: 0.9375rem; /* 15px, and it follows the reader's own text size */
   line-height: 1.5;
   min-height: 100dvh;
   font-variant-numeric: tabular-nums;

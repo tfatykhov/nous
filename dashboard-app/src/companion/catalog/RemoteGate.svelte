@@ -35,6 +35,12 @@
   const focusAfterPress: Attachment<HTMLElement> = (node) => {
     if (untrack(() => shownFor === key)) node.focus();
   };
+
+  function press(event: MouseEvent) {
+    // A picture can sit in a Button or a Modal's trigger: this press is not theirs.
+    event.stopPropagation();
+    shownFor = key;
+  }
 </script>
 
 {#if shown}
@@ -47,7 +53,7 @@
     style:flex-grow={grow}
     aria-label={about ? `${label}: ${about}` : label}
     title={small ? label : undefined}
-    onclick={() => (shownFor = key)}
+    onclick={press}
   >
     {small ? 'Show' : label}
   </button>

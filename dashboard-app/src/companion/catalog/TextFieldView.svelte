@@ -43,7 +43,7 @@
   }
 
   function write(v: string) {
-    if (boundPath) store.edit(surfaceId, boundPath, v);
+    if (boundPath) store.edit(surfaceId, boundPath, v, variant === 'obscured');
   }
 </script>
 
