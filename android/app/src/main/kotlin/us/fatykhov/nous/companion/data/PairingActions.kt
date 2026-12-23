@@ -85,6 +85,9 @@ class PairingActions(private val graph: AppGraph) {
         State()
     }
 
+    /** For a new try: the sentence of the one before goes. Work that still runs keeps its state. */
+    fun clearNote() { if (!state.busy) state = State() }
+
     private fun reconnectIfForeground() { if (graph.lifecycle.inForeground) graph.engine.connect() }
 
     /** Run [work] after everything asked for before it. A null result keeps the last sentence. */

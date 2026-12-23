@@ -39,7 +39,7 @@ import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.ui.CompanionApp
-import us.fatykhov.nous.companion.ui.LocalOpenSettings
+import us.fatykhov.nous.companion.ui.LocalOpenPairing
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.Render
@@ -341,7 +341,7 @@ class PairingScreenTest {
         assertNull(server.takeRequest(300, TimeUnit.MILLISECONDS))
     }
 
-    @Test fun a_refused_tap_says_pair_and_offers_settings() {
+    @Test fun a_refused_tap_says_pair_and_offers_it() {
         answers = { json(403, notPaired) }
         val g = graph()
         val envelope = """{"version":"v1.0","createSurface":{"surfaceId":"s1","catalogId":"c","metadata":{"extensions":{"com_nous_nonce":"n1"}},"components":[
@@ -349,18 +349,18 @@ class PairingScreenTest {
             {"id":"label","component":"Text","text":"Approve"}]}}"""
         g.store.apply(null, Json.parseToJsonElement(envelope).jsonObject)
         g.store.connection = Connection.LIVE
-        var openedSettings = 0
+        var openedPairing = 0
         rule.setContent {
             NousThemed(Themes.nousDefault) {
-                CompositionLocalProvider(LocalSurfaceHost provides SurfaceHost(g, "s1"), LocalOpenSettings provides { openedSettings++ }) {
+                CompositionLocalProvider(LocalSurfaceHost provides SurfaceHost(g, "s1"), LocalOpenPairing provides { openedPairing++ }) {
                     Render("root", null, 0, emptyList())
                 }
             }
         }
         rule.onNodeWithText("Approve").performClick()
         waitForText(PairingWords.TAP_NOT_PAIRED)
-        rule.onNodeWithText("Open Settings").performClick()
-        assertEquals(1, openedSettings)
+        rule.onNodeWithText("Pair this phone").performClick()
+        assertEquals(1, openedPairing)
         assertEquals(Connection.LIVE, g.store.connection)
     }
 }
