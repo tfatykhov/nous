@@ -52,6 +52,11 @@ class OddValuesTest {
         assertEquals("end, end", Functions().formatString("\${formatString(value: /t0)}, \${formatString(value: /t0)}", EvalContext(JsonObject(chain))))
     }
 
+    @Test fun aLongTextUsedTwiceIsFilledIn() {
+        val long = "x".repeat(40_000)   // a whole card has at most 48,000
+        assertEquals("$long $long", Functions().formatString("\${/t} \${/t}", EvalContext(JsonObject(mapOf("t" to JsonPrimitive(long))))))
+    }
+
     @Test fun anIndexFarPastTheEndLeavesTheListAsItIs() {
         val model = j("""{"rows":["a"]}""")
         for (far in listOf("2000000000", "99999999999999999999")) {
