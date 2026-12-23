@@ -26,7 +26,6 @@ object Markdown {
     private val ORDERED = JsRegex.compile("""^\s*(\d+)[.)]\s+(.*)$""")
     private val HEADING = JsRegex.compile("""^(#{1,6})\s+(.*)$""")
     private val FENCE = JsRegex.compile("""^\s*```(.*)$""")
-    private val LINK = JsRegex.compile("""^\[([^\]]*)\]\(([^)]*)\)""")
 
     fun isSafeUrl(url: String): Boolean = JsRegex.compile("""^(https?:|mailto:)""", RegexOption.IGNORE_CASE).containsMatchIn(url.trim())
 
@@ -34,34 +33,38 @@ object Markdown {
         val out = mutableListOf<Inline>()
         val buffer = StringBuilder()
         fun flush() { if (buffer.isNotEmpty()) { out.add(Inline.Text(buffer.toString())); buffer.setLength(0) } }
+        fun next(c: Char, from: Int) = src.indexOf(c, from).let { if (it < 0) src.length else it }
+        // The next `]` and `)`, or the end of the text. Kept until passed, so the time grows evenly with the length.
+        var bracket = -1
+        var paren = -1
         var i = 0
         while (i < src.length) {
-            val rest = src.substring(i)
-            if (rest[0] == '`') {
-                val end = rest.indexOf('`', 1)
-                if (end > 0) { flush(); out.add(Inline.Code(rest.substring(1, end))); i += end + 1; continue }
+            if (src[i] == '`') {
+                val end = src.indexOf('`', i + 1)
+                if (end > i) { flush(); out.add(Inline.Code(src.substring(i + 1, end))); i = end + 1; continue }
             }
-            if (rest[0] == '[') {
-                val m = LINK.find(rest)
-                if (m != null) {
+            if (src[i] == '[') {
+                if (bracket < i) bracket = next(']', i)
+                if (paren < bracket) paren = next(')', bracket)
+                if (paren < src.length && src[bracket + 1] == '(') {
                     flush()
-                    val label = parseInline(m.groupValues[1])
-                    val href = m.groupValues[2].trim()
+                    val label = parseInline(src.substring(i + 1, bracket))
+                    val href = src.substring(bracket + 2, paren).trim()
                     if (isSafeUrl(href)) out.add(Inline.Link(href, label)) else out.addAll(label)
-                    i += m.value.length; continue
+                    i = paren + 1; continue
                 }
             }
-            if (rest.startsWith("***")) {
-                val end = rest.indexOf("***", 3)
-                if (end > 3) { flush(); out.add(Inline.Strong(listOf(Inline.Em(parseInline(rest.substring(3, end)))))); i += end + 3; continue }
+            if (src.startsWith("***", i)) {
+                val end = src.indexOf("***", i + 3)
+                if (end > i + 3) { flush(); out.add(Inline.Strong(listOf(Inline.Em(parseInline(src.substring(i + 3, end)))))); i = end + 3; continue }
             }
-            if (rest.startsWith("**")) {
-                val end = rest.indexOf("**", 2)
-                if (end > 2) { flush(); out.add(Inline.Strong(parseInline(rest.substring(2, end)))); i += end + 2; continue }
+            if (src.startsWith("**", i)) {
+                val end = src.indexOf("**", i + 2)
+                if (end > i + 2) { flush(); out.add(Inline.Strong(parseInline(src.substring(i + 2, end)))); i = end + 2; continue }
             }
-            if (rest[0] == '*') {
-                val end = rest.indexOf('*', 1)
-                if (end > 1) { flush(); out.add(Inline.Em(parseInline(rest.substring(1, end)))); i += end + 1; continue }
+            if (src[i] == '*') {
+                val end = src.indexOf('*', i + 1)
+                if (end > i + 1) { flush(); out.add(Inline.Em(parseInline(src.substring(i + 1, end)))); i = end + 1; continue }
             }
             buffer.append(src[i]); i += 1
         }

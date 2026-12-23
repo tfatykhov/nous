@@ -120,7 +120,7 @@ fun TextView(node: Node.Render) {
     val ink = LocalButtonInk.current
     val style = when { ink != null -> LocalTextStyle.current.copy(color = ink); caption -> NousType.small.copy(color = t.muted); else -> NousType.body.copy(color = t.text) }
     Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (b in Markdown.parse(raw)) when (b) {
+        for (b in remember(raw) { Markdown.parse(raw) }) when (b) {
             is Block.Heading -> {
                 val title = when (b.level) { 1 -> NousType.screenTitle; 2 -> NousType.cardTitle; 3 -> NousType.group; else -> NousType.section }
                 InlineText(b.children, title.copy(color = style.color), Modifier.semantics { heading() })
