@@ -534,7 +534,7 @@ class _Server:
         self.calls = 0  # of Nous, running or waiting for a slot
         self.idle = asyncio.Event()  # set while there are none
         self.idle.set()
-        self.picture: asyncio.Task[str] | None = None  # one the server asks for itself
+        self.pictures: set[asyncio.Task[str]] = set()  # those asked for here, not by Nous: one a reply at most
         self._connect = connect
         self._allow = allow
         self._on_error = on_error
@@ -572,11 +572,11 @@ class _Server:
         return conn
 
     def begin_call(self) -> None:
-        """A call of Nous starts: a picture being taken gives way."""
+        """A call of Nous starts: the pictures being taken give way."""
         self.calls += 1
         self.idle.clear()
-        if self.picture is not None:
-            self.picture.cancel()
+        for picture in self.pictures:
+            picture.cancel()
 
     def end_call(self) -> None:
         self.calls -= 1
@@ -1399,7 +1399,8 @@ class McpClientManager:
         opens none, ends none and is not tried again here. None when this turn may not ask or nothing is connected."""
         if self._closed or server.closed or not server.connected or not self._may_picture(server, may_ask):
             return None
-        picture = server.picture = asyncio.ensure_future(self._take_picture(server))
+        picture = asyncio.ensure_future(self._take_picture(server))
+        server.pictures.add(picture)
         try:
             await asyncio.wait({picture})
             if picture.cancelled():
@@ -1407,7 +1408,7 @@ class McpClientManager:
             return picture.result()
         finally:
             picture.cancel()  # nothing when it is done
-            server.picture = None
+            server.pictures.discard(picture)
 
     async def _take_picture(self, server: _Server) -> str:
         conn = server.current()

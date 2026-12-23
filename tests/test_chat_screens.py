@@ -103,8 +103,10 @@ async def make(db, tmp_path, monkeypatch):
     async def world(*, images=True, look="allow", gate=None):
         w = World(db)
         w.settings.workspace_dir = str(tmp_path / "workspace")
-        w.folder = tmp_path / "workspace" / "browser-task"
         w.chat = w.app.state.owner_chat
+        w.chat.files.root = tmp_path / "volume"
+        w.chat.files.root.mkdir()
+        w.folder = w.chat.files.root / "screens"
         w.computer = Computer()
         w.dispatcher = ToolDispatcher()
         rows = [
@@ -184,6 +186,9 @@ async def test_after_a_call_without_a_picture_the_server_asks_once_and_nobody_el
     r = await _send(w.app, "GET", f"/conversation/views/{view['run']}/1", headers=HEADERS)
     assert r.status_code == 200 and Image.open(io.BytesIO(r.content)).format == "JPEG"
     assert (await _send(w.app, "GET", f"/conversation/views/{view['run']}/1")).status_code == 403
+    assert not (w.chat.files.root.parent / "workspace").exists()
+    if os.name == "posix":
+        assert {p.stat().st_mode & 0o777 for p in (w.folder, w.folder / view["run"])} == {0o700}
     assert (await _send(w.app, "GET", f"/conversation/views/{view['run']}/2", headers=HEADERS)).status_code == 404
 
 
@@ -260,6 +265,34 @@ async def test_after_an_element_is_lost_no_more_pictures_are_asked_for(make, pic
     # Without a picture of the server's own before it, the failure is not the picture's doing.
     expected = "Click Screenshot Click Click" if pictured else "Click Click Screenshot Click Screenshot"
     assert w.computer.names == expected.split()
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "not writable"])
+async def test_without_the_volume_there_are_no_pictures_and_one_warning(make, caplog, missing):
+    w = await make()
+    w.plan = [CLICK, CLICK, CLICK]
+    if missing:
+        w.chat.files.root.rmdir()
+    else:
+        w.folder.touch()  # no folder can be made there
+    [step] = await ask(w)
+    assert step["state"] == "done" and step["count"] == 3 and "views" not in step
+    assert w.computer.names == ["Click", "Screenshot", "Click", "Click"]
+    assert len([r for r in caplog.records if r.name == chat_screens.__name__ and r.levelname == "WARNING"]) == 1
+    assert w.chat.files.root.exists() is not missing
+
+
+async def test_a_call_ends_the_pictures_of_every_reply(make):
+    w = await make()
+    w.computer.slow = asyncio.Event()
+    server = w.manager._servers["desk"]
+    await w.dispatcher.dispatch(CLICK, {})  # opens the connection
+    both = [asyncio.create_task(w.manager._screenshot(server, lambda tool: True)) for _ in range(2)]
+    while w.computer.names.count("Screenshot") < 2:
+        await asyncio.sleep(0.01)
+    server.begin_call()
+    ended = await asyncio.gather(*both, return_exceptions=True)
+    assert [type(e) for e in ended] == [chat_screens.GaveWay] * 2 and not server.pictures
 
 
 async def test_a_picture_that_fails_ends_no_connection(make):
@@ -343,7 +376,7 @@ def test_the_row_moves_on_with_the_steps_of_the_computer():
 def keeper(tmp_path):
     seen = []
     live = [True]
-    screens = Screens(tmp_path / "views", lambda run: run or chat_screens.new_run(), lambda *v: seen.append(v[:2]),
+    screens = Screens(tmp_path / "screens", lambda run: run or chat_screens.new_run(), lambda *v: seen.append(v[:2]),
                       lambda: live[0])
     screens.seen, screens.on = seen, live
     return screens
@@ -395,6 +428,20 @@ async def test_a_reply_has_sixty_pictures_at_most(keeper):
         await asyncio.sleep(0.01)
     [folder] = keeper.root.iterdir()
     assert len(list(folder.iterdir())) == chat_screens.PER_REPLY == keeper.seen[-1][1]
+
+
+async def test_the_sweep_of_the_attachments_leaves_the_pictures_alone(make):
+    w = await make()
+    [step] = await ask(w)
+    files = w.chat.files
+    leftover = files.root / "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"
+    leftover.touch()
+    old = time.time() - 3 * 86_400
+    for path in (leftover, w.folder, *w.folder.rglob("*")):
+        os.utime(path, (old, old))
+    await w.chat.sweep()
+    assert not leftover.exists()
+    assert (w.folder / step["views"][0]["run"] / "view-001.jpg").is_file()
 
 
 async def test_the_daily_sweep_deletes_rows_after_seven_days_and_nothing_else(make):

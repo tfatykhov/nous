@@ -136,7 +136,8 @@ An unknown, expired or other agent's file returns 404. Show “No longer kept”
 Migration 163 adds `heart.chat_files`. The `nous` service stores immutable copies under their ids in
 `/var/lib/nous/chat-files` on the private `nous-chat-files` volume. Keep this volume with the database when
 moving the installation. The daily message sweep removes copies after 365 days and trims each agent's files
-oldest first to 2 GiB, skipping running replies. It gives unmatched rows and files a day before removal.
+oldest first to 2 GiB, skipping running replies. It gives unmatched rows and files a day before removal. It leaves
+the volume's `screens` folder alone, which holds [pictures of a computer](#pictures-of-what-nous-sees).
 
 ### Uploading
 
@@ -257,6 +258,14 @@ asks that tool once by itself, beside the reply:
 The server's `Screenshot` must not disturb its last `Snapshot`, whose element numbers later calls use: Windows-MCP keeps
 them from version 0.9.1 on; 0.9.0 and older lose them. When a call after such a picture fails because an element is not
 known ("Failed to find element with label"), Nous's server asks for no more pictures in this reply.
+
+| Pictures of | Kept in | For |
+|---|---|---|
+| Nous's browser | `<workspace>/browser-task/<run>/view-NNN.jpg`, with the run's other files | 7 days, the newest 50 runs |
+| a computer | `/var/lib/nous/chat-files/screens/<run>/view-NNN.jpg`, on the private `nous-chat-files` volume | 7 days, by the daily message sweep |
+
+When that volume is missing or cannot be written to, a reply goes on without pictures of a computer and leaves one
+warning in the log.
 
 ## Reading
 

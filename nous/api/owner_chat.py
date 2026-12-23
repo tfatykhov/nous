@@ -407,7 +407,7 @@ class OwnerChat:
 
         if turn.origin == "telegram":
             return ChatDelivery(False, save)
-        screens = Screens(self._views, turn.steps.computer, view, lambda: not turn.finished)
+        screens = Screens(self._screens, turn.steps.computer, view, lambda: not turn.finished)
         return ChatDelivery(True, save, view, screens)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
@@ -645,7 +645,7 @@ class OwnerChat:
             await self.files.sweep(before)
         except Exception as exc:
             logger.warning("Could not sweep chat files (%s)", type(exc).__name__)
-        await asyncio.to_thread(chat_screens.sweep, self._views)
+        await asyncio.to_thread(chat_screens.sweep, self._screens)
         async with self._db.session() as s:
             result = await s.execute(
                 delete(ChatMessage).where(self._mine, ChatMessage.created_at < before, ChatMessage.status != "running")
@@ -733,8 +733,8 @@ class OwnerChat:
         }
 
     @property
-    def _views(self) -> Path:
-        return Path(self._settings.workspace_dir) / "browser-task"
+    def _screens(self) -> Path:
+        return self.files.root / "screens"
 
     async def view(self, run_id: str, n: str) -> Response:
         """One picture of a run that a step of this chat names."""
@@ -755,7 +755,8 @@ class OwnerChat:
         ]
         if int(n) > max(kept, default=0):
             return Response(status_code=404)
-        path = self._views / run_id / f"view-{int(n):03d}.jpg"
+        runs = self._screens if run_id.startswith("screen-") else Path(self._settings.workspace_dir) / "browser-task"
+        path = runs / run_id / f"view-{int(n):03d}.jpg"
         try:
             info = await asyncio.to_thread(path.lstat)
         except (FileNotFoundError, NotADirectoryError):

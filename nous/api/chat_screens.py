@@ -2,7 +2,8 @@
 
 The pictures a call's result brings are kept. After a call that brought none, the service is asked once for its
 screen, beside the turn: the turn never waits for it, a call of Nous goes first, and a picture that fails is a line in
-the debug log. Nothing here reaches the model, the tool-call record or the ledger.
+the debug log. Nothing here reaches the model, the tool-call record or the ledger. The pictures lie beside the chat's
+attachments, in a folder of their own outside the workspace.
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ class Screens:
     _tasks: set[asyncio.Task[None]] = field(default_factory=set)
     _writing: asyncio.Lock = field(default_factory=asyncio.Lock)
     _kept: int = 0
+    _broken: bool = False  # they cannot be stored: no more in this reply
 
     def begin(self, service: str) -> None:
         """A call to ``service`` starts."""
@@ -109,7 +111,7 @@ class Screens:
         self, screen: _Screen, ask: Callable[[], Awaitable[str | None]], idle: asyncio.Event
     ) -> None:
         clock = asyncio.get_running_loop().time
-        while screen.due and not screen.off and self._kept < PER_REPLY and self.live():
+        while screen.due and not screen.off and not self._broken and self._kept < PER_REPLY and self.live():
             if (early := screen.next - clock()) > 0:
                 await asyncio.sleep(early)
                 continue
@@ -134,10 +136,14 @@ class Screens:
     async def _keep(self, row: _Row, pictures: list[str]) -> None:
         async with self._writing:  # in the order they were taken
             for picture in pictures:
-                if self._kept >= PER_REPLY:
+                if self._broken or self._kept >= PER_REPLY:
                     return
                 try:
                     size = await asyncio.to_thread(_write, self.root / row.run, row.count + 1, picture)
+                except OSError as exc:
+                    self._broken = True
+                    logger.warning("Pictures of a computer cannot be stored (%s)", type(exc).__name__)
+                    return
                 except Exception as exc:
                     logger.debug("a picture of a computer was not kept (%s)", type(exc).__name__)
                     continue
@@ -154,7 +160,9 @@ def _write(folder: Path, n: int, picture: str) -> tuple[int, int]:
     # Encoded by nous.mcp_client.images: a PNG or JPEG of at most 1568 pixels a side.
     image = Image.open(io.BytesIO(base64.b64decode(picture))).convert("RGB")
     image.save(out, format="JPEG", quality=JPEG_QUALITY)
-    folder.mkdir(parents=True, exist_ok=True)
+    # The folder above them is the volume: when it is missing, that is an error here.
+    folder.parent.mkdir(mode=0o700, exist_ok=True)
+    folder.mkdir(mode=0o700, exist_ok=True)
     (folder / f"view-{n:03d}.jpg").write_bytes(out.getvalue())
     return image.size
 
