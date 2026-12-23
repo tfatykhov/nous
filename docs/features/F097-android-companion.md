@@ -5,12 +5,12 @@
 
 ## 1. Summary
 
-A native Android app (Kotlin, Jetpack Compose) that renders the same A2UI surfaces as the web companion at `/companion`, plus **push notifications** via Firebase Cloud Messaging (FCM).
+A native Android app (Kotlin, Jetpack Compose) that renders the same A2UI surfaces as the web companion at `/companion`, plus **push notifications** via Firebase Cloud Messaging (FCM). Since 2026-12 it also has the **chat** with Nous, with those surfaces inside the replies (§7.6).
 
 - The web companion keeps its production behaviour and remains the default.
 - The native app is an **opt-in beta alternative** until it reaches rendering parity.
 - **Access:** the app reaches Nous over the user's Tailscale tailnet (§5). The public web path is unchanged.
-- **Not in scope:** a chat client (the companion has no free-text input today), offline-first rendering, iOS.
+- **Not in scope:** offline-first rendering, iOS.
 
 ### 1.1 What changed since F092 Q2
 
@@ -127,7 +127,7 @@ Nous
 Android (android/)
   :core  pure Kotlin/JVM — envelopes, SSE parser, SyncEngine (R1–R5), SurfaceStore (R3/R4/R7),
          JSON Pointer, binding + function table, walker (R11/R12/R14), markdown-lite,
-         chart/figure/graph geometry, activity/freshness (R9/R10)
+         chart/figure/graph geometry, activity/freshness (R9/R10), the chat (§7.6)
   :app   Compose UI, catalog renderers, OkHttp transport, FCM service, token Worker, settings
 ```
 
@@ -301,8 +301,9 @@ Every screen has a bar at the top with a title and, after Connect and Pair, the 
 - **OkHttp clients:**
   - *stream:* `readTimeout` 45 s (3× the 15 s keepalive, which doubles as the watchdog), `callTimeout` 0;
   - *`/a2ui/call`:* `readTimeout` 200 s, since `app.refine` can run up to three 60 s compose rounds;
+  - *a read of the chat that waits for news* (§7.6): `readTimeout` 30 s, since the server holds it for up to 20 s;
   - *other REST:* 15 s.
-- A `ConnectivityManager.NetworkCallback` (`onLost` / `onAvailable`) cancels the stream call, so R2 reconnects immediately on a network switch.
+- A `ConnectivityManager.NetworkCallback` (`onLost` / `onAvailable`) cancels the stream call, so R2 reconnects immediately on a network switch. The chat, when it is on screen, reads anew.
 
 ### 7.4 Manifest and storage
 
@@ -320,6 +321,57 @@ Every screen has a bar at the top with a title and, after Connect and Pair, the 
 - **Refusals.** `DEVICE_TOKEN_REJECTED` on any call forgets the token ("This phone is no longer paired. Pair it again with a new code from the dashboard."). A hydration read refused with `OWNER_PROOF_REQUIRED` or `DEVICE_TOKEN_REJECTED` stops the sync loop, and the Cards screen or the open card says so and offers "Pair this phone"; a refused tap says "Pair this phone to use this button." and offers the way there, and the loop goes on. Nothing jumps to the Pair screen by itself. The push token worker stops on an answer a retry cannot change (a 3xx, or a 4xx other than 404, 408 and 429), and Settings shows why.
 - **Remove this phone** (asks first): delete this installation's push registration while the token still works, then `POST /a2ui/devices/unpair`, then forget the token, the address and every setting, each call bounded to 5 s. When Nous did not confirm that it revoked the phone, Connect says so and sends the owner to the dashboard.
 - **Web links** ("Open web companion", "Open in web") open the configured address's companion page while the phone is not paired, as before; once paired, the pairing's `public_base_url` when the server gave one, else the configured address. They are never hidden.
+
+### 7.6 Chat
+
+The owner's private Telegram chat and the app are one conversation (F127). The server keeps it; the app shows it and writes into it. [companion-chat.md](../reference/companion-chat.md) has the calls and their answers, this section has the rules of the app.
+
+**Reading**
+
+- **Only while the chat is on screen** and the app is in front. Leaving ends the read that waits for news, and no other follows.
+- The first read brings the newest page. Each further one names what the app has seen, and the server holds it for up to 20 s until something changes. So a reply grows on the screen while Nous writes it. Earlier messages load as the reader nears the top.
+- **A page counts as a whole or not at all,** or a message could be missing without a word. A lost read goes out again after 1, 2, 4 … 30 s, and at once when the network changes.
+- What the app does not know stays visible: an unknown role as a plain message, an unknown part as "This needs a newer app."
+- **Messages are held in memory only.** On disk (`chat.json` in `noBackupFilesDir`) are the draft and what has not been sent.
+- The list keeps its end in view while a reply grows. For a reader who has scrolled up it stays where it is.
+- What Nous is doing stands in words below the reply ("Nous is thinking", "40 seconds since you asked"). A screen reader hears that work has begun and that the reply is there, not the text as it grows.
+
+**Sending**
+
+- **First stored, then sent.** A tap on Send stores the message with an id of its own and empties the field, both in one write. Only then does the request go out. Every try carries the same id (`client_id`), so the server counts them as one message.
+- **One at a time, in the order of the taps.** The next one goes when the server has accepted or refused the one before, not when its reply is there. Otherwise two messages could change places, or one could land on the wrong side of a New chat.
+- **By itself only for a minute after the last tap.** Without an answer, or after an error of the server, the app tries again after 1, 2, 4 … s; while Nous is busy (429), every 5 s. Then the message reads "Not sent. Tap to try again". An old "yes, do it" must not go into a conversation that has moved on. For the same reason a new start of the app sends nothing by itself.
+- A new tap on Send, New chat or "Try again" sends all that waits. What waited when the chat was switched off goes only when it is tapped itself.
+- **A refusal of the message itself is final,** for example when it is too long. The server's sentence stands below it, and a tap puts the text back into the empty field.
+- Under a question whose reply failed or was cut off without a word stands "Send again". It sends the same text as a new message.
+
+**New chat and Stop**
+
+- **New chat** (the button, or a typed `/new`) starts a new conversation, for Telegram too. It waits in the same queue as a message and is repeated like one, with an id of its own. The old messages stay above the line "New chat", and a reply that is still being written goes on there. The draft stays as well, so the app does not ask first. Directly after another one, or in an empty chat, it does nothing.
+- **One button beside the field:** Send with text in it, also while Nous writes; Stop with an empty field, while a reply is being written that was not asked for in Telegram.
+- **Stop means the reply that is being written at the moment of the tap,** never one that waits its turn. Without an answer it goes to the same reply again while the chat is on screen. The button pauses until the list shows the end, so a second tap does not stop the next reply. For half a second after Send a tap on Stop does nothing, so a double tap on Send does not stop the reply.
+
+**Cards inside replies**
+
+A card stands in the reply that brought it. It is the same live card as under "Cards", from the same stream (§7.3). The first line that fits counts:
+
+1. **Answered on this phone:** the answer, and when Nous took it.
+2. **Closed:** the server's sentence, without buttons. Only the server says that a card is closed, and one that was read as closed does not open again.
+3. **In a newer message too:** "Shown again further down"; a tap goes there. So a card has its buttons in one place only.
+4. **Open:** a card whole, with its buttons. A micro-app short: its title, the time of its last update, its first two parts, "Open" for the rest, and "Close for good", which asks first.
+5. **Not there:** "Loading". The app reads the message again, then asks for this one card, and at last says "This card couldn't load". Nothing says "Loading" for good.
+
+**Without a connection, without a chat**
+
+- **No connection:** the messages stay and typing goes on; the button is off. A notice at the end of the list says so and has "Try again".
+- **The chat is switched off, or the server has none:** the messages stay, and a notice with "Check again" takes the place of the field.
+- **The server decides whether this phone may chat.** If not, the notice shows the server's sentence and the way to the cards. The messages go from the screen and from memory; the draft and what has not been sent stay. The pairing stays too, and the cards go on working.
+- **Pair this phone, or sign in again:** the notice says which.
+- While such a notice stands in place of the field, the app does not read the chat. It starts again when the chat is opened anew or "Check again" is tapped.
+- The app opens on the chat. When it is off, missing or not for this phone, and nothing is held for it, the app opens on the cards instead. "Chat" stays in the bar at the bottom.
+- **Removing the phone,** or a token that Nous rejects (§7.5), ends every request of the chat and deletes messages, draft and unsent messages. "Remove this phone" does this first, so nothing goes out while Nous is asked.
+
+**Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. A tablet shows the phone's one column. A micro-app appears when it is finished, not part by part.
 
 ## 8. Rendering parity
 
