@@ -364,7 +364,7 @@ class ChatComposerTest {
         rule.onNodeWithText("$sentence\nTap to change it").assertIsDisplayed()
 
         field().performTextInput("Something new")
-        rule.onNodeWithText(sentence).assertHasNoClickAction()
+        rule.onNodeWithText("$sentence\nSend or clear what you typed first.").assertIsDisplayed().assertHasNoClickAction()
         rule.onNodeWithText("A long story").performClick()
         assertEquals("Something new", held.draft)
         assertEquals("A long story", held.entries.single().text)

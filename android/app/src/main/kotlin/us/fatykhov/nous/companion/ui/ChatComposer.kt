@@ -102,14 +102,16 @@ internal fun EntryRow(chat: () -> Chat, entry: ChatEntry) {
     var slow by remember(entry.clientId) { mutableStateOf(false) }
     LaunchedEffect(entry.clientId) { delay(1_000); slow = true }
 
-    val words = entry.refusal ?: when {
+    // Only into a field that is there and empty: else the text would be out of sight, or what is typed would be lost.
+    val takesBack = entry.refusal != null && now.state.open && now.draft.isBlank()
+    val words = when {
+        takesBack -> "${entry.refusal}\nTap to change it"
+        entry.refusal != null -> entry.refusal + if (now.state.open) "\nSend or clear what you typed first." else ""
         entry.setAside -> "Not sent. Tap to try again"
         entry.accepted -> null
         now.busy -> "Not sent yet, Nous is busy"
         else -> "Sending".takeIf { slow }
     }
-    // Only into a field that is there and empty: else the text would be out of sight, or what is typed would be lost.
-    val takesBack = entry.refusal != null && now.state.open && now.draft.isBlank()
     val tap: Pair<String, () -> Unit>? = when {
         takesBack -> "change it" to { chat().takeBack(entry.clientId) }
         entry.setAside -> "try again" to { chat().retry(entry.clientId) }
@@ -118,7 +120,7 @@ internal fun EntryRow(chat: () -> Chat, entry: ChatEntry) {
     val modifier = if (tap == null) Modifier else Modifier.clip(RoundedCornerShape(Dimens.card, Dimens.card, 4.dp, 4.dp))
         .clickable(onClickLabel = tap.first, role = Role.Button, onClick = tap.second).heightIn(min = Dimens.touch)
     val below = @Composable {
-        if (words != null) Text(if (takesBack) "$words\nTap to change it" else words, color = if (entry.waits) t.muted else t.crit, style = NousType.small)
+        if (words != null) Text(words, color = if (entry.waits) t.muted else t.crit, style = NousType.small)
     }
     val text = entry.text
     if (text == null) NewChatLine(entry.at, modifier, below) else YourWords(text, modifier, below)
