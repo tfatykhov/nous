@@ -62,7 +62,7 @@ import us.fatykhov.nous.companion.ui.catalog.startsCard
 internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, newerBelow: Boolean, toNewest: () -> Unit, open: (String) -> Unit) = key(part.surfaceId) {
     val id = part.surfaceId
     val title = part.title.ifBlank { "Card" }
-    val answered = rememberShown(graph, id) { graph.store.answered[id] }
+    val answered = rememberShown(graph, id) { graph.store.answeredInChat[id] }
     val here = rememberShown(graph, id) { id in graph.store.surfaces }
     // A card can end, and the message say so, before the reply to its answer is here. That reply says more than "closed".
     val replyToCome = rememberShown(graph, id) { id in graph.sending }

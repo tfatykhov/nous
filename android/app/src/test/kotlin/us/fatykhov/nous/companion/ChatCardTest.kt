@@ -73,6 +73,7 @@ import us.fatykhov.nous.companion.core.encodeURIComponent
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.ChatCard
 import us.fatykhov.nous.companion.ui.NousThemed
+import us.fatykhov.nous.companion.ui.SurfaceScreen
 import us.fatykhov.nous.companion.ui.Themes
 import java.io.File
 import java.net.InetAddress
@@ -136,7 +137,7 @@ class ChatCardTest {
         ${sections.joinToString("") { """{"id":"$it","component":"Section","title":"About $it","child":"$it-text"$inSection},{"id":"$it-text","component":"Text","text":"$it"},""" }}
         {"id":"footer","component":"AppFooter"}]}}"""
 
-    private fun question(id: String = ASK) = """{"createSurface":{"surfaceId":"$id","catalogId":"c","dataModel":{"note":""},"components":[
+    private fun question(id: String = ASK, nonce: String = "nonce of $id") = """{"createSurface":{"surfaceId":"$id","catalogId":"c","dataModel":{"note":""},"components":[
         {"id":"root","component":"Column","children":["title","note","yes","no"]},
         {"id":"title","component":"Text","text":"$QUESTION"},
         {"id":"note","component":"TextField","label":"Note","value":{"path":"/note"}},
@@ -144,7 +145,7 @@ class ChatCardTest {
         {"id":"yesText","component":"Text","text":"Send it"},
         {"id":"no","component":"Button","child":"noText","action":{"event":{"name":"keep"}}},
         {"id":"noText","component":"Text","text":"Do not send"}],
-        "metadata":{"extensions":{"com_nous_nonce":"nonce of $id"}}}}"""
+        "metadata":{"extensions":{"com_nous_nonce":"$nonce"}}}}"""
 
     private class Place(val part: ChatPart.Surface, val message: Long = 7, val newerBelow: Boolean = false)
     private fun place(id: String, message: Long = 7, title: String = TITLE, state: String = "open", why: String? = null, newerBelow: Boolean = false) =
@@ -202,8 +203,30 @@ class ChatCardTest {
         now(place(ASK, title = QUESTION, state = "closed", why = CLOSED))
         shown("You answered: Send it.")
         notShown(CLOSED)
-        rule.runOnIdle { graph.store.forgetAnswered() }
-        shown(QUESTION, CLOSED)
+    }
+
+    @Test fun an_answer_given_in_the_chat_is_still_there_after_another_app_was_open() {
+        answers = { res(200, """{"resolved":true}""") }
+        receive(question())
+        receive(app("one"))
+        var other by mutableStateOf(false)
+        rule.setContent {
+            NousThemed(Themes.day) {
+                if (other) SurfaceScreen(graph, APP) { other = false }
+                else ChatCard(graph, place(ASK, title = QUESTION).part, 7, false, {}) { other = true }
+            }
+        }
+        rule.onNodeWithText("Send it").performClick()
+        until("the answer is taken") { says("You answered: Send it.") }
+        rule.runOnIdle { other = true }
+        shown("one")
+        rule.onNodeWithText("Back").performClick()
+        shown("You answered: Send it.")
+        assertTrue("the list has let go of it", rule.runOnIdle { graph.store.answered.isEmpty() })
+        // Nous asks again under the same id: that question must not hide behind the old answer.
+        rule.runOnIdle { receive(question(nonce = "new")) }
+        rule.onNodeWithText("Send it").assertIsEnabled()
+        notShown("You answered: Send it.")
     }
 
     @Test fun a_closed_card_shows_the_servers_sentence_and_nothing_to_press() {
@@ -583,14 +606,14 @@ class ChatCardTest {
         assertEquals(listOf(1, 1), listOf(times(readAgain), times(fetch)))
     }
 
-    @Test fun an_answered_card_reads_closed_once_the_record_is_gone() {
+    @Test fun an_answer_does_not_speak_for_a_later_card_under_the_same_id() {
         receive(app("one"))
         showChat(again = { "closed" })
-        rule.runOnIdle { graph.store.keepAnswered(APP, Answered(TITLE, "Yes", "")); delete(APP) }
+        rule.runOnIdle { delete(APP); graph.store.keepAnswered(APP, Answered(TITLE, "Yes", "")) }
         later(10_000)
         shown("You answered: Yes.")
         assertEquals("nothing is missing yet", 0, times(readAgain))
-        rule.runOnIdle { graph.store.forgetAnswered() }
+        rule.runOnIdle { receive(app("one")); delete(APP) }
         until("it says why") { says(CLOSED) }
         assertEquals(1, times(readAgain))
     }

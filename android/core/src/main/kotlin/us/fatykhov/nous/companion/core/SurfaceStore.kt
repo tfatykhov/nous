@@ -49,12 +49,16 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     /** From the list, then from every change the stream brings. */
     val updatedAt = HashMap<String, String>()
 
-    /** Cards answered here, by id, in memory only: the screens show them in place until the person leaves. */
+    /** Cards answered here, by id, in memory only: the list and the open card show them in place until the person leaves. */
     private val _answered = LinkedHashMap<String, Answered>()
     val answered: Map<String, Answered> get() = _answered
+    /** The same for the chat, which shows them until the app ends. */
+    private val _answeredInChat = HashMap<String, Answered>()
+    val answeredInChat: Map<String, Answered> get() = _answeredInChat
     /** The nonce of the question that was answered. Another one under the same id is a new question. */
     private val answeredNonce = HashMap<String, String?>()
-    fun keepAnswered(surfaceId: String, a: Answered) { _answered[surfaceId] = a; answeredNonce[surfaceId] = _surfaces[surfaceId]?.nonce; changed() }
+    fun keepAnswered(surfaceId: String, a: Answered) { keep(surfaceId, a, _surfaces[surfaceId]?.nonce); changed() }
+    private fun keep(id: String, a: Answered, nonce: String?) { _answered[id] = a; _answeredInChat[id] = a; answeredNonce[id] = nonce }
     fun forgetAnswered() { if (_answered.isNotEmpty()) { _answered.clear(); changed() } }
 
     /** An answer on its way to the question with this [nonce]. [gone] once Nous has taken the card away, which is mostly before the reply is here. */
@@ -66,7 +70,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     fun replied(surfaceId: String, a: Answered? = null) {
         val asked = awaited.remove(surfaceId) ?: return   // after a fresh start
         val kept = a?.takeIf { _surfaces[surfaceId].let { it == null || it.nonce == asked.nonce } }
-        if (kept != null) { _answered[surfaceId] = kept; answeredNonce[surfaceId] = asked.nonce }
+        if (kept != null) keep(surfaceId, kept, asked.nonce)
         if (asked.gone || kept != null) { _surfaces.remove(surfaceId); activity.remove(surfaceId) }
         changed()
     }
@@ -132,7 +136,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
                 title = ext["com_nous_title"]?.let { jsToString(it) } ?: "",
             )
             awaited[id]?.gone = false
-            if (id in _answered && answeredNonce[id] != _surfaces[id]?.nonce) _answered.remove(id)
+            if (id in _answeredInChat && answeredNonce[id] != _surfaces[id]?.nonce) { _answered.remove(id); _answeredInChat.remove(id) }
             observe(id, seq)
             changed(); return
         }
@@ -270,7 +274,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     /** Everything, including transient activity — a fresh start. */
     fun reset() {
         resync(); activity.clear(); doneAt.clear(); tappedAt.clear(); stampSeen.clear()
-        _answered.clear(); awaited.clear(); createdAt.clear(); updatedAt.clear(); changed()
+        _answered.clear(); _answeredInChat.clear(); awaited.clear(); createdAt.clear(); updatedAt.clear(); changed()
     }
 
     /** control:resync / reconnect: surfaces and cursors restart; in-flight activity is KEPT (R5). */

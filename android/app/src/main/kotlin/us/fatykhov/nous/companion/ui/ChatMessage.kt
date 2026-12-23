@@ -254,7 +254,7 @@ internal fun SinceAsked(at: Long, nowMs: () -> Long = System::currentTimeMillis)
 @Composable
 private fun CardPlace(graph: AppGraph, part: ChatPart.Surface, messageId: Long, moved: Boolean, place: ChatPlace, toNewest: (String) -> Unit, open: (String) -> Unit) {
     val here = rememberShown(graph, part.surfaceId) { part.surfaceId in graph.store.surfaces }
-    val answered = rememberShown(graph, part.surfaceId) { part.surfaceId in graph.store.answered }
+    val answered = rememberShown(graph, part.surfaceId) { part.surfaceId in graph.store.answeredInChat }
     val closed = rememberShown(graph, part) { part.state == "closed" && part.surfaceId !in graph.sending }
     val height = remember { intArrayOf(0) }
     // By all that [ChatCard] chooses by. Not with every change of height: a section that the reader folds has to get lower.

@@ -79,6 +79,9 @@ class CardsStoreTest {
         assertEquals(emptySet(), s.surfaces.keys, "taken, also before the stream says so")
         s.apply(1, gone("a"))
         assertEquals(answer, s.answered["a"])
+        s.forgetAnswered()
+        assertEquals(emptyMap(), s.answered)
+        assertEquals(answer, s.answeredInChat["a"], "the person has left the list, the chat keeps it")
     }
 
     /** Nous replaced it while the answer to the old one was on its way: that one is refused, the new one stays. */
@@ -108,7 +111,7 @@ class CardsStoreTest {
         s.apply(null, j(asked("a", "old")))
         assertEquals(answer, s.answered["a"], "a list that was read before the answer brings the old card once more")
         s.apply(2, j(asked("a", "new")))
-        assertEquals(emptyMap(), s.answered)
+        assertEquals(emptyMap(), s.answered + s.answeredInChat)
         assertEquals("new", s.surfaces["a"]?.nonce)
     }
 
@@ -119,7 +122,7 @@ class CardsStoreTest {
         s.keepAnswered("b", answer); s.awaitReply("a")
         s.reset()
         s.replied("a", answer)
-        assertEquals(emptyMap(), s.answered)
+        assertEquals(emptyMap(), s.answered + s.answeredInChat)
         assertEquals(emptyMap<String, String>(), s.createdAt + s.updatedAt)
     }
 }
