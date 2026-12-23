@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import mimetypes
@@ -153,6 +154,8 @@ INTENTIONS_NOT_SHOWN = "This list could not be shown."  # what a list Telegram r
 # What a /debug or /identity chunk Telegram refuses falls back to: a fixed line, never the stripped text.
 DEBUG_NOT_SHOWN = "This part of the debug output could not be shown."
 IDENTITY_NOT_SHOWN = "This part of the identity could not be shown."
+# The owner's message waits behind one written in the companion app; without a word it looks lost and is sent again.
+BEHIND_THE_APP = "Nous is still answering a message from the companion app. Yours has arrived and waits its turn."
 # What a chat the API refused (403) is answered with; the server's text is never shown.
 CHAT_REFUSED = (
     "Nous refused this message: the bot's owner secret is missing or does not match the API. "
@@ -1465,6 +1468,9 @@ class NousTelegramBot:
                         await streamer.start_thinking()
                     elif event.get("type") == "keepalive":
                         pass  # typing_loop handles indicators
+                    elif event.get("type") == "waiting":
+                        with contextlib.suppress(Exception):  # only a notice: its failure must not cost the answer
+                            await self._send(chat_id, BEHIND_THE_APP)
                     elif event.get("type") == "tool_start":
                         await streamer.append_tool_indicator(event.get("tool_name", ""))
                     elif event.get("type") == "error":

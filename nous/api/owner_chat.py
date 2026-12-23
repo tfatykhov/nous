@@ -193,6 +193,13 @@ class OwnerChat:
                 return Entry(turn.session_id, channel, turn)
         return Entry(session_id, channel, None)
 
+    def behind_the_app(self, turn: Turn) -> bool:
+        """Whether a reply for the app is still ahead of ``turn`` in its session."""
+        return any(
+            t.id < turn.id and t.session_id == turn.session_id and t.origin != "telegram" and not t.finished
+            for t in self._turns.values()
+        )
+
     async def guest_session(self, session_id: Any) -> Any:
         """``session_id`` for a caller that did not prove the owner: a fresh one if it is one of the owner's chat."""
         return str(uuid4()) if self.enabled and await self._is_ours(session_id) else session_id

@@ -15,15 +15,18 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import select
 from test_entry_gate_routes import OWNER_DIGEST, OWNER_VALUE, _send
 
+from nous.api.owner_chat import Turn
 from nous.api.rest import create_app
 from nous.api.runner import AgentRunner, StreamEvent
 from nous.cognitive.schemas import FrameSelection, TurnContext
 from nous.config import Settings
 from nous.storage.models import ChatMessage
+from nous.telegram_bot import NousTelegramBot
 
 OWNER_CHAT = "4242"
 HEADERS = {"X-Nous-Owner-Secret": OWNER_VALUE, "content-type": "application/json"}
@@ -208,6 +211,61 @@ async def test_messages_sent_at_the_same_moment_are_answered_one_after_the_other
     ]
     first, second = world.model.seen(0)[-1], world.model.seen(1)
     assert second == [first, f"re: {first}", second[-1]]
+
+
+def test_only_a_running_reply_of_the_app_in_the_same_session_is_ahead(world: World) -> None:
+    chat = world.app.state.owner_chat
+    mine = Turn(5, "telegram", "s")
+    for other, ahead in (
+        (Turn(4, "companion", "s"), True),
+        (Turn(6, "companion", "s"), False),
+        (Turn(4, "companion", "another"), False),
+        (Turn(4, "telegram", "s"), False),
+        (Turn(4, "companion", "s", finished=True), False),
+    ):
+        chat._turns = {other.id: other, mine.id: mine}
+        assert chat.behind_the_app(mine) is ahead, other
+
+
+@pytest.mark.parametrize("line_fails", [False, True])
+@pytest.mark.asyncio
+async def test_telegram_is_told_when_a_reply_for_the_app_comes_first(world: World, line_fails: bool) -> None:
+    line = "Nous is still answering a message from the companion app. Yours has arrived and waits its turn."
+    chat = int(OWNER_CHAT)
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        async def slow(message: Any) -> None:
+            if b'"waiting"' in message.get("body", b""):
+                await world.say("while the line is on its way")
+            await send(message)
+
+        await world.app(scope, receive, slow)
+
+    async def telegram(_method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if line_fails and params.get("text") == line:
+            raise httpx.ConnectError("no network for a moment")
+        return {"message_id": 1}
+
+    bot = NousTelegramBot("t", "http://nous", {chat}, owner_chat_id=chat, owner_route_secret=OWNER_VALUE)
+    bot._http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app))
+    bot._tg = AsyncMock(side_effect=telegram)
+
+    def sent() -> list[str]:
+        return [call.kwargs["params"]["text"] for call in bot._tg.await_args_list if call.args[0] == "sendMessage"]
+
+    world.model.held.add("from the app")
+    await world.say("from the app")
+    await until(lambda: world.model.running == 1)
+    waiting = asyncio.create_task(bot._chat_streaming(chat, "from telegram"))
+    await until(lambda: len(world.begun) == 3)
+    world.model.release.set()
+    await waiting
+    assert len(sent()) == 2 and sent()[0] == line and sent()[1].startswith("re: ")  # then the answer
+    await world.settled()
+    asked = [call[-1][1] for call in world.model.calls]
+    assert asked == ["from the app", "from telegram", "while the line is on its way"]
+    await bot._chat_streaming(chat, "nothing is ahead")
+    assert sent().count(line) == 1
 
 
 @pytest.mark.asyncio

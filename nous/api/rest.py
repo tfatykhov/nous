@@ -305,6 +305,9 @@ def create_app(
             ping_interval = settings.sse_ping_interval
             pending: asyncio.Task | None = None
             try:
+                if turn is not None and owner_chat.behind_the_app(turn):
+                    pending = asyncio.create_task(aiter.__anext__())  # started first, so it keeps its place
+                    yield 'data: {"type": "waiting"}\n\n'
                 while True:
                     if pending is None:
                         pending = asyncio.create_task(aiter.__anext__())
