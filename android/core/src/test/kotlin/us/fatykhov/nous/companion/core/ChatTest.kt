@@ -234,6 +234,7 @@ class ChatTest {
         for (answer in listOf(error(503, "NOT_READ"), res(503, login), res(500, ""), res(400, ""), res(200, "{}"), proof, res(404, "Not Found"), res(405, ""))) {
             val (server, chat) = answered(answer, token = true)
             assertEquals(ChatState.NOT_CONNECTED to listOf(101L, 102L), chat.state to chat.ids, "${answer.status} ${answer.body}")
+            assertEquals(answer === proof, chat.unchecked, "${answer.status} ${answer.body}")
             advanceTimeBy(1000); runCurrent()
             assertEquals(listOf(LIST, read, "$LIST?after=102"), server.log, "is asked again, and this time without waiting for news")
         }

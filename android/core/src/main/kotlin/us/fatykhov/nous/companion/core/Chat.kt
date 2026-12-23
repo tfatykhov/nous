@@ -143,6 +143,8 @@ class Chat(
     var reason: String? = null; private set
     /** When the last read ended, with a page or without one. */
     var checkedAt = 0L; private set
+    /** The last answer was that this phone, which is paired, could not be checked. So there is a connection. */
+    var unchecked = false; private set
 
     /** The server has messages below the first one held. */
     var hasOlder = false; private set
@@ -540,7 +542,8 @@ class Chat(
      */
     private suspend fun ask(request: suspend () -> Http.Response): Answer? {
         currentCoroutineContext().ensureActive()   // a listener may have ended what asks here
-        val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); return null }
+        val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); unchecked = false; return null }
+        unchecked = Refusal.of(res.status, res.body) == Refusal.NOT_PAIRED && hasDeviceToken()
         val at = steadyMs()   // a read can wait for a long time, so not when it was asked
         if (res.status >= 500) return null
         val answer = withContext(parsing) { Answer(res, at) }
@@ -549,7 +552,7 @@ class Chat(
             401, in 300..399 -> ChatState.SIGN_IN
             403 -> when {
                 // With a token the phone is still paired: the proof was not checked this time.
-                Refusal.of(res.status, res.body) == Refusal.NOT_PAIRED && hasDeviceToken() -> return null
+                unchecked -> return null
                 Refusal.of(res.status, res.body) != null -> ChatState.NOT_PAIRED
                 hasDeviceToken() -> ChatState.NOT_ALLOWED
                 else -> ChatState.SIGN_IN

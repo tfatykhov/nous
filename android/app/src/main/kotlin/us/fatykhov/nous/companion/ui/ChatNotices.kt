@@ -60,10 +60,11 @@ internal fun ChatNotice(chat: () -> Chat) {
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         // As wide as its one line asks for, so with large text the button goes below it.
-        Text("No connection to Nous", Modifier.weight(1f).width(IntrinsicSize.Max), style = NousType.group)
+        val unchecked = chat().unchecked
+        Text(if (unchecked) PairingWords.UNCHECKED_TITLE else "No connection to Nous", Modifier.weight(1f).width(IntrinsicSize.Max), style = NousType.group)
         // Read last, after what to do first.
         NousButton({ asked = chat().checkedAt; chat().retry() }, Modifier.semantics { traversalIndex = 1f }) { Text("Try again") }
-        Text("Check that Tailscale is on, then try again. What you typed stays in the field below.", Modifier.fillMaxWidth())
+        Text((if (unchecked) PairingWords.UNCHECKED else "Check that Tailscale is on, then try again.") + " What you typed stays in the field below.", Modifier.fillMaxWidth())
         Answer(chat, asked, "Still not connected.")
     }
 }

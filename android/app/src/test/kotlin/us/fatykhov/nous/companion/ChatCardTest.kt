@@ -367,6 +367,26 @@ class ChatCardTest {
         rule.onNodeWithText("Close for good").assertIsEnabled()
     }
 
+    @Test fun close_for_good_says_when_the_app_stays() {
+        answers = { res(200, """{"resolved":false}""") }
+        receive(app("one"))
+        show(place(APP))
+        rule.onNodeWithText("Close for good").performClick()
+        confirm().performClick()
+        until("it is told") { says("Nous did not close this app. Press again to retry.") }
+    }
+
+    @Test fun close_for_good_is_not_sent_once_the_connection_is_gone() {
+        receive(app("one"))
+        show(place(APP))
+        rule.onNodeWithText("Close for good").performClick()
+        rule.runOnIdle { graph.store.connection = Connection.ERROR }
+        confirm().performClick()
+        rule.waitForIdle()
+        assertEquals(emptyList<Any>(), sent.toList())
+        assertEquals(emptySet<String>(), graph.sending.keys.toSet())
+    }
+
     @Test fun close_for_good_pauses_without_a_connection() {
         receive(app("one"))
         show(place(APP))

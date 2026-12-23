@@ -987,6 +987,16 @@ class ChatScreenTest {
         assertEquals(listOf("New chat started"), aloud())
     }
 
+    @Test fun a_phone_that_is_not_checked_has_a_connection() {
+        open()
+        hold(talk(1L..2L))
+        rule.runOnIdle { set("unchecked", true) }
+        hold(talk(1L..2L), ChatState.NOT_CONNECTED)
+        rule.onNodeWithText("cards may be switched off", substring = true).assertIsDisplayed()
+        rule.onAllNodesWithText("No connection to Nous").assertCountEquals(0)
+        assertEquals(listOf("Nous can't check this phone"), aloud())
+    }
+
     @Test fun an_old_reply_is_no_news_when_the_connection_comes_late() {
         open()
         hold(emptyList(), ChatState.NOT_CONNECTED)
