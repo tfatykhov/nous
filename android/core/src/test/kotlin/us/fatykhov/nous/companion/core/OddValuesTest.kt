@@ -18,4 +18,10 @@ class OddValuesTest {
         assertEquals(0.0 to 100.0, limits("""{"min":NaN,"max":Infinity}"""))
         assertEquals(-1e12 to 1e12, limits("""{"min":-1e12,"max":1e12}"""))
     }
+
+    @Test fun aGraphStaysWithinTheSizeThatCanBeLaidOut() {
+        val nodes = List(5_000) { DagNode("n$it", null, null) }
+        assertEquals(30_000.0, Graphs.dagLayout(nodes, emptyList()).height)
+        assertEquals(30_000.0, Graphs.dagLayout(nodes, nodes.zipWithNext { a, b -> DagEdge(a.name, b.name) }).width)
+    }
 }

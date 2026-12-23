@@ -68,7 +68,8 @@ object Graphs {
         val nCols = maxOf(columns.size, 1)
         val maxRows = maxOf(columns.values.maxOfOrNull { it.size } ?: 1, 1)
         val colW = 150.0; val rowH = 64.0
-        val width = nCols * colW + 40; val height = maxRows * rowH + 30
+        // Compose refuses to lay out more than 262,142 pixels. These are enough for 199 columns and 468 rows.
+        val width = minOf(nCols * colW + 40, 30_000.0); val height = minOf(maxRows * rowH + 30, 30_000.0)
         val pos = LinkedHashMap<String, Pt>()
         for ((d, col) in columns) col.forEachIndexed { i, n ->
             val y = 40 + i * rowH + (if (d % 2 == 1) rowH / 3 else 0.0)
