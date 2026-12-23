@@ -4955,6 +4955,13 @@ class Settings(BaseSettings):
             "and the tool is not registered."
         ),
     )
+    companion_proof_required: bool = Field(
+        False,
+        description=(
+            "On: cards and phone alerts need a paired phone or your sign-in, and other calls are refused. "
+            "Off: such calls are answered and noted in the server log."
+        ),
+    )
     companion_chat_enabled: bool = Field(
         False,
         description=(
@@ -5311,7 +5318,7 @@ class Settings(BaseSettings):
         ge=1,
         description=(
             "F097: registered installations per agent. A bound on accidental "
-            "growth, not access control — the tailnet is the access control. "
+            "growth, not access control — that is `companion_proof_required`. "
             "An installation without a token (new, or its token was cleared) "
             "gets 409 beyond the cap."
         ),

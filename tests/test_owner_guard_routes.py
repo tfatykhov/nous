@@ -697,7 +697,7 @@ def test_the_app_ends_a_phones_chat_first_on_a_revoke_and_on_the_switch_off(tmp_
     denied = _rest_app(tmp_path).state.owner_chat.device_denied
     hooks = built["store"].revoke_hooks
     assert hooks[0] == denied  # before the hooks that wait for the database
-    assert [hook.__name__ for hook in hooks[1:]] == ["drop_device_window", "drop_device_push"]
+    assert [hook.__name__ for hook in hooks[1:]] == ["end_streams", "drop_device_window", "drop_device_push"]
     assert built["on_chat_denied"] == denied
 
 

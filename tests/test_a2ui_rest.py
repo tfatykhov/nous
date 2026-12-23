@@ -177,14 +177,15 @@ def app(brain, heart, cognitive, db, settings, fake_service, fake_router):
 
 @pytest_asyncio.fixture
 async def client(app):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+    # The owner's header: the card routes then answer whatever companion_proof_required is.
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=OWNER_HEADERS) as c:
         yield c
 
 
 @pytest_asyncio.fixture
 async def client_without_services(app_without_services):
     async with AsyncClient(
-        transport=ASGITransport(app=app_without_services), base_url="http://test"
+        transport=ASGITransport(app=app_without_services), base_url="http://test", headers=OWNER_HEADERS
     ) as c:
         yield c
 
@@ -513,13 +514,14 @@ async def test_the_action_route_tells_the_router_whether_the_caller_proved_the_o
 async def test_the_action_route_hands_every_call_to_the_router(
     client: AsyncClient, fake_router: FakeActionRouter
 ) -> None:
-    """The proof is the router's to require, per verb: a call with no secret still reaches it, marked unverified."""
+    """The proof is the router's to require, per verb: it is told who the caller is (a call with no secret: the
+    parametrized test above)."""
     response = await client.post("/a2ui/action", json={"action": {}})
 
     assert response.status_code == 200
     assert len(fake_router.calls) == 1
-    assert fake_router.calls[0]["owner_verified"] is False
-    assert fake_router.calls[0]["caller"] == "anonymous"
+    assert fake_router.calls[0]["owner_verified"] is True
+    assert fake_router.calls[0]["caller"] == "owner"
 
 
 # ---------------------------------------------------------------------------
@@ -689,7 +691,7 @@ async def push_client(brain, heart, cognitive, db, settings, fake_service, fake_
         action_router=fake_router,
         push_service=fake_push,
     )
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=OWNER_HEADERS) as c:
         yield c
 
 
