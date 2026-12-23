@@ -157,6 +157,28 @@ CHAT_REFUSED = (
     "Nous refused this message: the bot's owner secret is missing or does not match the API. "
     "Set NOUS_OWNER_ROUTE_SECRET on the bot to the secret whose SHA-256 the API holds."
 )
+# What a chat that fails is answered with: fixed words, never the text of an exception or of the server.
+CHAT_INTERRUPTED = (
+    "\u26a0\ufe0f Nous was interrupted before it finished. It may have done part of the work already, "
+    "so ask it to go on rather than sending the message again."
+)
+CHAT_NOT_REACHED = "\u274c Nous cannot be reached right now. Your message did not arrive and was not answered."
+CHAT_NO_ANSWER = (
+    "\u274c Nous cannot be reached right now and your message was not answered. "
+    "It may have started on it, so check before you send it again."
+)
+CHAT_NOT_SHOWN = (
+    "\u26a0\ufe0f The answer could not be shown here completely. Nous may have done the work already, "
+    "so ask it to go on rather than sending the message again."
+)
+CHAT_TIMED_OUT = (
+    "\u23f1 Nous took too long to answer. It may still be working on your message, "
+    "so check before you send it again."
+)
+CHAT_NOT_ANSWERED = (
+    "\u274c Nous could not answer this message. It may have done part of the work already, "
+    "so check before you send it again."
+)
 # Fixed vocabulary for a root's state: the state names of the server are looked up, never echoed.
 ROOT_STATE_WORDS = {
     "pending": "running",
@@ -1015,6 +1037,30 @@ class NousTelegramBot:
             logger.warning("the API refused a chat call (403): NOUS_OWNER_ROUTE_SECRET is missing or does not match")
         await self._send(chat_id, CHAT_REFUSED)
 
+    async def _chat_failed(self, chat_id: int, exc: Exception | None, partial: bool = False) -> None:
+        """A chat that broke: fixed words only (``partial``: some answer was already shown); the class is logged."""
+        logger.error("chat failed (%s)", type(exc).__name__ if exc else "error event")
+        if isinstance(exc, httpx.RequestError) and not self._asked_nous(exc):
+            text = CHAT_NOT_SHOWN  # it was a call to Telegram that failed, so the message had arrived
+        elif isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+            text = CHAT_NOT_REACHED  # never connected: nothing was sent, so sending again is safe
+        elif partial:
+            text = CHAT_INTERRUPTED
+        elif isinstance(exc, httpx.TimeoutException):
+            text = CHAT_TIMED_OUT
+        elif isinstance(exc, httpx.TransportError):
+            text = CHAT_NO_ANSWER
+        else:
+            text = CHAT_NOT_ANSWERED
+        await self._send(chat_id, text)
+
+    def _asked_nous(self, exc: httpx.RequestError) -> bool:
+        """Whether the request that failed went to Nous. The calls to Telegram use the same client."""
+        try:
+            return str(exc.request.url).startswith(self.nous_url)
+        except RuntimeError:  # it carries no request
+            return True
+
     async def _owner_post(
         self,
         path: str,
@@ -1260,7 +1306,8 @@ class NousTelegramBot:
             data = response.json()
 
             if response.status_code != 200:
-                await self._send(chat_id, f"❌ Error: {data.get('error', 'Unknown error')}")
+                logger.error("chat refused with status %s", response.status_code)
+                await self._send(chat_id, CHAT_NOT_ANSWERED)
                 return
 
             # Store session for continuity
@@ -1323,11 +1370,8 @@ class NousTelegramBot:
                     },
                 )
 
-        except httpx.TimeoutException:
-            await self._send(chat_id, "⏱ Request timed out. Nous might be thinking hard...")
         except Exception as e:
-            logger.error("Chat error: %s", e)
-            await self._send(chat_id, f"❌ Error: {e}")
+            await self._chat_failed(chat_id, e)
 
     async def _chat_streaming(
         self, chat_id: int, text: str,
@@ -1404,8 +1448,8 @@ class NousTelegramBot:
                     await self._chat_refused(chat_id)
                     return
                 if response.status_code != 200:
-                    error_body = await response.aread()
-                    await self._send(chat_id, f"\u274c Error: {error_body.decode()[:200]}")
+                    logger.error("chat stream refused with status %s", response.status_code)
+                    await self._send(chat_id, CHAT_NOT_ANSWERED)
                     return
 
                 async for line in response.aiter_lines():
@@ -1426,18 +1470,16 @@ class NousTelegramBot:
                     elif event.get("type") == "tool_start":
                         await streamer.append_tool_indicator(event.get("tool_name", ""))
                     elif event.get("type") == "error":
-                        await self._send(chat_id, f"\u274c {event.get('text', 'Unknown error')}")
+                        logger.error("chat stream error event: %s", event.get("text"))
+                        await self._chat_failed(chat_id, None, partial=bool(streamer._base_text))
                         return
                     elif event.get("type") == "done":
                         if event.get("usage"):
                             streamer.set_usage(event["usage"])
                         break
 
-        except httpx.TimeoutException:
-            await self._send(chat_id, "\u23f1 Request timed out.")
         except Exception as e:
-            logger.error("Streaming chat error: %s", e)
-            await self._send(chat_id, f"\u274c Error: {e}")
+            await self._chat_failed(chat_id, e, partial=bool(streamer._base_text))
         finally:
             typing_active = False
             typing_task.cancel()
