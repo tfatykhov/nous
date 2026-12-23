@@ -65,6 +65,7 @@ class PairingActions(private val graph: AppGraph) {
         graph.chat.forget()   // first, so that nothing goes out while the server is asked
         val report = Pairing.unpair(graph.http, graph.settings.installationId, paired = true, forget = { graph.credential.clear() })
         TokenState.registeredAt = null
+        graph.settings.registration = null   // the next registration decides
         reconnectIfForeground()
         if (report.revoked) State(note = PairingWords.UNPAIRED) else State(note = PairingWords.UNPAIRED_UNCONFIRMED, isError = true)
     }

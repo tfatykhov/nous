@@ -36,6 +36,7 @@ import us.fatykhov.nous.companion.core.DeviceToken
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.push.NoAlerts
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.PairScreen
 import us.fatykhov.nous.companion.ui.SettingsScreen
@@ -194,6 +195,16 @@ class PairingOrderTest {
         g.settings.baseUrl = base   // the same address stands for another server, whose events are fewer
         g.engine.connect()
         idleMainUntil("from 50 on, its next cards would be missing") { readFrom() == listOf("50", "3") }
+    }
+
+    @Test fun after_an_unpair_the_registration_before_it_no_longer_counts() {
+        val g = graph(paired = true)
+        g.settings.firebaseOptions = mapOf("project_id" to "p", "application_id" to "1:2:android:3", "api_key" to "A" + "b".repeat(38), "sender_id" to "123")
+        g.push.settle(null)
+        g.pairing.unpair()
+        idleMainUntil("the unpair finished") { !g.pairing.state.busy }
+        g.push.noToken()
+        assertEquals(NoAlerts.NOT_SENT, g.push.noAlerts(rings = true))
     }
 
     // -------------------------------------------------- answered in the background
