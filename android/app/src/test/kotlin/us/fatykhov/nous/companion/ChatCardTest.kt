@@ -747,5 +747,8 @@ class ChatCardTest {
         }
         val words = listOf("Open", "2 more parts", "Close for good").map { rule.onNodeWithText(it, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot }
         for ((a, b) in listOf(0 to 1, 1 to 2, 0 to 2)) assertFalse("two of them lie on each other", words[a].overlaps(words[b]))
+        assertTrue("\"Close for good\" has a line of its own here", words[2].top >= words[0].bottom)
+        val left = rule.onNodeWithText(TITLE, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        assertEquals("it ends where the card's text may end", width - left, words[2].right, 1f)
     }
 }

@@ -2,11 +2,14 @@ package us.fatykhov.nous.companion.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -184,7 +187,8 @@ private fun ShortApp(title: String, open: (String) -> Unit) {
             val more = parts.size - 2
             if (more > 0) Text(if (more == 1) "1 more part" else "$more more parts", style = NousType.small, color = t.muted)
         }
-        if (ids != null) CloseForGood(name, ids.last()) { failed = it }
+        // With the room that is left, so that it stands at the right also in a line of its own.
+        if (ids != null) Box(Modifier.weight(1f).width(IntrinsicSize.Max), Alignment.CenterEnd) { CloseForGood(name, ids.last()) { failed = it } }
     }
     failed?.let { ActionError(it.message, it.refusal) }
 }
