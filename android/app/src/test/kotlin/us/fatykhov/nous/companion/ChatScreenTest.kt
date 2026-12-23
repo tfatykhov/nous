@@ -346,8 +346,8 @@ class ChatScreenTest {
         assertEquals("at the right edge", 374f, at.right.value, 1f); assertEquals(200f, (at.right - at.left).value, 1f)
         rule.onNodeWithText("plan.pdf").assertExists()
         rule.onNodeWithText("This needs a newer app.").assertDoesNotExist()
-        hold(listOf(yours(1, "").copy(parts = listOf(picture, text("Is it hot?"))), reply(2, status = "failed")))
-        assertTrue(rule.onNodeWithText("Is it hot?").getUnclippedBoundsInRoot().top >= rule.onNodeWithContentDescription("You: Picture: kiln.png").getUnclippedBoundsInRoot().bottom)
+        hold(listOf(yours(1, "").copy(parts = listOf(text("Is it hot?"), picture)), reply(2, status = "failed")))
+        assertTrue(rule.onNodeWithText("Is it hot?").getUnclippedBoundsInRoot().bottom <= rule.onNodeWithContentDescription("You: Picture: kiln.png").getUnclippedBoundsInRoot().top)
         says("Nous could not finish this reply")   // no "Send again": the picture would be missing
     }
 

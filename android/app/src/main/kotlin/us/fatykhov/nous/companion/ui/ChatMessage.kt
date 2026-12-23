@@ -201,10 +201,11 @@ private fun Question(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: 
     val words = message.parts.filterIsInstance<ChatPart.Text>().joinToString("\n\n") { it.text }
     val files = message.parts.filterIsInstance<ChatPart.File>()
     val odd = message.parts.any { it !is ChatPart.Text && it !is ChatPart.File }
-    if (files.isNotEmpty()) Column(Modifier.fillMaxWidth().wrapContentWidth(Alignment.End).fillMaxWidth(0.84f), Arrangement.spacedBy(12.dp)) {
-        files.forEachIndexed { i, one -> ReplyFile(one.file, graph, mine = true, below = files.rowAt(i - 1)) }
+    if (files.isNotEmpty()) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.End) {   // the words, then the files, as on the web
+        if (words.isNotEmpty()) YourWords(words)
+        files.forEachIndexed { i, one -> Box(Modifier.fillMaxWidth(0.84f)) { ReplyFile(one.file, graph, mine = true, below = files.rowAt(i - 1)) } }
     }
-    if (words.isNotEmpty() || odd || row.status != null || row.again) YourWords(words) {
+    if (files.isEmpty() || odd || row.status != null) YourWords(if (files.isEmpty()) words else "") {
         if (odd) Quiet(NEWER_APP)
         row.status?.let { Quiet(it) }
         // Its words end where the bubble ends, the button's own room lies beside it.
