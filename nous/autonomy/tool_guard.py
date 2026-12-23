@@ -54,9 +54,9 @@ __all__ = [
     "places",
 ]
 
-# Tools the harness adds to one turn (never registered with the dispatcher): a chain's decision tools and a hardened
-# subtask's final report. A turn that may not call them cannot end, so no setting holds them.
-HARNESS_TOOLS: frozenset[str] = INTERNAL_ONLY_EXTRA_TOOLS | frozenset({"submit_final_report"})
+# Per-turn tools never registered with the dispatcher. Reports and decisions must be able to end their turns.
+# The owner's chart tool is never available to background work either.
+HARNESS_TOOLS: frozenset[str] = INTERNAL_ONLY_EXTRA_TOOLS | frozenset({"submit_final_report", "show_chart"})
 
 # The three sources of a hold, as the refusal's event names them.
 OWNER = "owner"

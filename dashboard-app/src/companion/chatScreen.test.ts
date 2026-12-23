@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { axis, sentence, numbers, type Chart } from './chartData';
 import Text from './catalog/Text.svelte';
 import { parseMarkdown, type TableBlock } from './markdown';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -826,6 +827,19 @@ describe('Chat steps', () => {
     expect(screen.queryByRole('region', { name: 'Reply steps' })).toBeNull();
   });
 
+  it('suggests Stop only on the reply the button will end', async () => {
+    const steps = replies[1].steps;
+    const old = running('tool', { steps });
+    const current = running('tool', { steps });
+    const stop = vi.spyOn(chat, 'stop').mockResolvedValue(true);
+    await show([old, current]);
+    const regions = screen.getAllByRole('region', { name: 'Reply steps' });
+    expect(regions[0].textContent).not.toContain('press Stop');
+    expect(regions[1].textContent).toContain('press Stop');
+    await fireEvent.click(button('Stop'));
+    expect(stop).toHaveBeenCalledWith(current.id);
+  });
+
   it('counts from the last read, says the new step once and omits Stop for Telegram', async () => {
     const steps = structuredClone(replies[1].steps);
     steps.items.at(-1)!.seconds = 59;
@@ -887,5 +901,95 @@ describe('Chat tables', () => {
     const src = 'a|'.repeat(width) + '\n' + '-|'.repeat(width) + '\n' + 'x|y\n'.repeat(width);
     const [table] = parseMarkdown(src, { tables: true });
     expect(table.type === 'table' && table.cells.flat().length).toBe(2 * width);
+  });
+});
+
+
+const charts: { name: string; part?: {type: string; chart?: Chart; text?: string}; error?: string;
+  table?: string; sentence?: string; axis?: number[] }[] = fixture('charts.json');
+
+describe('charts in the chat', () => {
+  for (const sample of charts) {
+    it(sample.name, async () => {
+      if (sample.error) {
+        await show([running('tool', { parts: [], steps: {seconds: 2, items: [
+          {kind: 'chart', label: 'Drew a chart', detail: null, state: 'failed', seconds: 1, count: 1},
+        ]} })]);
+        expect(screen.getByText('Drew a chart. It did not work.')).toBeTruthy();
+        expect(screen.queryByRole('figure')).toBeNull();
+        return;
+      }
+      const {container} = await show([message({ parts: [sample.part!] })]);
+      const chart = sample.part?.chart;
+      if (chart) {
+        expect(sentence(chart)).toBe(sample.sentence);
+        const expected = parseMarkdown(sample.table!, {tables: true}).find((block) => block.type === 'table');
+        expect(numbers(chart)).toEqual(expected);
+        expect(container.querySelector('[aria-label="' + sample.sentence + '"]') ||
+          container.querySelector('figure .sr')?.textContent === sample.sentence).toBeTruthy();
+        if (chart.kind !== 'figures') expect(axis(chart)?.ticks ?? []).toEqual(sample.axis);
+        if (sample.name === 'Four') {
+          const lines = [...container.querySelectorAll('polyline')];
+          expect(new Set(lines.map((line) => line.getAttribute('stroke-dasharray'))).size).toBe(4);
+          expect(new Set(lines.map((line) => line.getAttribute('stroke'))).size).toBe(4);
+        }
+        if (sample.name === 'Gap') expect(container.querySelectorAll('polyline')).toHaveLength(2);
+        if (sample.name === 'Mixed') {
+          const [negative, positive] = [...container.querySelectorAll<HTMLElement>('.vtrack i')];
+          expect(parseFloat(negative.style.height) + parseFloat(negative.style.bottom)).toBe(parseFloat(positive.style.bottom));
+        }
+        if (sample.name !== 'Empty') {
+          const control = button('Show numbers');
+          control.focus();
+          await fireEvent.click(control, {detail: 0});
+          expect(button('Hide numbers')).toBe(document.activeElement);
+        }
+      }
+      const table = screen.getByRole('table');
+      expect(table.querySelectorAll('tbody tr')).toHaveLength(chart ? numbers(chart).cells.length : 13);
+    });
+  }
+
+  it.each([[5, 360], [12, 360], [12, 560]])('fits %i bars in a %i px plot and responds to resizing', async (count, width) => {
+    let resize!: (width: number) => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: () => void) {}
+      observe(node: HTMLElement) {
+        if (node.classList.contains('bars')) resize = (width) => {
+          Object.defineProperty(node, 'clientWidth', { configurable: true, value: width });
+          this.callback();
+        };
+      }
+      disconnect() {}
+    });
+    const labels = Array.from({ length: count }, (_, i) => 'Shelf ' + i);
+    const values = labels.map((_, i) => i === 1 ? null : i - 2);
+    const chart: Chart = { kind: 'bar', title: 'Stock', unit: 'kg', labels, series: [{ name: 'Clay', values }] };
+    const {container} = await show([message({parts: [{type: 'chart', chart}]})]);
+    resize(width);
+    await tick();
+    const rows = () => [...container.querySelectorAll('.bars .hrow .val')].map((el) => el.textContent);
+    expect(rows()).toEqual(values.map((v) => String(v ?? '–')));
+    expect(container.querySelectorAll('.hrow i.neg')).toHaveLength(1);
+    expect(screen.getByRole('img', {name: sentence(chart)})).toBeTruthy();
+    if (count === 5) {
+      resize(560);
+      await tick();
+      expect(container.querySelectorAll('.vcol')).toHaveLength(5);
+      resize(width);
+      await tick();
+      expect(rows()).toHaveLength(5);
+    }
+  });
+
+  it('moves the rule to earlier and later dates and reads every series', async () => {
+    const {container} = await show([message({parts: [charts.find((c) => c.name === 'Four')!.part!]})]);
+    const plot = screen.getByRole('slider');
+    plot.focus();
+    await fireEvent.keyDown(plot, {key:'ArrowLeft'});
+    expect(plot.getAttribute('aria-valuetext')).toBe('Dec 11: Cups 5 pcs, Bowls 8 pcs, Plates 6 pcs, Jugs 4 pcs');
+    expect(container.querySelectorAll('circle')).toHaveLength(4);
+    await fireEvent.keyDown(plot, {key:'ArrowRight'});
+    expect(plot.getAttribute('aria-valuetext')).toContain('Dec 12: Cups 8 pcs');
   });
 });

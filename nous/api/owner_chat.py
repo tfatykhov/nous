@@ -38,6 +38,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from nous.api import chat_chart
+from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_steps import Steps, activity_name, interrupted
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
 from nous.heart.result_inbox import derive_channel
@@ -335,6 +337,7 @@ class OwnerChat:
                 turn.session_id,
                 text,
                 platform="companion",
+                extra_tools={"show_chart": (chat_chart.SCHEMA, chat_chart.for_app)},
                 user_id=self._owner_id,
                 **({"channel": self._channel} if self._channel else {}),
             )
@@ -344,6 +347,21 @@ class OwnerChat:
             logger.error("a turn of the companion chat failed (%s)", type(exc).__name__)
         finally:
             await self.finish(turn, "failed")  # only for a stream that never ran: follow has ended any other
+
+    def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
+        """Only an admitted chat turn supplies this tool. POST /chat has no event stream to follow."""
+
+        async def show_chart(**data: Any) -> tuple[str, bool]:
+            if not streaming:
+                await self._take(turn, StreamEvent(type="tool_run", tool_name="show_chart"))
+            text, failed = chat_chart.result(data, "telegram")
+            if not streaming:
+                await self._take(
+                    turn, StreamEvent(type="tool_end", tool_name="show_chart", tool_input=data, is_error=failed)
+                )
+            return text, failed
+
+        return {"show_chart": (chat_chart.SCHEMA, show_chart)}
 
     async def follow(self, turn: Turn, stream: AsyncGenerator[Any, None]) -> AsyncGenerator[Any, None]:
         """The events of ``stream`` as they are, while the reply they make is kept."""
@@ -381,6 +399,10 @@ class OwnerChat:
             turn.activity = "writing"
         elif event.type == "tool_start":
             turn.activity, turn.tool, turn.new_paragraph = "tool", activity_name(event.tool_name), True
+        elif event.type == "tool_end" and event.tool_name == "show_chart" and not event.is_error:
+            turn.parts.append(chat_chart.part(chat_chart.normalize(event.tool_input)))
+            turn.new_paragraph = True
+            text_ends = True
         elif event.type == "tool_end" and event.tool_name == "send_file" and event.tool_input.get("file_path"):
             turn.write(f"Sent to Telegram: {os.path.basename(str(event.tool_input['file_path']))}")
             turn.new_paragraph = True
@@ -570,6 +592,7 @@ class OwnerChat:
         seen: str | None = None,
         limit: int = 50,
         tables: bool = False,
+        charts: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -622,7 +645,7 @@ class OwnerChat:
             "reset": False,
             "more": more,
             "open_surfaces": sorted(surface_id for surface_id, status in states.items() if status == "live"),
-            "messages": [_message(row, running.get(row.id), parts[row.id], states, tables) for row in rows],
+            "messages": [_message(row, running.get(row.id), parts[row.id], states, tables, charts) for row in rows],
         }
 
 
@@ -635,7 +658,9 @@ def _surface(part: dict[str, Any], status: str | None) -> dict[str, Any]:
     return {**part, "state": "closed", "message": message}
 
 
-def _shown_part(role: str, part: dict[str, Any], states: dict[str, str], tables: bool) -> dict[str, Any]:
+def _shown_part(role: str, part: dict[str, Any], states: dict[str, str], tables: bool, charts: bool) -> dict[str, Any]:
+    if part["type"] == "chart" and not charts:
+        part = {"type": "text", "text": chat_chart.table(part["chart"])}
     if part["type"] == "surface":
         return _surface(part, states.get(part["surface_id"]))
     if part["type"] == "text" and role == "assistant":
@@ -645,7 +670,7 @@ def _shown_part(role: str, part: dict[str, Any], states: dict[str, str], tables:
 
 
 def _message(
-    row: ChatMessage, turn: Turn | None, parts: list[dict[str, Any]], states: dict[str, str], tables: bool
+    row: ChatMessage, turn: Turn | None, parts: list[dict[str, Any]], states: dict[str, str], tables: bool, charts: bool
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -666,7 +691,7 @@ def _message(
         "activity": activity,
         "steps": steps,
         "client_id": row.client_key if row.role in ("user", "new") else None,
-        "parts": [_shown_part(row.role, part, states, tables) for part in parts],
+        "parts": [_shown_part(row.role, part, states, tables, charts) for part in parts],
     }
 
 
@@ -753,6 +778,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 seen=request.query_params.get("seen"),
                 limit=limit,
                 tables=request.query_params.get("tables") == "1",
+                charts=request.query_params.get("charts") == "1",
                 recheck=lambda: recheck(request, "/conversation/messages"),
             )
         except Refused:

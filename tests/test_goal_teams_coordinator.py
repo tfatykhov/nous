@@ -45,7 +45,7 @@ ROOT = uuid.UUID(int=7)
 MCP = "mcp__notes__search"
 MODES = ("off", "warn", "enforce")
 # The per-turn extra tools are handed over by the caller and never registered.
-NEVER_REGISTERED = tool_policy.INTERNAL_ONLY_EXTRA_TOOLS | {"submit_final_report"}
+NEVER_REGISTERED = tool_policy.INTERNAL_ONLY_EXTRA_TOOLS | {"submit_final_report", "show_chart"}
 REGISTERED = sorted((set(TOOL_CLASSES) - NEVER_REGISTERED) | {MCP, "nobody_classified_this"})
 COORDINATOR_TOOLS = {
     "cache_retrieve",

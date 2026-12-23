@@ -227,12 +227,12 @@ describe('reading', () => {
     expect(s.reads.at(-1)!.get('seen')).toBe(s.rev);
   });
 
-  it('starts with the newest page (tables only), then reads with seen and after = 0 on an empty chat', async () => {
+  it('starts with the newest page (table and chart support), then reads with seen and after = 0 on an empty chat', async () => {
     const s = new Server();
     const c = start(s);
     await until(() => c.status === 'live' && s.waiting.length === 1);
-    expect([...s.reads[0].entries()]).toEqual([['tables', '1']]);
-    expect(s.reads.every((q) => q.get('tables') === '1')).toBe(true);
+    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1']]);
+    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1')).toBe(true);
     expect(s.reads[1].get('after')).toBe('0');
     expect(s.reads[1].get('seen')).toBe(s.rev);
   });
@@ -280,7 +280,7 @@ describe('reading', () => {
     s.mode = 'on';
     await until(() => c.status === 'live');
     expect(ids(c)).toEqual([1, 2, 3]);
-    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 1 && q.get('tables') === '1'))).toBe(true); // first read again, no seen
+    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 2 && q.get('tables') === '1' && q.get('charts') === '1'))).toBe(true); // first read again, no seen
   });
 
   it('keeps the old seen when a page in the middle fails, and goes on from the highest id held', async () => {

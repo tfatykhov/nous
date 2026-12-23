@@ -243,6 +243,7 @@ nous/
 │       ├── tool_loading_routes.py # F120: the owner's GET and PUT /dashboard/tool-loading (the setting, the per-kind numbers in Watch only and in On from tool_loading_watch joined to model_call_log and from tool_call_log, the tool table), both behind the owner guard
 │       ├── mcp_client_routes.py # F112 PR 2a: the owner's /integrations/mcp routes (list, probe, add, change, refresh, remove MCP servers; PR 2c: store, replace and remove a server's key, never returned; PR 2d: OAuth start, callback page, paste fallback, sign-in state, sign-out), behind the proxy's X-Nous-Proxy-Secret; mounted only with NOUS_MCP_CLIENT_ENABLED
 │       ├── intention_routes.py # F099 Phase 2d/2e: the owner-action routes (decide, answer, list, cancel), thin over ContinuationRunner; the POSTs require the owner's or the proxy's secret
+│       ├── chat_chart.py # F127 validates owner chat charts and makes text alternatives for Telegram and older clients
 │       ├── chat_steps.py # F127: bounded reply timeline, fixed tool labels and elapsed time (migration 162)
 │       ├── owner_chat.py # F127: the owner's one chat shared by Telegram and the companion app (heart.chat_messages, migration 160): OwnerChat (turns, session choice, paged and waiting reads) and the four /conversation routes; format in `docs/reference/companion-chat.md`
 │       ├── owner_guard.py # Owner routes require the owner's or the proxy's secret: the check and the route wrapper (OwnerGuard), and which proof grants which capability

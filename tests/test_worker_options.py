@@ -201,6 +201,7 @@ NEITHER = {
     "resolve_decisions",
     "send_email",
     "send_file",
+    "show_chart",
     "submit_final_report",
     "team_status",
     "web_fetch",
