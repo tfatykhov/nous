@@ -1295,6 +1295,7 @@ describe('activity indicator', () => {
         metadata: { extensions: { com_nous_nonce: 'rotated-nonce' } },
       },
     } as never);
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000); // the cards have been there for a while
 
     // The replacement footer begins its own record …
     let finishRefresh!: (v: { ok: boolean; message: string; value?: unknown }) => void;
@@ -1330,6 +1331,7 @@ describe('activity indicator', () => {
         version: 'v1.0',
         createSurface: { surfaceId: OTHER, catalogId: 'nous-core', components: [], dataModel: {}, metadata: { extensions: { com_nous_nonce: 'n2' } } },
       } as never);
+      vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000); // the cards have been there for a while
       let finish!: (v: { ok: boolean; message: string }) => void;
       const hang = () => new Promise((resolve) => (finish = resolve as never));
       vi.spyOn(transport, 'postAction').mockImplementation(hang as never);

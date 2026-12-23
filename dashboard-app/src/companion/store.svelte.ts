@@ -200,6 +200,8 @@ export class SurfaceStore {
         // would clobber local edits made since hydration (codex P2).
         return;
       }
+      // A card came or was rebuilt. A changed value does not count.
+      if (envelope.createSurface || envelope.updateComponents) this.movedAt = performance.now();
     }
     if (envelope.createSurface) {
       const cs = envelope.createSurface;
@@ -207,6 +209,12 @@ export class SurfaceStore {
       const components: Record<string, A2uiComponent> = {};
       for (const comp of cs.components ?? []) components[comp.id] = comp;
       const nonce = String(ext['com_nous_nonce'] ?? '');
+      // A snapshot counts unless it is the card already shown, or the first
+      // one of a fresh page, where there was nothing to press.
+      const fresh = this.movedAt === -Infinity && Object.keys(this.surfaces).length === 0;
+      if (seq === null && !fresh && this.surfaces[cs.surfaceId]?.nonce !== nonce) {
+        this.movedAt = performance.now();
+      }
       const dataModel = (cs.dataModel ?? {}) as Record<string, unknown>;
       const t = this.typed[cs.surfaceId];
       if (t && nonce !== '' && t.nonce === nonce) {
@@ -250,6 +258,8 @@ export class SurfaceStore {
       if (t) this.keepTyped();
       this.observe(ud.surfaceId, seq);
     } else if (envelope.deleteSurface) {
+      // It was on the page, so the cards below it move up.
+      if (this.surfaces[envelope.deleteSurface.surfaceId]) this.movedAt = performance.now();
       delete this.surfaces[envelope.deleteSurface.surfaceId];
       this.clearTyped(envelope.deleteSurface.surfaceId);
       // A removed surface has nothing in flight any more: the record ends
@@ -321,9 +331,23 @@ export class SurfaceStore {
         delete this.surfaces[id];
         delete this.surfaceUpto[id];
         delete this.activity[id];
+        this.movedAt = performance.now();
       }
     }
     for (const id of partial ? [] : Object.keys(this.typed)) if (!liveIds.has(id)) this.clearTyped(id);
+  }
+
+  /** When a card was last rebuilt or the list of cards last moved, on the
+   * clock that is never set back. One time for all cards: a press on one
+   * card also waits when another one changed. */
+  private movedAt = -Infinity;
+
+  /** What a press hears for half a second after that, else ''. It is not
+   * sent then: the person looks at the card as it is now and presses again. */
+  justMoved(): string {
+    return performance.now() - this.movedAt < 500
+      ? 'The page just changed. Check it and press again.'
+      : '';
   }
 
   /**
@@ -432,6 +456,7 @@ export class SurfaceStore {
   /** Everything, including transient activity — a fresh start (tests). */
   reset(): void {
     this.resync();
+    this.movedAt = -Infinity;
     this.activity = {};
     this.doneAt = {};
     this.tappedAt = {};
@@ -450,6 +475,7 @@ export class SurfaceStore {
    * longer lists. */
   resync(): void {
     this.surfaces = {};
+    this.movedAt = performance.now();
     this.lastSeq = 0;
     this.seenFloor = 0;
     this.seen = new Set();

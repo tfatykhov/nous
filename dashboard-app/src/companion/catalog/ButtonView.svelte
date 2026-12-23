@@ -43,8 +43,9 @@
   const variant = $derived(typeof comp.variant === 'string' ? comp.variant : 'default');
 
   async function onClick() {
-    error = '';
+    error = store.justMoved();
     notice = '';
+    if (error) return;
     const action = comp.action as
       | { event?: { name: string; context?: Record<string, unknown> }; functionCall?: { call: string; args?: Record<string, unknown> } }
       | undefined;
