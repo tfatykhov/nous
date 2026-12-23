@@ -401,7 +401,7 @@
         <a class="brand" href="#/">Nous <span>Companion</span></a>
         {#if chat.available && !hasList}{@render places()}{/if}
       {/if}
-      <span class="conn {store.connection}">{store.connection}</span>
+      <span class="conn {store.connection}">{store.connection === 'error' ? 'not connected' : store.connection}</span>
     </div>
   </header>
 
@@ -455,7 +455,7 @@
         <button
           class="chip close-all kind"
           class:armed={closeAllArmed}
-          disabled={closingAll}
+          disabled={closingAll || store.connection !== 'live'}
           onclick={requestCloseAll}
         >
           {closingAll

@@ -458,6 +458,7 @@ describe('MemoryGraphView', () => {
         metadata: { extensions: { com_nous_nonce: 'n2' } },
       },
     } as never);
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000); // the cards have been there for a while
     const comp = { id: 'g', component: 'MemoryGraph', nodes: { path: '/nodes' }, edges: { path: '/edges' }, focusNodeId: FOCUS };
 
     await fireEvent.click(view.container.querySelector('g.node')!);

@@ -64,8 +64,8 @@
     if (!el) return;
     const apply = () => {
       interactiveChild =
-        el.querySelector('button, a[href], input, select, textarea, [tabindex]') != null;
-      if (interactiveChild || el.textContent?.trim()) el.removeAttribute('aria-label');
+        el.querySelector('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])') != null; // -1: a picture takes focus, but no key reaches it
+      if (interactiveChild || el.textContent?.trim() || el.querySelector('img[alt]:not([alt=""])')) el.removeAttribute('aria-label');
       else el.setAttribute('aria-label', 'Show details');
     };
     apply();

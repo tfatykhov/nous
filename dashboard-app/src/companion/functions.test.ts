@@ -270,6 +270,23 @@ describe('formatting helpers', () => {
     expect(callFunction('pluralize', { value: 0, ...args }, ctx)).toBe('items');
     expect(callFunction('pluralize', { value: 2, ...args }, ctx)).toBe('items');
   });
+  it('a text inside itself, or longer than the limit, stays empty as a whole', () => {
+    const nested = (path: string) => `\${formatString(value: ${path})}`;
+    expect(formatString(`a ${nested('/t')}`, ctxOf({ t: nested('/t') }))).toBe('');
+
+    // Each text holds the next one twice.
+    const chain: Record<string, string> = { t30: 'x' };
+    for (let i = 0; i < 30; i++) chain[`t${i}`] = nested(`/t${i + 1}`).repeat(2);
+    expect(formatString(nested('/t0'), ctxOf(chain))).toBe('');
+    expect(formatString(nested('/t25'), ctxOf(chain))).toBe('x'.repeat(32));
+
+    // The limit is for one text: the next one starts anew.
+    const ctx = ctxOf({ long: 'x'.repeat(60_000) });
+    expect(formatString('${/long}', ctx)).toHaveLength(60_000);
+    expect(formatString('${/long}', ctx)).toHaveLength(60_000);
+    expect(formatString('${/long}${/long}', ctx)).toBe('');
+  });
+
   it('formatString resolves a bound template before interpolating', () => {
     const bound = ctxOf({ tmpl: 'Hi ${/name}!', name: 'Ada' });
     expect(callFunction('formatString', { value: { path: '/tmpl' } }, bound)).toBe('Hi Ada!');

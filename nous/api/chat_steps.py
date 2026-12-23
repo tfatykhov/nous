@@ -142,10 +142,10 @@ class Steps:
             self.running.detail = reason if len(reason) <= 120 else reason[:121].rpartition(" ")[0] or None
         return bool(self.running)
 
-    def finish(self) -> None:
-        """Freeze the timeline before saving, including a cancellation or a model error."""
+    def finish(self, broken_off: bool) -> None:
+        """Freeze the timeline before saving. Only a reply that broke off leaves its last step stopped."""
         self.end = time.monotonic()
-        self._close(self.end, "stopped")
+        self._close(self.end, "stopped" if broken_off else "done")
 
     def snapshot(self) -> dict[str, Any] | None:
         """Return a detached copy for a read or a save."""

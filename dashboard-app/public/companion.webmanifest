@@ -1,6 +1,6 @@
 {
   "name": "Nous Companion",
-  "short_name": "Nous",
+  "short_name": "Nous web",
   "description": "Structured surfaces from your Nous agent: approvals, reviews, micro-apps.",
   "id": "/dashboard/v2/companion.html",
   "start_url": "/dashboard/v2/companion.html",

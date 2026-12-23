@@ -84,15 +84,16 @@ Rules for parts:
   the part: a card that is replaced gets one too, followed by its `createSurface`, and stays in the list.
 - A card can be in several messages, once in each: `title` is as old as the message, the card shows what it is now.
 
-The text of a reply is Markdown: headings, bold, italic, code, code blocks, flat bullet and numbered lists, and links.
-A client that draws tables sends `tables=1` on every read, including older pages. This preserves Markdown tables in
+The text of a reply is Markdown: headings, bold, italic, code, code blocks, flat bullet and numbered lists, and links. A
+client that draws tables sends `tables=1` on every read, including older pages. This preserves Markdown tables in
 assistant text. With any other value or no parameter, the server converts them to lists, with `–` for an empty cell.
 Tables inside code blocks stay as written. A table has a header followed by a matching row of dashes and optional
-alignment colons. Outside pipes are optional. A backslash before a pipe makes it part of the cell. Keep extra cells
-and empty positions. While streaming, hold back only a final group of pipe-led lines that has yet to form a table.
-Show all remaining text at the end. See [table examples](../../tests/fixtures/chat/tables.json). A numbered list starts with the number of its first line. Other marks can still occur
-(quotes, nested lists): show them as written, never drop them. The text of a `user` message is not Markdown: show it as
-it was typed.
+alignment colons. Outside pipes are optional. A backslash before a pipe makes it part of the cell. Keep extra cells and
+empty positions, and draw a short row to the end of the header. While streaming, hold back only a final group of
+pipe-led lines that has yet to form a table. Show all remaining text at the end. See [table
+examples](../../tests/fixtures/chat/tables.json). A numbered list starts with the number of its first line. Other marks
+can still occur (quotes, nested lists): show them as written, never drop them. The text of a `user` message is not
+Markdown: show it as it was typed.
 
 A file Nous sends goes to Telegram only; the text of the reply then has the line `Sent to Telegram: <name>` (not in a
 reply to `POST /chat`, which is not streamed).
@@ -128,10 +129,11 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
 - Show the server's `label` as text. The stable `kind` groups related tools. Adjacent successful calls of one kind
   share a line, a total duration and a `count`. The optional `detail` is the latest redacted reason, up to 120
   characters. Never infer a reason from a tool name or show an argument.
-- Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call
-  stands alone. A restart stops the last saved running step. The server drops thinking under ten seconds when it ends.
-  Writing is part of the total only. The list stops growing at 40 lines.
+- Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
+  alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
+  drops thinking under ten seconds when it ends. Writing is part of the total only. The list stops growing at 40 lines.
 - A finished summary counts lines. Subtract the displayed whole seconds from the whole total for thinking and writing.
+  A time below one second reads `under 1 sec`.
   [Example replies and display lines](../../tests/fixtures/chat/steps.json) are shared by clients.
 
 ## Reading

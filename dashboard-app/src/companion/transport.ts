@@ -67,6 +67,12 @@ export interface TransportOptions {
   backoffMs?: number;
 }
 
+/** What a press hears while the stream is not open. The card on screen may be
+ * out of date then, so nothing is sent. The controls keep their look: a
+ * reconnect mostly takes a moment, and all of them would flicker. */
+const NOT_CONNECTED =
+  'Not sent: the page is not connected, so this card may be out of date. Press again when the connection is back.';
+
 export class Transport {
   private streamFactory: StreamFactory;
   private fetchImpl: typeof fetch;
@@ -271,6 +277,7 @@ export class Transport {
     sourceComponentId: string,
     context: Record<string, unknown>,
   ): Promise<{ ok: boolean; message: string; resolved?: boolean }> {
+    if (store.connection !== 'live') return { ok: false, message: NOT_CONNECTED };
     const surface = store.surfaces[surfaceId];
     const body = {
       version: 'v1.0',
@@ -288,11 +295,14 @@ export class Transport {
         surfaces: { [surfaceId]: surface?.dataModel ?? {} },
       },
     };
+    // The card takes no other press until this one is answered, so the wait has an end.
+    const limit = AbortSignal.timeout(60_000);
     try {
       const res = await this.fetchImpl('/a2ui/action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: limit,
       });
       const payload = (await res.json()) as {
         ok?: boolean;
@@ -306,6 +316,8 @@ export class Transport {
       store.clearTyped(surfaceId);
       return { ok: true, message: payload.message ?? '', resolved: payload.resolved };
     } catch (err) {
+      // The server may have acted all the same.
+      if (limit.aborted) return { ok: false, message: 'No answer came back. Check the card before trying again.' };
       return { ok: false, message: err instanceof Error ? err.message : 'network error' };
     }
   }
@@ -321,6 +333,7 @@ export class Transport {
     call: string,
     args: Record<string, unknown>,
   ): Promise<{ ok: boolean; value?: unknown; message: string }> {
+    if (store.connection !== 'live') return { ok: false, message: NOT_CONNECTED };
     const surface = store.surfaces[surfaceId];
     const body = {
       version: 'v1.0',

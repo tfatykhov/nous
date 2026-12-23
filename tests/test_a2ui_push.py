@@ -598,14 +598,40 @@ async def test_an_already_expired_card_still_gets_the_minimum_ttl(push_service) 
 
 
 @pytest.mark.postgres_only
-async def test_title_and_body_are_truncated(push_service) -> None:
+async def test_an_alert_has_the_same_words_for_every_card(push_service) -> None:
     await _register(push_service, "phone-a")
 
-    await push_service.notify_surface("nous:x:y:z", title="t" * 500, body="b" * 900)
+    await push_service.notify_surface("nous:x:y:z", title="Restart the backup?", body="It failed twice.")
 
-    data = push_service.fake.data_payloads[0]
-    assert len(data["title"]) == 100
-    assert len(data["body"]) == 240
+    message = push_service.fake.sends[0]["body"]["message"]
+    assert message["data"]["title"] == "Nous needs an answer"
+    assert message["data"]["body"] == ""
+    assert "backup" not in str(message)
+    assert "failed" not in str(message)
+
+
+@pytest.mark.postgres_only
+async def test_telegram_names_the_card_and_the_alert_does_not(db, push_service, push_settings, monkeypatch) -> None:
+    await _register(push_service, "phone-a")
+    svc = SurfaceService(db, push_settings, push=push_service)
+    telegram: list[tuple[str, str | None]] = []
+
+    async def record(title, surface_id, text=None):
+        telegram.append((title, text))
+
+    monkeypatch.setattr(svc, "_notify_telegram", record)
+    try:
+        await svc.push_built(_approval("Restart the backup?"), notify_text="It failed twice.")
+        await asyncio.gather(*list(svc._pending_tasks))
+    finally:
+        async with db.session() as session:
+            await session.execute(delete(A2uiSurface).where(A2uiSurface.agent_id == push_settings.agent_id))
+            await session.commit()
+
+    assert telegram == [("Restart the backup?", "It failed twice.")]
+    (send,) = push_service.fake.sends
+    assert "backup" not in str(send["body"])
+    assert "failed" not in str(send["body"])
 
 
 @pytest.mark.postgres_only

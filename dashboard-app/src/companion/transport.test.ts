@@ -296,6 +296,7 @@ describe('Transport — control: resync', () => {
 describe('Transport — postAction', () => {
   beforeEach(() => {
     store.apply(null, createEnvelope('s1', 'secret-nonce'));
+    store.connection = 'live';
   });
 
   it('posts the A2UI action envelope with the nonce and the data model', async () => {
@@ -441,6 +442,7 @@ describe('Transport — callAgentFunction', () => {
   // like actions — the server's trust pipeline is shared.
   beforeEach(() => {
     store.apply(null, createEnvelope('s1', 'nonce-s1'));
+    store.connection = 'live';
   });
 
   it('posts the callAgentFunction envelope with the surface nonce', async () => {
@@ -672,6 +674,7 @@ describe('Transport — what a person typed survives a reload of the cards', () 
 
   it('does not bring back text that was sent', async () => {
     const { impl } = fakeFetch(() => response({ ok: true }));
+    store.connection = 'live';
     await new Transport({ fetchImpl: impl }).postAction('s1', 'send', 'btn', {});
     await reload({ formData: { choice: 'yes' } }, 'n1');
     expect(store.surfaces.s1.dataModel.formData).toEqual({ choice: 'yes' });

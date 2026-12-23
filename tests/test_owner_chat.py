@@ -1649,3 +1649,26 @@ async def test_loader_is_invisible_and_the_limit_does_not_truncate_the_reply(env
     answer = (await env.chat.page())["messages"][-1]
     assert [s["kind"] for s in answer["steps"]["items"]] == ["service", "command"] * 20
     assert answer["parts"][0]["text"] == "Complete"
+
+
+@pytest.mark.parametrize(
+    ("end", "state"), [("done", "done"), ("stopped", "stopped"), ("failed", "stopped"), ("interrupted", "stopped")]
+)
+async def test_only_a_reply_that_broke_off_ends_with_a_stopped_step(env, monkeypatch, end, state):
+    from nous.api import chat_steps
+
+    now = 0
+    monkeypatch.setattr(chat_steps, "time", SimpleNamespace(monotonic=lambda: now))
+    turn = (await telegram(env)).turn
+    await env.chat._take(turn, ev("work_start"))
+    now = 12
+    await env.chat.finish(turn, end)
+    [step] = (await row(env, turn.id)).steps["items"]
+    assert (step["kind"], step["state"], step["seconds"]) == ("think", state, 12)
+
+
+async def test_short_thinking_at_the_end_of_a_reply_is_dropped(env):
+    turn = (await telegram(env)).turn
+    await env.chat._take(turn, ev("work_start"))
+    await env.chat.finish(turn, "done")
+    assert (await row(env, turn.id)).steps is None

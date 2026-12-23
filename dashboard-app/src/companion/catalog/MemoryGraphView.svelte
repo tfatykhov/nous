@@ -117,9 +117,10 @@
     listSeen = list;
     selected = node.id;
     if (expanded.has(node.id)) return;
+    error = store.justMoved();
+    if (error) return;
     const id = surfaceId; // the prop moves on if another card opens during the wait
     busy = true;
-    error = '';
     const res = await transport.callAgentFunction(id, 'expandGraphNode', {
       nodeId: node.id,
       nodeType: node.type ?? 'fact',
