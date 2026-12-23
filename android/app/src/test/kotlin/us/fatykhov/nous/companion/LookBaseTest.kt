@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DarkMode
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -322,7 +323,7 @@ class LookBaseTest {
         rule.setContent { DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(buttons)) { CompanionApp(graph, Route.Settings) { } } }
         assertEquals("16 dp beside them, and 10 in the pill", 844f - 48 - 16 - 10, bounds("Live").right.value, 0.6f)
         for (node in rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes())
-            assertTrue(node.config[SemanticsProperties.Text].toString(), node.boundsInRoot.right <= (844 - 48) * 2f)
+            assertTrue("${node.config.getOrNull(SemanticsProperties.Text)}", node.boundsInRoot.right <= (844 - 48) * 2f)
     }
 
     @Test fun a_lost_connection_does_not_look_like_a_live_one() {
