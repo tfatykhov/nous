@@ -775,6 +775,21 @@ class ChatScreenTest {
         assertRests()
     }
 
+    @Test fun a_card_that_nous_replaces_in_place_holds_its_buttons() {
+        openWithButton(talk(1L..20L) + yours(21, "q") + reply(22, card()) + talk(23L..26L))
+        val before = buttonTop()
+        rule.runOnIdle { graph.store.apply(null, buildJsonObject { putJsonObject("createSurface") {
+            put("surfaceId", "s"); put("catalogId", "c")
+            putJsonObject("metadata") { putJsonObject("extensions") { put("com_nous_nonce", "next") } }
+            putJsonArray("components") {
+                addJsonObject { put("id", "root"); put("component", "Button"); put("child", "a"); putJsonObject("action") { putJsonObject("event") { put("name", "yes") } } }
+                addJsonObject { put("id", "a"); put("component", "Text"); put("text", "row a\n\nsecond a") }
+            }
+        } }) }
+        assertEquals("the same place", before, buttonTop())
+        assertRests()
+    }
+
     /** The card stands in two replies, and both are on the screen. */
     private val twice = talk(1L..20L) + reply(22, card()) + talk(23L..26L) + reply(28, card()) + talk(29L..60L)
 

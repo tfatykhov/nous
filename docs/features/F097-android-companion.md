@@ -295,7 +295,7 @@ Every screen has a bar at the top with a title and, after Connect and Pair, the 
 
 In all of them a card behaves the same:
 
-- **A button that sends rests for half a second** after it moved without the reader scrolling, for example because a reply above it grew. A press in that time sends nothing and says "This card just moved or changed. Check it and press again."
+- **A button rests for half a second** after it moved without the reader scrolling (for example because a reply above it grew), after its words or its card changed, and after the card stream came back. A press in that time sends nothing and says "This card just moved or changed. Check it and press again."
 - **What a person typed or ticked in a card comes back** when the card is loaded again, for example after a look at another app: only on the same card (same nonce), only where the server left the field as it was, and for ten minutes after the last key. It is held in memory only, never for an obscured field, and it is forgotten once Nous has taken a press on that card.
 
 ### 7.3 Lifecycle and networking

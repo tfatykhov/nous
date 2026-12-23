@@ -76,7 +76,11 @@ internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, 
         here -> {
             KeepRowUnderPopUp()
             CompositionLocalProvider(LocalSurfaceHost provides remember(graph, id) { SurfaceHost(graph, id) }) {
-                NousCard { if (part.kind == "micro_app") ShortApp(title, open) else Render("root", null, 0, emptyList()) }
+                // As in the list: a card that Nous replaces under its id starts afresh, an app stays as it was left.
+                NousCard {
+                    if (part.kind == "micro_app") ShortApp(title, open)
+                    else key(rememberShown(graph, id) { graph.store.surfaces[id]?.nonce }) { Render("root", null, 0, emptyList()) }
+                }
             }
         }
         else -> MissingCard(graph, id, messageId, title, replyToCome)
