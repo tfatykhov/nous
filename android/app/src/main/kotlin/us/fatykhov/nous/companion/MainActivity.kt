@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
         // The navy bar lies under the status bar by day and in the dark, so its icons are always light. Below, they follow the page.
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
         // A rebuilt screen shows what was open. The intent is still the one that started the app and may name another card.
+        if (savedInstanceState == null) takeShared((application as NousApp).graph, intent)
         route = if (savedInstanceState == null) routeFor(intent, Route.Inbox) else routeOf(savedInstanceState.getString("route"), savedInstanceState.getString("from"))
         setContent { CompanionApp((application as NousApp).graph, route) { route = it } }
     }
@@ -34,6 +35,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        takeShared((application as NousApp).graph, intent)
         // Back from the card leads to the chat only if that, or a card opened from it, is what the card now covers.
         route = routeFor(intent, when (val r = route) { Route.Chat -> r; is Route.Surface -> r.from; else -> Route.Inbox })
     }
@@ -60,6 +62,7 @@ class MainActivity : ComponentActivity() {
 
     /** A notification tap carries `nouscompanion://s/<id>` (only to make PendingIntents distinct). */
     private fun routeFor(intent: Intent?, from: Route): Route {
+        if (isShare(intent)) return Route.Chat
         val data = intent?.data ?: return route
         if (data.scheme == "nouscompanion" && data.host == "s") {
             val id = data.pathSegments.firstOrNull() ?: return Route.Inbox
