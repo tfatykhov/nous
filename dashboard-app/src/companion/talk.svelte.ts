@@ -13,8 +13,9 @@ export interface Step {
   state: 'running' | 'done' | 'failed' | 'stopped';
   seconds: number;
   count: number;
-  /** The runs of Nous's browser in this step and how many pictures each has. */
-  views?: { run: string; count: number }[];
+  /** The runs of Nous's browser in this step, or of a computer it uses, and how many pictures each has: 0 until the first
+   * one of a computer is there. */
+  views?: { run: string; count: number; source?: 'computer' }[];
 }
 
 export interface Part {

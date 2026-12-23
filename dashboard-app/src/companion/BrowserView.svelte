@@ -1,34 +1,41 @@
 <script module lang="ts">
   import type { Step } from './talk.svelte';
 
-  /** Picture `n` of one run of Nous's browser. */
+  /** Picture `n` of one run of Nous's browser, or of a computer it uses. */
   export interface Picture {
     run: string;
     n: number;
+    source?: 'computer';
   }
+
+  /** What the pictures of a step show; undefined for a step without any. */
+  export const shows = (step?: Step) =>
+    step?.kind === 'browser' ? "Nous's browser" : step?.views?.some((view) => view.source) ? "Nous's computer" : undefined;
+
+  export const pictureName = (picture?: Picture) => (picture?.source ? "Nous's computer" : "Nous's browser");
 
   /** The pictures of these steps in the order they were taken. */
   export const pictures = (steps: Step[]): Picture[] =>
-    steps.flatMap((step) => step.views ?? []).flatMap(({ run, count }) => Array.from({ length: count }, (_, i) => ({ run, n: i + 1 })));
+    steps.flatMap((step) => step.views ?? []).flatMap(({ run, count, source }) => Array.from({ length: count }, (_, i) => ({ run, n: i + 1, source })));
 
   export const pictureUrl = (picture: Picture) => `/conversation/views/${encodeURIComponent(picture.run)}/${picture.n}`;
 </script>
 
 <script lang="ts">
-  // The page Nous's browser shows now. It has its place before the first picture is there, and a picture stays until the
+  // The page or the screen that Nous sees now. It has its place before the first picture is there, and a picture stays until the
   // next one has loaded.
-  let { seen, onopen }: { seen: Picture[]; onopen: (e: MouseEvent) => void } = $props();
+  let { seen, screen, onopen }: { seen: Picture[]; screen: boolean; onopen: (e: MouseEvent) => void } = $props();
 
   const newest = $derived(seen.length ? pictureUrl(seen[seen.length - 1]) : '');
   /** The picture on show, last, and the one it is drawn over. */
-  let shown = $state<{ url: string; number: number }[]>([]);
+  let shown = $state<{ url: string; alt: string }[]>([]);
   let asked = $state('');
   let tried = '';
 
   // One at a time: on a slow line the pictures in between are left out.
   $effect(() => {
     if (!newest || asked || newest === tried) return;
-    const next = { url: newest, number: seen.length };
+    const next = { url: newest, alt: `${pictureName(seen[seen.length - 1])}, picture ${seen.length}` };
     asked = tried = newest;
     const image = new Image();
     image.onload = () => {
@@ -41,13 +48,13 @@
 </script>
 
 {#if shown.length}
-  <button class="view" aria-haspopup="dialog" onclick={onopen}>
+  <button class="view" class:screen aria-haspopup="dialog" onclick={onopen}>
     {#each shown as picture, i (picture.url)}
-      <img src={picture.url} alt={i === shown.length - 1 ? `Nous's browser, picture ${picture.number}` : ''} />
+      <img src={picture.url} alt={i === shown.length - 1 ? picture.alt : ''} />
     {/each}
   </button>
 {:else}
-  <p class="view">The page will appear here.</p>
+  <p class="view">{screen ? 'The screen' : 'The page'} will appear here.</p>
 {/if}
 
 <style>
@@ -72,6 +79,8 @@
   button.view { cursor: zoom-in; }
   button.view:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  /* A screen has things at every edge. */
+  .screen img { object-fit: contain; object-position: center; }
   @media (prefers-reduced-motion: no-preference) {
     img { animation: appear 0.2s ease-out; }
   }

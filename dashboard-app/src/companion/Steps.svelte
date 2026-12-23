@@ -1,11 +1,11 @@
 <script lang="ts">
   import { chat, type Message, type Step } from './talk.svelte';
   import type { Snippet } from 'svelte';
-  import { pictures, pictureUrl, type Picture } from './BrowserView.svelte';
+  import { pictures, pictureUrl, shows, type Picture } from './BrowserView.svelte';
   import WorkSign from './WorkSign.svelte';
 
-  /** `word` stands beside the sign until the first step is there. `view` is what Nous's browser shows now: it stands under
-   * the last browser step, unless `beside` says that it stands beside the chat. */
+  /** `word` stands beside the sign until the first step is there. `view` is what Nous sees now: it stands under the last
+   * step with pictures, unless `beside` says that it stands beside the chat. */
   let { steps, live, word, writing, canStop, now, view, beside = false, onpictures }: {
     steps: Message['steps']; live: boolean; word: string; writing: boolean; canStop: boolean; now: number;
     view?: Snippet; beside?: boolean; onpictures?: (kept: Picture[], opener: HTMLElement) => void;
@@ -34,7 +34,7 @@
       (failures ? ` ${failures} did not work.` : ''),
   );
 
-  const viewed = $derived(live && view ? items.findLast((item) => item.kind === 'browser') : undefined);
+  const viewed = $derived(live && view ? items.findLast(shows) : undefined);
   /** Why the pictures of a step cannot be shown, by their first address. */
   let missing = $state<Record<string, string>>({});
 
@@ -109,7 +109,7 @@
             {#if !beside}
               <div class="now">{@render view?.()}<span>What Nous sees now</span></div>
             {/if}
-          {:else if step.views?.length && !active}
+          {:else if pictures([step]).length && !active}
             {@const count = pictures([step]).length}
             {@const why = missing[pictureUrl(pictures([step])[0])]}
             <div class="kept">

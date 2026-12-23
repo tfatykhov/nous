@@ -211,3 +211,47 @@ describe('afterwards', () => {
     expect(screen.queryByRole('button', { name: /picture/ })).toBeNull();
   });
 });
+
+describe('while a computer is used', () => {
+  const PC = 'screen-0123456789ab';
+  const step = (count: number, over: Partial<Step> = {}): Step => ({
+    kind: 'service', label: 'Used a connected service', detail: 'Open the notes', state: 'done', seconds: 4, count: 2,
+    views: [{ run: PC, count, source: 'computer' }], ...over,
+  });
+  const think: Step = { kind: 'think', label: 'Thinking', detail: null, state: 'running', seconds: 1, count: 1 };
+
+  it('says so, keeps the place before the first picture and stays while Nous thinks between the steps', async () => {
+    await show(reply([step(0, { state: 'running' })]), 1600);
+    expect(screen.getByRole('complementary', { name: "Nous's computer" }).textContent).toContain('The screen will appear here.');
+    await now(reply([step(1), think]));
+    await loaded();
+    expect(screen.getByAltText("Nous's computer, picture 1").getAttribute('src')).toBe(url(1, PC));
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(beside()!.textContent).toContain('Open the notes');
+    // Another tool, or the end of the reply, closes it after 3 seconds.
+    await now(reply([step(1), { ...think, kind: 'memory', label: 'Looking in memory' }]));
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(beside()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(beside()).toBeNull();
+  });
+
+  it('stands under the step on a narrow page, and shows one source at a time', async () => {
+    await show(reply([browser({ state: 'done', ...views(3) }), step(0, { state: 'running' })]));
+    expect(small()!.textContent).toContain('The screen will appear here.');
+    expect(button('Show 3 pictures')).toBeTruthy();
+    await now(reply([browser({ state: 'done', ...views(3) }), step(2), think]));
+    await loaded();
+    await fireEvent.click(small()!.querySelector('button')!);
+    expect(large().querySelector('img')!.alt).toBe("Nous's computer, picture 5");
+    await fireEvent.click(button('Previous'));
+    await fireEvent.click(button('Previous'));
+    expect(large().querySelector('img')!.alt).toBe("Nous's browser, picture 3");
+  });
+
+  it('offers no pictures where there are none, and leaves other services alone', async () => {
+    await show(reply([step(0), { ...step(0), views: undefined, state: 'running' }]));
+    expect(small()).toBeNull();
+    expect(screen.queryByRole('button', { name: /pictures?$/ })).toBeNull();
+  });
+});

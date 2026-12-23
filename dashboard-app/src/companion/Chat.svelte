@@ -9,7 +9,7 @@
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import Text from './catalog/Text.svelte';
   import ChatFile, { type FilePart } from './ChatFile.svelte';
-  import BrowserView, { pictures, pictureUrl, type Picture } from './BrowserView.svelte';
+  import BrowserView, { pictureName, pictures, pictureUrl, shows, type Picture } from './BrowserView.svelte';
   import ChatChart from './ChatChart.svelte';
   import LargeView from './LargeView.svelte';
   import Steps from './Steps.svelte';
@@ -17,7 +17,7 @@
   import { store } from './store.svelte';
 
   /** `card` draws one live card in its own frame: the frame's style belongs to the shell. `roomy`: there is room beside
-   * the chat for Nous's browser. */
+   * the chat for what Nous sees. */
   let { card, roomy = false }: { card: Snippet<[string]>; roomy?: boolean } = $props();
 
   const MAX = 32000;
@@ -64,13 +64,15 @@
     return () => clearInterval(timer);
   });
 
-  // ---- what Nous sees in its browser ----
-  /** The reply that uses the browser at this moment. */
+  // ---- what Nous sees in its browser, or on a computer it uses ----
+  /** The reply that uses one of them at this moment. A computer is in use between its steps too: its picture comes after
+   * the step. */
   const browsing = $derived.by(() => {
-    const step = current?.steps?.items.at(-1);
-    return current && current.origin !== 'telegram' && step?.kind === 'browser' && step.state === 'running' ? current.id : 0;
+    const step = current?.steps?.items.findLast((item) => item.kind !== 'think');
+    const used = shows(step) && (step?.kind !== 'browser' || step.state === 'running');
+    return current && current.origin !== 'telegram' && used ? current.id : 0;
   });
-  let watched = $state(0); // that reply, and for 3 seconds after its last browser step
+  let watched = $state(0); // that reply, and for 3 seconds after
   let unwatched = $state(0); // the reply for which the owner pressed Hide
   $effect(() => {
     if (browsing) {
@@ -82,8 +84,9 @@
   });
   const watching = $derived(watched === unwatched ? 0 : watched);
   const stepsOf = (id: number) => chat.messages.find((m) => m.id === id)?.steps?.items ?? [];
-  const seen = $derived(pictures(stepsOf(watching)));
-  const reason = $derived(stepsOf(watching).findLast((step) => step.kind === 'browser')?.detail);
+  const viewed = $derived(stepsOf(watching).findLast(shows));
+  const title = $derived(shows(viewed));
+  const seen = $derived(pictures(stepsOf(watching).filter((step) => shows(step) === title)));
 
   /** The large view: kept pictures, or those of a reply as they come. `at` null is the newest one. */
   let viewing = $state<{ kept?: Picture[]; reply: number; at: number | null }>({ reply: 0, at: null });
@@ -387,7 +390,7 @@
 {/snippet}
 
 {#snippet browser()}
-  <BrowserView {seen} onopen={(e) => enlarge({ reply: watching, at: null }, e.currentTarget as HTMLElement)} />
+  <BrowserView {seen} screen={viewed?.kind !== 'browser'} onopen={(e) => enlarge({ reply: watching, at: null }, e.currentTarget as HTMLElement)} />
 {/snippet}
 
 <div class="chat" bind:this={root}>
@@ -481,18 +484,18 @@
 
     {#if roomy && watching}
       <div class="beside">
-        <aside aria-label="Nous's browser">
+        <aside aria-label={title}>
           <div class="row">
-            <h2>Nous's browser</h2>
+            <h2>{title}</h2>
             <button class="btn quiet" onclick={(e) => ((unwatched = watching), refocus(e))}>Hide</button>
           </div>
           {@render browser()}
-          {#if reason}<p>{reason}</p>{/if}
+          {#if viewed?.detail}<p>{viewed.detail}</p>{/if}
         </aside>
       </div>
     {/if}
 
-    <LargeView bind:this={large} src={frames[frame] ? pictureUrl(frames[frame]) : ''} alt={`Nous's browser, picture ${frame + 1}`}
+    <LargeView bind:this={large} src={frames[frame] ? pictureUrl(frames[frame]) : ''} alt={`${pictureName(frames[frame])}, picture ${frame + 1}`}
       name={`Picture ${frame + 1} of ${frames.length}`} onclose={() => viewOpener?.focus({ preventScroll: true })}>
       <button class="action" aria-disabled={frame <= 0} onclick={() => turn(-1)}>Previous</button>
       <button class="action" aria-disabled={frame >= frames.length - 1} onclick={() => turn(1)}>Next</button>
