@@ -71,7 +71,8 @@ import java.io.File
 import java.time.Instant
 import java.util.TimeZone
 
-private const val AT = "2026-12-22T14:00:00+00:00"
+private val YEAR = java.time.Year.now()   // a day of another year is written with its year
+private val AT = "$YEAR-12-22T14:00:00+00:00"
 private const val MOVED = "Shown again further down"
 
 /** The conversation: who said what, what Nous is doing, and that the list follows its end but never moves a reader who has scrolled up. */
@@ -202,7 +203,7 @@ class ChatScreenTest {
         val zone = TimeZone.getDefault()
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))   // the day begins at 05:00 UTC
-            hold(talk(1L..2L, "2026-12-22T04:59:00+00:00") + talk(3L..4L, "2026-12-22T05:01:00+00:00"))
+            hold(talk(1L..2L, "$YEAR-12-22T04:59:00+00:00") + talk(3L..4L, "$YEAR-12-22T05:01:00+00:00"))
             open()
             val isHeading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
             rule.onNodeWithText("21 December").assert(isHeading)
@@ -220,6 +221,7 @@ class ChatScreenTest {
         open()
         rule.runOnIdle { held.draft = "typed today"; held.send() }
         val today = java.time.format.DateTimeFormatter.ofPattern("d MMMM", java.util.Locale.US).format(java.time.LocalDate.now())
+        assertTrue(top("1 January 2020") < top("question 1"))
         assertTrue(top("answer 2") < top(today))
         assertTrue(top(today) < top("typed today"))
     }

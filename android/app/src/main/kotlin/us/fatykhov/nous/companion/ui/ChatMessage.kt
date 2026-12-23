@@ -45,6 +45,7 @@ import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.ui.catalog.*
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -91,16 +92,19 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
     } + chat.entries.map { ChatRow(it.clientId, it.at, entry = it) }
     val zone = ZoneId.systemDefault()   // asked each time: a phone travels
     val days = rows.map { row -> row.at?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } }
+    val thisYear = LocalDate.now(zone).year
+    fun LocalDate.words() = format(if (year == thisYear) DAY else DAY_AND_YEAR)
     return rows.mapIndexed { i, row ->
         val next = days.getOrNull(i + 1)
         row.copy(
-            dayAbove = if (i == 0 && !chat.hasOlder) days[i]?.format(DAY) else null,
-            dayBelow = if (days[i] != null && next != days[i]) next?.format(DAY) else null,
+            dayAbove = if (i == 0 && !chat.hasOlder) days[i]?.words() else null,
+            dayBelow = if (days[i] != null && next != days[i]) next?.words() else null,
         )
     }
 }
 
 private val DAY = DateTimeFormatter.ofPattern("d MMMM", Locale.US)
+private val DAY_AND_YEAR = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.US)
 
 /** The chat is read, or will be as soon as there is a connection. Otherwise it is off, or the phone may not see it. */
 internal val ChatState.open get() = this == ChatState.LIVE || this == ChatState.LOADING || this == ChatState.NOT_CONNECTED

@@ -51,6 +51,7 @@ import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Inline
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
+import java.time.ZoneId
 
 /** Where the reader is in the conversation. Kept above the route, so the place survives a look at the cards. */
 class ChatPlace {
@@ -103,7 +104,7 @@ private const val END = 1_000_000
 private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, openCard: (String) -> Unit, modifier: Modifier) {
     val list = place.list
     val now = chat()
-    val rows = remember(now.messages, now.entries, now.hasOlder, now.state) { chatRows(now) }
+    val rows = remember(now.messages, now.entries, now.hasOlder, now.state, ZoneId.systemDefault()) { chatRows(now) }
 
     // Looked at after every layout: not only a message moves the end out of view, also a card, the keyboard or larger text.
     LaunchedEffect(place) {
