@@ -431,6 +431,9 @@ describe('a screen reader', () => {
     chat.messages = [message({ id: 1 }), running('thinking', { id: 2 })];
     await tick();
     expect(said()).toBe('Reply finished. Nous is replying');
+    chat.messages = [running('writing', { id: 0 }), ...chat.messages]; // an older one comes in: none has ended
+    await tick();
+    expect(said()).toBe('Nous is replying');
   });
 
   it('hears once that a message is too long, not every step of the count', async () => {

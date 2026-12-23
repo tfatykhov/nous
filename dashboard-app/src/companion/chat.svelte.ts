@@ -244,11 +244,13 @@ export class Chat {
       if (base !== this.base) return; // a reset emptied the list meanwhile
       this.take(page);
       if (!page.reset) this.hasOlder = page.more;
-      if (page.messages.some((m) => m.status === 'running') && this.ctl) {
+      if (page.messages.some((m) => m.status === 'running')) {
         // The waiting read asks from above this reply: begin again below it, without waiting.
         this.skipSeen = true;
-        this.halt();
-        this.onVisible();
+        if (this.ctl) {
+          this.halt();
+          this.onVisible();
+        }
       }
     } catch {
       // the screen may ask again; the loop finds a lost login or a switched-off chat by itself

@@ -188,7 +188,7 @@
     const messages = chat.messages;
     untrack(() => {
       if (now === replying) return;
-      const ended = messages.find((m) => m.id === replying);
+      const ended = messages.find((m) => m.id === replying && m.status !== 'running');
       const words = [ended ? word(SAID, ended.status, 'Reply finished') : '', now !== null ? 'Nous is replying' : ''];
       said = words.filter(Boolean).join('. ') || said;
       replying = now;

@@ -518,6 +518,40 @@ describe('reset and older messages', () => {
     await until(() => s.waiting.length === 1);
     expect(s.reads.at(-1)!.get('seen')).toBe(s.rev); // and then seen again
   });
+
+  it('reads that reply at once also when the page was hidden meanwhile', async () => {
+    const s = new Server();
+    s.add('user', 'q');
+    s.add('assistant', '', { status: 'running', reply_to: 1 });
+    s.fill(60);
+    const c = start(s);
+    await until(() => c.status === 'live' && s.waiting.length === 1);
+    hide('hidden');
+    await c.loadOlder();
+    const before = s.reads.length;
+    hide('visible');
+    await until(() => s.reads.length > before);
+    expect([s.reads[before].get('after'), s.reads[before].has('seen')]).toEqual(['1', false]);
+  });
+
+  it('knows the open cards of each page while it reads several', async () => {
+    const { s, c } = await live();
+    s.cards = ['a'];
+    hide('hidden');
+    s.fill(120);
+    let pages = 0;
+    let between: string[] = [];
+    s.intercept = ({ method }) => {
+      if (method === 'GET' && ++pages === 2) {
+        between = [...(c.openCards ?? [])]; // the first page is in, the second is being asked for
+        s.cards = ['b'];
+      }
+      return undefined;
+    };
+    hide('visible');
+    await until(() => c.openCards?.has('b') === true);
+    expect(between).toEqual(['a']);
+  });
 });
 
 describe('sending', () => {
