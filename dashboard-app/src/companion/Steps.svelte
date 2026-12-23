@@ -1,14 +1,20 @@
 <script lang="ts">
-  import type { Message, Step } from './talk.svelte';
+  import { chat, type Message, type Step } from './talk.svelte';
+  import type { Snippet } from 'svelte';
+  import { pictures, pictureUrl, type Picture } from './BrowserView.svelte';
   import WorkSign from './WorkSign.svelte';
 
-  /** `word` stands beside the sign until the first step is there. */
-  let { steps, live, word, writing, canStop, now }: {
+  /** `word` stands beside the sign until the first step is there. `view` is what Nous's browser shows now: it stands under
+   * the last browser step, unless `beside` says that it stands beside the chat. */
+  let { steps, live, word, writing, canStop, now, view, beside = false, onpictures }: {
     steps: Message['steps']; live: boolean; word: string; writing: boolean; canStop: boolean; now: number;
+    view?: Snippet; beside?: boolean; onpictures?: (kept: Picture[], opener: HTMLElement) => void;
   } = $props();
 
   let expanded = $state(false);
   let earlier = $state(false);
+  const GONE = 'These pictures were kept for 7 days.';
+  const FAILED = 'The pictures could not be loaded.';
   const received = $derived.by(() => {
     void steps;
     return performance.now();
@@ -27,6 +33,25 @@
     `${items.length} ${items.length === 1 ? 'step' : 'steps'}, ${duration(total)}.` +
       (failures ? ` ${failures} did not work.` : ''),
   );
+
+  const viewed = $derived(live && view ? items.findLast((item) => item.kind === 'browser') : undefined);
+  /** Why the pictures of a step cannot be shown, by their first address. */
+  let missing = $state<Record<string, string>>({});
+
+  /** Joined runs can go one by one: what is left of them is shown. */
+  async function show(step: Step, opener: HTMLElement) {
+    const all = pictures([step]);
+    const first = all.filter((picture) => picture.n === 1);
+    const key = pictureUrl(all[0]);
+    try {
+      const found = await Promise.all(first.map((picture) => chat.viewStatus(pictureUrl(picture))));
+      const kept = all.filter((picture) => found[first.findIndex((p) => p.run === picture.run)] === 200);
+      missing[key] = kept.length ? '' : found.some((status) => status >= 500) ? FAILED : GONE;
+      if (kept.length) onpictures?.(kept, opener);
+    } catch {
+      missing[key] = FAILED;
+    }
+  }
 
   function duration(seconds: number): string {
     const whole = Math.floor(seconds);
@@ -80,6 +105,20 @@
           {#if active && seconds >= 60}
             <span class="slow">This step is taking long.{canStop ? ' You can wait or press Stop.' : ''}</span>
           {/if}
+          {#if step === viewed}
+            {#if !beside}
+              <div class="now">{@render view?.()}<span>What Nous sees now</span></div>
+            {/if}
+          {:else if step.views?.length && !active}
+            {@const count = pictures([step]).length}
+            {@const why = missing[pictureUrl(pictures([step])[0])]}
+            <div class="kept">
+              {#if why !== GONE}
+                <button aria-haspopup="dialog" onclick={(e) => show(step, e.currentTarget)}>Show {count} {count === 1 ? 'picture' : 'pictures'}</button>
+              {/if}
+              {#if why}<span role="status">{why}</span>{/if}
+            </div>
+          {/if}
         </li>
       {/each}
       {#if !live}
@@ -107,7 +146,7 @@
   }
   .head strong, .summary { flex: 1 1 8em; }
   strong, .active { color: var(--text); font-weight: 600; }
-  button {
+  .head button, .live > button, .kept button {
     background: none;
     border: none;
     font: inherit;
@@ -120,8 +159,8 @@
     cursor: pointer;
   }
   /* In line with the words of the steps: the list's indent, a step's dot and its gap. */
-  .live button { display: block; margin-left: calc(40px + 0.7rem + 1rem + 0.55rem); text-align: left; }
-  button:focus-visible { outline: var(--field-focus); }
+  .live > button { display: block; margin-left: calc(40px + 0.7rem + 1rem + 0.55rem); text-align: left; }
+  .head button:focus-visible, .live > button:focus-visible, .kept button:focus-visible { outline: var(--field-focus); }
   ol { list-style: none; padding: 0; margin: 0; }
   .live ol { padding-left: calc(40px + 0.7rem); margin-top: 0.6rem; }
   li {
@@ -141,7 +180,7 @@
     li { grid-template-columns: minmax(0, 1fr) auto; }
     .live li { grid-template-columns: 1rem minmax(0, 1fr); }
     .live ol { padding-left: 0; }
-    .live button { margin-left: 1.55rem; }
+    .live > button { margin-left: 1.55rem; }
     .live li .time { grid-column: 2; }
     li > span:first-child:not(.mark) { grid-column: 1 / -1; }
   }
@@ -158,6 +197,10 @@
     margin-top: 0.5em;
   }
   .detail, .slow { grid-column: 2 / -1; font-weight: 400; }
+  .now, .kept { grid-column: 1 / -1; font-weight: 400; color: var(--muted); }
+  .live .now, .live .kept { grid-column: 2 / -1; }
+  .now { display: grid; gap: 0.3rem; width: min(100%, 280px); padding-top: 0.35rem; }
+  .kept { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; }
   .detail { color: var(--muted); }
   .track, .track span { height: 0.35rem; border-radius: var(--radius-sm); }
   .track { align-self: center; background: var(--border); }

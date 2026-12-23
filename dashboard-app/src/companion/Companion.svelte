@@ -291,6 +291,9 @@
   const raised = $derived(feed.filter((s) => kindOf(s.surfaceId) !== 'micro_app'));
   // One surface needs no list: the first screen already shows it in full.
   const hasList = $derived(feed.length > 1);
+  // Nous's browser stands beside the chat from the width of the chat (720px), the picture (420px) and the space around.
+  let width = $state(0);
+  const roomy = $derived(wide && width >= (hasList ? 1430 : 1190));
   const barTitle = $derived(
     !wide && hasList && focused ? chipName(focused) || chipLabel(focused) : '',
   );
@@ -349,7 +352,7 @@
      installed app, and stays put while the page scrolls. The fixed strip keeps
      navy under the (white) status-bar text; it is the top safe-area inset
      tall, so 0 in a browser tab. -->
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} bind:innerWidth={width} />
 
 {#snippet places()}
   <nav class="places" aria-label="Cards or chat">
@@ -468,7 +471,7 @@
     </nav>
   {/if}
 
-  <div class="shell" class:chatting={route.view === 'chat'} inert={drawerUp ? true : undefined}>
+  <div class="shell" class:chatting={route.view === 'chat'} class:roomy inert={drawerUp ? true : undefined}>
     <InstallPrompt />
 
     <main>
@@ -481,7 +484,7 @@
         </p>
         <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
       {:else if route.view === 'chat'}
-        <Chat {card} />
+        <Chat {card} {roomy} />
       {:else if route.view === 'surface'}
         {#if focused}
           <section class="surface" data-theme={focused.theme || null} aria-label={focused.surfaceId}>
@@ -588,6 +591,10 @@
   }
   .shell.chatting {
     padding-bottom: 0; /* the field stands at the very end and keeps the safe area itself */
+  }
+  /* Always room at the right for Nous's browser, so that nothing moves when it opens. */
+  .shell.chatting.roomy {
+    margin-right: max(calc((100% - 720px) / 2), 452px);
   }
   /* Wide, with a list: the bar across the top, the list down the left. */
   .app.with-list {

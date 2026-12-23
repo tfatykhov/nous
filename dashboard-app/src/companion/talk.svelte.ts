@@ -13,6 +13,8 @@ export interface Step {
   state: 'running' | 'done' | 'failed' | 'stopped';
   seconds: number;
   count: number;
+  /** The runs of Nous's browser in this step and how many pictures each has. */
+  views?: { run: string; count: number }[];
 }
 
 export interface Part {
@@ -219,7 +221,7 @@ export class Chat {
   }
 
   private async read(query: string, signal: AbortSignal): Promise<Page> {
-    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
+    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1&views=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
     signal.throwIfAborted(); // the loop was stopped while this answer came in
     if (!Array.isArray(page?.messages) || typeof page.rev !== 'string') throw new Error('not a page');
     return page;
@@ -228,6 +230,11 @@ export class Chat {
   /** Check availability without fetching the file body. */
   fileStatus(id: string, signal: AbortSignal) {
     return this.call<number>(`/conversation/files/${encodeURIComponent(id)}`, 'HEAD', undefined, signal);
+  }
+
+  /** 200 while a picture of Nous's browser is kept, 410 afterwards. */
+  viewStatus(url: string) {
+    return this.call<number>(url, 'HEAD');
   }
 
   /**
@@ -247,6 +254,7 @@ export class Chat {
       // The server asks for the type on every POST, also without a body.
       if (method === 'POST') init.headers = { 'Content-Type': 'application/json' };
       if (body !== undefined) init.body = JSON.stringify(body);
+      if (method === 'HEAD') init.cache = 'no-store'; // whether it is still kept, not whether this browser holds a copy
       const res = await this.fetchImpl(path, init);
       if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400) || res.status === 401 || res.status === 403) {
         throw new Ended('signin');

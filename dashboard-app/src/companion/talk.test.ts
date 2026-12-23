@@ -227,12 +227,18 @@ describe('reading', () => {
     expect(s.reads.at(-1)!.get('seen')).toBe(s.rev);
   });
 
+  it('asks past the browser cache whether a picture is still kept', async () => {
+    const asked = vi.fn().mockResolvedValue({ status: 410 });
+    expect(await new Chat({ fetchImpl: asked as never }).viewStatus('/conversation/views/0123456789ab/1')).toBe(410);
+    expect(asked.mock.calls[0]).toEqual(['/conversation/views/0123456789ab/1', expect.objectContaining({ method: 'HEAD', cache: 'no-store' })]);
+  });
+
   it('starts with the newest page (table, chart and file support), then reads with seen and after = 0 on an empty chat', async () => {
     const s = new Server();
     const c = start(s);
     await until(() => c.status === 'live' && s.waiting.length === 1);
-    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1'], ['files', '1']]);
-    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1')).toBe(true);
+    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1'], ['files', '1'], ['views', '1']]);
+    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1')).toBe(true);
     expect(s.reads[1].get('after')).toBe('0');
     expect(s.reads[1].get('seen')).toBe(s.rev);
   });
@@ -280,7 +286,7 @@ describe('reading', () => {
     s.mode = 'on';
     await until(() => c.status === 'live');
     expect(ids(c)).toEqual([1, 2, 3]);
-    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 3 && q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1'))).toBe(true); // first read again, no seen
+    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 4 && q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1'))).toBe(true); // first read again, no seen
   });
 
   it('keeps the old seen when a page in the middle fails, and goes on from the highest id held', async () => {

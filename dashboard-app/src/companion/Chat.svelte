@@ -9,13 +9,16 @@
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import Text from './catalog/Text.svelte';
   import ChatFile, { type FilePart } from './ChatFile.svelte';
+  import BrowserView, { pictures, pictureUrl, type Picture } from './BrowserView.svelte';
   import ChatChart from './ChatChart.svelte';
+  import LargeView from './LargeView.svelte';
   import Steps from './Steps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
   import { store } from './store.svelte';
 
-  /** `card` draws one live card in its own frame: the frame's style belongs to the shell. */
-  let { card }: { card: Snippet<[string]> } = $props();
+  /** `card` draws one live card in its own frame: the frame's style belongs to the shell. `roomy`: there is room beside
+   * the chat for Nous's browser. */
+  let { card, roomy = false }: { card: Snippet<[string]>; roomy?: boolean } = $props();
 
   const MAX = 32000;
   const NEAR = 30000;
@@ -60,6 +63,46 @@
     const timer = setInterval(() => nowMs = performance.now(), 1000);
     return () => clearInterval(timer);
   });
+
+  // ---- what Nous sees in its browser ----
+  /** The reply that uses the browser at this moment. */
+  const browsing = $derived.by(() => {
+    const step = current?.steps?.items.at(-1);
+    return current && current.origin !== 'telegram' && step?.kind === 'browser' && step.state === 'running' ? current.id : 0;
+  });
+  let watched = $state(0); // that reply, and for 3 seconds after its last browser step
+  let unwatched = $state(0); // the reply for which the owner pressed Hide
+  $effect(() => {
+    if (browsing) {
+      watched = browsing;
+      return;
+    }
+    const timer = setTimeout(() => (watched = 0), 3000);
+    return () => clearTimeout(timer);
+  });
+  const watching = $derived(watched === unwatched ? 0 : watched);
+  const stepsOf = (id: number) => chat.messages.find((m) => m.id === id)?.steps?.items ?? [];
+  const seen = $derived(pictures(stepsOf(watching)));
+  const reason = $derived(stepsOf(watching).findLast((step) => step.kind === 'browser')?.detail);
+
+  /** The large view: kept pictures, or those of a reply as they come. `at` null is the newest one. */
+  let viewing = $state<{ kept?: Picture[]; reply: number; at: number | null }>({ reply: 0, at: null });
+  let large = $state<LargeView>();
+  let viewOpener: HTMLElement | null = null;
+  const frames = $derived(viewing.kept ?? pictures(stepsOf(viewing.reply)));
+  const frame = $derived(Math.min(viewing.at ?? Infinity, frames.length - 1));
+
+  function enlarge(what: typeof viewing, opener: HTMLElement) {
+    viewing = what;
+    viewOpener = opener;
+    large?.show();
+  }
+
+  function turn(by: number) {
+    const next = frame + by;
+    if (next >= 0 && next < frames.length) viewing.at = next === frames.length - 1 ? null : next;
+  }
+
   const full = $derived(running.filter((m) => m.origin !== 'telegram').length >= 4);
   const length = $derived(text.length < NEAR ? 0 : [...text].length);
   const blank = $derived(text.trim() === '');
@@ -343,6 +386,10 @@
   </p>
 {/snippet}
 
+{#snippet browser()}
+  <BrowserView {seen} onopen={(e) => enlarge({ reply: watching, at: null }, e.currentTarget as HTMLElement)} />
+{/snippet}
+
 <div class="chat" bind:this={root}>
   <h1 class="sr">Chat</h1>
   {#if chat.status === 'off'}
@@ -416,6 +463,8 @@
               <Steps
                 steps={m.steps} live={m.status === 'running'} word={word(ACTIVITY, m.activity?.state, 'Working')}
                 writing={m.activity?.state === 'writing'} canStop={stopKey === `Stop ${m.id}`} now={nowMs}
+                view={watching === m.id ? browser : undefined} beside={roomy}
+                onpictures={(kept, opener) => enlarge({ kept, reply: 0, at: 0 }, opener)}
               />
             {/if}
             {#if m.status !== 'running'}
@@ -429,6 +478,25 @@
         {/if}
       {/each}
     </ol>
+
+    {#if roomy && watching}
+      <div class="beside">
+        <aside aria-label="Nous's browser">
+          <div class="row">
+            <h2>Nous's browser</h2>
+            <button class="btn quiet" onclick={(e) => ((unwatched = watching), refocus(e))}>Hide</button>
+          </div>
+          {@render browser()}
+          {#if reason}<p>{reason}</p>{/if}
+        </aside>
+      </div>
+    {/if}
+
+    <LargeView bind:this={large} src={frames[frame] ? pictureUrl(frames[frame]) : ''} alt={`Nous's browser, picture ${frame + 1}`}
+      name={`Picture ${frame + 1} of ${frames.length}`} onclose={() => viewOpener?.focus({ preventScroll: true })}>
+      <button class="action" aria-disabled={frame <= 0} onclick={() => turn(-1)}>Previous</button>
+      <button class="action" aria-disabled={frame >= frames.length - 1} onclick={() => turn(1)}>Next</button>
+    </LargeView>
 
     <div class="composer">
       {#if chat.status === 'signin'}
@@ -481,10 +549,48 @@
     --muted: var(--soft);
   }
   .chat {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 1rem;
     min-height: calc(100dvh - var(--bar-h, 3.5rem) - 1rem);
+  }
+  /* Beside the chat and outside its flow, so that it can come and go without moving a word. */
+  .beside {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(100% + 1rem + 16px); /* past the page's edge space; Companion keeps the room free */
+    width: 420px;
+  }
+  .beside aside {
+    position: sticky;
+    top: calc(var(--bar-h, 3.5rem) + 1rem);
+  }
+  .beside .row {
+    justify-content: space-between;
+  }
+  .beside h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .beside p {
+    margin: 0.5rem 0 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .beside {
+      animation: appear 0.2s ease-out;
+    }
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
   }
   .list {
     list-style: none;

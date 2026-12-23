@@ -67,6 +67,13 @@ Playwright's own cleanup is all there is). A cancel is re-raised once everything
 older than 7 days are deleted, and all but the newest 49, so the new run makes at most 50. Only directories
 named like a run id are touched.
 
+**Pictures for the owner.** A run started in a reply to the app or the web page also keeps `view-NNN.jpg` in its
+directory, taken beside the run after an action: one a second and 40 a run at most, 2 s each, and only while the active
+tab and its frames are on the allowlist. The next action waits at most 0.2 s for one. A picture that fails or hangs is
+a debug line; it never changes an action's result, the inner model's messages or the outcome. The chat gets the run's
+id and the number of pictures ([companion chat](../reference/companion-chat.md#pictures-of-nouss-browser)); the outer
+result does not mention them, and `read_file` refuses them like the screenshots.
+
 ## Safety boundary
 
 1. **No raw web content in the main loop.** The outer result is `BrowserTaskResult.render()`. Its summary is

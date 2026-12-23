@@ -617,12 +617,12 @@ async def _run(
                 state.blocked_requests = executor.blocked_requests
                 task = asyncio.current_task()
                 if not (task and task.cancelling()):  # after a timeout: no final URL, no screenshot, close fast
-                    if views:
-                        await views.close()
                     final = await executor.checked_final_url()  # enforces the allowlist before the URL is read
                     state.left_allowlist = final is None
                     state.final_url = _bare_url(final) if final else ""
                     state.screenshot_path = await executor.final_screenshot(artifacts_dir / "final.png")
+                    if views:
+                        await views.close()
                 elif views:
                     views.cancel()
     except Exception:

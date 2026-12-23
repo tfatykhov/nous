@@ -186,6 +186,20 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   A time below one second reads `under 1 sec`.
   [Example replies and display lines](../../tests/fixtures/chat/steps.json) are shared by clients.
 
+### Pictures of Nous's browser
+
+With `views=1` a step of `kind` `browser` whose runs have pictures also carries
+`"views": [{"run": "0123456789ab", "count": 8}]`, one entry a browser run, in order: joined steps can hold several. Every
+other step, and every step without `views=1`, has the six fields only. A new picture raises `count` and wakes a read.
+
+`GET /conversation/views/{run}/{n}` is picture `n` of a run, from 1 to `count`: a JPEG of 1280 by 800, with the same
+access as a message. While the step runs, load only the newest one. 404 for a run that no step of this chat names or a
+number it does not have; 410 once the run is gone: its pictures are kept for 7 days, and only the newest 50 runs. An
+answer may come from a cache for a day, so ask with `HEAD` and no cache whether they are still there.
+
+Pictures are taken in replies to the app and the web page, not to Telegram: one after an action, at most one a second
+and 40 a run, only while every page and frame in the tab is on the run's allowed addresses. A run can have none.
+
 ## Reading
 
 `GET /conversation/messages` with `before`, `after` (a message id), `limit` and `seen`. `limit` of 0 or below counts
