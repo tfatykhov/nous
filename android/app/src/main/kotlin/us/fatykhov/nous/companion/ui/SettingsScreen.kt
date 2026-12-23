@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -59,6 +63,7 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
                 ThisPhone(graph, onDisconnect)
                 MayDo(graph)
                 Notifications(graph)
+                if (roomFor() == WindowLayout.TWO_PANES) SideBySide(graph)
                 val large = largeText()
                 val padding = PaddingValues(horizontal = 8.dp, vertical = 14.dp)
                 FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
@@ -171,6 +176,26 @@ private fun Notifications(graph: AppGraph) {
             if (!rings) NousButton(onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }, modifier = wide) { Text("Open notification settings") }
         }
         Outcome(if (why == null && result == STILL_OFF) "" else result, t.muted, PaddingValues(top = 12.dp))
+    }
+}
+
+/** The whole row is pressed, and is one stop for a screen reader. */
+@Composable
+private fun SideBySide(graph: AppGraph) {
+    val t = LocalNousTheme.current
+    val on = graph.settings.sideBySide
+    GroupHeading("Screen", Modifier.padding(top = 12.dp))
+    NousCard(padding = PaddingValues(0.dp), gap = 0.dp) {
+        Row(
+            Modifier.fillMaxWidth().toggleable(on, role = Role.Switch) { graph.settings.sideBySide = it }.padding(horizontal = 16.dp, vertical = 12.dp),
+            Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Chat and cards side by side", style = NousType.row, color = t.text)
+                Text("Off: one at a time, chosen on the left.", style = NousType.small, color = t.muted)
+            }
+            Switch(on, onCheckedChange = null)
+        }
     }
 }
 
