@@ -872,6 +872,16 @@ describe('Chat tables', () => {
     expect(container.querySelector('p')?.textContent).toBe('A|B\n-|-\n1|2');
   });
 
+  it('draws the line of a short row to the end of the header', async () => {
+    const { markdown } = tables.find((t) => t.name === 'Short and long rows preserve every cell')!;
+    await show([message({ parts: [{ type: 'text', text: markdown }] })]);
+    const rows = [...screen.getByRole('region', { name: 'Table in the reply' }).querySelectorAll('tbody tr')];
+    expect(rows.map((row) => [...row.querySelectorAll('td')].map((cell) => [cell.textContent, cell.colSpan]))).toEqual([
+      [['One', 1], ['Park', 1], ['', 1]],
+      [['Two', 1], ['Port', 1], ['9', 1], ['Late', 1]],
+    ]);
+  });
+
   it('consumes a tall ragged table without expanding it to a rectangle', () => {
     const width = 5000;
     const src = 'a|'.repeat(width) + '\n' + '-|'.repeat(width) + '\n' + 'x|y\n'.repeat(width);
