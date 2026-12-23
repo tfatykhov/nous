@@ -295,11 +295,14 @@ export class Transport {
         surfaces: { [surfaceId]: surface?.dataModel ?? {} },
       },
     };
+    // The card takes no other press until this one is answered, so the wait has an end.
+    const limit = AbortSignal.timeout(60_000);
     try {
       const res = await this.fetchImpl('/a2ui/action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: limit,
       });
       const payload = (await res.json()) as {
         ok?: boolean;
@@ -313,6 +316,8 @@ export class Transport {
       store.clearTyped(surfaceId);
       return { ok: true, message: payload.message ?? '', resolved: payload.resolved };
     } catch (err) {
+      // The server may have acted all the same.
+      if (limit.aborted) return { ok: false, message: 'No answer came back. Check the card before trying again.' };
       return { ok: false, message: err instanceof Error ? err.message : 'network error' };
     }
   }

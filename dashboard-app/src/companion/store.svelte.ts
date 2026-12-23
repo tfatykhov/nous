@@ -69,6 +69,7 @@ export class SurfaceStore {
   /** Cards the last load could not fetch (not counting a gone card). */
   skipped = $state(0);
   /** F092.4: what a micro-app's footer has in flight, keyed by surface.
+   * A Button's press is kept here too: one record, one press per card.
    * refresh / refine are synchronous transport calls the footer brackets
    * with beginActivity/endActivity; an agent action's activity is instead
    * derived from the server's /meta/pendingAction stamp (activity.ts), so
