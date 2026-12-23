@@ -354,6 +354,10 @@ class ChatScreenTest {
         hold(listOf(yours(1, "q"), old))
         open()
         assertEquals(1, count("This step is taking long. You can wait or press Stop."))
+        rule.runOnIdle { held.draft = "Als" }
+        assertEquals("the button is Send now", 1, count("This step is taking long."))
+        rule.runOnIdle { held.draft = "" }
+        assertEquals(1, count("This step is taking long. You can wait or press Stop."))
         hold(listOf(yours(1, "q"), old, newChat(3), yours(4, "next"), reply(5, status = "running").copy(session = "s-2", steps = steps(searching))))
         assertEquals(0, count("This step is taking long. You can wait or press Stop."))
         assertEquals(1, count("This step is taking long."))
