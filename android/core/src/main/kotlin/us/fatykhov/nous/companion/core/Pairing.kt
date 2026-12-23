@@ -116,6 +116,8 @@ sealed interface PairingError {
     data class TooManyTries(val retryAfterSeconds: Int?) : PairingError
     /** The server does not know the route: a Nous older than pairing. */
     data object Unsupported : PairingError
+    /** `409`: ten devices are paired, as many as the server keeps. */
+    data object TooManyDevices : PairingError
     /** The HTTP client cannot parse the configured address; nothing was sent. */
     data object BadAddress : PairingError
     /** The configured address is not one the token may be sent to; nothing was sent. */
@@ -139,16 +141,18 @@ data class UnpairReport(val pushDeleted: Boolean, val revoked: Boolean)
 /** Every sentence the pairing flow shows. None contains a token or a code. */
 object PairingWords {
     const val PAIRED_PREFIX = "Paired as "
-    const val NOT_PAIRED = "Not paired."
+    const val NOT_PAIRED = "This phone is not paired. Pair it with a code from the dashboard."
     const val NOT_PAIRED_HINT = "Pairing lets this phone approve and answer cards. In the dashboard open Integrations, Devices, Show a code, then type the code here."
-    const val TAP_NOT_PAIRED = "Pair this device to use this button."
-    const val TOKEN_REJECTED = "This device is no longer paired. Pair it again in Settings."
-    const val NOT_CHECKED = "Nous could not check this device. Try again."
+    const val TAP_NOT_PAIRED = "Pair this phone to use this button."
+    const val TOKEN_REJECTED = "This phone is no longer paired. Pair it again with a new code from the dashboard."
+    const val NOT_CHECKED = "Nous could not check this phone. Try again."
     const val INBOX_NOT_PAIRED_TITLE = "This phone is not paired"
-    const val INBOX_NOT_PAIRED = "Nous shows cards only to a paired phone. Pair it in Settings with a code from the dashboard."
+    const val INBOX_NOT_PAIRED = "Nous shows cards only to a paired phone. Pair it with a code from the dashboard."
     const val INBOX_UNPAIRED_TITLE = "This phone is no longer paired"
+    const val INBOX_UNPAIRED = "Pair it again with a new code from the dashboard."
     const val UNPAIRED = "Unpaired."
-    const val UNPAIRED_UNCONFIRMED = "Unpaired on this phone. Nous did not confirm it, so revoke this device in the dashboard."
+    /** "If": a lost answer may also mean that Nous did revoke it. */
+    const val UNPAIRED_UNCONFIRMED = "This phone is removed, but Nous did not confirm it. In the dashboard, open Integrations, scroll to Devices, and revoke this phone if it is still listed as paired."
     const val NOT_STORED = "This phone could not store its device key, so it is not paired. Revoke the new device in the dashboard, then try again."
     const val NO_KEY = "This phone could not prepare a key to keep the device token, so pairing did not start. Nothing was sent to Nous."
 
@@ -159,8 +163,9 @@ object PairingWords {
         PairingError.NotValid -> "That code is not valid or has run out. Show a new one in the dashboard."
         is PairingError.TooManyTries -> "Too many tries. " + (error.retryAfterSeconds?.let { "Wait $it seconds, then try again." } ?: "Wait a minute, then try again.")
         PairingError.Unsupported -> "This server does not support pairing yet."
-        PairingError.NoHttps -> "Pairing needs the https address of Nous. Disconnect, then connect again with the https address."
-        PairingError.BadAddress -> "This address cannot be used for pairing. Disconnect, then connect again with the https address of Nous."
+        PairingError.TooManyDevices -> "Ten devices are paired already. Revoke one in the dashboard, then try again."
+        PairingError.NoHttps -> "Pairing needs the https address of Nous. Remove this phone, then connect again with the https address."
+        PairingError.BadAddress -> "This address cannot be used for pairing. Remove this phone, then connect again with the https address of Nous."
         PairingError.Unreachable -> "Couldn't reach Nous. Check Tailscale and try again."
         is PairingError.Failed -> "Pairing did not work (HTTP ${error.status}). Try again."
     }
@@ -198,6 +203,7 @@ object Pairing {
             // the route answers a plain "Not Found" (or a proxy's page).
             404 -> if ((o?.get("error") as? JsonPrimitive)?.isString == true) PairingError.NotValid else PairingError.Unsupported
             405 -> PairingError.Unsupported
+            409 -> PairingError.TooManyDevices
             429 -> PairingError.TooManyTries(res.header("Retry-After")?.trim()?.toIntOrNull()?.takeIf { it > 0 })
             else -> PairingError.Failed(res.status)
         }
