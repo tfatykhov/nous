@@ -17,7 +17,7 @@ frames:
 tools:
   - compose_surface
   - run_python
-version: "1.8"
+version: "1.9"
 ---
 
 ## When this beats prose
@@ -592,12 +592,10 @@ It never raises and never fails the compose. Therefore:
 **`fallback: false, repairs: 0` does NOT mean the app has data.** An app can
 compose perfectly and render entirely empty boxes.
 
-Always close the loop by re-fetching the surface and asserting on lengths:
-
-    curl -s "http://localhost:8000/a2ui/surfaces/<surface_id>"
-    # then assert every records key len > 0 and every series key points > 0
-
-Only then report it as done.
+Always close the loop: `compose_surface` answers `empty_sources` (so does the
+report of `publish_literal`), the keys you declared whose stored value is empty.
+The list must be empty. Only then report it as done. Do not fetch the card over
+HTTP: this answer says all you need.
 
 ### The commonest cause of a wholly-empty app: script-slot contention
 
@@ -614,8 +612,8 @@ still reports `lint [] / validate [] / published True`.
 
 Observed twice on `app:italy-vacation` (2026-09-01): both blank republishes
 were caused by *polling the surface with `run_python`* while the action turn
-was republishing. **Never poll with `run_python` during a publish — poll with
-`bash`/`curl`.**
+was republishing. **Never poll the surface during a publish: read the publish's
+own report.**
 
 Only a `series` failure carries its reason (records fail to a bare `[]`, reason
 log-only), so one contended series identifies a contended *pass*. `publish_literal`

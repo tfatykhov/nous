@@ -317,6 +317,8 @@ services:
       - NOUS_A2UI_PUSH_MAX_INSTALLATIONS=${NOUS_A2UI_PUSH_MAX_INSTALLATIONS:-10}
       # Card pings on Telegram. Off = a pushed card is announced on Telegram only when no phone accepted the push.
       - NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=${NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED:-true}
+      # On = the companion's cards and phone alerts need a paired phone or a sign-in. Also a switch on the dashboard.
+      - NOUS_COMPANION_PROOF_REQUIRED=${NOUS_COMPANION_PROOF_REQUIRED:-false}
       # Weekly spot-check card (Mondays from 09:00 UTC): a sample of finished subtasks whose own check passed.
       - NOUS_CHECK_AUDIT_ENABLED=${NOUS_CHECK_AUDIT_ENABLED:-false}
       - NOUS_CHECK_AUDIT_SIZE=${NOUS_CHECK_AUDIT_SIZE:-5}

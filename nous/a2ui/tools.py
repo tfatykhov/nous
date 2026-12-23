@@ -19,6 +19,7 @@ from nous.api.tools import ToolDispatcher, _tool_error
 from nous.brain import continuation
 
 from .builders import TEMPLATES
+from .compose import _is_nonempty
 from .dsl import SurfaceValidationError
 from .service import FallbackOverwriteRefused
 
@@ -905,6 +906,13 @@ def register_a2ui_tools(
                             "archetype": composed.app_spec.get("archetype"),
                             "fallback": composed.fallback,
                             "repairs": composed.repairs,
+                            # A failed source is stored empty, never as an error: name the keys that are.
+                            "empty_sources": [
+                                key
+                                for decl in kwargs.get("data_sources") or []
+                                if (key := str(decl.get("key") or ""))
+                                and not _is_nonempty(composed.built.data_model.get(key))
+                            ],
                             "model_supplied_keys": sorted(composed.app_spec.get("provenance") or {}),
                         }
                     ),

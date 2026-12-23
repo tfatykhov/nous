@@ -137,7 +137,7 @@ Android (android/)
 The web companion keeps its public path (Traefik + oauth2-proxy with Google sign-in, unchanged). The native app reaches Nous over the user's **tailnet**:
 
 - **Server.** Tailscale runs on the Nous host, and `tailscale serve` publishes HTTPS on `https://<host>.<tailnet>.ts.net`, proxying to the local Nous port (`127.0.0.1:8383` on prod). MagicDNS and HTTPS certificates must be enabled. There is no Traefik change, no public exposure for the app, and no Nous auth code.
-- **Who can connect** is set by tailnet membership plus the tailnet ACL.
+- **Who can connect** is set by tailnet membership plus the tailnet ACL. Whether a call must also carry proof (the owner's or the proxy's secret, or a paired phone's token) is the setting `NOUS_COMPANION_PROOF_REQUIRED`.
 - **Phone.** Tailscale's app-based split tunneling (v1.96.2+ has *include* mode) can restrict the VPN to Nous Companion. Only tailnet-addressed traffic uses the tunnel unless an exit node is selected.
 - **App.** One base URL and, once the phone is paired (§7.5), a device token sent only to that address's origin.
   - Release builds allow **HTTPS only**.
