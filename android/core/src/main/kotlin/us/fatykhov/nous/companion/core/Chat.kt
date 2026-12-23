@@ -179,6 +179,8 @@ class Chat(
     private var stopFrom = 0L
     /** The `rev` up to which [messages] has every change above [seenAfter]. */
     private var seen: String? = null
+    /** A page was read since the app started, so this server has a chat. */
+    private var pageRead = false
     private var seenAfter = 0L
     /** The messages to read again, each alone, before the next read for news. */
     private val rereads = LinkedHashSet<Long>()
@@ -223,9 +225,10 @@ class Chat(
      */
     fun reread(id: Long) {
         if (messages.none { it.id == id }) return
-        val first = rereads.isEmpty()
-        rereads += id
-        if (first) readNow()   // the read that this starts takes every id that comes while it runs
+        // The read that this starts takes every id that comes while it runs. A second call for the same message
+        // starts it anew: the answer under way may be older than what the call knows. Once an answer has ended
+        // the reading, the id waits for the next start.
+        if ((!rereads.add(id) || rereads.size == 1) && loop?.isActive == true) readNow()
     }
 
     /** Loads the page below the first message held, one at a time. A lost one is not asked for again by itself. */
@@ -464,8 +467,11 @@ class Chat(
         // `seen` says nothing about what lies below the `after` it came with. After a read without an answer it
         // is left out once, so that this one is answered at once and not only when there is news.
         val since = seen?.takeIf { after >= seenAfter && state == ChatState.LIVE }?.let { "&seen=" + encodeURIComponent(it) } ?: ""
+        val start = nowMs()
         var page = fetch("?after=$after$since") ?: return false
         val rev = page.rev
+        // A waiting read that is answered at once and without news would be asked again and again without a break.
+        if (since.isNotEmpty() && page.messages.isEmpty() && !page.reset) delay((start + ROUND_MS - nowMs()).coerceIn(0, ROUND_MS))
         while (!page.reset) {
             hold(page.messages, complete = !page.more)
             say(ChatState.LIVE)
@@ -514,7 +520,7 @@ class Chat(
     private suspend fun fetch(query: String): Page? {
         val body = ask { http.get("/conversation/messages$query") }?.body ?: return null
         val held = messages
-        return withContext(parsing) { try { Page(body, held.associateBy { it.id }) } catch (_: Exception) { null } }
+        return withContext(parsing) { try { Page(body, held.associateBy { it.id }) } catch (_: Exception) { null } }?.also { pageRead = true }
     }
 
     /**
@@ -531,12 +537,14 @@ class Chat(
             in 200..299 -> if (answer.body != null) return answer else ChatState.SIGN_IN
             401, in 300..399 -> ChatState.SIGN_IN
             403 -> when {
+                // With a token the phone is still paired: the proof was not checked this time.
+                Refusal.of(res.status, res.body) == Refusal.NOT_PAIRED && hasDeviceToken() -> return null
                 Refusal.of(res.status, res.body) != null -> ChatState.NOT_PAIRED
                 hasDeviceToken() -> ChatState.NOT_ALLOWED
                 else -> ChatState.SIGN_IN
             }
-            404 -> if (answer.code == "CHAT_OFF") ChatState.OFF else ChatState.NO_CHAT
-            405 -> ChatState.NO_CHAT
+            // Where a page was read there is a chat: without it, the answer came from something in between.
+            404, 405 -> if (answer.code == "CHAT_OFF") ChatState.OFF else if (pageRead) return null else ChatState.NO_CHAT
             else -> return answer
         }
         end()
@@ -556,6 +564,7 @@ private const val FIRST_PAUSE_MS = 1_000L
 private const val LAST_PAUSE_MS = 30_000L
 private const val BUSY_PAUSE_MS = 5_000L
 private const val SEND_FOR_MS = 60_000L
+private const val ROUND_MS = 300L
 private const val SECOND_TAP_MS = 500L
 
 private class Answer(res: Http.Response) {

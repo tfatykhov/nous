@@ -103,12 +103,12 @@ class ChatTest {
         val (first, then) = story.take(7) to story.drop(7)
         val server = ChatServer(*first.map { (request, name) -> request to page(name) }.toTypedArray())
         val chat = chat(server)
-        chat.onScreen(true); runCurrent()
+        chat.onScreen(true); advanceTimeBy(300); runCurrent()   // an answer without news has a short pause after it
         chat.send("Yes, please."); runCurrent()
         server.answer(SEND, res(202, sample("sent-1-accepted"))); runCurrent()
         assertEquals(108L, chat.entries.single().replyId)
         for ((request, name) in then) server.answer(request, page(name))
-        runCurrent()
+        advanceTimeBy(300); runCurrent()
 
         assertEquals(first.map { it.first } + then.first().first + SEND + then.drop(1).map { it.first } + "$LIST?after=229&seen=m2-4", server.log)
         assertEquals(emptyList(), chat.entries)
@@ -228,7 +228,8 @@ class ChatTest {
         }
         val login = "<html><body>Sign in</body></html>"
 
-        for (answer in listOf(error(503, "NOT_READ"), res(503, login), res(500, ""), res(400, ""), res(200, "{}"))) {
+        val proof = error(403, "OWNER_PROOF_REQUIRED")
+        for (answer in listOf(error(503, "NOT_READ"), res(503, login), res(500, ""), res(400, ""), res(200, "{}"), proof, res(404, "Not Found"), res(405, ""))) {
             val (server, chat) = answered(answer, token = true)
             assertEquals(ChatState.NOT_CONNECTED to listOf(101L, 102L), chat.state to chat.ids, "${answer.status} ${answer.body}")
             advanceTimeBy(1000); runCurrent()
@@ -237,8 +238,6 @@ class ChatTest {
 
         val ends = listOf(
             Triple(error(404, "CHAT_OFF"), true, ChatState.OFF),
-            Triple(res(404, "Not Found"), true, ChatState.NO_CHAT),
-            Triple(res(405, ""), true, ChatState.NO_CHAT),
             Triple(res(401, ""), true, ChatState.SIGN_IN),
             Triple(res(302, ""), true, ChatState.SIGN_IN),
             Triple(res(200, login), true, ChatState.SIGN_IN),
@@ -591,7 +590,7 @@ class ChatTest {
     }
 
     @Test fun a_refusal_that_is_not_final_keeps_the_entry_until_a_tap() = runTest {
-        for (answer in listOf(res(401, ""), error(403, "OWNER_PROOF_REQUIRED"), res(302, ""), res(200, "<html></html>"), error(404, "CHAT_OFF"))) {
+        for (answer in listOf(res(401, ""), res(302, ""), res(200, "<html></html>"), error(404, "CHAT_OFF"))) {
             file.delete()
             val server = ChatServer(LIST to page("first-page"), SEND to answer)
             val chat = chat(server)
@@ -615,7 +614,7 @@ class ChatTest {
     }
 
     @Test fun after_chat_off_an_old_entry_goes_only_by_its_own_tap() = runTest {
-        for (off in listOf(error(404, "CHAT_OFF"), error(403, "DEVICE_CHAT_NOT_ALLOWED"), res(404, "Not Found"), res(405, ""))) for (byRead in listOf(false, true)) {
+        for (off in listOf(error(404, "CHAT_OFF"), error(403, "DEVICE_CHAT_NOT_ALLOWED"))) for (byRead in listOf(false, true)) {
             file.delete()
             val server = ChatServer(LIST to page("first-page"), SEND to if (byRead) null else off)
             val before = chat(server)
@@ -781,7 +780,7 @@ class ChatTest {
         val chat = chat(server)
         chat.onScreen(true); runCurrent()
         chat.newChat(); runCurrent()
-        server.answer(waiting, nothingNew); runCurrent()
+        server.answer(waiting, nothingNew); advanceTimeBy(300); runCurrent()
         server.answer(NEW, newAccepted); runCurrent()
         assertEquals(listOf(LIST, waiting, NEW, waiting, "$LIST?after=102"), server.log, "the 202 ends the waiting read, and the next one does not wait")
         assertTrue(chat.entries.single().accepted)
@@ -1080,7 +1079,7 @@ class ChatTest {
         val (server, chat) = opened(page("reopened"))
         val ids = (200L..209L).toList()
         // Each call finds the request of the one before under way, and leaves it alone.
-        for (id in ids + 200L) { chat.reread(id); runCurrent() }
+        for (id in ids) { chat.reread(id); runCurrent() }
         assertEquals(listOf("$LIST?after=199&limit=1"), server.log.drop(2), "one request at a time")
         // 200 is gone: the server answers with the message after it, which is not taken in its place.
         val held = chat.messages
@@ -1164,7 +1163,7 @@ class ChatTest {
         assertEquals(ChatState.NOT_PAIRED, chat.state)
         chat.onScreen(true)
         assertEquals(ChatState.LOADING, chat.state)
-        server.answer(LIST, error(403, "OWNER_PROOF_REQUIRED")); runCurrent()
+        server.answer(LIST, error(403, "DEVICE_TOKEN_REJECTED")); runCurrent()
         assertEquals(ChatState.NOT_PAIRED, chat.state)
     }
 
@@ -1271,5 +1270,71 @@ class ChatTest {
         assertTrue(chat.newChatLost)
         assertEquals(listOf("Hello", "Next"), chat.entries.map { it.text })
         assertEquals("Next", server.sent.last().first)
+    }
+
+    @Test fun a_second_reread_of_one_message_asks_again() = runTest {
+        val again = "$LIST?after=105&limit=1"
+        val (server, chat) = opened(page("app-2-finished"))
+        chat.reread(106); runCurrent()
+        // Its answer is on the way when the card changes once more: that answer may be the older one.
+        chat.reread(106); runCurrent()
+        assertEquals(listOf(again, again), server.log.drop(2))
+        server.answer(again, closedCard); runCurrent()
+        assertEquals("closed", chat.card().state)
+        assertEquals("$LIST?after=106&seen=k7-37", server.log.last())
+    }
+
+    @Test fun a_reread_after_the_reading_ended_waits_for_the_next_start() = runTest {
+        val (server, chat) = opened(page("app-2-finished"))
+        server.answer("$LIST?after=106&seen=k7-37", error(404, "CHAT_OFF")); runCurrent()
+        chat.reread(106); runCurrent()
+        assertEquals(2, server.log.size)
+        assertEquals(ChatState.OFF, chat.state)
+        chat.onScreen(true); runCurrent()
+        assertEquals("$LIST?after=105&limit=1", server.log.last())
+    }
+
+    @Test fun an_answer_without_news_that_comes_at_once_is_not_asked_for_again_at_once() = runTest {
+        val waiting = "$LIST?after=102&seen=k7-31"
+        val nothingNew = page(emptyList(), "k7-31", more = false)
+        val (server, _) = opened(page("first-page"))
+        repeat(3) { server.answer(waiting, nothingNew) }
+        runCurrent(); advanceTimeBy(299); runCurrent()
+        assertEquals(2, server.log.size)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(3, server.log.size)
+        advanceTimeBy(600); runCurrent()
+        assertEquals(5, server.log.size)
+        // An answer that was waited for is followed at once.
+        advanceTimeBy(20_000); server.answer(waiting, nothingNew); runCurrent()
+        assertEquals(6, server.log.size)
+    }
+
+    @Test fun where_a_page_was_read_an_answer_without_the_chat_counts_as_no_connection() = runTest {
+        for (answer in listOf(res(404, "Not Found"), res(405, ""))) {
+            file.delete()
+            val (server, chat) = opened(page("first-page"))
+            server.answer(SEND, answer); server.answer(SEND, accepted(104))
+            chat.send("Yes"); runCurrent()
+            assertEquals(ChatState.LIVE to listOf(false), chat.state to chat.entries.map { it.setAside })
+            advanceTimeBy(1000); runCurrent()
+            assertEquals(104L, chat.entries.single().replyId)
+            server.answer("$LIST?after=102&seen=k7-31", answer); runCurrent()
+            assertEquals(ChatState.NOT_CONNECTED, chat.state)
+            advanceTimeBy(1000); runCurrent()
+            assertEquals("$LIST?after=102", server.log.last())
+        }
+    }
+
+    @Test fun a_first_read_without_the_chat_says_no_chat_and_sets_aside() = runTest {
+        for (answer in listOf(res(404, "Not Found"), res(405, ""))) {
+            file.delete()
+            val server = ChatServer(LIST to answer)
+            val chat = chat(server)
+            chat.send("Yes"); chat.onScreen(true); runCurrent()
+            assertEquals(ChatState.NO_CHAT to listOf(true), chat.state to chat.entries.map { it.setAside })
+            advanceTimeBy(3_600_000); runCurrent()
+            assertEquals(listOf(LIST), server.log.filter { it.startsWith(LIST) })
+        }
     }
 }
