@@ -3,8 +3,10 @@ package us.fatykhov.nous.companion.core
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -30,6 +32,12 @@ data class ChatFile(
 
     /** What another app may be told that it is, or null: then it is only saved. A program, a web page or an unknown file is never opened from here. */
     val openAs: String? get() = mediaType.takeIf { it in KINDS } ?: ENDINGS[name.substringAfterLast('.', "").lowercase()]
+
+    /** As the server writes it, for [of]. */
+    fun toJson(): JsonObject = buildJsonObject {
+        put("type", kind.name.lowercase()); put("id", id); put("name", name); put("media_type", mediaType); put("size", size)
+        put("width", width); put("height", height); put("caption", caption)
+    }
 
     companion object {
         private val ID = JsRegex.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

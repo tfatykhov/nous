@@ -11,8 +11,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
@@ -71,7 +74,7 @@ sealed interface ChatPart {
 data class ChatEntry(
     /** Sent with every try, so the server counts them as one. */
     val clientId: String,
-    /** As typed; null for a New chat. */
+    /** As typed, empty when only files were sent; null for a New chat. */
     val text: String?,
     /** When it was tapped, in ms since 1970. */
     val at: Long,
@@ -86,10 +89,15 @@ data class ChatEntry(
      * The talk may have moved on since, so only a tap on it sends it ([Chat.retry]).
      */
     val setAside: Boolean = false,
+    /** What was attached, in the order in which it was picked. */
+    val files: List<ChatFile> = emptyList(),
 ) {
     /** It is being sent, or is next in line: [Chat.busy] says how it goes on. */
     val waits: Boolean get() = !accepted && refusal == null && !setAside
 }
+
+/** A file beside the draft. [file] is null until Nous has it: how that goes on is the app's to know, under [key]. */
+data class Attached(val key: String, val name: String, val file: ChatFile? = null)
 
 /** The one button beside the text field. */
 enum class ChatButton {
@@ -158,6 +166,8 @@ class Chat(
     var draft: String
         get() = kept.draft
         set(v) { kept = kept.copy(draft = v) }
+    /** What goes with the draft, in the order in which it was picked. */
+    val attached: List<Attached> get() = kept.attached
     /** In the order of the taps, to be shown below [messages]. */
     val entries: List<ChatEntry> get() = kept.entries
     /** What waits is being sent. */
@@ -258,9 +268,28 @@ class Chat(
         }
     }
 
+    /** The text files beside the draft are more than one message may hold. */
+    val textFilesTooLong: Boolean get() = attached.sumOf { it.file?.takeIf { f -> f.mediaType == "text/plain" }?.size ?: 0 } > MOST_TEXT_FILES
+
+    /** There is something to send, and Nous has all of it. */
+    private fun ready() = (draft.isNotBlank() || attached.isNotEmpty()) && attached.all { it.file != null } && !textFilesTooLong
+
+    /** False when there is no room for another file. */
+    fun attach(one: Attached): Boolean {
+        if (attached.size >= MOST_FILES) return false
+        kept = kept.copy(attached = attached + one)
+        return true
+    }
+
+    /** Nous has the file. Nothing when it was removed in the meantime. */
+    fun uploaded(key: String, file: ChatFile) { kept = kept.copy(attached = attached.map { if (it.key == key) it.copy(file = file) else it }) }
+
+    fun detach(key: String) { kept = kept.copy(attached = attached.filter { it.key != key }) }
+
     val button: ChatButton get() = when {
         state != ChatState.LIVE -> ChatButton.SEND_OFF
-        draft.isNotBlank() -> ChatButton.SEND
+        ready() -> ChatButton.SEND
+        attached.isNotEmpty() -> ChatButton.SEND_OFF
         draft.isNotEmpty() -> ChatButton.SEND_OFF
         stopping != null -> ChatButton.STOP_OFF
         beingWritten() != null -> ChatButton.STOP
@@ -300,18 +329,18 @@ class Chat(
         notice = null
     }
 
-    /** Sends the draft; `/new` is a New chat. */
+    /** Sends the draft with its files; `/new` is a New chat, and the files stay for the message after it. */
     fun send() {
-        if (draft.isBlank()) return
+        if (!ready()) return
         stopFrom = nowMs() + SECOND_TAP_MS
-        tap(draft.takeUnless { it.trim().equals("/new", ignoreCase = true) }, draft = "")
+        if (draft.trim().equals("/new", ignoreCase = true)) tap(null, draft = "") else tap(draft, draft = "", attached)
     }
 
     fun newChat() = tap(null, draft)
 
     /** The text of a message whose reply broke off without a word, sent as a new message. A second tap makes no second one. */
     fun sendAgain(text: String) {
-        val same = entries.lastOrNull { it.refusal == null }?.takeIf { it.text == text }
+        val same = entries.lastOrNull { it.refusal == null }?.takeIf { it.text == text && it.files.isEmpty() }
         when {
             same == null -> tap(text, draft)
             same.setAside -> retry(same.clientId)
@@ -326,21 +355,21 @@ class Chat(
         sendWaiting()
     }
 
-    /** A tap on a refused message: moves its text into the field, unless something is typed there. */
+    /** A tap on a refused message: moves its text and files into the field, unless something is there. */
     fun takeBack(clientId: String) {
         val entry = entries.firstOrNull { it.clientId == clientId } ?: return
-        if (entry.refusal != null && draft.isBlank()) kept = Kept(entry.text.orEmpty(), entries - entry)
+        if (entry.refusal != null && draft.isBlank() && attached.isEmpty()) kept = Kept(entry.text.orEmpty(), entries - entry, entry.files.map { Attached(it.id, it.name, it) })
     }
 
     private fun underWay() = entries.lastOrNull { it.waits || it.accepted }
 
     /** A new entry, unless it is a New chat directly after one, or in a chat that a read has shown to be empty. */
-    private fun tap(text: String?, draft: String) {
+    private fun tap(text: String?, draft: String, files: List<Attached> = emptyList()) {
         val last = underWay()
         val newAlready = if (last != null) last.text == null else messages.lastOrNull()?.let { it.role == "new" } ?: (seen != null)
-        val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs()).takeUnless { text == null && newAlready }
+        val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs(), files = files.mapNotNull { it.file }).takeUnless { text == null && newAlready }
         newChatLost = false
-        kept = Kept(draft, entries + listOfNotNull(entry))
+        kept = Kept(draft, entries + listOfNotNull(entry), attached - files.toSet())
         sendWaiting()
     }
 
@@ -375,7 +404,11 @@ class Chat(
     /** One try. False when it has to be made again. */
     private suspend fun post(entry: ChatEntry): Boolean {
         val path = if (entry.text == null) "/conversation/new" else "/conversation/messages"
-        val body = buildJsonObject { entry.text?.let { put("text", it) }; put("client_id", entry.clientId) }.toString()
+        val body = buildJsonObject {
+            entry.text?.let { put("text", it) }
+            if (entry.files.isNotEmpty()) putJsonArray("files") { entry.files.forEach { add(it.id) } }
+            put("client_id", entry.clientId)
+        }.toString()
         val answer = ask { http.postJson(path, body) }
         busy = answer?.status == 429
         val taken = answer?.body?.takeIf { answer.status == 202 }
@@ -586,6 +619,8 @@ private const val BUSY_PAUSE_MS = 5_000L
 private const val SEND_FOR_MS = 60_000L
 private const val ROUND_MS = 300L
 private const val SECOND_TAP_MS = 500L
+const val MOST_FILES = 5
+private const val MOST_TEXT_FILES = 2L * 1024 * 1024
 
 private class Answer(res: Http.Response, val at: Long) {
     val status = res.status
@@ -598,13 +633,20 @@ private class Answer(res: Http.Response, val at: Long) {
     val refusal get() = message ?: "HTTP $status"
 }
 
-/** What the file holds. An accepted New chat is held in memory only: a new start of the app finds its marker in the list. */
-private data class Kept(val draft: String = "", val entries: List<ChatEntry> = emptyList()) {
+/** The file that Nous now keeps, or null and the sentence why it does not. */
+fun uploadAnswer(res: Http.Response): Pair<ChatFile?, String> {
+    val answer = Answer(res, 0)
+    val file = answer.body?.takeIf { res.status == 201 }?.let { ChatFile.of(it["type"]?.stringOrNull.orEmpty(), it) }
+    return file to (answer.message ?: if (res.status == 413) "This file is too large." else "The upload did not finish.")
+}
+
+/** What the file holds. Of the attached files only those that Nous has: of another, the app that was ended has nothing left. An accepted New chat is held in memory only: a new start of the app finds its marker in the list. */
+private data class Kept(val draft: String = "", val entries: List<ChatEntry> = emptyList(), val attached: List<Attached> = emptyList()) {
     constructor(o: JsonObject) : this(o.text("draft"), o.getValue("entries").jsonArray.map { it.jsonObject }.map { e ->
         val replyId = e["reply_id"]?.jsonPrimitive?.longOrNull
         ChatEntry(e.text("client_id"), e["text"]?.stringOrNull, e.getValue("at").jsonPrimitive.long, replyId != null, replyId,
-            e["refusal"]?.stringOrNull, e["set_aside"]?.jsonPrimitive?.booleanOrNull == true)
-    })
+            e["refusal"]?.stringOrNull, e["set_aside"]?.jsonPrimitive?.booleanOrNull == true, files(e["files"]))
+    }, files(o["attached"]).map { Attached(it.id, it.name, it) })
 
     fun toJson(): String = buildJsonObject {
         put("draft", draft)
@@ -612,10 +654,15 @@ private data class Kept(val draft: String = "", val entries: List<ChatEntry> = e
             for (e in entries) if (e.text != null || !e.accepted) addJsonObject {
                 put("client_id", e.clientId); put("text", e.text); put("at", e.at); put("reply_id", e.replyId)
                 put("refusal", e.refusal); put("set_aside", e.setAside)
+                if (e.files.isNotEmpty()) putJsonArray("files") { e.files.forEach { add(it.toJson()) } }
             }
         }
+        val there = attached.mapNotNull { it.file }
+        if (there.isNotEmpty()) putJsonArray("attached") { there.forEach { add(it.toJson()) } }
     }.toString()
 }
+
+private fun files(of: JsonElement?): List<ChatFile> = (of as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { ChatFile.of(it["type"]?.stringOrNull.orEmpty(), it) }
 
 /** One answer to a read. Throws when anything in it cannot be read: a page counts as a whole or not at all. */
 private class Page(o: JsonObject, held: Map<Long, ChatMessage>, at: Long) {

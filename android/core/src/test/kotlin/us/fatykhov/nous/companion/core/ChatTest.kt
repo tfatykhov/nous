@@ -695,6 +695,116 @@ class ChatTest {
         }
     }
 
+    private fun attachment(n: Int, type: String = "image/jpeg", size: Long = 5) =
+        ChatFile(if (type.startsWith("image/")) ChatFile.Kind.IMAGE else ChatFile.Kind.FILE, "00000000-0000-4000-8000-00000000000$n", "f$n", type, size, 4.takeIf { type.startsWith("image/") }, 3.takeIf { type.startsWith("image/") }, null)
+    private fun Chat.attach(vararg files: ChatFile) = files.forEach { attach(Attached(it.id, it.name, it)) }
+    private fun filesIn(body: String) = Json.parseToJsonElement(body).jsonObject["files"]?.jsonArray?.map { it.jsonPrimitive.content }
+
+    @Test fun a_message_waits_for_its_files_and_takes_them_along_in_the_order_picked() = runTest {
+        val server = ChatServer(LIST to page("first-page"), SEND to null, SEND to accepted(104))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        val (first, second) = attachment(1) to attachment(2, "application/pdf")
+        assertTrue(chat.attach(Attached("a", "f1")) && chat.attach(Attached("b", "f2")))
+        chat.uploaded("b", second)
+        chat.draft = "What is this?"
+        assertEquals(ChatButton.SEND_OFF, chat.button)
+        chat.send(); runCurrent()
+        assertEquals("What is this?" to 2, chat.draft to chat.attached.size, "nothing is sent before all of it is there")
+        chat.uploaded("a", first)
+        assertEquals(ChatButton.SEND, chat.button)
+        chat.send(); runCurrent()
+        assertEquals("" to emptyList(), chat.draft to chat.attached)
+        assertEquals(listOf(first, second), chat.entries.single().files)
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(2, server.sent.size, "the first try was lost")
+        assertEquals(1, server.sent.toSet().size, "the same message again")
+        assertEquals(List(2) { listOf(first.id, second.id) }, server.http.bodies.map(::filesIn))
+    }
+
+    @Test fun files_alone_are_a_message() = runTest {
+        val server = ChatServer(LIST to page("first-page"), SEND to accepted(104))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.attach(attachment(1))
+        assertEquals(ChatButton.SEND, chat.button)
+        chat.send(); runCurrent()
+        assertEquals(listOf(attachment(1).id), filesIn(server.http.bodies.single()))
+        assertEquals("", chat.entries.single().text)
+        assertTrue(chat.entries.single().accepted)
+    }
+
+    @Test fun a_refused_message_loses_neither_words_nor_files() = runTest {
+        val server = ChatServer(LIST to page("first-page"), SEND to error(400, "BAD_REQUEST"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        val files = listOf(attachment(1), attachment(2, "text/plain"))
+        chat.attach(*files.toTypedArray())
+        chat.send("Look"); runCurrent()
+        val refused = chat.entries.single()
+        assertEquals("Words for BAD_REQUEST.", refused.refusal)
+        assertEquals(files, refused.files)
+        // Also when the app is ended now.
+        val next = chat(ChatServer())
+        assertEquals(listOf(refused), next.entries)
+        next.attach(attachment(3))
+        next.takeBack(refused.clientId)
+        assertEquals(listOf(refused), next.entries, "something is attached already: nothing is mixed or lost")
+        next.detach(attachment(3).id)
+        next.takeBack(refused.clientId)
+        assertEquals("Look" to files, next.draft to next.attached.map { it.file })
+        assertEquals(emptyList(), next.entries)
+        assertEquals("Look" to files, chat(ChatServer()).run { draft to attached.map { it.file } })
+    }
+
+    @Test fun a_message_set_aside_keeps_its_files_and_goes_out_with_them() = runTest {
+        val chat = chat(ChatServer(LIST to page("first-page")))
+        chat.onScreen(true); runCurrent()
+        chat.attach(attachment(1)); chat.send("Look"); runCurrent()
+        val server = ChatServer(SEND to accepted(104))
+        val next = chat(server)
+        assertTrue(next.entries.single().setAside)
+        next.retry(next.entries.single().clientId); runCurrent()
+        assertEquals(listOf(attachment(1).id), filesIn(server.http.bodies.single()))
+    }
+
+    @Test fun files_wait_with_the_draft_and_only_those_that_nous_has_outlast_the_app() = runTest {
+        val chat = chat(ChatServer(LIST to page("first-page"), NEW to newAccepted))
+        chat.onScreen(true); runCurrent()
+        for (n in 1..4) chat.attach(attachment(n))
+        assertTrue(chat.attach(Attached("on its way", "f5")))
+        assertFalse(chat.attach(Attached("sixth", "f6")))
+        assertEquals(5, chat.attached.size)
+        assertEquals((1..4).map { attachment(it) }, chat(ChatServer()).attached.map { it.file })
+        chat.detach("on its way")
+        chat.uploaded("on its way", attachment(5))
+        assertEquals(4, chat.attached.size, "removed is removed")
+        chat.send("/new"); runCurrent()
+        assertEquals("" to 4, chat.draft to chat.attached.size, "they are for the message after it")
+        assertNull(chat.entries.single().text)
+        chat.forget()
+        assertEquals(emptyList(), chat.attached)
+        assertFalse(file.exists())
+    }
+
+    @Test fun text_files_have_a_limit_together() = runTest {
+        val chat = chat(ChatServer(LIST to page("first-page")))
+        chat.onScreen(true); runCurrent()
+        chat.attach(attachment(1, "text/plain", 1024 * 1024), attachment(2, "text/plain", 1024 * 1024), attachment(3, "application/pdf", 9_000_000))
+        assertEquals(false to ChatButton.SEND, chat.textFilesTooLong to chat.button)
+        chat.attach(attachment(4, "text/plain", 1))
+        assertEquals(true to ChatButton.SEND_OFF, chat.textFilesTooLong to chat.button)
+    }
+
+    @Test fun what_nous_says_to_an_upload() {
+        val there = """{"id":"00000000-0000-4000-8000-000000000001","type":"image","name":"f1","media_type":"image/jpeg","size":5,"width":4,"height":3}"""
+        assertEquals(attachment(1), uploadAnswer(res(201, there)).first)
+        for ((answer, words) in listOf(
+            error(415, "UNSUPPORTED") to "Words for UNSUPPORTED.", res(413, "<html>") to "This file is too large.", res(502, "") to "The upload did not finish.",
+            res(200, there) to "The upload did not finish.", res(201, "{}") to "The upload did not finish.",
+        )) assertEquals(null to words, uploadAnswer(answer))
+    }
+
     @Test fun a_final_refusal_keeps_the_bubble_and_new_typing() = runTest {
         val server = ChatServer()
         val chat = chat(server)
