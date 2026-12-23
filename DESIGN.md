@@ -497,7 +497,7 @@ State changes take 0.2s on a decelerating curve (`cubic-bezier(0.16, 1, 0.3, 1)`
 
 ## Android app
 
-The Android app (F097) shows the companion's cards on a phone. It belongs to the same world: what stands above about colours, words, figures and timestamps holds for it too, except for what follows. `Theme.kt` holds every colour and text style of the app, and the sizes that all screens share. `Parts.kt` and `Buttons.kt` hold the parts that its screens share.
+The Android app (F097) shows the companion's cards and the owner's chat with Nous on a phone. It belongs to the same world: what stands above about colours, words, figures and timestamps holds for it too, except for what follows. `Theme.kt` holds every colour and text style of the app, and the sizes that all screens share. `Parts.kt` and `Buttons.kt` hold the parts that its screens share.
 
 ### Colours by day and in the dark
 By day the app has the colours of this document. When the phone is set to dark, it has a second set. There is no switch in the app, and the theme that a card names changes nothing.
@@ -537,7 +537,7 @@ Archivo is part of the app, so it is there without a network. Code is set in the
 
 ### Parts
 - **Bar at the top:** on every screen, in Atlantic, also behind the phone's status bar. It has the title and, after Connect and Pair, the state of the connection as a word on a light pill: Live, Connecting, Resyncing, Not connected, Not paired. A screen opened from another one also has "Back", and an open app a second line with the time of its last update.
-- **Bar at the bottom:** "Cards" and "Settings" in equal halves; the current one is a pill drawn like a card. The number of cards that need the owner is a round badge beside "Cards" and is read out with it ("Cards, 2 need you"). The bar is not there on an open card, during Connect and Pair, and while the keyboard is open.
+- **Bar at the bottom:** "Chat", "Cards" and "Settings" in equal parts; the current one is a pill drawn like a card. The number of cards that need the owner is a round badge beside "Cards" and is read out with it ("Cards, 2 need you"). The bar is not there on an open card, during Connect and Pair, and while the keyboard is open.
 - **Card:** by day it has Android's own shadow, tinted Atlantic from Android 9 on. In the dark, and when it needs nothing any more, it has a line of 1 dp instead.
 - **Tile:** flat `wash`, as on the web, with 12 at its sides and 10 above and below. Up to three figures stand in a row, in equal columns; one that does not fit there gets a row of its own.
 - **Button:** the four kinds above, called `Primary`, `Default` (outline), `Borderless` (ghost) and `Danger` (destructive); a full pill. A press makes it 4% smaller. A paused button is drawn at 45%; a screen reader calls it disabled, and it keeps the keyboard's focus.
@@ -547,3 +547,11 @@ Archivo is part of the app, so it is there without a network. Code is set in the
 - **Time:** the app writes "Dec 22 14:02", in the phone's own time and without a zone, because it is read on a phone and not next to server logs. Only the record of the last crash says UTC, because it is read beside them. A time inside a text from Nous stays as Nous wrote it.
 - **Question first:** what cannot be taken back asks in a dialog. One button says what happens ("Close for good"), the other what does not ("Keep it"). The web asks with a second tap.
 - **Notice:** a screen that only says something has what happened, what to do, and at most one filled button.
+
+### Chat
+- **Who speaks:** the owner's words stand at the right, exactly as typed, in a bubble of #dbe6ef (in the dark #1f3a58; `mine` in `Theme.kt`) with the 18 radius, at most 84% wide. Nous's reply stands on the page itself, without a bubble, and a card in it looks like any other card.
+- **What Nous is doing** stands in words below the reply, with the time since the question. There is no cursor, no moving dots and no fade: the text that grows is the sign of life.
+- **A card with nothing left to do** (answered, closed, or shown again further down) is a quiet card: its title and what became of it, without buttons.
+- **Field and button:** the field is a pill with 24 radius. "Message" stands in it while it is empty, and it grows to 160 before it scrolls. The one button beside it is filled as "Send" and an outline as "Stop".
+- **Lines in the middle:** a new day ("22 December") and "New chat, Dec 22 14:05 UTC".
+- **When something is wrong:** what was not sent says so in the error colour below the bubble. A lost connection is a card on `warn-tint` at the end of the list. Without a chat, a notice takes the place of the field.

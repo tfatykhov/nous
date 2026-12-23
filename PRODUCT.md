@@ -59,6 +59,7 @@ Three surfaces, with different owners and lifecycles (F092, F097):
   - an escalation arrives as a recommendation with options: the recommendation is pre-selected and its reasoning is inline, and a click records the decision.
 - **Android app** in `android/`, a beta beside the web companion:
   - a native app that shows the companion's surfaces on a phone, with notifications;
+  - the owner's chat with Nous, one conversation with Telegram, with the surfaces inside the replies;
   - a tablet gets the phone's layout.
 
 Recorded data:
