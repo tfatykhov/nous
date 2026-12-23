@@ -32,7 +32,7 @@ data class ChatFile(
     val openAs: String? get() = mediaType.takeIf { it in KINDS } ?: ENDINGS[name.substringAfterLast('.', "").lowercase()]
 
     companion object {
-        private val ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        private val ID = JsRegex.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val KINDS = mapOf(
             "image/png" to "PNG", "image/jpeg" to "JPEG", "image/webp" to "WebP", "image/gif" to "GIF", "application/pdf" to "PDF",
             "video/mp4" to "MP4", "video/webm" to "WebM",
