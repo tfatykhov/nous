@@ -1206,32 +1206,6 @@ class ChatTest {
         assertEquals(1, chat.messages.count { it.role == "new" })
     }
 
-    @Test fun a_card_that_the_answer_does_not_name_as_open_is_read_again() = runTest {
-        val card = "nous:chat:micro_app:4e1b9c"
-        fun naming(vararg open: String) = res(200, """{"rev":"k7-37","reset":false,"more":false,"open_surfaces":${open.map { "\"$it\"" }},"messages":[]}""")
-        val again = "$LIST?after=105&limit=1"
-        val waiting = "$LIST?after=106&seen=k7-37"
-        // A server that does not say which cards are open asks for nothing.
-        val (server, chat) = opened(page("app-2-finished"))
-        assertEquals(listOf(LIST, waiting), server.log)
-
-        // The card is not among the open ones: its message is read again, once, although that answer still calls it open.
-        server.answer(waiting, naming()); runCurrent()
-        assertEquals(again, server.log.last())
-        server.answer(again, page("app-2-finished")); runCurrent()
-        server.answer(waiting, naming()); runCurrent()
-        assertEquals(listOf(again, waiting, waiting), server.log.drop(2))
-        // It is back, and gone once more: asked once more, and this time the message says closed.
-        server.answer(waiting, naming(card)); runCurrent()
-        server.answer(waiting, naming()); server.answer(again, closedCard); runCurrent()
-        assertEquals(listOf(waiting, again, waiting), server.log.drop(5))
-        assertEquals("closed", chat.card().state)
-        // A closed card is asked about no more.
-        server.answer(waiting, naming()); runCurrent()
-        assertEquals(waiting, server.log.last())
-        assertEquals(9, server.log.size)
-    }
-
     @Test fun an_accepted_new_chat_is_followed_by_a_read_that_does_not_wait() = runTest {
         val (server, chat) = opened(page("first-page"))
         server.answer(NEW, newAccepted); chat.newChat(); runCurrent()

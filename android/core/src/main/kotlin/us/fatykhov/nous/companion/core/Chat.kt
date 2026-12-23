@@ -11,7 +11,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
@@ -183,8 +182,6 @@ class Chat(
     private var seenAfter = 0L
     /** The messages to read again, each alone, before the next read for news. */
     private val rereads = LinkedHashSet<Long>()
-    /** The messages read again because an answer did not name their card as open, until one names it again. */
-    private val missing = HashSet<Long>()
 
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     fun onChange(l: () -> Unit) { listeners += l }
@@ -472,7 +469,7 @@ class Chat(
         while (!page.reset) {
             hold(page.messages, complete = !page.more)
             say(ChatState.LIVE)
-            if (!page.more) { seen = rev; seenAfter = after; askAboutCards(page.open); return true }
+            if (!page.more) { seen = rev; seenAfter = after; return true }
             page = fetch("?after=${page.messages.last().id}") ?: return false
         }
         newest(page)
@@ -489,25 +486,12 @@ class Chat(
         settle(complete)
     }
 
-    /**
-     * A card that a message holds as open and that the answer does not name as open was closed meanwhile, or
-     * replaced: the message is read again, once each time its card goes missing, and its own `state` decides.
-     */
-    private fun askAboutCards(open: Set<String>?) {
-        if (open == null) return
-        for (message in messages) {
-            val gone = message.parts.any { it is ChatPart.Surface && it.state != "closed" && it.surfaceId !in open }
-            if (!gone) missing -= message.id else if (missing.add(message.id)) rereads += message.id
-        }
-    }
-
     /** Drops the conversation: the next read is a first one, and an older page still on its way is thrown away. */
     private fun clear() {
         older?.cancel()
         loadingOlder = false
         hasOlder = false
         rereads.clear()
-        missing.clear()
         messages = emptyList()
         seen = null
     }
@@ -519,7 +503,6 @@ class Chat(
         hold(page.messages, complete = true)
         seen = page.rev
         seenAfter = (messages.firstOrNull()?.id ?: 1) - 1
-        askAboutCards(page.open)
         say(ChatState.LIVE)
     }
 
@@ -611,8 +594,6 @@ private class Page(o: JsonObject, held: Map<Long, ChatMessage>) {
     val reset = o.getValue("reset").jsonPrimitive.boolean
     val more = o.getValue("more").jsonPrimitive.boolean
     val messages = o.getValue("messages").jsonArray.map { message(it.jsonObject, held) }
-    /** The ids of all cards and apps that are open now; null from a server that does not say. */
-    val open = (o["open_surfaces"] as? JsonArray)?.mapNotNull { it.stringOrNull }?.toSet()
     init { require(!more || messages.isNotEmpty()) { "more messages, but none to read on from" } }
 }
 
