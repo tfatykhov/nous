@@ -183,7 +183,8 @@ class ConnectScreensTest {
         field("Address of Nous").assertTextContains(base)
         connect()
         pair()
-        heading("Cards").assertExists()
+        heading("Chat").assertExists()   // the app begins there
+        button("Cards").performClick()
 
         // Later Nous no longer accepts the phone. The list says so and offers the same screen.
         answer = { if (it == "/a2ui/surfaces") json(403, notPaired) else null }
@@ -226,7 +227,7 @@ class ConnectScreensTest {
         heading("Connect this phone").assertExists()
         button("Connect").performClick()
         waitForText("Settings")
-        heading("Cards").assertExists()
+        heading("Chat").assertExists()
     }
 
     @Test fun an_address_that_does_not_answer_stays_and_is_named_in_plain_words() {

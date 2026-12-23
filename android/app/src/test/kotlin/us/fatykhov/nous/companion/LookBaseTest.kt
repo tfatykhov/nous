@@ -364,7 +364,7 @@ class LookBaseTest {
 
     @Test fun the_bar_below_grows_with_its_words_and_the_count_stays_round() {
         show { BottomBar(Route.Inbox, 2) { } }
-        val cards = rule.onNodeWithContentDescription("Cards, 2 need you"); val settings = rule.onNodeWithContentDescription("Settings")
+        val chat = rule.onNodeWithContentDescription("Chat"); val cards = rule.onNodeWithContentDescription("Cards, 2 need you"); val settings = rule.onNodeWithContentDescription("Settings")
         /** Width and height of the navy circle with the number in it. */
         fun count(): Pair<Float, Float> {
             val shot = rule.onRoot().captureToImage().asAndroidBitmap(); val navy = Themes.day.accent.toArgb()
@@ -373,12 +373,12 @@ class LookBaseTest {
         }
         cards.assertHeightIsEqualTo(48.dp)
         assertEquals("the count is a circle of 22", 22f, count().first, 1f); assertEquals(count().first, count().second, 1f)
-        assertEquals("two equal columns", cards.getUnclippedBoundsInRoot().width.value, settings.getUnclippedBoundsInRoot().width.value, 0.6f)
-        for (narrow in listOf(390.dp, 320.dp)) {
+        for (other in listOf(chat, settings)) assertEquals("three equal columns", cards.getUnclippedBoundsInRoot().width.value, other.getUnclippedBoundsInRoot().width.value, 0.6f)
+        for (narrow in listOf(390.dp, 360.dp)) {
             resize(2f, narrow)
-            cards.assertHeightIsAtLeast(56.dp); settings.assertHeightIsAtLeast(56.dp)
+            for (item in listOf(chat, cards, settings)) item.assertHeightIsAtLeast(56.dp)
             assertEquals("the count is still round", count().first, count().second, 1f)
-            assertTrue("side by side", settings.getUnclippedBoundsInRoot().left >= cards.getUnclippedBoundsInRoot().right)
+            assertTrue("side by side, the chat first", cards.getUnclippedBoundsInRoot().left >= chat.getUnclippedBoundsInRoot().right && settings.getUnclippedBoundsInRoot().left >= cards.getUnclippedBoundsInRoot().right)
             assertAllTextIsWhole("the bar below at 200%, $narrow")
         }
     }

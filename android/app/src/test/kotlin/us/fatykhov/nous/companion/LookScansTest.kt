@@ -159,6 +159,7 @@ class LookScansTest {
 
     private fun everyScreen() {
         screen("connect", address = "") { Route.Inbox }
+        screen("chat") { chat.draft = "Als"; Route.Chat }
         screen("settings") { credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), settings.baseUrl); Route.Settings }
         shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(false)   // now the screens also offer to change that
         screen("settings, not paired") { Route.Settings }
