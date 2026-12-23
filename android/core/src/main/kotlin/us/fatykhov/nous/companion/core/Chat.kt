@@ -86,9 +86,12 @@ data class ChatEntry(
 
 /** The one button beside the text field. */
 enum class ChatButton {
-    SEND, STOP,
+    SEND,
     /** Send, with nothing to send or no connection. */
-    OFF,
+    SEND_OFF,
+    STOP,
+    /** Stop, after its tap and until the list shows the end of that reply. */
+    STOP_OFF,
 }
 
 /** What the last answer said. All but the first three end the reading until the chat next comes on screen, or [Chat.retry]. */
@@ -214,10 +217,12 @@ class Chat(
     }
 
     val button: ChatButton get() = when {
-        state != ChatState.LIVE -> ChatButton.OFF
+        state != ChatState.LIVE -> ChatButton.SEND_OFF
         draft.isNotBlank() -> ChatButton.SEND
-        draft.isEmpty() && stopping == null && beingWritten() != null -> ChatButton.STOP
-        else -> ChatButton.OFF
+        draft.isNotEmpty() -> ChatButton.SEND_OFF
+        stopping != null -> ChatButton.STOP_OFF
+        beingWritten() != null -> ChatButton.STOP
+        else -> ChatButton.SEND_OFF
     }
 
     /** Whether a reply waits behind another one of its session. That it reads `waiting` does not say so: every reply does at first. */
@@ -279,10 +284,10 @@ class Chat(
 
     private fun underWay() = entries.lastOrNull { it.waits || it.accepted }
 
-    /** A new entry, unless it is a New chat directly after one. */
+    /** A new entry, unless it is a New chat directly after one, or in a chat that a read has shown to be empty. */
     private fun tap(text: String?, draft: String) {
         val last = underWay()
-        val newAlready = if (last == null) messages.lastOrNull()?.role == "new" else last.text == null
+        val newAlready = if (last != null) last.text == null else messages.lastOrNull()?.let { it.role == "new" } ?: (seen != null)
         val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs()).takeUnless { text == null && newAlready }
         kept = Kept(draft, entries + listOfNotNull(entry))
         sendWaiting()

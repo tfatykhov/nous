@@ -873,7 +873,7 @@ class ChatTest {
         server.answer(stopOf(108), res(409, sample("error-409-telegram-reply")))
         chat.stop(); runCurrent(); advanceTimeBy(60_000); runCurrent()
         assertEquals("This reply is being written in Telegram, so it cannot be stopped here.", chat.notice)
-        assertEquals(ChatButton.OFF, chat.button)
+        assertEquals(ChatButton.STOP_OFF, chat.button)
         assertEquals(1, server.stops.size)
         // The sentence goes with the reply.
         server.answer("$LIST?after=107&seen=k7-39", page(messagesOf("missed-1").filter { it.id == 108L }, "r", more = false)); runCurrent()
@@ -882,17 +882,17 @@ class ChatTest {
 
     @Test fun button_is_stop_send_or_off() = runTest {
         // Nothing to stop: no reply, one for Telegram, and one that waits its turn behind that one.
-        assertEquals(ChatButton.OFF, opened(page("first-page")).second.button)
-        assertEquals(ChatButton.OFF, opened(page("telegram-running")).second.button)
+        assertEquals(ChatButton.SEND_OFF, opened(page("first-page")).second.button)
+        assertEquals(ChatButton.SEND_OFF, opened(page("telegram-running")).second.button)
         val behind = messagesOf("sent-2-comes-back").filter { it.id == 108L }
         val waits = chat(ChatServer(LIST to page(messagesOf("telegram-running") + behind, "r", more = false)))
         waits.onScreen(true); runCurrent()
         assertEquals(listOf(104L to false, 108L to true), waits.messages.filter { it.running }.map { it.id to waits.waitsItsTurn(it) })
-        assertEquals(ChatButton.OFF, waits.button)
+        assertEquals(ChatButton.SEND_OFF, waits.button)
 
         val (server, chat) = opened(page("new-chat-2-both-running"))
         assertEquals(ChatButton.STOP, chat.button)
-        chat.draft = " "; assertEquals(ChatButton.OFF, chat.button)
+        chat.draft = " "; assertEquals(ChatButton.SEND_OFF, chat.button)
         chat.draft = "Yes"; assertEquals(ChatButton.SEND, chat.button)
 
         // The second of two quick taps on Send meets Stop: for half a second that does nothing.
@@ -905,16 +905,16 @@ class ChatTest {
 
         chat.draft = "And"; assertEquals(ChatButton.SEND, chat.button)
         server.answer("$LIST?after=219&seen=k7-158", null); runCurrent()
-        assertEquals(ChatState.NOT_CONNECTED to ChatButton.OFF, chat.state to chat.button)
+        assertEquals(ChatState.NOT_CONNECTED to ChatButton.SEND_OFF, chat.state to chat.button)
     }
 
     @Test fun stop_stays_off_until_the_list_shows_the_end() = runTest {
         val (server, chat) = opened(page("new-chat-2-both-running"))
         chat.stop(); runCurrent()
-        assertEquals(ChatButton.OFF, chat.button)
+        assertEquals(ChatButton.STOP_OFF, chat.button)
         server.answer(stopOf(223), res(200, """{"ok":true}""")); runCurrent()
         chat.onScreen(false); chat.onScreen(true); chat.stop(); runCurrent()
-        assertEquals(ChatButton.OFF to null, chat.button to chat.notice)
+        assertEquals(ChatButton.STOP_OFF to null, chat.button to chat.notice)
         assertEquals(listOf(stopOf(223)), server.stops)
         server.answer("$LIST?after=219&seen=k7-158", page("new-chat-3-newer-done")); runCurrent()
         assertEquals(ChatButton.STOP, chat.button)
@@ -958,5 +958,73 @@ class ChatTest {
         after("switched off") { chat.restart(); server.answer("$LIST?after=219&seen=k7-155", error(404, "CHAT_OFF")) }
         after("taken back") { chat.takeBack(chat.entries.single().clientId) }
         after("forgotten") { chat.forget() }
+    }
+
+    @Test fun a_tap_while_a_send_is_under_way_sends_nothing_twice() = runTest {
+        val server = ChatServer()
+        val chat = chat(server)
+        chat.send("a"); runCurrent()
+        chat.send("b"); chat.retry(); runCurrent()
+        assertEquals(1, server.sent.size, "one try under way")
+        // Lost: a tap in the pause ends the pause, and starts no second sender beside it.
+        server.answer(SEND, null); runCurrent()
+        chat.retry(); runCurrent(); advanceTimeBy(1000); runCurrent()
+        assertEquals(List(2) { "a" to chat.entries.first().clientId }, server.sent)
+    }
+
+    @Test fun a_new_chat_in_an_empty_chat_does_nothing() = runTest {
+        val server = ChatServer()
+        val chat = chat(server)
+        // Before the first read nobody knows that it is empty.
+        chat.newChat(); runCurrent()
+        assertEquals(listOf(NEW), server.log)
+        server.answer(NEW, newAccepted); runCurrent()
+        server.answer(LIST, page("empty-chat-1-opened")); chat.onScreen(true); runCurrent()
+        assertEquals(emptyList(), chat.entries)
+
+        chat.newChat(); chat.send("/new"); runCurrent()
+        assertEquals(emptyList(), chat.entries)
+        assertEquals(1, server.sent.size)
+        assertEquals("", chat.draft)
+    }
+
+    @Test fun an_older_page_with_a_running_reply_read_off_screen_drops_seen_on_return() = runTest {
+        val server = ChatServer(LIST to page("reopened"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.loadOlder(); runCurrent()
+        chat.onScreen(false)
+        server.answer("$LIST?before=169", page("older-1").with130Running()); runCurrent()
+        assertTrue(chat.messages.single { it.id == 130L }.running)
+        chat.onScreen(true); runCurrent()
+        assertEquals("$LIST?after=129", server.log.last())
+    }
+
+    @Test fun a_message_that_did_not_change_stays_the_same_object() = runTest {
+        // 106 is a running reply with a card: every read starts below it and brings it again.
+        val waiting = "$LIST?after=105&seen="
+        val server = ChatServer(LIST to page(messagesOf("app-1-building"), "k7-36", more = true))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        val (question, reply) = chat.messages
+        assertTrue(reply.parts.any { it is ChatPart.Surface })
+
+        server.answer(waiting + "k7-36", page(messagesOf("app-1-building").drop(1), "k7-36a", more = false)); runCurrent()
+        assertSame(reply, chat.messages.last(), "the same message again")
+        chat.restart(); runCurrent()
+        server.answer(waiting + "k7-36a", page(messagesOf("app-1-building"), "k7-36b", more = false)); runCurrent()
+        assertSame(reply, chat.messages.last(), "after a restart")
+        assertSame(question, chat.messages.first())
+        chat.loadOlder(); server.answer("$LIST?before=105", page("first-page")); runCurrent()
+        assertEquals(listOf(101L, 102L, 105L, 106L), chat.ids)
+        assertSame(reply, chat.messages.last(), "with an older page")
+        assertSame(question, chat.messages[2])
+
+        // Each change of the reply is a new object, and only of that message.
+        server.answer(waiting + "k7-36b", page("app-2-finished")); runCurrent()
+        val grown = chat.messages.last()
+        assertTrue(grown !== reply && grown != reply)
+        assertSame(question, chat.messages[2])
+        assertSame(reply.parts[0], grown.parts[0], "its first part did not change either")
     }
 }
