@@ -152,7 +152,7 @@ fun AppHeaderView(node: Node.Render) {
     val figures = rememberShown(host) { figuresFromNous(host) }
     val words = rememberShown(host, node) { headerWords(host, node.props) }
     if (figures || words.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (figures) Text(FIGURES, style = NousType.small, color = t.warn)
+        if (figures) Text(FIGURES, style = NousType.small, color = t.muted)
         for (w in words) Text(w, style = NousType.small, color = t.muted)
     }
 }
@@ -267,7 +267,7 @@ fun SectionView(node: Node.Render) {
         ) {
             Column(Modifier.weight(1f)) {
                 if (title.isNotBlank()) Text(title, style = if (layout == "hero") NousType.cardTitle else NousType.section, color = t.text, modifier = Modifier.semantics { heading() })
-                if (model) Text(FIGURES, style = NousType.small, color = t.warn)
+                if (model) Text(FIGURES, style = NousType.small, color = t.muted)
                 if (caption.isNotEmpty()) Text(caption, style = NousType.small, color = t.muted)
             }
             if (collapsible) Text(if (open) "Hide" else "Show", style = NousType.label, color = t.muted)
