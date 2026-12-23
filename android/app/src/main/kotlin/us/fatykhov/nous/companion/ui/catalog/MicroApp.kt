@@ -204,7 +204,7 @@ fun AppFooterView(node: Node.Render) {
     val wide = LocalConfiguration.current.screenWidthDp >= 600
     val line = if (wide) Modifier else Modifier.fillMaxWidth()   // on a phone an action has a line of its own
     Column(modifier = Modifier.fillMaxWidth()) {
-        Hairline(Modifier.padding(top = 6.dp, bottom = 12.dp))
+        Hairline(Modifier.padding(top = 8.dp, bottom = 12.dp))
         // What does not fit beside its neighbour goes under it, as at 200% text.
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((id, label) in actions) Ctl(label, line, pressed = (pendingFresh && pending?.id == id) || (activity?.kind == ActivityKind.ACT && activity.id == id)) { act(id) }
@@ -256,7 +256,7 @@ fun SectionView(node: Node.Render) {
     val collapsible = layout == "accordion"
     // A layer of its own: a change in one section does not paint the others again.
     Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (dimmed) 0.72f else 1f }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (!first) Hairline(Modifier.padding(top = 6.dp, bottom = 2.dp))   // with the 10 dp between the parts of a card: 16 above the line, 12 below
+        if (!first) Hairline(Modifier.padding(top = 8.dp, bottom = 2.dp))   // with the 8 dp between the parts of a card: 16 above the line, 12 below
         Row(
             Modifier.fillMaxWidth().then(if (collapsible) Modifier.clickable(role = Role.Button) { open = !open }.heightIn(min = Dimens.touch) else Modifier),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),

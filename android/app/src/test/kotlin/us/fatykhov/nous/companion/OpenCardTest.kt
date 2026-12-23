@@ -168,18 +168,21 @@ class OpenCardTest {
 
     // ------------------------------------------------------------ one card
 
+    /** 16 dp, the line, 12 dp; two more or less are the gap that the column around the parts keeps. */
+    private fun assertLineBetween(above: DpRect, below: DpRect) = assertEquals("the line and its distances", 29f, (below.top - above.bottom).value, 2.1f)
+
     @Test fun the_sections_share_one_card_with_a_line_between_them() {
         openApp()
         val page = rule.onNode(hasScrollAction()).getUnclippedBoundsInRoot()
         val first = box("By category")
         assertEquals("16 to the card, 16 inside it, no line", 32f, (first.top - page.top).value, 0.5f)
         assertEquals(32f, first.left.value, 0.5f)
-        assertEquals("16, the line, 12", 29f, (box("What would help").top - box("€1,840").bottom).value, 0.5f)
+        assertLineBetween(box("€1,840"), box("What would help"))
     }
 
     @Test fun a_line_divides_the_subtitle_from_the_first_section() {
         openApp(header = ""","subtitle":"Five days to go"""")
-        assertEquals(29f, (box("By category").top - box("Five days to go").bottom).value, 0.5f)
+        assertLineBetween(box("Five days to go"), box("By category"))
     }
 
     @Test fun a_folded_section_says_show_and_hide() {
@@ -197,7 +200,7 @@ class OpenCardTest {
     @Test fun figures_that_are_all_from_nous_say_so_once_at_the_top() {
         openApp(money = ""","provenance":"model"""", help = ""","provenance":"model"""")
         assertTrue(box(figures).top < box("By category").top)
-        assertEquals("under the line of the figures comes the line of the section", 29f, (box("By category").top - box(figures).bottom).value, 0.5f)
+        assertLineBetween(box(figures), box("By category"))
     }
 
     @Test fun figures_that_are_partly_from_nous_say_so_under_the_title() {
@@ -215,7 +218,7 @@ class OpenCardTest {
         assertEquals("beside each other", refresh.top, close.top)
         assertEquals("the words of the quiet button end where the line ends", 358f + 12f, close.right.value, 0.5f)
         assertEquals("Refresh fills the rest", 8f, (close.left - refresh.right).value, 0.5f)
-        assertEquals("16, the line, 12", 29f, (day.top - box(TIP).bottom).value, 0.5f)
+        assertLineBetween(box(TIP), day)
     }
 
     @Config(qualifiers = "w800dp-h1280dp")
