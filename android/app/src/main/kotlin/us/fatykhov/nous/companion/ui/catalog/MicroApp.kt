@@ -42,6 +42,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -58,6 +59,7 @@ import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.ui.AskFirst
 import us.fatykhov.nous.companion.ui.ButtonKind
+import us.fatykhov.nous.companion.ui.Children
 import us.fatykhov.nous.companion.ui.Dimens
 import us.fatykhov.nous.companion.ui.Hairline
 import us.fatykhov.nous.companion.ui.LocalNousTheme
@@ -244,6 +246,14 @@ internal fun startsCard(host: SurfaceHost, id: String): Boolean {
         .firstOrNull { child -> parts[child]?.let { it.str("component") != "AppHeader" || figuresFromNous(host) || headerWords(host, it).isNotEmpty() } ?: true } == id
 }
 
+/** What a row or column holds, when all of it is figures. A list or a table needs the whole width of a phone. */
+private fun figuresIn(host: SurfaceHost, id: String?): JsonElement? {
+    val parts = host.surface?.components.orEmpty()
+    val children = parts[id]?.takeIf { it.str("component") in setOf("Row", "Column") }?.get("children")
+    val ids = when (children) { is JsonArray -> children.map { it.stringOrNull }; is JsonObject -> listOf(children.str("componentId")); else -> emptyList() }
+    return children?.takeIf { ids.isNotEmpty() && ids.all { child -> parts[child]?.str("component") == "MetricCard" } }
+}
+
 @Composable
 fun SectionView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
@@ -258,6 +268,7 @@ fun SectionView(node: Node.Render) {
     val first = rememberShown(host, node.componentId) { startsCard(host, node.componentId) }
     var open by rememberSaveable { mutableStateOf(false) }
     val collapsible = layout == "accordion"
+    val figures = rememberShown(host, node) { if (layout == "grid-2") figuresIn(host, node.props.str("child")) else null }
     // A layer of its own: a change in one section does not paint the others again.
     Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (dimmed) 0.72f else 1f }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!first) Hairline(Modifier.padding(top = 8.dp, bottom = 2.dp))   // with the 8 dp between the parts of a card: 16 above the line, 12 below
@@ -272,8 +283,8 @@ fun SectionView(node: Node.Render) {
             }
             if (collapsible) Text(if (open) "Hide" else "Show", style = NousType.label, color = t.muted)
         }
-        // A collapsed panel is NOT composed (mirrors Tabs); layouts grid-2/grid-3/cards/rail lay out the child's items —
-        // the child is a Column/Row whose items become cells; a FlowRow of the child's children approximates that.
-        if (!collapsible || open) node.props.str("child")?.let { Render(it, node.scope, node.depth, node.ancestors) }
+        // A collapsed panel is NOT composed (mirrors Tabs). Of the grids only a pair of figures is one on a phone.
+        if (figures != null) EqualParts(2) { Children(figures, node) }
+        else if (!collapsible || open) node.props.str("child")?.let { Render(it, node.scope, node.depth, node.ancestors) }
     }
 }

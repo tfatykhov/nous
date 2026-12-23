@@ -204,6 +204,22 @@ class OpenCardTest {
         assertLineBetween(box("€1,840"), box(TIP))
     }
 
+    /** The second section with layout grid-2: a row of two figures. */
+    private fun showFigures(second: String) = rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"$APP","components":[
+        {"id":"help","component":"Section","title":"What would help","layout":"grid-2","child":"two"},
+        {"id":"two","component":"Row","children":["spent","left"]},
+        {"id":"spent","component":"MetricCard","label":"Spent","value":"€920"},{"id":"left","component":"MetricCard","label":"Left","value":"$second"}]}}""") }
+
+    @Test fun two_figures_stand_beside_each_other_when_both_fit() {
+        openApp()
+        showFigures("€1,000")
+        assertEquals(box("€920").top, box("€1,000").top)
+        assertEquals("equal parts, 8 dp apart", (390f - 64f - 8f) / 2 + 8f, (box("€1,000").left - box("€920").left).value, 1f)
+        showFigures("€1,000 until the end of the month")
+        assertTrue("under each other", box("€920").bottom < box("€1,000 until the end of the month").top)
+        assertEquals(box("€920").left, box("€1,000 until the end of the month").left)
+    }
+
     // --------------------------------------------------- figures from Nous
 
     private val figures = "Figures from Nous, not from a data source"
