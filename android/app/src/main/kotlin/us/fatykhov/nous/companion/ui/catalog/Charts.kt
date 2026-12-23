@@ -53,6 +53,7 @@ private fun SeriesState(series: ReadSeries, kind: Degenerate): Boolean {
     return true
 }
 
+@Composable
 private fun seriesOf(host: us.fatykhov.nous.companion.ui.SurfaceHost, node: Node.Render): ReadSeries =
     Chart.readSeries(host.resolve(JsonObject(mapOf("path" to JsonPrimitive(node.props.str("path") ?: ""))), node.scope))
 

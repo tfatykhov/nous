@@ -40,7 +40,7 @@ typealias RendererFn = @Composable (node: Node.Render) -> Unit
 fun Render(componentId: String, scope: Scope?, depth: Int, ancestors: List<String>) {
     val host = LocalSurfaceHost.current
     val walker = Walker(UiRegistry.names)
-    when (val n = walker.resolve(host.surface, componentId, scope, depth, ancestors)) {
+    when (val n = rememberShown(host, componentId, scope, depth, ancestors) { walker.resolve(host.surface, componentId, scope, depth, ancestors) }) {
         is Node.Placeholder -> Text("⟳", modifier = Modifier.semantics { contentDescription = "${Tags.PLACEHOLDER}:${n.reason} at ${n.componentId}" }, color = LocalNousTheme.current.muted)
         is Node.Dangling -> Text("…", modifier = Modifier.semantics { contentDescription = "${Tags.PLACEHOLDER}:waiting for ${n.componentId}" }, color = LocalNousTheme.current.muted)
         is Node.Unknown -> FallbackCard(n.component)
@@ -70,13 +70,13 @@ fun FallbackCard(component: String) {
 @Composable
 fun Children(children: JsonElement?, node: Node.Render) {
     val host = LocalSurfaceHost.current
-    val s = host.surface ?: return
     val walker = Walker(UiRegistry.names)
+    val slots = rememberShown(host, children, node.scope) { host.surface?.let { walker.children(it, children, node.scope) }.orEmpty() }
     // Keyed by component identity, like the web's keyed each: an
     // `updateComponents` that inserts or reorders children would otherwise
     // hand a sibling's remembered state (a Modal's open, a Tabs' selection,
     // a Button's busy) to whichever component now sits at that position.
-    for (c in walker.children(s, children, node.scope)) when (c) {
+    for (c in slots) when (c) {
         is Child.Static -> androidx.compose.runtime.key(c.componentId) { Render(c.componentId, node.scope, node.depth, node.ancestors) }
         is Child.Template -> androidx.compose.runtime.key(c.componentId, c.scope) { Render(c.componentId, c.scope, node.depth, node.ancestors) }
         is Child.Omitted -> Text(c.note, color = LocalNousTheme.current.muted, fontSize = 12.sp)

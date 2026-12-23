@@ -25,7 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +49,7 @@ import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.Render
+import us.fatykhov.nous.companion.ui.rememberShown
 import us.fatykhov.nous.companion.ui.str
 
 /** A clock that ticks fast only while something is being counted (web: 1 s working, 30 s idle). */
@@ -129,7 +130,7 @@ fun AppFooterView(node: Node.Render) {
         delay(maxOf(0L, since + ActivityRules.HOLD_WAIT_MS - System.currentTimeMillis()))
         host.store.endActivityIf(host.surfaceId, a.token, false)
     }
-    fun opts(key: String): List<Pair<String, String>> {
+    @Composable fun opts(key: String): List<Pair<String, String>> {
         val raw = if (key == "refineOptions") host.resolve(node.props[key], null) else node.props[key]
         return ((raw as? JsonArray) ?: JsonArray(emptyList())).mapNotNull { o -> val j = o as? JsonObject; val id = j?.str("id"); val l = j?.str("label"); if (id != null && l != null) id to l else null }
     }
@@ -170,10 +171,13 @@ fun SectionView(node: Node.Render) {
     val model = node.props.str("provenance") == "model"
     val caption = host.text(node.props["caption"], node.scope)
     val now = rememberNow(fast = false)
-    val dimmed = host.store.activity[host.surfaceId] != null || ActivityRules.pendingActivity(metaOf(host), now) != null
+    // Read through rememberShown: a Section that reads the store itself is built again with every change, and Compose then
+    // builds its child again too, with the chart or table in it, although nothing in them changed.
+    val dimmed = rememberShown(host, now) { host.store.activity[host.surfaceId] != null || ActivityRules.pendingActivity(metaOf(host), now) != null }
     var open by remember { mutableStateOf(false) }
     val collapsible = layout == "accordion"
-    Column(modifier = Modifier.fillMaxWidth().then(if (model) Modifier.border(1.dp, t.warn, RoundedCornerShape(8.dp)).padding(8.dp) else Modifier).alpha(if (dimmed) 0.72f else 1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // A layer of its own: a change in one section does not paint the others again.
+    Column(modifier = Modifier.fillMaxWidth().then(if (model) Modifier.border(1.dp, t.warn, RoundedCornerShape(8.dp)).padding(8.dp) else Modifier).graphicsLayer { alpha = if (dimmed) 0.72f else 1f }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider(color = t.border)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().then(if (collapsible) Modifier.clickable { open = !open } else Modifier)) {
             // Both weighted: an unweighted caption is measured FIRST and a long one

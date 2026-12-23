@@ -3,15 +3,22 @@ package us.fatykhov.nous.companion
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -71,6 +78,111 @@ class OpenScreensTest {
                 {"id":"more","component":"Text","text":"added later"}]}}""")
         }
         rule.onNodeWithText("added later").assertExists()
+    }
+
+    @Test fun a_part_follows_every_value_it_shows() {
+        fun note(text: String) = rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"s","components":[{"id":"note","component":"Text","text":$text}]}}""") }
+        fun set(path: String, value: String) = rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"$path","value":"$value"}}""") }
+        note("""{"path":"/sum"}""")
+        rule.onAllNodesWithText("old sum").assertCountEquals(2)
+        note("""{"call":"formatString","args":{"value":"${'$'}{/sum} for ${'$'}{/name}"}}""")
+        set("/name", "Ada")
+        rule.onNodeWithText("old sum for Ada").assertExists()
+        set("/sum", "new sum")
+        rule.onNodeWithText("new sum for Ada").assertExists()
+    }
+
+    private fun parsed(json: String) = Json.parseToJsonElement(json).jsonObject
+
+    /** Counts how often a key that is not there is asked for: "variant" only by a Text that is drawn up, "tone" only by a LineChart that is drawn up or painted. */
+    private class Counted(private val props: JsonObject, private val asked: String = "variant") : Map<String, JsonElement> by props {
+        var draws = 0
+        override fun get(key: String): JsonElement? { if (key == asked) draws++; return props[key] }
+        override fun equals(other: Any?) = props == other
+        override fun hashCode() = props.hashCode()
+    }
+
+    /** Changes parts of the card. [counting] goes in as the object it is, or it could not count. */
+    private fun show(counting: JsonObject, vararg others: String) {
+        val parts = JsonArray(listOf(counting) + others.map(::parsed))
+        graph.store.apply(null, JsonObject(mapOf("updateComponents" to JsonObject(mapOf("surfaceId" to JsonPrimitive("s"), "components" to parts)))))
+    }
+
+    @Test fun only_the_parts_whose_value_changed_are_drawn_again() {
+        val row = Counted(parsed("""{"id":"row","component":"Text","text":{"path":"name"}}"""))
+        rule.runOnIdle {
+            receive("""{"updateDataModel":{"surfaceId":"s","path":"/rows","value":[{"name":"one"},{"name":"two"},{"name":"three"}]}}""")
+            show(JsonObject(row), """{"id":"note","component":"Column","children":{"componentId":"row","path":"/rows"}}""")
+        }
+        rule.onNodeWithText("three").assertExists()
+        assertEquals(3, row.draws)
+        rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"/rows/1/name","value":"second"}}""") }
+        rule.onNodeWithText("second").assertExists()
+        assertEquals("one of three rows changed", 4, row.draws)
+        rule.onNodeWithContentDescription("textfield:name").performTextInput("Ada")
+        rule.runOnIdle { receive("""{"createSurface":{"surfaceId":"t","catalogId":"c","components":[],"dataModel":{}}}""") }
+        rule.onNodeWithText("Ada").assertExists()
+        assertEquals("typing and another card change no row", 4, row.draws)
+        rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"/rows/3","value":{"name":"four"}}}""") }
+        rule.onNodeWithText("four").assertExists()
+    }
+
+    @Test fun a_change_elsewhere_does_not_draw_a_section_again() {
+        val inside = Counted(parsed("""{"id":"inside","component":"Text","text":{"path":"/sum"}}"""))
+        rule.runOnIdle { show(JsonObject(inside), """{"id":"note","component":"Section","child":"inside"}""") }
+        rule.onAllNodesWithText("old sum").assertCountEquals(2)
+        rule.onNodeWithContentDescription("textfield:name").performTextInput("Ada")
+        rule.onNodeWithText("Ada").assertExists()
+        assertEquals(1, inside.draws)
+    }
+
+    /** Both sections show the same chart: it is painted once when only the changed section is, twice when both are, never when nothing is painted at all. */
+    @Test fun only_the_section_whose_value_changed_is_painted_again() {
+        val line = Counted(parsed("""{"key":"v"}"""), "tone")
+        val chart = parsed("""{"id":"chart","component":"LineChart","path":"/points"}""") + ("series" to JsonArray(listOf(JsonObject(line))))
+        fun painted(): Int { val before = line.draws; rule.onRoot().captureToImage(); return line.draws - before }   // Robolectric paints only for a picture
+        rule.runOnIdle {
+            receive("""{"updateDataModel":{"surfaceId":"s","path":"/points","value":{"kind":"series","points":[{"v":1},{"v":2}]}}}""")
+            show(JsonObject(chart),
+                """{"id":"root","component":"Column","children":["one","two"]}""",
+                """{"id":"one","component":"Section","child":"parts"}""",
+                """{"id":"parts","component":"Column","children":["sum","size","chart"]}""",
+                """{"id":"size","component":"Slider","value":{"path":"/size"}}""",
+                """{"id":"two","component":"Section","child":"chart"}""")
+        }
+        painted()
+        rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"/sum","value":"new sum"}}""") }
+        assertEquals("a value changed in one of two sections", 1, painted())
+        rule.onNodeWithContentDescription("slider:size").performClick()
+        assertEquals("a slider moved in one of two sections", 1, painted())
+    }
+
+    @Test fun a_card_opened_over_another_one_shows_its_own_values() {
+        rule.runOnIdle {
+            receive("""{"createSurface":{"surfaceId":"t","catalogId":"c","dataModel":{"sum":"other sum"},"components":[
+                {"id":"root","component":"Column","children":["sum","note"]},
+                {"id":"sum","component":"Text","text":{"path":"/sum"}},
+                {"id":"note","component":"Text","text":"other note"}]}}""")
+            route = Route.Surface("t")
+        }
+        rule.onNodeWithText("other sum").assertExists()
+        rule.onNodeWithText("other note").assertExists()
+        rule.onNodeWithText("old sum").assertDoesNotExist()
+    }
+
+    @Test fun an_open_dialog_shows_new_data() {
+        rule.runOnIdle {
+            receive("""{"updateDataModel":{"surfaceId":"s","path":"/detail","value":"old detail"}}""")
+            receive("""{"updateComponents":{"surfaceId":"s","components":[
+                {"id":"note","component":"Modal","trigger":"more","content":"detail"},
+                {"id":"more","component":"Text","text":"More"},
+                {"id":"detail","component":"Text","text":{"path":"/detail"}}]}}""")
+        }
+        rule.onNodeWithText("More").performClick()
+        rule.onNodeWithText("old detail").assertExists()
+        rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"/detail","value":"new detail"}}""") }
+        rule.onNodeWithText("new detail").assertExists()
+        rule.onNodeWithText("old detail").assertDoesNotExist()
     }
 
     @Test fun the_list_shows_a_new_card() {

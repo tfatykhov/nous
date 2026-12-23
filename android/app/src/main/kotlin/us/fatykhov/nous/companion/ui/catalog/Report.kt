@@ -48,6 +48,7 @@ private fun TonePill(text: String, tone: Tone) {
         modifier = Modifier.border(1.dp, t.toneInk(tone), RoundedCornerShape(999.dp)).padding(horizontal = 7.dp, vertical = 1.dp))
 }
 
+@Composable
 private fun rows(host: us.fatykhov.nous.companion.ui.SurfaceHost, node: Node.Render, key: String): Pair<List<JsonObject>, Int?> {
     val (kept, omitted) = Functions.splitTruncation(((host.resolve(node.props[key], node.scope) as? JsonArray) ?: JsonArray(emptyList())).toList())
     return kept.mapNotNull { it as? JsonObject } to omitted
