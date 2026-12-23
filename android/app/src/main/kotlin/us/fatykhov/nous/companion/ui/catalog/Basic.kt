@@ -349,11 +349,18 @@ private fun BelowButtons(pressed: Pressed?) {
     if (list == null) Spoken(pressed?.words.orEmpty())
 }
 
-/** The words on a button. */
-private fun wordsOn(host: SurfaceHost, id: JsonElement?, scope: Scope?, depth: Int = 0): String {
-    val part = host.surface?.components?.get(id?.stringOrNull)?.takeIf { depth < 4 } ?: return ""
-    val inside = listOfNotNull(part["child"]) + (part["children"] as? JsonArray).orEmpty()
-    return (listOf(Functions.toDisplayString(host.resolve(part["text"], scope, pressed = false))) + inside.map { wordsOn(host, it, scope, depth + 1) }).filter { it.isNotEmpty() }.joinToString(" ")
+/** The words on a button: of 50 parts at most, because the tree comes from the server and can be wide or lead back into itself. */
+internal fun wordsOn(host: SurfaceHost, id: JsonElement?, scope: Scope?): String {
+    val words = mutableListOf<String>(); var left = 50
+    fun visit(id: String?, above: List<String>) {
+        if (id == null || id in above || above.size == 4 || left == 0) return
+        val part = host.surface?.components?.get(id) ?: return
+        left--
+        words += Functions.toDisplayString(host.resolve(part["text"], scope, pressed = false))
+        for (inside in listOfNotNull(part["child"]) + (part["children"] as? JsonArray).orEmpty()) visit(inside.stringOrNull, above + id)
+    }
+    visit(id?.stringOrNull, emptyList())
+    return words.filter { it.isNotEmpty() }.joinToString(" ")
 }
 
 /** What the person answers with this press: the text they typed, if it goes along, else the words on the button. */

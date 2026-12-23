@@ -89,6 +89,7 @@ import us.fatykhov.nous.companion.ui.AskFirst
 import us.fatykhov.nous.companion.ui.BarButton
 import us.fatykhov.nous.companion.ui.BottomBar
 import us.fatykhov.nous.companion.ui.CompanionApp
+import us.fatykhov.nous.companion.ui.InboxScreen
 import us.fatykhov.nous.companion.ui.LabelledField
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousButton
@@ -103,7 +104,10 @@ import us.fatykhov.nous.companion.ui.SurfaceHost
 import us.fatykhov.nous.companion.ui.Themes
 import us.fatykhov.nous.companion.ui.TopBar
 import us.fatykhov.nous.companion.ui.ValueRow
+import us.fatykhov.nous.companion.ui.catalog.wordsOn
 import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /** What every screen shares: the letters, the colours, the bars, the buttons and the window. */
 @RunWith(RobolectricTestRunner::class)
@@ -381,6 +385,19 @@ class LookBaseTest {
         refresh.assertIsNotEnabled().assertIsFocused().performKeyInput { pressKey(Key.Enter) }
         refresh.performClick()
         assertEquals("a paused button sends nothing", 1, presses)
+    }
+
+    /** A tree from the server can lead back into itself, a thousand times over. */
+    @Test fun a_button_that_contains_itself_does_not_stop_the_list() {
+        val selves = List(1000) { "\"column\"" }.joinToString(",")
+        val graph = graph("""{"createSurface":{"surfaceId":"s","catalogId":"c","metadata":{"extensions":{"com_nous_priority":2}},"components":[
+            {"id":"root","component":"Button","child":"column","action":{"event":{"name":"go"}}},
+            {"id":"column","component":"Column","children":[$selves,"go"]},{"id":"go","component":"Text","text":"Go"}]}}""")
+        // Beside the test, because work without an end could not be stopped here.
+        val words = CompletableFuture.supplyAsync { wordsOn(SurfaceHost(graph, "s"), Json.parseToJsonElement("\"column\""), null) }
+        assertEquals("Go", words.get(5, TimeUnit.SECONDS))
+        show { InboxScreen(graph) {} }
+        rule.onNodeWithText("Go", useUnmergedTree = true).assertExists()
     }
 
     /** Two quick presses reach the buttons before the screen is drawn without the question. */
