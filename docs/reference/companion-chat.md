@@ -77,8 +77,10 @@ Rules for parts:
   open now, wherever they are shown. A card you hold as `open` that the newest answer of the loop does not name was
   closed: show "This is no longer available.", or read a message with it again (`after` = its `id` - 1, `limit` 1, no
   `seen`) for the sentence in `message`. Go by the answers of the loop only: a page of older messages can come in late.
-  A read that waits ends when a card is closed. A card that is replaced stays in the list. A card once read as `closed`
-  never opens again. The card stream (`/a2ui/stream`) is needed only to draw the open cards.
+  When the newest answer has no `open_surfaces`, no card counts as closed for lack of a list: only a part read with
+  `state` `closed` is. Work this out anew with every answer and do not store it. A read that waits ends when a card is
+  closed. The card stream (`/a2ui/stream`) is needed only to draw the open cards. A `deleteSurface` there does not close
+  the part: a card that is replaced gets one too, followed by its `createSurface`, and stays in the list.
 - A card can be in several messages, once in each: `title` is as old as the message, the card shows what it is now.
 
 The text of a reply is Markdown: headings, bold, italic, code, code blocks, flat bullet and numbered lists, and links.
