@@ -393,6 +393,9 @@ function newLegacy(id: string): Record<string, string> {
     '--line-cap': 'butt',
     '--line-join': 'miter',
     '--spark-ring': 'transparent',
+    '--sign-plate': id === 'paper' ? '#12304f' : '#1d466f',
+    '--sign-ink': '#eef2f3',
+    '--sign-amber': '#f2b84b',
   };
 }
 const JETBRAINS = "'JetBrains Mono', 'Cascadia Code', 'Fira Code', monospace";
@@ -565,6 +568,9 @@ const PAPER_ROOT: Record<string, string> = {
   '--line-cap': 'round',
   '--line-join': 'round',
   '--spark-ring': '#ffffff',
+  '--sign-plate': '#12304f',
+  '--sign-ink': '#eef2f3',
+  '--sign-amber': '#f2b84b',
 };
 
 describe('the default is the paper world', () => {

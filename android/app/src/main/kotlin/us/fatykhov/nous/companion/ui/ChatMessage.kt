@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.ActivityRules
@@ -136,9 +137,12 @@ internal fun statusOf(reply: ChatMessage, open: Boolean): String? = when (reply.
     else -> null
 }
 
+/** Between two messages, and around a day. */
+internal val messageGap: Dp @Composable get() = if (LocalHead.current == Head.BAR) Dimens.edge else 24.dp
+
 @Composable
 internal fun ChatRowView(row: ChatRow, graph: AppGraph, chat: () -> Chat, place: ChatPlace, toNewest: (String) -> Unit, openCard: (String) -> Unit) {
-    Column(Modifier.widthIn(max = Dimens.line).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Dimens.edge)) {
+    Column(Modifier.widthIn(max = Dimens.line).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(messageGap)) {
         row.dayAbove?.let { Day(it) }
         if (row.entry != null) EntryRow(chat, row.entry)
         if (row.message != null) when (row.message.role) {
@@ -265,8 +269,8 @@ internal fun SinceAsked(at: Long, nowMs: () -> Long = System::currentTimeMillis)
 }
 
 /**
- * A card in its reply. If it gets lower while the reader has scrolled up, because it is answered, closed, gone or lives on in a
- * newer reply, its place stays as high as it was until the row has left the screen: nothing below jumps under the finger.
+ * A card in its reply. If it gets lower while the reader has scrolled up, because it is answered, closed, gone, lives on in a
+ * newer reply or stands open beside the chat, its place stays as high as it was until the row has left the screen: nothing below jumps under the finger.
  * shortcut: an app that grows in the top row moves the text below it, measure it before drawing if that is ever a nuisance
  */
 @Composable
@@ -278,12 +282,14 @@ private fun CardPlace(graph: AppGraph, part: ChatPart.Surface, messageId: Long, 
     // By all that [ChatCard] chooses by. Not with every change of height: a section that the reader folds has to get lower.
     // Compose ends the app at a minimum of more than 262,142 pixels, and a card can be taller.
     val least = remember(moved, here, answered, closed) { if (place.following) 0 else minOf(height[0], 200_000) }
+    val beside = LocalShownBeside.current == part.surfaceId
+    val held = remember(beside) { if (!beside || place.following) 0 else minOf(height[0], 200_000) }   // no longer than that: then a section can be folded again
     val view = remember { BringIntoViewRequester() }; val cards = LocalCardList.current
     val wanted = !moved && place.goTo == part.surfaceId   // a long text can stand above it in the same reply
     LaunchedEffect(wanted) {
         if (wanted) try { cards.scrollTo(view); place.following = !place.list.canScrollForward } finally { place.goTo = null }
     }
-    Box(Modifier.bringIntoViewRequester(view).heightIn(min = with(LocalDensity.current) { least.toDp() }).onSizeChanged { height[0] = it.height }, propagateMinConstraints = true) {
+    Box(Modifier.bringIntoViewRequester(view).heightIn(min = with(LocalDensity.current) { maxOf(least, held).toDp() }).onSizeChanged { height[0] = it.height }, propagateMinConstraints = true) {
         ChatCard(graph, part, messageId, moved, { toNewest(part.surfaceId) }, open)
     }
 }

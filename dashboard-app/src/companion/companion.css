@@ -153,6 +153,11 @@
   --line-join: round;
   --spark-ring: var(--surface); /* the sparkline's end dot, ringed in the card colour */
 
+  /* The working sign: the app icon's plate, ink and ribbon. The plate is lighter on a dark ground. */
+  --sign-plate: #12304f;
+  --sign-ink: #eef2f3;
+  --sign-amber: #f2b84b;
+
   /* Chrome: the Atlantic-blue bar. It sits outside every surface, never under
      a [data-theme], so no theme declares these (themes.test.ts lists them). */
   --rail: #12304f;
@@ -263,6 +268,9 @@
   --line-cap: butt;
   --line-join: miter;
   --spark-ring: transparent;
+  --sign-plate: #1d466f;
+  --sign-ink: #eef2f3;
+  --sign-amber: #f2b84b;
   font-variant-numeric: normal;
 }
 
@@ -401,6 +409,7 @@
      the paper default; the dark themes say dark). It is honored per element,
      so declaring it on the themed surface is enough (F7). */
   color-scheme: light;
+  --sign-plate: #12304f;
   --bg: #f4f1ea;
   --surface: #fbf9f4;
   --surface-hover: #f0ece1;

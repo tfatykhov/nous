@@ -42,11 +42,12 @@ describe('the companion prints words, not glyphs (review I6)', () => {
     expect(odd).toEqual([]);
   });
 
-  it('the files that draw an <svg> are the charts, the graphs, Icon and the footer spinner: a new inline icon fails here until it is listed', () => {
+  it("the files that draw an <svg> are the charts, the graphs, Icon, the footer spinner and the chat's working sign: a new inline icon fails here until it is listed", () => {
     const drawing = FILES.filter((f) => f.endsWith('.svelte') && markupOf(readFileSync(f, 'utf-8')).includes('<svg'))
       .map((f) => relative(__dirname, f).replace(/\\/g, '/'))
       .sort();
     expect(drawing).toEqual([
+      'WorkSign.svelte',
       'catalog/AppFooterView.svelte',
       'catalog/DagGraphView.svelte',
       'catalog/IconView.svelte',

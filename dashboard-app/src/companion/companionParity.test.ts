@@ -152,6 +152,9 @@ const COMPANION_OWN: Record<string, string> = {
   '--line-cap': 'chart line ends',
   '--line-join': 'chart line corners',
   '--spark-ring': "the sparkline end dot's ring",
+  '--sign-plate': "the working sign's plate: the app icon's navy, a lighter one on a dark ground",
+  '--sign-ink': "the working sign's lines, as in the app icon",
+  '--sign-amber': "the working sign's moving part: the app icon's ribbon",
 };
 
 describe('the parity reader (review M7)', () => {

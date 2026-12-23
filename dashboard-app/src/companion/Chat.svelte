@@ -412,14 +412,13 @@
                 <p class="gone">This part cannot be shown here.</p>
               {/if}
             {/each}
-            {#if m.steps?.items.length}
-              <Steps steps={m.steps} live={m.status === 'running'} canStop={stopKey === `Stop ${m.id}`} now={nowMs} />
+            {#if m.steps?.items.length || m.status === 'running'}
+              <Steps
+                steps={m.steps} live={m.status === 'running'} word={word(ACTIVITY, m.activity?.state, 'Working')}
+                writing={m.activity?.state === 'writing'} canStop={stopKey === `Stop ${m.id}`} now={nowMs}
+              />
             {/if}
-            {#if m.status === 'running'}
-              {#if !m.steps?.items.length}
-                <p class="meta"><span class="now">{word(ACTIVITY, m.activity?.state, 'Working')}</span></p>
-              {/if}
-            {:else}
+            {#if m.status !== 'running'}
               <p class="meta">
                 {#if word(ENDED, m.status, '')}<span class={m.status === 'failed' ? 'bad' : 'ended'}>{word(ENDED, m.status, '')}</span>{/if}
                 {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
@@ -554,23 +553,6 @@
   .ended {
     color: var(--text);
     font-weight: 600;
-  }
-  /* What Nous is doing stands where the reply will be, in the reply's own size. */
-  .now {
-    color: var(--text);
-    font-size: 0.9375rem;
-    font-weight: 600;
-    animation: waiting 2s ease-in-out infinite;
-  }
-  @keyframes waiting {
-    50% {
-      opacity: 0.55;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .now {
-      animation: none;
-    }
   }
   .bad {
     color: var(--crit);

@@ -49,7 +49,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,7 +60,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -77,6 +75,7 @@ import us.fatykhov.nous.companion.core.Refusal
  */
 @Composable
 fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = null, onBack: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null, second: @Composable () -> Unit = {}) {
+    if (LocalHead.current != Head.BAR) { PaneHead(title, onBack, action, second); return }
     val t = LocalNousTheme.current
     CompositionLocalProvider(LocalContentColor provides t.barInk) {
         Layout(
@@ -142,7 +141,7 @@ fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = nu
     }
 }
 
-private val LINE_BREAKS = Regex("\\s*\\R\\s*")
+internal val LINE_BREAKS = Regex("\\s*\\R\\s*")
 
 /** What one presses in the navy bar. Paused like a [NousButton]: it keeps the keyboard's focus. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -173,26 +172,16 @@ fun LivePill(connection: Connection, refused: Refusal?) {
 @Composable
 fun BottomBar(route: Route, needsYou: Int, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
-    // The count is as wide as it is high, so that one digit stands in a circle in every text size. An item without a count is as high as one with it.
-    val round = with(LocalDensity.current) { (NousType.count.fontSize.toPx() * NousType.count.lineHeight.value / NousType.count.fontSize.value).toDp() } + 4.dp
-    val high = maxOf(Dimens.touch, round + 20.dp)
     Column(Modifier.fillMaxWidth().background(t.bg)) {
         Hairline()
         EvenRow(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Dimens.edge, vertical = 8.dp)) {
-            BarItem("Chat", route == Route.Chat, high, spoken = "Chat", onClick = { navigate(Route.Chat) })
-            BarItem("Cards", route == Route.Inbox, high, spoken = "Cards" + (if (needsYou > 0) ", $needsYou ${if (needsYou == 1) "needs" else "need"} you" else ""), onClick = { navigate(Route.Inbox) }) {
-                if (needsYou > 0) Text(
-                    "$needsYou", style = NousType.count, color = t.onAccent, textAlign = TextAlign.Center,
-                    modifier = Modifier.background(t.accent, CircleShape).widthIn(min = round).padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-            BarItem("Settings", route == Route.Settings, high, spoken = "Settings", onClick = { navigate(Route.Settings) })
+            for (place in places(needsYou)) BarItem(place, place.route == route) { navigate(place.route) }
         }
     }
 }
 
 @Composable
-private fun BarItem(label: String, current: Boolean, high: Dp, spoken: String, onClick: () -> Unit, extra: @Composable () -> Unit = {}) {
+private fun BarItem(place: Place, current: Boolean, onClick: () -> Unit) {
     val t = LocalNousTheme.current
     Row(
         Modifier
@@ -201,12 +190,13 @@ private fun BarItem(label: String, current: Boolean, high: Dp, spoken: String, o
             .then(if (current) Modifier.background(t.surface) else Modifier)
             .then(if (current && !t.light) Modifier.border(1.dp, t.border, CircleShape) else Modifier)
             .clickable(role = Role.Tab, onClick = onClick)
-            .heightIn(min = high).padding(horizontal = 6.dp, vertical = 10.dp)   // 6, so that three fit side by side at 200% text
-            .semantics(mergeDescendants = true) { selected = current; contentDescription = spoken },
+            .heightIn(min = maxOf(Dimens.touch, countSize() + 20.dp))   // an item without a count is as high as one with it
+            .padding(horizontal = 6.dp, vertical = 10.dp)   // 6, so that three fit side by side at 200% text
+            .semantics(mergeDescendants = true) { selected = current; contentDescription = place.spoken },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
-        Text(label, style = if (current) NousType.section else NousType.label, color = if (current) t.text else t.muted)
-        extra()
+        Text(place.name, style = if (current) NousType.section else NousType.label, color = if (current) t.text else t.muted)
+        if (place.count > 0) Count(place.count, t.accent, t.onAccent)
     }
 }
 
@@ -242,7 +232,7 @@ internal fun EvenRow(modifier: Modifier = Modifier, content: @Composable () -> U
 @Composable
 fun Page(modifier: Modifier = Modifier, gap: Dp = 8.dp, scroll: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
     Box(modifier.fillMaxSize().verticalScroll(scroll), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).widthIn(max = Dimens.line + Dimens.edge * 2).fillMaxWidth().padding(Dimens.edge), verticalArrangement = Arrangement.spacedBy(gap), content = content)
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).widthIn(max = LocalLine.current + Dimens.edge * 2).fillMaxWidth().padding(Dimens.edge), verticalArrangement = Arrangement.spacedBy(gap), content = content)
     }
 }
 
