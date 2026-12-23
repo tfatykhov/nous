@@ -127,8 +127,9 @@ class ChatComposerTest {
     private val server = Server()
     private val changes = mutableIntStateOf(0)
     private val file get() = File(folder.root, "chat.json")
-    private fun start() = Chat(server, file, CoroutineScope(UnconfinedTestDispatcher(time)), UnconfinedTestDispatcher(time), { START + time.currentTime }, { true })
+    private fun start() = Chat(server, file, CoroutineScope(UnconfinedTestDispatcher(time)), UnconfinedTestDispatcher(time), { START + time.currentTime }, { paired })
         .apply { onChange { changes.intValue++ } }
+    private var paired = true
     private val held by lazy { start() }
     private val chat = { changes.intValue; held }
     private var view: View? = null
@@ -335,20 +336,24 @@ class ChatComposerTest {
         send("Add the tickets")
         rule.onNodeWithText("Not sent yet, Nous is busy").assertIsDisplayed().assertHasNoClickAction()
         pass(61_000)
-        rule.onNodeWithText("Not sent, Nous is busy. Tap to try again").assertHasClickAction()
+        rule.onNodeWithText("Not sent. Tap to try again").assertHasClickAction()
     }
 
-    @Test fun a_new_chat_that_is_not_sent_has_the_same_words() {
+    @Test fun a_new_chat_that_is_lost_is_said_until_the_next_send() {
+        val lost = "New chat did not reach Nous."
         show()
         server.send = { null }
         field().performTextInput("Add the")
         held.newChat()
-        rule.onNodeWithText("New chat", substring = true).assertIsDisplayed()
-        pass(61_000)
-        val before = server.sent.size
-        rule.onNodeWithText("Not sent. Tap to try again").assertHeightIsAtLeast(48.dp).performClick()
-        assertEquals(before + 1, server.sent.size)
+        pass(1_500)
+        rule.onNodeWithText("Sending", substring = true).assertIsDisplayed().assertHasNoClickAction()
+        rule.onNodeWithText(lost).assertDoesNotExist()
+        pass(60_000)
+        rule.onNodeWithText(lost).assertIsDisplayed()
+        assertEquals("its line is gone", 0, held.entries.size)
         assertEquals("the text stays in the field", "Add the", held.draft)
+        button("Send").performClick()
+        rule.onNodeWithText(lost).assertDoesNotExist()
     }
 
     @Test fun a_refused_message_goes_back_only_into_an_empty_field() {
@@ -490,11 +495,11 @@ class ChatComposerTest {
             res(403, """{"error":"forbidden"}""") to listOf("Chat is off for this phone", "The chat is not available on this device.", "Check again", "Go to cards"),
             refused(404, "CHAT_OFF", "Chat in the companion app is switched off.") to listOf("Chat is off", "Chat in the companion app is switched off.", "Check again"),
             res(404, """{"error":{"code":"CHAT_OFF"}}""") to listOf("Chat is off", "The chat is not available on this device.", "Check again"),
-            refused(403, "OWNER_PROOF_REQUIRED", "Pair this phone in the app's settings to chat.") to listOf("This phone is not paired", "Pair this phone in the app's settings to chat.", "Open Settings"),
             res(200, "<html>Sign in</html>") to listOf("Sign in again", "The server asks you to sign in again.", "Check again"),
             res(404, "Not Found") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this phone.", "Check again", "Go to cards"),
             refused(404, "NOT_FOUND", "No such page.") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this phone.", "Check again", "Go to cards"),
         )
+        server.read = { answers[0].first }   // no page first: a server that has given one has a chat
         show()
         for ((answer, words) in answers) {
             server.read = { answer }
@@ -503,8 +508,20 @@ class ChatComposerTest {
             for (b in listOf("Check again", "Go to cards", "Open Settings")) rule.onAllNodesWithText(b).assertCountEquals(if (b in words) 1 else 0)
             rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         }
-        held.forget()
-        rule.onNodeWithText("Pair this phone in the app's settings to chat.").assertIsDisplayed()
+    }
+
+    @Test fun a_phone_that_is_not_paired_reads_what_to_do_in_the_app() {
+        val sentence = "Sign in as the owner on the login page."
+        paired = false
+        server.read = { refused(403, "OWNER_PROOF_REQUIRED", sentence) }
+        show()
+        for (after in listOf("the server's answer", "Remove in the settings")) {
+            rule.onNodeWithText("This phone is not paired").assertIsDisplayed()
+            rule.onNodeWithText("Pair this phone in the app's settings to chat.").assertIsDisplayed()
+            rule.onNodeWithText(sentence).assertDoesNotExist()
+            rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+            held.forget()
+        }
         button("Open Settings").performClick()
         assertEquals(1, settings)
     }
@@ -517,9 +534,16 @@ class ChatComposerTest {
         held.retry()
         rule.onNodeWithText("Chat is off").assertIsDisplayed()
         rule.onNodeWithText("Not sent. Tap to try again").assertIsDisplayed()
+        val tries = server.sent.size
         button("Check again").performClick()
         pass(600)
         assertEquals("Add the tickets", held.entries.single().text)
+        server.read = { page(QUESTION) }
+        button("Check again").performClick()
+        field().assertIsDisplayed()
+        assertEquals("checking sends nothing", tries, server.sent.size)
+        rule.onNodeWithText("Not sent. Tap to try again").performClick()
+        assertEquals(tries + 1, server.sent.size)
         assertFalse(server.sent.any { it.startsWith("DELETE") })
     }
 

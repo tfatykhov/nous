@@ -94,7 +94,8 @@ internal fun ChatClosed(chat: () -> Chat, openCards: () -> Unit, openSettings: (
                 when (state) {
                     // The sentence of such an answer is about the address, not about the chat.
                     ChatState.NO_CHAT -> "Nous has no chat right now. What you have not sent stays on this phone."
-                    ChatState.NOT_PAIRED -> now.reason ?: "Pair this phone in the app's settings to chat."
+                    // The server's sentence is about signing in on the web, which does not help here.
+                    ChatState.NOT_PAIRED -> "Pair this phone in the app's settings to chat."
                     ChatState.SIGN_IN -> now.reason ?: "The server asks you to sign in again."
                     else -> now.reason ?: "The chat is not available on this device."
                 },

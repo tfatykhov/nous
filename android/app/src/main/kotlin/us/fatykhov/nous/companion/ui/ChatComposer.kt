@@ -52,7 +52,8 @@ internal fun Composer(chat: () -> Chat, modifier: Modifier = Modifier) {
     val stop = now.button == ChatButton.STOP || now.button == ChatButton.STOP_OFF
 
     UnderMessages(modifier) {
-        Said(now.notice, Modifier.padding(bottom = 8.dp))
+        val notices = listOfNotNull(now.notice, "New chat did not reach Nous.".takeIf { now.newChatLost })
+        Said(notices.joinToString("\n").ifEmpty { null }, Modifier.padding(bottom = 8.dp))
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicTextField(
                 value = shown,
@@ -101,24 +102,23 @@ internal fun EntryRow(chat: () -> Chat, entry: ChatEntry) {
     var slow by remember(entry.clientId) { mutableStateOf(false) }
     LaunchedEffect(entry.clientId) { delay(1_000); slow = true }
 
-    val sending = entry.waits && now.sending
     val words = entry.refusal ?: when {
+        entry.setAside -> "Not sent. Tap to try again"
         entry.accepted -> null
-        sending -> if (now.busy) "Not sent yet, Nous is busy" else "Sending".takeIf { slow }
-        entry.waits && now.busy -> "Not sent, Nous is busy. Tap to try again"
-        else -> "Not sent. Tap to try again"
+        now.busy -> "Not sent yet, Nous is busy"
+        else -> "Sending".takeIf { slow }
     }
     // Only into a field that is there and empty: else the text would be out of sight, or what is typed would be lost.
     val takesBack = entry.refusal != null && now.state.open && now.draft.isBlank()
     val tap: Pair<String, () -> Unit>? = when {
         takesBack -> "change it" to { chat().takeBack(entry.clientId) }
-        entry.refusal != null || entry.accepted || sending -> null
-        else -> "try again" to { chat().retry(entry.clientId) }
+        entry.setAside -> "try again" to { chat().retry(entry.clientId) }
+        else -> null
     }
     val modifier = if (tap == null) Modifier else Modifier.clip(RoundedCornerShape(Dimens.card, Dimens.card, 4.dp, 4.dp))
         .clickable(onClickLabel = tap.first, role = Role.Button, onClick = tap.second).heightIn(min = Dimens.touch)
     val below = @Composable {
-        if (words != null) Text(if (takesBack) "$words\nTap to change it" else words, color = if (sending) t.muted else t.crit, style = NousType.small)
+        if (words != null) Text(if (takesBack) "$words\nTap to change it" else words, color = if (entry.waits) t.muted else t.crit, style = NousType.small)
     }
     val text = entry.text
     if (text == null) NewChatLine(entry.at, modifier, below) else YourWords(text, modifier, below)
