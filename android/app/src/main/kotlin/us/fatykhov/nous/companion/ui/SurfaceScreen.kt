@@ -7,11 +7,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import us.fatykhov.nous.companion.core.Connection
+import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.catalog.AppStamp
 import us.fatykhov.nous.companion.ui.catalog.appTitle
@@ -57,7 +59,8 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
                     // ERROR keeps the last snapshot visible (the web does too) but says
                     // so, and ButtonView pauses actions until the stream is back.
                     if (connection == Connection.ERROR) Text("Not connected. This card may be out of date. Its buttons work again when the connection is back.", style = NousType.small, color = t.warn)
-                    NousCard { Render("root", null, 0, emptyList()) }
+                    // A card that Nous replaces under its id starts afresh, as in the list. An app gets new data the same way and stays as it was left.
+                    NousCard { key(if (Shell.kindOf(id) == "micro_app") "" else s.nonce) { Render("root", null, 0, emptyList()) } }
                 }
             }
         }

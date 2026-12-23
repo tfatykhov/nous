@@ -331,6 +331,32 @@ class OpenCardTest {
         assertTrue(graph.store.answered.isEmpty())
     }
 
+    /** Two pages, the second one open. */
+    private fun openPages(id: String): (String) -> Unit {
+        fun pages(nonce: String) = receive("""{"createSurface":{"surfaceId":"$id","catalogId":"c","metadata":{"extensions":{"com_nous_nonce":"$nonce"}},"components":[
+            {"id":"root","component":"Tabs","tabs":[{"title":"One","child":"one"},{"title":"Two","child":"two"}]},
+            {"id":"one","component":"Text","text":"First page"},{"id":"two","component":"Text","text":"Second page"}]}}""")
+        pages("n1")
+        route = Route.Surface(id)
+        show()
+        rule.onNodeWithText("Two").performClick()
+        rule.onNodeWithText("Second page").assertExists()
+        return { nonce -> rule.runOnIdle { pages(nonce) } }
+    }
+
+    @Test fun a_card_that_nous_replaces_starts_afresh() {
+        val send = openPages(GATE)
+        send("n1")
+        rule.onNodeWithText("Second page").assertExists()   // the same card, sent again after a reconnect
+        send("n2")
+        rule.onNodeWithText("First page").assertExists()
+    }
+
+    @Test fun an_app_that_nous_updates_stays_as_it_was_left() {
+        openPages(APP)("n2")
+        rule.onNodeWithText("Second page").assertExists()
+    }
+
     @Test fun a_card_without_a_connection_says_so_and_waits() {
         openApp()
         connection(Connection.ERROR)
