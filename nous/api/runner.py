@@ -2618,7 +2618,7 @@ class AgentRunner:
                 warnings: list[str] = []
                 _total_text_bytes = 0  # aggregate text-file size guard
                 for att in attachments[: self._settings.attachments_max_per_message]:
-                    err = validate_attachment(att)
+                    err = await asyncio.to_thread(validate_attachment, att)
                     if err:
                         warnings.append(err)
                         continue
@@ -2658,7 +2658,7 @@ class AgentRunner:
                 if valid_attachments:
                     conversation.messages[-1] = Message(
                         role="user",
-                        content=build_content_blocks(msg_text, valid_attachments),
+                        content=await asyncio.to_thread(build_content_blocks, msg_text, valid_attachments),
                         attachments=valid_attachments,
                         text_content=user_message,
                     )
@@ -3765,7 +3765,7 @@ class AgentRunner:
                 warnings: list[str] = []
                 _total_text_bytes = 0  # aggregate text-file size guard
                 for att in attachments[: self._settings.attachments_max_per_message]:
-                    err = validate_attachment(att)
+                    err = await asyncio.to_thread(validate_attachment, att)
                     if err:
                         warnings.append(err)
                         continue
@@ -3805,7 +3805,7 @@ class AgentRunner:
                 if valid_attachments:
                     conversation.messages[-1] = Message(
                         role="user",
-                        content=build_content_blocks(msg_text, valid_attachments),
+                        content=await asyncio.to_thread(build_content_blocks, msg_text, valid_attachments),
                         attachments=valid_attachments,
                         text_content=user_message,
                     )

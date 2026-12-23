@@ -8,7 +8,7 @@
   // talk.svelte.ts; this is the screen. The rules of the format are in docs/reference/companion-chat.md.
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import Text from './catalog/Text.svelte';
-  import ChatFile, { type FilePart } from './ChatFile.svelte';
+  import ChatFile, { fileInfo, type FilePart } from './ChatFile.svelte';
   import ChatChart from './ChatChart.svelte';
   import Steps from './Steps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
@@ -39,6 +39,61 @@
   const word = (words: Record<string, string>, value: string | undefined, other: string) =>
     value !== undefined && Object.hasOwn(words, value) ? words[value] : other;
 
+  interface Upload {
+    file: File;
+    controller: AbortController;
+    percent: number;
+    error: string;
+    saved?: FilePart;
+  }
+
+  const MAX_FILES = 5;
+  let picker = $state<HTMLInputElement>();
+  let uploads = $state<Upload[]>([]);
+
+  async function upload(item: Upload) {
+    item.error = '';
+    item.percent = 0;
+    try {
+      item.saved = await chat.upload(item.file, item.controller.signal, (percent) => item.percent = percent);
+    } catch (err) {
+      item.error = (err as Error).message || 'The upload did not finish.';
+    }
+  }
+
+  function add(files: FileList | null) {
+    if (!files?.length || chat.status === 'signin' || chat.status === 'off') return;
+    note = '';
+    for (const file of Array.from(files)) {
+      if (uploads.length === MAX_FILES) {
+        note = 'Attach up to five files per message.';
+        break;
+      }
+      uploads.push({ file, controller: new AbortController(), percent: 0, error: '' });
+      void upload(uploads.at(-1)!);
+    }
+    field?.focus();
+  }
+
+  function remove(item: Upload) {
+    item.controller.abort();
+    uploads = uploads.filter((u) => u !== item);
+    note = '';
+    field?.focus();
+  }
+
+  function drag(e: DragEvent) {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    if (e.type === 'drop') add(e.dataTransfer.files);
+  }
+
+  function paste(e: ClipboardEvent) {
+    if (!e.clipboardData?.files.length) return;
+    e.preventDefault();
+    add(e.clipboardData.files);
+  }
+
   let text = $state('');
   let note = $state(''); // what went wrong with Stop or New chat
   let said = $state(''); // for a screen reader, one sentence at a time
@@ -62,17 +117,20 @@
   });
   const full = $derived(running.filter((m) => m.origin !== 'telegram').length >= 4);
   const length = $derived(text.length < NEAR ? 0 : [...text].length);
-  const blank = $derived(text.trim() === '');
+  const blank = $derived(text.trim() === '' && !uploads.length);
   /** What a Stop button does now, by the reply it ends; empty when no reply can be stopped from here. */
   const stopKey = $derived(current && current.origin !== 'telegram' ? `Stop ${current.id}` : '');
   /** The filled button, and the Stop beside it that is there while there is a draft. */
   const mainDoes = $derived(blank && stopKey ? stopKey : 'Send');
   const asideDoes = $derived(blank ? '' : stopKey);
   const label = $derived(mainDoes === 'Send' ? 'Send' : 'Stop');
-  const canSend = $derived(!blank && !full && length <= MAX);
+  const textBytes = $derived(uploads.reduce((n, u) => n + (u.saved?.media_type === 'text/plain' ? u.saved.size : 0), 0));
+  const filesTooLong = $derived(textBytes > 2 * 1024 * 1024);
+  const canSend = $derived(!blank && !full && length <= MAX && !filesTooLong && uploads.every((u) => u.saved));
 
   const line = $derived.by(() => {
     if (note) return note;
+    if (filesTooLong) return 'Text files together may be up to 2 MB.';
     const count = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'character' : 'characters'}`;
     if (length > MAX) return `${count(length - MAX)} too many.`;
     if (length >= NEAR) return `${count(MAX - length)} left`;
@@ -141,7 +199,9 @@
   function send() {
     if (!canSend) return;
     note = '';
-    chat.send(text);
+    if (uploads.length) chat.send(text, uploads.map((u) => u.saved!));
+    else chat.send(text);
+    uploads = [];
     text = '';
     keepDraft();
     field?.focus();
@@ -316,6 +376,7 @@
     }
     return () => {
       place = atEnd ? null : lastTop; // not scrollY: the list is gone by now, and the page has moved up
+      for (const item of uploads) item.controller.abort();
       chat.close();
     };
   });
@@ -334,7 +395,7 @@
 </script>
 
 <svelte:document onvisibilitychange={() => visible = document.visibilityState !== 'hidden'} />
-<svelte:window onscroll={onScroll} onresize={() => atEnd && toEnd()} />
+<svelte:window ondragover={drag} ondrop={drag} onpaste={paste} onscroll={onScroll} onresize={() => atEnd && toEnd()} />
 
 {#snippet closed(part: Part, words: string)}
   <p class="gone">
@@ -368,7 +429,12 @@
         {#if 'clientId' in m || m.role === 'user'}
           <li class="mine">
             <span class="sr">You</span>
-            <p class="bubble" dir="auto">{plain(m)}</p>
+            {#if plain(m)}<p class="bubble" dir="auto">{plain(m)}</p>{/if}
+            {#each ('clientId' in m ? m.files ?? [] : m.parts) as part}
+              {#if part.type === 'file' || part.type === 'image'}
+                <div class="attached"><ChatFile file={part as FilePart} /></div>
+              {/if}
+            {/each}
             <p class="meta">
               {#if !('clientId' in m)}
                 {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
@@ -435,6 +501,33 @@
         <p class="line">Sign in again to chat.</p>
         <div class="row"><button class="btn primary" onclick={() => location.reload()}>Sign in</button></div>
       {:else}
+        {#if uploads.length}
+          <ul class="uploads" aria-label="Attachments">
+            {#each uploads as item (item)}
+              <li>
+                <div class="info">
+                  <bdi title={item.file.name}>{item.file.name}</bdi>
+                  <span>{fileInfo(item.saved ?? { size: item.file.size, media_type: item.file.type })}</span>
+                  {#if item.error}
+                    <span class="bad" role="alert">{item.error}</span>
+                  {:else if !item.saved}
+                    <progress aria-label={'Uploading ' + item.file.name} max="100" value={item.percent}></progress>
+                  {:else}
+                    <span class="ready" role="status">Ready</span>
+                  {/if}
+                </div>
+                {#if item.error}
+                  <button class="link" onclick={() => upload(item)}>Try again</button>
+                {/if}
+                <button class="link" onclick={() => remove(item)}>Remove</button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        <input type="file" bind:this={picker} hidden multiple
+          accept="image/jpeg,image/png,image/gif,image/webp,application/pdf,text/*,.py,.js,.ts,.jsx,.tsx,.html,.css,.c,.cpp,.h,.java,.go,.rs,.rb,.php,.sh,.sql,.yaml,.yml,.toml,.json,.csv,.tsv,.xml,.txt,.md,.rst,.log,.env,.ini,.cfg"
+          onchange={(e) => { add(e.currentTarget.files); e.currentTarget.value = ''; }}
+        />
         <label class="sr" for="chat-field">Message</label>
         <textarea
           id="chat-field"
@@ -449,8 +542,9 @@
         ></textarea>
         <div class="row">
           <button class="btn quiet" aria-disabled={!canStart} onclick={startNew}>New chat</button>
-          <p id="chat-line" class="line" class:bad={length > MAX || !!note}>{line}</p>
+          <p id="chat-line" class="line" class:bad={length > MAX || filesTooLong || !!note}>{line}</p>
           <div class="acts">
+            <button class="btn" disabled={uploads.length >= MAX_FILES} onclick={() => picker?.click()}>Attach</button>
             {#if asideDoes}
               <button
                 class="btn"
@@ -504,7 +598,16 @@
     flex-direction: column;
     align-items: flex-end;
   }
+  .attached {
+    width: 100%;
+    min-width: 0;
+  }
+  .mine:has(.attached) {
+    width: min(85%, 24rem);
+  }
   .bubble {
+    max-width: 100%;
+    box-sizing: border-box;
     margin: 0;
     padding: 0.65rem 0.9rem;
     background: var(--surface);
@@ -595,6 +698,50 @@
   .state a {
     color: var(--accent);
   }
+  .uploads {
+    margin: 0;
+    padding: 0;
+    max-height: min(32dvh, 18rem);
+    overflow-y: auto;
+    list-style: none;
+    font-size: 0.875rem;
+  }
+  .uploads li {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+    padding: 0.25rem 0.5rem;
+    background: var(--surface);
+    border-radius: var(--radius-sm);
+  }
+  .uploads li + li { margin-top: 0.25rem; }
+  .info {
+    flex: 1 1 7rem;
+    min-width: 0;
+    color: var(--muted);
+    line-height: 1.45;
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+  .info bdi {
+    display: block;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .info progress {
+    display: block;
+    margin-top: 0.125rem;
+    width: 100%;
+    height: 0.375rem;
+    accent-color: var(--accent);
+  }
+  .info .bad { display: block; }
+  .ready { margin-left: 0.5rem; }
   .composer {
     position: sticky;
     bottom: 0;
@@ -688,6 +835,7 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
+  .btn:disabled,
   .btn[aria-disabled='true'] {
     opacity: 0.5;
     cursor: not-allowed;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import logging
@@ -15,9 +16,23 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from PIL import Image
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
 from starlette.responses import FileResponse, Response
 
+from nous.api.attachments import (
+    MAX_DOCUMENT_SIZE,
+    MAX_IMAGE_SIZE,
+    MAX_TEXT_FILE_SIZE,
+    MAX_TOTAL_TEXT_FILE_SIZE,
+    classify_attachment,
+    open_picture,
+    sanitize_filename,
+    sniff_media,
+    validate_attachment,
+)
+from nous.api.models import Attachment
 from nous.storage.models import ChatFile, ChatMessage
 
 logger = logging.getLogger(__name__)
@@ -27,6 +42,49 @@ MAX_BYTES = 2 * 1024**3
 BINARY = "application/octet-stream"
 IMAGES = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}
 VIDEOS = {"video/mp4", "video/webm"}
+
+
+class UploadError(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def _unsupported() -> UploadError:
+    return UploadError(415, "UNSUPPORTED", "Nous reads pictures, PDFs and text files.")
+
+
+async def read_upload(request: Request) -> bytearray:
+    """Bound the body from its signature, even if split across chunks. Ignore the claimed length and type."""
+    data = bytearray()
+    limit = None
+    async for chunk in request.stream():
+        if limit is None and len(data) + len(chunk) >= 12:
+            media = sniff_media(data + chunk[:12])
+            limit = MAX_DOCUMENT_SIZE if media == "application/pdf" else MAX_IMAGE_SIZE if media else MAX_TEXT_FILE_SIZE
+        if limit and len(data) + len(chunk) > limit:
+            raise UploadError(413, "TOO_LONG", f"This file is too large. The limit is {limit // 1024**2} MB.")
+        data.extend(chunk)
+    if not data:
+        raise UploadError(400, "BAD_REQUEST", "This file is empty.")
+    return data
+
+
+def _inbound_type(data: bytes) -> tuple[str, int | None, int | None]:
+    media = sniff_media(data[:12])
+    if media == "application/pdf":
+        return media, None, None
+    try:
+        if media:
+            with open_picture(data, media) as image:
+                return media, image.width, image.height
+        if len(data) > MAX_TEXT_FILE_SIZE or b"\0" in data:
+            raise _unsupported()
+        data.decode("utf-8")
+        return "text/plain", None, None
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise _unsupported() from None
 
 
 def _kind(media_type: str) -> str:
@@ -84,10 +142,13 @@ class ChatFiles:
         self.agent_id = agent_id
         self.root = root
         self.max_bytes = max_bytes
+        self._uploads = asyncio.Lock()
 
-    def prepare(self, message_id: int, name: str, data: bytes, caption: str | None) -> ChatFile:
+    def prepare(
+        self, message_id: int | None, name: str, data: bytes, caption: str | None, *, inbound: bool = False
+    ) -> ChatFile:
         """Run in a worker. Only publish a complete file. The caller commits the row with the reply."""
-        media_type, width, height = _type(data)
+        media_type, width, height = _inbound_type(data) if inbound else _type(data)
         row = ChatFile(
             id=uuid4(),
             agent_id=self.agent_id,
@@ -111,6 +172,80 @@ class ChatFiles:
         finally:
             temp.unlink(missing_ok=True)
         return row
+
+    async def upload(self, name: str, data: bytearray) -> dict[str, Any]:
+        # One chat per agent. Serialize only publication, never a slow client's body.
+        async with self._uploads, self.db.session() as s:
+            pending = await s.scalar(
+                select(func.count())
+                .select_from(ChatFile)
+                .where(ChatFile.agent_id == self.agent_id, ChatFile.message_id.is_(None))
+            )
+            if pending >= 20:
+                raise UploadError(429, "BUSY", "20 files are waiting. Send some before adding more.")
+            row = await asyncio.to_thread(self.prepare, None, sanitize_filename(name), data, None, inbound=True)
+            result = part(row)
+            result.pop("caption")
+            s.add(row)
+            try:
+                await s.commit()
+            except Exception:
+                await self.discard(row)
+                raise
+            return result
+
+    def _attachment(self, row: ChatFile) -> Attachment:
+        data = (self.root / str(row.id)).read_bytes()
+        if len(data) != row.size or hashlib.sha256(data).hexdigest() != row.sha256:
+            raise OSError("Upload changed")
+        return Attachment(
+            filename=row.name,
+            media_type=row.media_type,
+            data_base64=base64.b64encode(data).decode("ascii"),
+            size_bytes=row.size,
+            content_type=classify_attachment(row.name, row.media_type),
+        )
+
+    async def claim(self, s: AsyncSession, message: ChatMessage, ids: list[UUID]) -> list[Attachment]:
+        """Lock and bind all files in the transaction that accepts the message, preserving the owner's order."""
+        rows = await s.scalars(
+            select(ChatFile)
+            .where(
+                ChatFile.agent_id == self.agent_id,
+                ChatFile.message_id.is_(None),
+                ChatFile.id.in_(ids),
+                ChatFile.created_at >= datetime.now(UTC) - timedelta(days=1),
+            )
+            .with_for_update()
+        )
+        files = {row.id: row for row in rows}
+        if len(files) != len(ids):
+            raise UploadError(400, "BAD_REQUEST", "A file is unavailable or already used. Attach it again.")
+        if sum(row.size for row in files.values() if row.media_type == "text/plain") > MAX_TOTAL_TEXT_FILE_SIZE:
+            raise UploadError(
+                400, "BAD_REQUEST", f"Text files together may be up to {MAX_TOTAL_TEXT_FILE_SIZE // 1024**2} MB."
+            )
+        result = []
+        for key in ids:
+            row = files[key]
+            try:
+                result.append(await asyncio.to_thread(self._attachment, row))
+            except OSError:
+                raise UploadError(400, "BAD_REQUEST", "A file is unavailable. Attach it again.") from None
+            row.message_id = message.id
+        message.parts = message.parts + [part(files[key]) for key in ids]
+        return result
+
+    def telegram_copy(self, message_id: int, att: Attachment) -> ChatFile | None:
+        """A copy for chat is optional. A failure must never interrupt Telegram delivery."""
+        try:
+            if not validate_attachment(att):
+                return self.prepare(
+                    message_id, att.filename, base64.b64decode(att.data_base64, validate=True), None, inbound=True
+                )
+        except Exception as exc:
+            logger.warning("Could not keep a Telegram chat file (%s)", type(exc).__name__)
+        return None
 
     async def serve(self, key: str, download: bool) -> Response:
         try:
@@ -167,9 +302,13 @@ class ChatFiles:
         async with self.db.session() as s:
             rows = (
                 await s.execute(
-                    select(ChatFile.id, ChatFile.size, ChatFile.created_at, ChatMessage.status)
-                    .join(ChatMessage, ChatMessage.id == ChatFile.message_id)
-                    .where(ChatFile.agent_id == self.agent_id, ChatMessage.agent_id == self.agent_id)
+                    select(ChatFile.id, ChatFile.size, ChatFile.created_at, ChatFile.message_id, ChatMessage.status)
+                    .outerjoin(ChatMessage, ChatMessage.id == ChatFile.message_id)
+                    .where(
+                        ChatFile.agent_id == self.agent_id,
+                        or_(ChatFile.message_id.is_(None), ChatMessage.agent_id == self.agent_id),
+                    )
+                    .with_for_update(of=ChatFile)
                     .order_by(ChatFile.created_at, ChatFile.id)
                 )
             ).all()
@@ -184,7 +323,7 @@ class ChatFiles:
                 if row.id not in present:
                     if row.created_at < yesterday:
                         removed.append(row.id)
-                elif row.created_at < before or total > self.max_bytes:
+                elif row.created_at < (yesterday if row.message_id is None else before) or total > self.max_bytes:
                     removed.append(row.id)
                     total -= row.size
             if removed:

@@ -1,5 +1,6 @@
 // Owner chat: the reading loop and the sending of messages (docs/reference/companion-chat.md).
 // One read at a time. A read that waits is aborted when the chat leaves the screen.
+import type { FilePart } from './ChatFile.svelte';
 import type { Chart } from './chartData';
 import type { ApiAnswerError } from '../lib/api';
 
@@ -41,6 +42,7 @@ export interface Message {
 export interface Pending {
   clientId: string;
   text: string;
+  files?: FilePart[];
   /** When the owner pressed Send or Send again (ms). */
   at: number;
   /** 'sent': the server accepted it (202); it leaves this list when the loop reads it. */
@@ -225,6 +227,34 @@ export class Chat {
     return page;
   }
 
+  /** Native upload progress. Only this endpoint takes bytes, with a header a form cannot send. */
+  upload(file: File, signal: AbortSignal, progress: (percent: number) => void): Promise<FilePart> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/conversation/files');
+      xhr.setRequestHeader('X-Nous-Filename', encodeURIComponent(file.name));
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      xhr.timeout = 180000;
+      xhr.responseType = 'json';
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total) progress(Math.floor(100 * event.loaded / event.total));
+      };
+      const abort = () => xhr.abort();
+      signal.addEventListener('abort', abort);
+      xhr.onloadend = () => {
+        signal.removeEventListener('abort', abort);
+        if (xhr.status === 201 && xhr.response?.id) return resolve(xhr.response);
+        let reason = xhr.response?.error?.message;
+        if (xhr.status === 401 || xhr.status === 403 || (xhr.status === 200 && !xhr.response)) {
+          reason = 'Sign in again to attach files.';
+          this.readAgain();
+        }
+        reject(new Error(reason || (xhr.status === 413 ? 'This file is too large.' : 'The upload did not finish.')));
+      };
+      xhr.send(file);
+    });
+  }
+
   /** Check availability without fetching the file body. */
   fileStatus(id: string, signal: AbortSignal) {
     return this.call<number>(`/conversation/files/${encodeURIComponent(id)}`, 'HEAD', undefined, signal);
@@ -322,9 +352,10 @@ export class Chat {
   }
 
   /** The text shows at once; the server's message replaces it, matched by client_id. */
-  send(text: string): void {
-    if (!text.trim()) return;
+  send(text: string, files?: FilePart[]): void {
+    if (!text.trim() && !files?.length) return;
     const p: Pending = { clientId: crypto.randomUUID(), text, at: Date.now(), state: 'sending', final: false, error: '' };
+    if (files?.length) p.files = files;
     this.pending.push(p);
     keep(p);
     void this.pump();
@@ -365,7 +396,9 @@ export class Chat {
       return keep(p);
     }
     try {
-      const answer = await this.call<{ id?: number; new?: boolean }>('/conversation/messages', 'POST', { text: p.text, client_id: p.clientId });
+      const answer = await this.call<{ id?: number; new?: boolean }>('/conversation/messages', 'POST', {
+        text: p.text, client_id: p.clientId, ...(p.files ? { files: p.files.map((file) => file.id) } : {}),
+      });
       // No message to wait for: `{"new": true}` (the text was /new), or one that had arrived before what is held. The
       // reply id of a 202 is not kept: it is not a message held.
       if (answer?.new || answer?.id! <= (this.messages.at(-1)?.id ?? 0)) this.discard(p.clientId);
@@ -458,7 +491,13 @@ function parse(text: string) {
 // One entry for each message: two tabs then never write over each other's.
 const UNSENT = 'nous.chat.unsent.';
 
-function keep({ clientId, text, at, final, error }: Pending): void {
+function keep({ clientId, text, at, final, error, files }: Pending): void {
+  // A reload cannot silently retry just the caption of a file message.
+  if (files) {
+    if (!text.trim()) return;
+    final = true;
+    error = 'Attach the files again in a new message.';
+  }
   try {
     localStorage.setItem(UNSENT + clientId, JSON.stringify({ at, text, final, error }));
   } catch {
