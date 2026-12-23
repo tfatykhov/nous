@@ -106,11 +106,12 @@ internal fun appTitle(host: SurfaceHost): String =
 
 /**
  * The second line of the bar: what Nous is doing with the app, else when it was updated and, once it is stale, how long ago.
- * On it lies the one part of the bar that speaks by itself. It says the word for the work, never the seconds. It is there from
- * the start and always has a size: Android does not know a part without one, and then says nothing when the part gets its words.
+ * On it lies the one part of the bar that speaks by itself. It says [news] of the card, else the word for the work, never the
+ * seconds. It is there from the start and always has a size: Android does not know a part without one, and then says nothing
+ * when the part gets its words.
  */
 @Composable
-fun AppStamp(host: SurfaceHost) {
+fun AppStamp(host: SurfaceHost, news: String) {
     val t = LocalNousTheme.current
     val header = rememberShown(host) { headerOf(host) }
     val pending = ActivityRules.pendingActionOf(metaOf(host))
@@ -125,7 +126,7 @@ fun AppStamp(host: SurfaceHost) {
         pending != null -> NO_UPDATE to " after ${ActivityRules.formatElapsed(pending.staleMs)}"
         else -> "" to FreshnessFormatter.format(composedAt, now, staleAfterS).label
     }
-    val said = word.ifEmpty { if (actionErrorOf(host).isNotEmpty()) NO_UPDATE else "" }
+    val said = news.ifEmpty { word.ifEmpty { if (actionErrorOf(host).isNotEmpty()) NO_UPDATE else "" } }
     Box {
         if (header != null) Text(word + rest, style = NousType.small, color = if (word.isEmpty()) t.barSoft else t.barInk, modifier = Modifier.testTag("stamp"))
         Box(Modifier.size(1.dp).testTag("said").clearAndSetSemantics { contentDescription = said; liveRegion = LiveRegionMode.Polite })

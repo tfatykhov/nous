@@ -1,8 +1,12 @@
 package us.fatykhov.nous.companion
 
+import android.view.View
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -16,6 +20,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -54,11 +59,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.ActivityKind
+import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
+import us.fatykhov.nous.companion.ui.Themes
 
 private const val APP = "nous:agent:micro_app:1"
 private const val GATE = "nous:agent:approval_gate:1"
@@ -279,6 +286,67 @@ class OpenCardTest {
         assertEquals(Route.Settings, route)
     }
 
+    // ---------------------------------------------- without a card to show
+
+    @Test fun a_closed_card_has_a_heading() {
+        openApp()
+        gone()
+        rule.onNodeWithText(GONE).assert(isHeading)
+    }
+
+    @Test fun an_answered_card_shows_the_answer_until_one_goes_back() {
+        openGate()
+        rule.runOnIdle { graph.store.keepAnswered(GATE, Answered("Which story should lead?", "Harbour at night", "2026-12-22T14:05:00+00:00")) }
+        gone(GATE)
+        rule.onNodeWithText("Which story should lead?").assert(isHeading)
+        for (words in listOf("You answered: Harbour at night.", "Nous has your answer. Dec 22 14:05 UTC")) rule.onNodeWithText(words).assertExists()
+        rule.onNodeWithText(GONE).assertDoesNotExist()
+        rule.runOnIdle { graph.store.keepAnswered(GATE, Answered("Which story should lead?", "The harbour, please!", "2026-12-22T14:05:00+00:00")) }
+        rule.onNodeWithText("You answered: The harbour, please!").assertExists()
+        rule.onNodeWithText("Back").performClick()
+        assertEquals(Route.Inbox, route)
+        assertTrue(graph.store.answered.isEmpty())
+    }
+
+    @Test fun a_card_without_a_connection_says_so_and_waits() {
+        openApp()
+        connection(Connection.ERROR)
+        assertTrue(box("Not connected. This card may be out of date. Its buttons work again when the connection is back.").bottom < box("By category").top)
+        for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsNotEnabled()
+        connection(Connection.RESYNCING)
+        rule.onNodeWithText("Connecting…").assertExists()
+        rule.onNodeWithText("By category").assertDoesNotExist()
+        connection(Connection.LIVE)
+        rule.onNodeWithText("By category").assertExists()
+    }
+
+    @Config(qualifiers = "w360dp-h740dp")
+    @Test fun every_state_fits_at_200() {
+        openApp(header = ""","subtitle":"Five days to go"""", help = ""","layout":"accordion","provenance":"model"""", look = DeviceConfigurationOverride.FontScale(2f))
+        nothingIsCut()
+        change("/meta/pendingAction", """{"id":"day","label":"Show by day","at":"2026-12-01T08:00:00+00:00","timeout_s":300}""")
+        nothingIsCut()
+        connection(Connection.ERROR)
+        nothingIsCut()
+        connection(Connection.LIVE)
+        gone()
+        nothingIsCut()
+        rule.runOnIdle { graph.store.keepAnswered(APP, Answered(TITLE, "Harbour at night", "2026-12-22T14:05:00+00:00")) }
+        nothingIsCut()
+    }
+
+    @Test fun in_the_dark_the_bar_the_card_and_what_is_left_of_it_are_dark() {
+        openApp(look = DeviceConfigurationOverride.DarkMode(true))
+        /** Left of the words, on the line they stand on. */
+        fun ground(text: String) = rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.let { rule.onRoot().captureToImage().toPixelMap()[it.left.toInt() - 2, it.center.y.toInt()] }
+        assertEquals(Themes.night.bar, ground("Back"))
+        assertEquals(Themes.night.surface, ground("By category"))
+        gone()
+        assertEquals(Themes.night.bg, ground(GONE))
+        rule.runOnIdle { graph.store.keepAnswered(APP, Answered("Lisbon", "Yes", "2026-12-22T14:05:00+00:00")) }
+        assertEquals(Themes.night.surfaceHover, ground("Lisbon"))
+    }
+
     // ---------------------------------------- what a screen reader is told
 
     @Test fun a_tick_changes_nothing_spoken() {
@@ -294,5 +362,42 @@ class OpenCardTest {
         rule.runOnIdle { graph.store.endActivityIf(APP, token, true) }
         assertEquals("Updated just now", textOf("stamp"))
         assertEquals("Updated", said())
+    }
+
+    /** The words of every part that speaks by itself, by the id of the part. */
+    private fun speaking() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).fetchSemanticsNodes().associate {
+        assertEquals(LiveRegionMode.Polite, it.config[SemanticsProperties.LiveRegion])
+        assertTrue("Android knows it, or it stays silent when it gets its words", (it.root as ViewRootForTest).view.accessibilityNodeProvider.createAccessibilityNodeInfo(it.id)?.liveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE)
+        it.id to it.config[SemanticsProperties.ContentDescription].single()
+    }
+
+    @Test fun only_the_named_changes_are_live() {
+        openApp()
+        val parts = speaking().keys
+        fun says(vararg words: String) {
+            val now = speaking()
+            assertTrue("the parts that speak were there before", parts.containsAll(now.keys))
+            assertEquals(words.toList(), now.values.filter { it.isNotEmpty() })
+        }
+        says()
+        change("/sum", "\"€1,900\"")
+        says()
+        val token = rule.runOnIdle { graph.store.beginActivity(APP, ActivityKind.ACT, "day") }
+        says("Nous is working")
+        rule.runOnIdle { graph.store.endActivityIf(APP, token, false) }
+        says()
+        change("/meta/actionError", "\"Show by day: nothing changed\"")
+        says("No update", "Show by day: nothing changed")
+        change("/meta/actionError", "null")
+        connection(Connection.ERROR)
+        says("Not connected")
+        connection(Connection.RESYNCING)
+        says("Not connected")   // the same words while the app tries again: they are read out once
+        connection(Connection.LIVE)
+        assertEquals("", said())
+        gone()
+        says(GONE)
+        rule.runOnIdle { graph.store.keepAnswered(APP, Answered(TITLE, "Harbour at night", "2026-12-22T14:05:00+00:00")) }
+        says("You answered: Harbour at night")
     }
 }
