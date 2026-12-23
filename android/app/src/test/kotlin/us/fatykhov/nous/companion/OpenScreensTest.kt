@@ -250,11 +250,11 @@ class OpenScreensTest {
 
     @Test fun a_question_stays_with_the_card_it_was_asked_on() {
         rule.runOnIdle { receiveApp("a"); receiveApp("b"); route = Route.Surface("a") }
-        rule.onNodeWithText("close").performClick()
-        rule.onNodeWithText("sure? close").assertExists()
+        rule.onNodeWithText("Close for good").performClick()
+        rule.onNodeWithText("Close this app for good?").assertExists()
         rule.runOnIdle { route = Route.Surface("b") }
-        rule.onNodeWithText("close").assertExists()
-        rule.onNodeWithText("sure? close").assertDoesNotExist()
+        rule.onNodeWithText("Close for good").assertExists()
+        rule.onNodeWithText("Close this app for good?").assertDoesNotExist()
     }
 
     @Test fun a_button_pauses_when_the_connection_is_lost() {
@@ -278,9 +278,9 @@ class OpenScreensTest {
 
     @Test fun a_footer_pauses_when_the_connection_is_lost() {
         rule.runOnIdle { receiveApp("a"); route = Route.Surface("a") }
-        for (label in listOf("close", "refresh")) rule.onNodeWithText(label).assertIsEnabled()
+        for (label in listOf("Close for good", "Refresh")) rule.onNodeWithText(label).assertIsEnabled()
         rule.runOnIdle { graph.store.connection = Connection.ERROR }
-        for (label in listOf("close", "refresh")) rule.onNodeWithText(label).assertIsNotEnabled()
+        for (label in listOf("Close for good", "Refresh")) rule.onNodeWithText(label).assertIsNotEnabled()
     }
 
     @Test fun close_all_pauses_while_the_app_connects() {

@@ -51,12 +51,12 @@ class RebuiltScreenTest {
         rule.onNodeWithText("K7QM2XRD").assertExists()
     }
 
-    @Test fun an_armed_close_is_asked_again() {
+    @Test fun closing_for_good_is_asked_again() {
         show(Route.Surface("s"), """{"id":"root","component":"AppFooter"}""")
-        rule.onNodeWithText("close").performClick()
-        rule.onNodeWithText("sure? close").assertExists()
+        rule.onNodeWithText("Close for good").performClick()
+        rule.onNodeWithText("Close this app for good?").assertExists()
         screen.emulateSavedInstanceStateRestore()
-        rule.onNodeWithText("close").assertExists()
-        rule.onNodeWithText("sure? close").assertDoesNotExist()
+        rule.onNodeWithText("Close for good").assertExists()
+        rule.onNodeWithText("Close this app for good?").assertDoesNotExist()
     }
 }

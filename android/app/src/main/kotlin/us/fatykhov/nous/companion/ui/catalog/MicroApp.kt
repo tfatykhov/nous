@@ -4,13 +4,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,7 +23,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -32,7 +36,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -50,12 +53,17 @@ import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.FreshnessFormatter
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Node
+import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.stringOrNull
+import us.fatykhov.nous.companion.ui.AskFirst
+import us.fatykhov.nous.companion.ui.ButtonKind
 import us.fatykhov.nous.companion.ui.Dimens
 import us.fatykhov.nous.companion.ui.Hairline
 import us.fatykhov.nous.companion.ui.LocalNousTheme
+import us.fatykhov.nous.companion.ui.LocalOpenSettings
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NousButton
 import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.Render
 import us.fatykhov.nous.companion.ui.SurfaceHost
@@ -150,28 +158,27 @@ fun AppHeaderView(node: Node.Render) {
 
 // -------------------------------------------------------------- AppFooter
 
+private const val CLOSE = "Close for good"
+
+/** The side padding of a quiet button lies outside the line, so that its words end where the line ends. */
+private val wordsEndTheLine = Modifier.layout { m, c -> val p = m.measure(c); layout(p.width - 12.dp.roundToPx(), p.height) { p.placeRelative(0, 0) } }
+
 @Composable
 fun AppFooterView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val scope = host.graph.mainScope   // the screen's own scope would cancel the call when the app is left
     var error by remember { mutableStateOf("") }
-    var refusal by remember { mutableStateOf<us.fatykhov.nous.companion.core.Refusal?>(null) }
+    var refusal by remember { mutableStateOf<Refusal?>(null) }
     var closing by remember { mutableStateOf(false) }
-    val closeArm = remember { Shell.CloseAll { System.currentTimeMillis() } }
-    var armed by remember { mutableStateOf(false) }
-    // The 4 s expiry lived only in a non-observable getter, so an armed
-    // "sure? close" stayed on screen until something else recomposed. Disarm
-    // on a timer, like the web's setTimeout (codex P2).
-    LaunchedEffect(armed) { if (armed) { delay(Shell.CLOSE_ALL_ARM_MS); armed = false; closeArm.disarm() } }
-    val meta = metaOf(host)
-    val pending = ActivityRules.pendingActionOf(meta)
+    var asking by remember { mutableStateOf(false) }   // not saved: a screen built anew does not ask by itself
+    val pending = ActivityRules.pendingActionOf(metaOf(host))
     val now = rememberNow(fast = pending != null || host.store.activity[host.surfaceId] != null)
     val pendingFresh = ActivityRules.pendingIsFresh(pending, now)
-    val actionError = (meta as? JsonObject)?.get("actionError")?.stringOrNull ?: ""
     val activity = host.store.activity[host.surfaceId]
     val inFlight = activity != null
     val live = host.store.connection == Connection.LIVE   // actions pause while not LIVE, as in ButtonView
-    val locked = !live || inFlight || closing || pendingFresh
+    val canClose = live && !inFlight && !closing
+    val locked = !canClose || pendingFresh
     // The hold bound (web: the footer's own timeout): past HOLD_WAIT_MS the record releases without claiming success.
     LaunchedEffect(activity?.token, activity?.holdSince) {
         val a = activity ?: return@LaunchedEffect
@@ -190,26 +197,37 @@ fun AppFooterView(node: Node.Render) {
         scope.launch { var held = false; try { val r = host.engine.postAction(host.surfaceId, "app.act", node.componentId, buildJsonObject { put("actionId", id) }); if (r.ok) held = host.store.holdForStamp(host.surfaceId, token) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
     fun call(name: String, args: JsonObject, kind: ActivityKind, id: String) { if (locked || taken()) return; error = ""; val token = host.store.beginActivity(host.surfaceId, kind, id)
         scope.launch { var held = false; try { val r = host.engine.callAgentFunction(host.surfaceId, name, args); if (r.ok) held = host.store.holdForModel(host.surfaceId, token, ActivityRules.responseSeq(r.value)) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
-    @Composable fun Ctl(label: String, pressed: Boolean, enabled: Boolean, primary: Boolean = false, onClick: () -> Unit) {
-        us.fatykhov.nous.companion.ui.NousButton(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(999.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
-            Text((if (pressed) "… " else "") + label, color = if (pressed) t.accent else if (primary) t.text else t.soft, fontSize = 13.sp)
+    fun close() { error = ""; closing = true; scope.launch { val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap())); if (!r.ok) { error = r.message; refusal = r.refusal; closing = false } } }
+    @Composable fun Ctl(label: String, modifier: Modifier, pressed: Boolean, onClick: () -> Unit) = NousButton(onClick, modifier, enabled = !locked, busy = pressed) { Text(label) }
+    val title = appTitle(host).ifEmpty { "this app" }
+    val wide = LocalConfiguration.current.screenWidthDp >= 600
+    val line = if (wide) Modifier else Modifier.fillMaxWidth()   // on a phone an action has a line of its own
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Hairline(Modifier.padding(top = 6.dp, bottom = 12.dp))
+        // What does not fit beside its neighbour goes under it, as at 200% text.
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((id, label) in actions) Ctl(label, line, pressed = (pendingFresh && pending?.id == id) || (activity?.kind == ActivityKind.ACT && activity.id == id)) { act(id) }
+            for ((id, label) in refine) Ctl(label, line, pressed = activity?.kind == ActivityKind.REFINE && activity.id == id) { call("app.refine", buildJsonObject { put("id", id) }, ActivityKind.REFINE, id) }
+            if (showRefresh) Ctl("Refresh", if (wide) Modifier else Modifier.weight(1f), pressed = activity?.kind == ActivityKind.REFRESH) { call("app.refresh", JsonObject(emptyMap()), ActivityKind.REFRESH, "refresh") }
+            if (wide) Spacer(Modifier.weight(1f))
+            NousButton({ asking = true }, wordsEndTheLine.semantics { contentDescription = "$CLOSE, $title" }, enabled = canClose, kind = ButtonKind.Borderless, busy = closing, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)) { Text(CLOSE) }
         }
+        if (pending != null && !pendingFresh) Text("\"${pending.label}\" got no update. Press it again to retry.", style = NousType.small, color = t.warn, modifier = Modifier.padding(top = 8.dp))
+        SaidLine(actionErrorOf(host), t.crit)
+        SaidLine(error, t.crit)
+        if (error.isNotEmpty() && refusal != null) NousButton(LocalOpenSettings.current, kind = ButtonKind.Borderless) { Text("Open Settings") }
     }
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        HorizontalDivider(color = t.border)
-        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((id, label) in actions) Ctl(label, pressed = (pendingFresh && pending?.id == id) || (activity?.kind == ActivityKind.ACT && activity.id == id), enabled = !locked, primary = true) { act(id) }
-            for ((id, label) in refine) Ctl(label, pressed = activity?.kind == ActivityKind.REFINE && activity.id == id, enabled = !locked) { call("app.refine", buildJsonObject { put("id", id) }, ActivityKind.REFINE, id) }
-            if (showRefresh) Ctl(if (activity?.kind == ActivityKind.REFRESH) "Refreshing" else "refresh", pressed = activity?.kind == ActivityKind.REFRESH, enabled = !locked) { call("app.refresh", JsonObject(emptyMap()), ActivityKind.REFRESH, "refresh") }
-            Ctl(if (armed && closeArm.armed) "sure? close" else "close", pressed = false, enabled = live && !inFlight && !closing) {
-                if (taken()) return@Ctl
-                val ids = closeArm.tap(listOf(host.surfaceId)); armed = ids == null
-                if (ids != null) { closing = true; scope.launch { val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap())); if (!r.ok) { error = r.message; refusal = r.refusal; closing = false } } }
-            }
-        }
-        if (pending != null && !pendingFresh) Text("\"${pending.label}\" got no update — the agent may have failed; tap again to retry.", color = t.warn, fontSize = 12.sp)
-        if (actionError.isNotEmpty()) Text(actionError, color = t.crit, fontSize = 12.sp)
-        if (error.isNotEmpty()) us.fatykhov.nous.companion.ui.ActionError(error, refusal)
+    if (asking && canClose) AskFirst(
+        question = "Close $title for good?", text = "Nous would have to build it again.", confirm = CLOSE, keep = "Keep it",
+        onConfirm = { asking = false; close() }, onDismiss = { asking = false },
+    )
+}
+
+/** A line that is read out when it appears. Like the speaking part of the bar it is there from the start and has a size. */
+@Composable
+private fun SaidLine(text: String, color: Color) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 1.dp).clearAndSetSemantics { contentDescription = text; liveRegion = LiveRegionMode.Polite }) {
+        if (text.isNotEmpty()) Text(text, style = NousType.small, color = color, modifier = Modifier.padding(top = 8.dp))
     }
 }
 

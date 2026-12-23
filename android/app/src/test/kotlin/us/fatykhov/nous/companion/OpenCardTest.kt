@@ -3,34 +3,48 @@ package us.fatykhov.nous.companion
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DarkMode
 import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -41,6 +55,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.ActivityKind
 import us.fatykhov.nous.companion.core.Connection
+import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
@@ -181,6 +196,87 @@ class OpenCardTest {
     @Test fun figures_that_are_partly_from_nous_say_so_under_the_title() {
         openApp(money = ""","provenance":"source"""", help = ""","provenance":"model"""")
         assertEquals(box("What would help").bottom, box(figures).top)
+    }
+
+    // ---------------------------------------------------------- the footer
+
+    @Test fun on_a_phone_an_action_has_a_line_of_its_own() {
+        openApp()
+        val (day, refresh, close) = listOf("Show by day", "Refresh", CLOSE).map { button(it).getUnclippedBoundsInRoot() }
+        assertEquals("from edge to edge of the content", 32f to 358f, day.left.value to day.right.value)
+        assertEquals("under it, 8 dp away", 8f, (refresh.top - day.bottom).value, 0.5f)
+        assertEquals("beside each other", refresh.top, close.top)
+        assertEquals("the words of the quiet button end where the line ends", 358f + 12f, close.right.value, 0.5f)
+        assertEquals("Refresh fills the rest", 8f, (close.left - refresh.right).value, 0.5f)
+        assertEquals("16, the line, 12", 29f, (day.top - box(TIP).bottom).value, 0.5f)
+    }
+
+    @Config(qualifiers = "w800dp-h1280dp")
+    @Test fun from_600_dp_the_actions_stand_in_one_row() {
+        openApp()
+        val (day, refresh, close) = listOf("Show by day", "Refresh", CLOSE).map { button(it).getUnclippedBoundsInRoot() }
+        assertEquals(setOf(day.top), setOf(refresh.top, close.top))
+        assertEquals("as wide as their words", 8f, (refresh.left - day.right).value, 0.5f)
+        assertTrue("close stands apart, at the end", (close.left - refresh.right).value > 100f)
+    }
+
+    /** No text is cut, and none reaches over the side of the screen. */
+    private fun nothingIsCut() {
+        val width = rule.onRoot().fetchSemanticsNode().size.width
+        for (node in rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes()) {
+            val text = mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
+            val cut = text.didOverflowHeight || (0 until text.lineCount).any { text.getLineRight(it) > text.size.width + 1 }   // `hasVisualOverflow` is also true for a short text in a wide place
+            assertFalse("cut: ${text.layoutInput.text}", cut)
+            assertTrue("over the side: ${text.layoutInput.text}", node.positionInRoot.x >= 0 && node.positionInRoot.x + node.size.width <= width)
+        }
+    }
+
+    @Test fun footer_stacks_at_200() {
+        openApp(look = DeviceConfigurationOverride.FontScale(2f))
+        val all = listOf("Show by day", "Refresh", CLOSE).map { button(it).assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot() }
+        for ((above, below) in all.zipWithNext()) assertTrue("one under the other", above.bottom < below.top)
+        nothingIsCut()
+    }
+
+    @Test fun close_for_good_asks_first() {
+        openApp()
+        rule.onNodeWithContentDescription("$CLOSE, $TITLE").performScrollTo().performClick()
+        for (words in listOf("Close $TITLE for good?", "Nous would have to build it again.")) rule.onNodeWithText(words).assertExists()
+        button("Keep it", asked = true).performClick()
+        rule.onNode(isDialog()).assertDoesNotExist()
+        assertNull("nothing was sent", nous.takeRequest(300, TimeUnit.MILLISECONDS))
+        button(CLOSE).performClick()
+        button(CLOSE, asked = true).performClick()
+        assertTrue(nous.takeRequest(5, TimeUnit.SECONDS)!!.body!!.utf8().contains("\"app.close\""))
+        rule.onNode(isDialog()).assertDoesNotExist()
+        for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsNotEnabled()
+    }
+
+    @Test fun a_question_that_can_no_longer_be_carried_out_goes_away() {
+        openApp()
+        button(CLOSE).performScrollTo().performClick()
+        connection(Connection.ERROR)
+        rule.onNode(isDialog()).assertDoesNotExist()
+    }
+
+    @Test fun a_pressed_action_turns_until_the_reply() {
+        openApp()
+        button("Refresh").performScrollTo().performClick()
+        rule.onNode(hasTestTag("busy") and hasAnyAncestor(hasText("Refresh"))).assertExists()
+        for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsNotEnabled()
+        assertTrue(textOf("stamp"), textOf("stamp").startsWith("Refreshing, "))
+        nous.enqueue(MockResponse.Builder().code(500).build())
+        rule.waitUntil(5_000) { rule.onAllNodes(hasContentDescription("HTTP 500")).fetchSemanticsNodes().isNotEmpty() }
+        button("Refresh").assertIsEnabled()
+    }
+
+    @Test fun a_refused_action_offers_settings() {
+        nous.enqueue(MockResponse.Builder().code(403).body("""{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}""").build())
+        openApp()
+        button("Show by day").performScrollTo().performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasContentDescription(PairingWords.TAP_NOT_PAIRED)).fetchSemanticsNodes().isNotEmpty() }
+        button("Open Settings").performScrollTo().performClick()
+        assertEquals(Route.Settings, route)
     }
 
     // ---------------------------------------- what a screen reader is told
