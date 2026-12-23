@@ -5,33 +5,42 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -68,11 +77,11 @@ private fun seriesOf(host: us.fatykhov.nous.companion.ui.SurfaceHost, node: Node
     Chart.readSeries(host.resolve(JsonObject(mapOf("path" to JsonPrimitive(node.props.str("path") ?: ""))), node.scope))
 
 /** Segments as "x,y x,y" strings from `:core` (same as the SVG), parsed back into a Path. */
-private fun DrawScope.drawSegments(segments: List<String>, color: Color, width: Float, sx: Float, sy: Float) {
+private fun DrawScope.drawSegments(segments: List<String>, color: Color, stroke: Stroke, sx: Float, sy: Float) {
     for (seg in segments) {
         val pts = seg.split(' ').map { p -> val (x, y) = p.split(','); Offset(x.toFloat() * sx, y.toFloat() * sy) }
         if (pts.size == 1) drawCircle(color, radius = 2f * sx, center = pts[0])   // a lone reading is a dot: a one-point polyline strokes nothing
-        else { val path = Path().apply { moveTo(pts[0].x, pts[0].y); for (p in pts.drop(1)) lineTo(p.x, p.y) }; drawPath(path, color, style = Stroke(width)) }
+        else { val path = Path().apply { moveTo(pts[0].x, pts[0].y); for (p in pts.drop(1)) lineTo(p.x, p.y) }; drawPath(path, color, style = stroke) }
     }
 }
 
@@ -94,8 +103,8 @@ fun SparkCanvas(label: String, series: ReadSeries, tone: Tone, trendline: Boolea
         val sx = size.width / w.toFloat(); val sy = size.height / height.toFloat()
         if (focus != null) drawRect(t.accentGlow, topLeft = Offset(x(focus).toFloat() * sx, 0f), size = size.copy(width = size.width - x(focus).toFloat() * sx))
         if (domain.zeroBreak) drawLine(t.muted, Offset(0f, size.height), Offset(6f * sx, size.height - 4f * sy), strokeWidth = 1f)   // `~` break marker
-        drawSegments(raw, t.tone(tone).copy(alpha = 0.35f), 1.5f * sx, sx, sy)
-        drawSegments(segs, t.tone(tone), 2f * sx, sx, sy)
+        drawSegments(raw, t.tone(tone).copy(alpha = 0.35f), Stroke(1.5f * sx), sx, sy)
+        drawSegments(segs, t.tone(tone), Stroke(2f * sx), sx, sy)
         if (last != null && !lastIsolated) drawCircle(t.tone(tone), radius = 3f * sx, center = Offset(x(last.i).toFloat() * sx, y(last.v).toFloat() * sy))   // end dot, skipped when already a lone dot
     }
 }
@@ -120,32 +129,82 @@ fun SparklineView(node: Node.Render) {
     }
 }
 
+/** The lines of a chart differ by more than their colour: the first is thick, the others are thinner and dashed, dotted, or both in turn. */
+private fun DrawScope.lineStroke(si: Int): Stroke {
+    val dashes = listOf(null, listOf(6f, 5f), listOf(0.1f, 5f), listOf(8f, 5f, 0.1f, 5f))[si]   // the round ends make a dot of the shortest
+    return Stroke((if (si == 0) 3.dp else 2.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dashes?.let { d -> PathEffect.dashPathEffect(FloatArray(d.size) { d[it] * density }) })
+}
+
+/** As drawn: round values at the left of their lines, the first, the middle and the last label below, each line's name at its end, or in a legend when the names have no room there. */
 @Composable
 fun LineChartView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val series = seriesOf(host, node)
     val specs = ((node.props["series"] as? JsonArray) ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }.filter { it.str("key") != null }.take(4)
-    val all = specs.flatMap { s -> Chart.seriesValues(series.points, s.str("key")!!).map { it.v } }
-    val kind = Chart.classify(all)
-    val domain = Chart.yDomain(all, zeroBase = false)
-    val w = 320.0; val h = 160.0; val padL = 34.0; val padR = 8.0; val padT = if (node.props.str("yLabel") != null) 20.0 else 8.0; val padB = 22.0
-    val px: (Int) -> Double = { i -> val usable = w - padL - padR; if (series.points.size <= 1) padL + usable / 2 else padL + usable * i / (series.points.size - 1) }
-    val py: (Double) -> Double = { v -> val usable = h - padT - padB; val span = (domain.max - domain.min).let { if (it == 0.0) 1.0 else it }; padT + usable * (1 - (v - domain.min) / span) }
-    val label = Functions.toDisplayString(node.props["label"])
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val lines = specs.map { s -> (s.str("label") ?: s.str("key")!!).replace('\n', ' ') to Chart.seriesValues(series.points, s.str("key")!!) }
+    val values = lines.flatMap { (_, line) -> line.map { it.v } }
+    val label = Functions.toDisplayString(node.props["label"]); val yLabel = Functions.toDisplayString(node.props["yLabel"])
+    val tight = ' ' !in Figure.withUnit("0", series.unit)   // "€5" and "5%" at the lines, a unit that is a word once above them
+    fun joined(vararg texts: String) = texts.filter { it.isNotEmpty() }.distinct().joinToString(", ")
+    // One stop for a screen reader: everything that is drawn, as a sentence.
+    val spoken = if (values.isEmpty()) Modifier else Modifier.testTag("linechart").clearAndSetSemantics { contentDescription = Chart.lineWords(joined(label, yLabel), series.points, lines, series.unit); role = Role.Image }
+    Column(Modifier.fillMaxWidth().then(spoken), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (label.isNotEmpty()) Text(label, style = NousType.small, color = t.muted)
-        if (!SeriesState(series, kind)) Canvas(modifier = Modifier.fillMaxWidth().height(160.dp).testTag("linechart").semantics { contentDescription = label.ifEmpty { "Line chart" }; role = Role.Image }) {
-            val sx = size.width / w.toFloat(); val sy = size.height / h.toFloat()
-            for (tick in Chart.ticks(domain, 3)) { val yy = py(tick).toFloat() * sy; drawLine(t.chartGrid, Offset(padL.toFloat() * sx, yy), Offset(size.width - padR.toFloat() * sx, yy), 1f) }
-            specs.forEachIndexed { si, s ->
-                val tone = Chart.normalizeTone(s["tone"])
-                val color = if (tone != Tone.NEUTRAL) t.tone(tone) else t.token("series-${Chart.seriesSlot(si)}")
-                drawSegments(Chart.lineSegments(Chart.seriesValues(series.points, s.str("key")!!), px, py), color, 2f * sx, sx, sy)
-            }
+        if (!SeriesState(series, Chart.classify(values))) {
+            joined(yLabel, if (tight) "" else series.unit).let { if (it.isNotEmpty()) Text(it, style = NousType.small, color = t.chartAxis) }
+            LinePlot(series.points, lines, if (tight) series.unit else "") { si -> Chart.normalizeTone(specs[si]["tone"]).let { if (it == Tone.NEUTRAL) t.token("series-${Chart.seriesSlot(si)}") else t.tone(it) } }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            specs.forEachIndexed { si, s -> val tone = Chart.normalizeTone(s["tone"]); val c = if (tone != Tone.NEUTRAL) t.tone(tone) else t.token("series-${Chart.seriesSlot(si)}")
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Box(Modifier.width(12.dp).height(3.dp).background(c)); Text(s.str("label") ?: s.str("key")!!, style = NousType.small, color = t.muted) } }
+    }
+}
+
+/** Everything stands where the measured texts leave room, so none is cut off or covers another at any text size. Numbers are dp, from the left also where the phone's language starts at the right. */
+@Composable
+private fun LinePlot(points: List<JsonObject>, lines: List<Pair<String, List<IV>>>, unit: String, color: (Int) -> Color) = CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val t = LocalNousTheme.current; val density = LocalDensity.current.density; val measurer = rememberTextMeasurer()
+        fun wide(text: String, style: TextStyle = NousType.small) = measurer.measure(text, style, softWrap = false).size.width / density.toDouble()
+        fun high(style: TextStyle = NousType.small) = measurer.measure("0", style).size.height / density.toDouble()
+        val room = (if (constraints.hasBoundedWidth) maxWidth else roomInCard()).value.toDouble()
+
+        val axis = Chart.axis(lines.flatMap { (_, line) -> line.map { it.v } }); val low = axis.first().toDouble(); val high = axis.last().toDouble()
+        val marks = Chart.axisTexts(axis).map { Figure.withUnit(it, unit) }; val marksEnd = marks.maxOf { wide(it) }.takeIf { it <= room / 2 }   // null: no room beside the chart
+        val left = if (marksEnd == null) 0.0 else marksEnd + 8
+        val top = maxOf(12.0, high() / 2); val bottom = top + 120
+        fun y(v: Double) = bottom - 120 * ((v - low) / (high - low))
+
+        val styles = lines.indices.map { if (it == 0) NousType.count else NousType.small }
+        val names = lines.indices.maxOf { wide(lines[it].first, styles[it]) }
+        val named = points.size > 1 && names <= room / 3 && lines.all { (_, line) -> line.lastOrNull()?.i == points.lastIndex } && Chart.namesFit(lines.map { (_, line) -> y(line.last().v) }, high())
+        val right = maxOf(left, room - if (named) names + 11 else 6.0)
+        fun x(i: Int) = if (points.size == 1) (left + right) / 2 else left + (right - left) * i / points.lastIndex
+
+        val below = Chart.xLabels(points); val places = Chart.xPlaces(below.map { x(it.first) }, below.map { wide(it.second) }, left, room)
+        val drawn = lines.map { (_, line) -> Chart.lineSegments(line, ::x, ::y) }
+        @Composable fun put(text: String, x: Double, y: Double, style: TextStyle = NousType.small, color: Color = t.chartAxis) =
+            Text(text, style = style, color = color, softWrap = false, modifier = Modifier.offset(x.dp, y.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.width(room.dp).height((bottom + high() / 2 + if (places.isNullOrEmpty()) 0.0 else high()).dp)) {
+                Canvas(Modifier.matchParentSize()) {
+                    fun at(x: Double, y: Double) = Offset(x.toFloat() * density, y.toFloat() * density)
+                    for (tick in axis) drawLine(t.chartGrid, at(left, y(tick.toDouble())), at(right, y(tick.toDouble())), 1.dp.toPx())
+                    for (si in lines.indices.reversed()) {   // the first line on top
+                        val ink = color(si); val end = lines[si].second.lastOrNull() ?: continue
+                        drawSegments(drawn[si], ink, lineStroke(si), density, density)
+                        val dot = at(x(end.i), y(end.v))
+                        drawCircle(t.surface, 6.dp.toPx(), dot); drawCircle(ink, 5.dp.toPx(), dot); if (si > 0) drawCircle(t.surface, 2.5.dp.toPx(), dot)
+                    }
+                }
+                if (marksEnd != null) marks.forEachIndexed { i, mark -> put(mark, marksEnd - wide(mark), y(axis[i].toDouble()) - high() / 2) }
+                places?.forEach { (k, x) -> put(below[k].second, x, bottom + high() / 2) }
+                if (named) lines.forEachIndexed { i, (name, line) -> put(name, right + 11, y(line.last().v) - high(styles[i]) / 2, styles[i], if (i == 0) t.text else t.muted) }
+            }
+            if (places == null) Text(Chart.span(below), style = NousType.small, color = t.chartAxis)
+            if (!named) FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                lines.forEachIndexed { si, (name, _) -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Canvas(Modifier.width(32.dp).height(4.dp)) { val end = 2.dp.toPx(); drawPath(Path().apply { moveTo(end, center.y); lineTo(size.width - end, center.y) }, color(si), style = lineStroke(si)) }
+                    Text(name, style = styles[si], color = if (si == 0) t.text else t.muted)
+                } }
+            }
         }
     }
 }

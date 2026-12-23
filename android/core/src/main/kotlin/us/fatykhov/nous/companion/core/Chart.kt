@@ -6,9 +6,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** Port of `chart.ts` — pure geometry, DOM-free (F094 §2, spec §8.5). */
 data class ReadSeries(
@@ -57,7 +61,7 @@ object Chart {
     fun seriesSlot(index: Int): Int = minOf(4, maxOf(1, index + 1))
 
     private fun finiteAt(p: JsonObject, key: String): Double? =
-        (p[key] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() }
+        (p[key] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { Math.abs(it) < 1e300 }   // beyond that a span of two values has no end
 
     fun seriesValues(points: List<JsonObject>, key: String = "v"): List<IV> =
         points.mapIndexedNotNull { i, p -> finiteAt(p, key)?.let { IV(i, it) } }
@@ -116,6 +120,68 @@ object Chart {
     fun ticks(domain: Domain, count: Int = 3): List<Double> {
         val span = domain.max - domain.min
         return (0 until count).map { k -> domain.min + (span * k) / (count - 1) }
+    }
+
+    private val STEPS = listOf("1", "2", "2.5", "5").map(::BigDecimal)
+
+    /**
+     * The values at the three lines of an axis, with the smallest round step (1, 2, 2.5 or 5 times a power of ten) that
+     * holds the data: 8 to 14 stands on 5, 10, 15. In decimals, so that each is exact and can be written as it is.
+     */
+    fun axis(values: List<Double>): List<BigDecimal> {
+        val min = values.min(); val max = values.max()
+        val pad = if (min == max) Math.abs(min) * 0.1 else 0.0   // equal values stand in the middle, zeros at the bottom
+        val low = BigDecimal.valueOf(min - pad); val high = BigDecimal.valueOf(if (min == 0.0 && max == 0.0) 1.0 else max + pad)
+        val power = Math.floor(Math.log10((high - low).toDouble() / 2)).coerceAtLeast(-320.0).toInt()   // of the smallest numbers the logarithm has no end
+        return generateSequence(power) { it + 1 }.flatMap { p -> STEPS.asSequence().map { it.scaleByPowerOfTen(p) } }.firstNotNullOf { step ->
+            val first = low.divide(step, 0, RoundingMode.FLOOR) * step
+            listOf(first, first + step, first + step + step).takeIf { it.last() >= high }
+        }
+    }
+
+    /** The values of an axis as texts, all in full, in thousands or in millions, whichever is shortest. Each is exact: with [formatTick] 1003 to 1047 would stand on 1k, 1k, 1.1k. */
+    fun axisTexts(axis: List<BigDecimal>): List<String> {
+        fun texts(write: (BigDecimal) -> String) = axis.map { if (it.signum() == 0) "0" else write(it.stripTrailingZeros()) }
+        val best = listOf(6 to "M", 3 to "k", 0 to "").map { (places, mark) -> texts { it.movePointLeft(places).toPlainString() + mark } }.minBy { all -> all.maxOf { it.length } }
+        return if (best.all { it.length < 10 }) best else texts { it.toString() }   // "5E+17"
+    }
+
+    /** The labels below a line: of its first, its middle and its last point, each with the place of its point. */
+    fun xLabels(points: List<JsonObject>): List<Pair<Int, String>> = labels(points, listOf(0, (points.size - 1) / 2, points.size - 1).distinct())
+
+    /** An ISO date becomes "Dec 1", with its year when the labels span a year or more; times of one day become times. Any other text stays as it was sent. */
+    private fun labels(points: List<JsonObject>, at: List<Int>): List<Pair<Int, String>> {
+        val sent = at.map { it to Functions.toDisplayString(points.getOrNull(it)?.get("t")).trim().replace('\n', ' ') }.filter { it.second.isNotEmpty() }
+        // The date that was sent, not the one it has in the zone of the phone: a day's sum belongs to its day.
+        val days = sent.map { (_, t) -> if (parseInstant(t) == null) null else try { LocalDate.parse(t.take(10)) } catch (_: Exception) { null } }
+        val known = days.filterNotNull(); val years = known.isNotEmpty() && known.min().plusYears(1) <= known.max()
+        val form = DateTimeFormatter.ofPattern(if (years) "MMM d, yyyy" else "MMM d", Locale.US)
+        val texts = sent.zip(days) { (_, t), day -> day?.format(form) ?: t }
+        val alike = texts.distinct().size < texts.size
+        return sent.zip(texts) { (i, t), text -> i to (parseInstant(t)?.takeIf { alike && t.length > 10 }?.let { Words.time(it) } ?: text) }
+    }
+
+    /** From the first label to the last: "Dec 1 to Dec 20". */
+    fun span(labels: List<Pair<Int, String>>): String = setOfNotNull(labels.firstOrNull()?.second, labels.lastOrNull()?.second).joinToString(" to ")
+
+    /** Where the labels below start: each under its point and inside [from]..[to]. Without the middle one when it is tight, null when not even the outer two stand beside each other. */
+    fun xPlaces(centres: List<Double>, widths: List<Double>, from: Double, to: Double): Map<Int, Double>? =
+        listOf(centres.indices.toList(), listOf(0, centres.lastIndex).distinct()).firstNotNullOfOrNull { shown ->
+            val places = shown.associateWith { (centres[it] - widths[it] / 2).coerceAtMost(to - widths[it]).coerceAtLeast(from) }
+            places.takeIf { shown.all { widths[it] <= to - from } && shown.zipWithNext().all { (a, b) -> places.getValue(a) + widths[a] + 8 <= places.getValue(b) } }
+        }
+
+    /** Whether names at these heights have a [line] of text each. */
+    fun namesFit(ys: List<Double>, line: Double): Boolean = ys.sorted().zipWithNext().all { (a, b) -> b - a >= line }
+
+    /** What a screen reader says for a line chart: "kWh a day, Dec 1 to Dec 20. December ends at 10, November at 13." A line that stops before the last point says where. */
+    fun lineWords(label: String, points: List<JsonObject>, lines: List<Pair<String, List<IV>>>, unit: String): String {
+        val ends = lines.mapIndexed { k, (name, line) ->
+            val end = line.lastOrNull() ?: return@mapIndexed "$name has no data"
+            val where = if (end.i == points.lastIndex) "" else span(labels(points, listOf(end.i))).let { if (it.isEmpty()) "" else " ($it)" }
+            "$name ${if (k == 0) "ends " else ""}at ${Figure.withUnit(formatTick(end.v), unit)}$where"
+        }
+        return listOf(label.ifEmpty { "Line chart" }, span(xLabels(points))).filter { it.isNotEmpty() }.joinToString(", ") + ". " + ends.joinToString(", ") + "."
     }
 
     fun trendWindow(n: Int): Int = maxOf(3, Math.round(n / 8.0).toInt())
