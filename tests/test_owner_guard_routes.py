@@ -181,6 +181,7 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
     ("POST", "/admin/said-date"): (b'{"enabled": "yes"}', 400, {"error": "enabled must be true or false"}),
     ("POST", "/undo/snapshots/abc/restore"): (b"{}", 503, {"error": "Undo journal not enabled"}),
     # F127: the owner's chat, switched off (the default)
+    ("POST", "/conversation/files"): (b'{"text": "hi"}', 404, None),
     ("POST", "/conversation/messages"): (b'{"text": "hi"}', 404, None),
     ("POST", "/conversation/messages/1/stop"): (b"{}", 404, None),
     ("POST", "/conversation/new"): (b"{}", 404, None),
@@ -354,6 +355,7 @@ GOAL_ROUTE_SET = {
 CHAT_ROUTE_SET = {
     ("GET", "/conversation/files/{id}"),
     ("GET", "/conversation/messages"),
+    ("POST", "/conversation/files"),
     ("POST", "/conversation/messages"),
     ("POST", "/conversation/messages/{id}/stop"),
     ("POST", "/conversation/new"),

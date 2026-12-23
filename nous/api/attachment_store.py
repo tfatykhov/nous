@@ -60,7 +60,7 @@ async def persist_attachment(att: "Attachment", *, session_id: str,
     fname = f"{uuid.uuid4().hex}__{sanitize_filename(att.filename)}"
     path = os.path.join(target_dir, fname)
     try:
-        raw = base64.b64decode(att.data_base64)
+        raw = await asyncio.to_thread(base64.b64decode, att.data_base64)
         os.makedirs(target_dir, exist_ok=True)
         await asyncio.to_thread(_write_bytes, path, raw)
     except Exception as e:
@@ -173,7 +173,7 @@ async def maybe_ingest_pdf(heart: "Heart", settings: "Settings", att: "Attachmen
     # persist_attachment / maybe_ingest_text_file, whose entire bodies are wrapped).
     try:
         try:
-            raw = base64.b64decode(att.data_base64)
+            raw = await asyncio.to_thread(base64.b64decode, att.data_base64)
         except Exception as e:
             logger.warning("PDF base64 decode failed for %s: %s", att.filename, e)
             return
@@ -209,7 +209,7 @@ async def _transcribe_and_ingest_pdf(raw: bytes, heart: "Heart", settings: "Sett
     """Fire-and-forget: transcribe a scanned PDF via Claude, then chunk-ingest the text.
     Best-effort — must never raise (it's an un-awaited task)."""
     try:
-        b64 = base64.b64encode(raw).decode()
+        b64 = (await asyncio.to_thread(base64.b64encode, raw)).decode()
         payload = {
             "model": model,
             "max_tokens": max_tokens,

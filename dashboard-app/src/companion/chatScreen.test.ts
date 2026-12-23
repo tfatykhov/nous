@@ -1071,3 +1071,96 @@ describe('outgoing chat files', () => {
     expect(screen.queryByRole('link', {name: 'Save'})).toBeNull();
   });
 });
+
+describe('files in the message field', () => {
+  const photo = new File(['abc'], 'morning.png', { type: 'image/png' });
+  const saved: FilePart = { type: 'image', media_type: 'image/png', size: 3, name: photo.name, id: 'one', width: 12, height: 8 };
+
+  it('keeps the draft through an upload failure, retries that file and waits for the upload', async () => {
+    const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+    const upload = vi.spyOn(chat, 'upload').mockRejectedValueOnce(new Error('No space.')).mockResolvedValueOnce(saved);
+    const { container } = await show();
+    await type('look');
+    const input = container.querySelector('input[type=file]') as HTMLInputElement;
+    expect(input.multiple).toBe(true);
+    expect(input.accept).toContain('image/jpeg');
+    await fireEvent.change(input, { target: { files: [photo] } });
+    expect(screen.getByRole('alert').textContent).toBe('No space.');
+    expect(button('Send').getAttribute('aria-disabled')).toBe('true');
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(send).not.toHaveBeenCalled();
+    expect(field().value).toBe('look');
+    await fireEvent.click(button('Try again'));
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Ready')).toBeTruthy();
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith('look', [saved]);
+    expect(screen.queryByText('Ready')).toBeNull();
+  });
+
+  it('cancels a transfer on Remove and leaves a plain paste alone', async () => {
+    const upload = vi.spyOn(chat, 'upload').mockImplementation((_file, _signal, progress) => {
+      progress(33);
+      return new Promise(() => {});
+    });
+    await show();
+    expect(await fireEvent.paste(field(), { clipboardData: { files: [] } })).toBe(true);
+    const cells = { types: ['text/plain', 'image/png'], files: [photo] };
+    expect(await fireEvent.paste(field(), { clipboardData: cells })).toBe(true);
+    expect(upload).not.toHaveBeenCalled();
+    expect(await fireEvent.paste(field(), { clipboardData: { files: [photo] } })).toBe(false);
+    expect((screen.getByRole('progressbar') as HTMLProgressElement).value).toBe(33);
+    await fireEvent.click(button('Remove'));
+    expect(upload.mock.calls[0][1].aborted).toBe(true);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+
+  it('identifies the files already in the draft when adding another', async () => {
+    const upload = vi.spyOn(chat, 'upload').mockResolvedValueOnce(saved).mockResolvedValueOnce({ ...saved, id: 'two' });
+    await show();
+    const clipboardData = { files: [photo], types: ['image/png'] };
+    await fireEvent.paste(field(), { clipboardData });
+    await tick();
+    await fireEvent.paste(field(), { clipboardData });
+    expect(upload.mock.calls[0][3]).toEqual([]);
+    expect(upload.mock.calls[1][3]).toEqual(['one']);
+  });
+
+  it('takes at most five from a drop and sends files alone in order', async () => {
+    const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+    let index = 0;
+    const upload = vi.spyOn(chat, 'upload').mockImplementation(async () => ({ ...saved, id: String(++index) }));
+    await show();
+    const dataTransfer = { types: ['Files'], files: Array(6).fill(photo) };
+    expect(await fireEvent.drop(document.body, { dataTransfer })).toBe(false);
+    expect(upload).toHaveBeenCalledTimes(5);
+    expect(document.getElementById('chat-line')?.textContent).toBe('Attach up to five files per message.');
+    await fireEvent.click(screen.getAllByText('Remove')[2]);
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(send.mock.calls[0][0]).toBe('');
+    expect(send.mock.calls[0][1]?.map((f) => f.id)).toEqual(['1', '2', '4', '5']);
+  });
+
+  it('opens a picture from the owner and shows their text literally', async () => {
+    const { container } = await show([message({ role: 'user', parts: [{ type: 'text', text: '*hello*' }, saved] })]);
+    expect(screen.getByText('*hello*')).toBeTruthy();
+    expect(container.querySelector('.mine img')?.getAttribute('src')).toBe('/conversation/files/one');
+    expect(button(photo.name).getAttribute('aria-haspopup')).toBe('dialog');
+  });
+});
+
+it('lets the owner correct an aggregate text limit before sending', async () => {
+  let id = 0;
+  vi.spyOn(chat, 'upload').mockImplementation(async (file) => ({
+    id: String(id++), name: file.name, type: 'file', size: 1048576, media_type: 'text/plain', width: null, height: null,
+  }));
+  const { container } = await show();
+  const files = ['one.txt', 'two.txt', 'three.txt'].map((name) => new File(['text'], name));
+  await type('Compare');
+  await fireEvent.change(container.querySelector('input[type=file]')!, { target: { files } });
+  expect(button('Send').getAttribute('aria-disabled')).toBe('true');
+  expect(document.getElementById('chat-line')?.textContent).toContain('2 MB');
+  await fireEvent.click(screen.getAllByText('Remove')[0]);
+  expect(button('Send').getAttribute('aria-disabled')).toBe('false');
+  expect(field().value).toBe('Compare');
+});
