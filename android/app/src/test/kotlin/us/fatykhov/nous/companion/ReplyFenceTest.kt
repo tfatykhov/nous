@@ -11,8 +11,11 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -44,8 +47,8 @@ class ReplyFenceTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val draft = "Hi Ann,\n\nthe kiln is free from Tuesday on, so we can fire the large bowls then, if the glaze is dry.\n\nBob"
 
-    private fun show(text: String, reply: Boolean = true) = rule.setContent { NousThemed(Themes.day) { Box(Modifier.width(360.dp)) {
-        MarkdownBlocks(Markdown.parse(text, tables = true), Themes.day.text, NousType.body, reply = reply) { }
+    private fun show(text: String, reply: Boolean = true, growing: Boolean = false) = rule.setContent { NousThemed(Themes.day) { Box(Modifier.width(360.dp)) {
+        MarkdownBlocks(Markdown.parse(text, tables = true), Themes.day.text, NousType.body, reply = reply, growing = growing) { }
     } } }
     private fun layout(text: String) = mutableListOf<TextLayoutResult>().also { rule.onNodeWithText(text).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
     private fun copied() = rule.activity.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
@@ -93,6 +96,14 @@ class ReplyFenceTest {
             rule.onAllNodesWithText("Copied").assertCountEquals(0)
             rule.onNodeWithContentDescription("Copy this code").assertExists()
         } finally { ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", 34) }
+    }
+
+    @Test fun what_is_still_being_written_cannot_be_copied_yet() {
+        show("```\nnpm i\n```\nand\n```\nnpm run", growing = true)
+        rule.onAllNodesWithContentDescription("Copy this code").assertCountEquals(2)
+        rule.onAllNodesWithContentDescription("Copy this code")[0].assertIsEnabled()
+        rule.onAllNodesWithContentDescription("Copy this code")[1].assertIsNotEnabled().performClick()
+        assertEquals(null, copied())
     }
 
     @Test fun a_card_keeps_its_code_block() {

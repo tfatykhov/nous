@@ -132,9 +132,9 @@ fun TextView(node: Node.Render) {
     MarkdownBlocks(blocks, style.color, style, Modifier.weightOf(node)) { UrlOpener.open(host.graph.appContext, it) }
 }
 
-/** The text of a card or of a reply, block by block. [reply]: a fence can be copied, and one that holds a text looks like one. */
+/** The text of a card or of a reply, block by block. [reply]: a fence can be copied, and one that holds a text looks like one; the last block of one that is [growing] is not whole yet. */
 @Composable
-internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, modifier: Modifier = Modifier, reply: Boolean = false, onLink: (String) -> Unit) {
+internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, modifier: Modifier = Modifier, reply: Boolean = false, growing: Boolean = false, onLink: (String) -> Unit) {
     val t = LocalNousTheme.current; val style = base.copy(color = color)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (b in blocks) when (b) {
@@ -148,12 +148,12 @@ internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, 
                     Row { Text(if (b.ordered) "${b.start + i}. " else "• ", style = style); InlineText(item, style, onLink = onLink) }
                 }
             }
-            is Block.CodeBlock -> if (reply) ReplyFence(b, style) else
+            is Block.CodeBlock -> if (reply) ReplyFence(b, style, whole = !growing || b !== blocks.last()) else
                 Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
             is Block.Quote -> MarkdownBlocks(
                 b.blocks, t.muted, base,
                 Modifier.semantics { text = AnnotatedString("Quote") }.drawBehind { val x = if (layoutDirection == LayoutDirection.Rtl) size.width - 1.dp.toPx() else 1.dp.toPx(); drawLine(t.ctl, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx()) }.padding(start = 14.dp),
-                reply, onLink,
+                reply, growing && b === blocks.last(), onLink,
             )
             is Block.Table -> ReplyTable(b, onLink)
         }

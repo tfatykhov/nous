@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
@@ -64,11 +65,12 @@ private const val HOLD_MS = 600L
  * stands still and complete when the device is set to show no animations. Only the drawing reads the clock.
  */
 @Composable
-internal fun WorkSign(picture: Picture) {
+internal fun WorkSign(picture: Picture, place: SignPlace? = null) {
     val plate = LocalNousTheme.current.sign
     val wanted by rememberUpdatedState(picture)
     val film = remember { Film(picture) }
     LaunchedEffect(film) {
+        place?.film = film
         while (true) {
             delay(HOLD_MS)
             snapshotFlow { wanted }.first { it != film.shown }
@@ -89,14 +91,26 @@ internal fun WorkSign(picture: Picture) {
     }
 }
 
-/** The sign of a reply that has ended: the N as in the app's icon. */
+/** The end of one reply, where the moving sign gives way to the still one. */
+internal class SignPlace { var film: Film? = null }
+
+/** The sign of a reply that has ended: the N as in the app's icon. Where the moving sign stood a moment ago, that one turns into it, from the same left edge. */
 @Composable
-internal fun StillSign() {
+internal fun StillSign(place: SignPlace? = null) {
     val plate = LocalNousTheme.current.sign
-    Canvas(Modifier.size(24.dp)) { onPlate(plate) { draw(Picture.NOUS, null, plate) } }
+    val before = remember { place?.film }
+    val fade = remember { Animatable(if (before == null) 1f else 0f) }
+    LaunchedEffect(Unit) { fade.animateTo(1f, tween(200, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))); place?.film = null }
+    Canvas(Modifier.size(24.dp)) {
+        val now = fade.value
+        if (before == null || now == 1f) onPlate(plate) { draw(Picture.NOUS, null, plate) }
+        else scale(1 + (1 - now) * (40f / 24 - 1), Offset(0f, size.height / 2)) {
+            onPlate(plate) { layer(1 - now) { draw(before.shown, before.seconds, plate) }; layer(now) { draw(Picture.NOUS, null, plate) } }
+        }
+    }
 }
 
-private class Film(first: Picture) {
+internal class Film(first: Picture) {
     var shown by mutableStateOf(first); private set
     /** Since the shown picture began; null while nothing moves. */
     var seconds by mutableStateOf<Float?>(null); private set

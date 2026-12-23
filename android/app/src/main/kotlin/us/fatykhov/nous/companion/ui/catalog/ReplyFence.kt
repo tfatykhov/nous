@@ -37,15 +37,15 @@ import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.NousButton
 import us.fatykhov.nous.companion.ui.NousType
 
-/** What Nous put into a fence, on the panel of a code block, with "Copy" above it. A text has the letters of the reply, code its own and the name of its language. */
+/** What Nous put into a fence, on the panel of a code block, with "Copy" above it, which waits until it is [whole]. A text has the letters of the reply, code its own and the name of its language. */
 @Composable
-internal fun ReplyFence(block: Block.CodeBlock, words: TextStyle) {
+internal fun ReplyFence(block: Block.CodeBlock, words: TextStyle, whole: Boolean) {
     val t = LocalNousTheme.current
     Column(Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile))) {
         DisableSelection {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(block.lang.orEmpty().takeUnless { block.isText }.orEmpty(), Modifier.weight(1f), style = NousType.small, color = t.muted)
-                Copy(block)
+                Copy(block, whole)
             }
         }
         Text(
@@ -56,7 +56,7 @@ internal fun ReplyFence(block: Block.CodeBlock, words: TextStyle) {
 }
 
 @Composable
-private fun Copy(block: Block.CodeBlock) {
+private fun Copy(block: Block.CodeBlock, whole: Boolean) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(0) }   // counts, so that another press begins the two seconds anew
     LaunchedEffect(copied) { if (copied > 0) { delay(2_000); copied = 0 } }
@@ -65,7 +65,7 @@ private fun Copy(block: Block.CodeBlock) {
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nous", block.value))
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) copied++   // from Android 13 on the system says it
         },
-        kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp),
+        enabled = whole, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp),
     ) {
         if (copied > 0) Text("Copied", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         else Text("Copy", Modifier.semantics { contentDescription = if (block.isText) "Copy this text" else "Copy this code" })
