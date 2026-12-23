@@ -67,7 +67,7 @@ object Markdown {
 
     /** [inLabel]: [src] is the label of a link; an address in it is no link of its own. */
     fun parseInline(src: String, inLabel: Boolean = false): List<Inline> {
-        val marks = PLAIN_STARS.replace(src) { it.value.replace('*', '.') }   // `src` with only the stars that can be marks
+        val marks = PLAIN_STARS.replace(src) { ".".repeat(it.value.length) }   // `src` without its code and its plain stars
         val out = mutableListOf<Inline>()
         val buffer = StringBuilder()
         fun flush() { if (buffer.isNotEmpty()) { out.add(Inline.Text(buffer.toString())); buffer.setLength(0) } }
@@ -85,7 +85,7 @@ object Markdown {
             if (src[i] == '[') {
                 if (bracket < i) bracket = next(']', i)
                 if (paren < bracket) paren = next(')', bracket)
-                if (paren < src.length && src[bracket + 1] == '(') {
+                if (paren < src.length && src[bracket + 1] == '(' && marks[paren] == ')') {   // a link does not end inside code
                     if (buffer.endsWith('!')) buffer.setLength(buffer.length - 1)   // a picture, shown as a link
                     flush()
                     val address = src.addressEnd(bracket + 2)

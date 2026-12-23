@@ -28,6 +28,7 @@ class MarkdownSpeedTest {
         val growing = (1..2_800).joinToString("") { "*".repeat(it) + "a " }
         for (text in listOf(long("*a "), long("***a *b **c "), "*a" + long(" *"), long("*") + "a", growing, long("https://.. "), long("[") + "]"))
             assertEquals(listOf(Text(text)), Markdown.parseInline(text))
+        for (link in listOf("[`](https://a.b) ", "[a](b`c) ")) assertEquals(Text("x` "), Markdown.parseInline(link + long("*a `x` ")).last())
         for (line in listOf("-", "1.", "#").map { it + long(" ") + "a\rb" }) assertEquals(listOf(Block.Paragraph(listOf(Text(line)))), Markdown.parse(line))
     }
 }

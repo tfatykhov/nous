@@ -112,6 +112,12 @@ class MarkdownTest {
         assertEquals(listOf(Text("*.py and "), Code("*.ts")), Markdown.parseInline("*.py and `*.ts`"))
     }
 
+    @Test fun codeGoesBeforeALink() {
+        assertEquals(listOf(Text("["), Code("a](https://a.b) is **b** and "), Text("c`")), Markdown.parseInline("[`a](https://a.b) is **b** and `c`"))
+        assertEquals(listOf(Link("https://a.b", listOf(Code("a"))), Text(" "), Strong(listOf(Text("b")))), Markdown.parseInline("[`a`](https://a.b) **b**"))
+        assertEquals(listOf(Link("https://a.b", listOf(Text("`a"))), Text(" "), Strong(listOf(Text("b")))), Markdown.parseInline("[`a](https://a.b) **b**"))
+    }
+
     @Test fun linkAllowlist() {
         for (href in listOf("https://example.com", "http://example.com", "mailto:a@b.co"))
             assertEquals(listOf(Link(href, listOf(Text("go")))), Markdown.parseInline("[go]($href)"))
