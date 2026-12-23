@@ -188,6 +188,7 @@ CHAT_NOT_ANSWERED = (
     "\u274c Nous could not answer this message. It may have done part of the work already, "
     "so check before you send it again."
 )
+CHAT_NOT_ACCEPTED = "\u274c Nous did not accept this message, so nothing was done with it."
 # Fixed vocabulary for a root's state: the state names of the server are looked up, never echoed.
 ROOT_STATE_WORDS = {
     "pending": "running",
@@ -1058,7 +1059,8 @@ class NousTelegramBot:
     def _asked_nous(self, exc: httpx.RequestError) -> bool:
         """Whether the request that failed went to Nous. The calls to Telegram use the same client."""
         try:
-            return str(exc.request.url).startswith(self.nous_url)
+            asked, nous = exc.request.url, httpx.URL(self.nous_url)
+            return (asked.scheme, asked.host, asked.port) == (nous.scheme, nous.host, nous.port)
         except RuntimeError:  # it carries no request
             return True
 
@@ -1304,12 +1306,11 @@ class NousTelegramBot:
             if response.status_code == 403:
                 await self._chat_refused(chat_id)
                 return
-            data = response.json()
-
             if response.status_code != 200:
                 logger.error("chat refused with status %s", response.status_code)
-                await self._send(chat_id, CHAT_NOT_ANSWERED)
+                await self._send(chat_id, CHAT_NOT_ACCEPTED if response.is_client_error else CHAT_NOT_ANSWERED)
                 return
+            data = response.json()
 
             # Store session for continuity
             if "session_id" in data:
@@ -1450,7 +1451,7 @@ class NousTelegramBot:
                     return
                 if response.status_code != 200:
                     logger.error("chat stream refused with status %s", response.status_code)
-                    await self._send(chat_id, CHAT_NOT_ANSWERED)
+                    await self._send(chat_id, CHAT_NOT_ACCEPTED if response.is_client_error else CHAT_NOT_ANSWERED)
                     return
 
                 async for line in response.aiter_lines():

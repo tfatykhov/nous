@@ -3,12 +3,14 @@ stand-ins, as tests/test_entry_gate_routes.py does for the rest."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from starlette.requests import Request
+from starlette.routing import Route
 from test_entry_gate_routes import (
     MESSAGE,
     PROOFS,
@@ -167,34 +169,70 @@ async def test_the_mcp_path_gets_a_session_of_its_own(tmp_path) -> None:
     assert runner.run_turn.await_args.args[0] == SHARED
 
 
-async def test_a_client_that_goes_away_leaves_no_running_reply(tmp_path) -> None:
-    app, chat, runner = _app(tmp_path, on=True)
-    route = next(r for r in app.routes if getattr(r, "path", "") == "/chat/stream")
+def _request(app, path: str) -> tuple[Route, Request]:
+    """The route and a request of the owner's Telegram chat, to call the endpoint without a client."""
+    route = next(r for r in app.routes if getattr(r, "path", "") == path)
     payload = json.dumps(OWNER_CHAT).encode()
 
-    def request() -> Request:
-        async def receive() -> dict:
-            return {"type": "http.request", "body": payload, "more_body": False}
+    async def receive() -> dict:
+        return {"type": "http.request", "body": payload, "more_body": False}
 
-        headers = [(k.lower().encode(), v.encode()) for k, v in _headers("owner").items()]
-        return Request(
-            {
-                "type": "http",
-                "method": "POST",
-                "path": "/chat/stream",
-                "headers": headers,
-                "query_string": b"",
-                "client": ("1.2.3.4", 1),
-                "app": app,
-                "state": {},
-            },
-            receive,
-        )
+    headers = [(k.lower().encode(), v.encode()) for k, v in _headers("owner").items()]
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": path,
+        "headers": headers,
+        "query_string": b"",
+        "client": ("1.2.3.4", 1),
+        "app": app,
+        "state": {},
+    }
+    return route, Request(scope, receive)
 
-    never = (await route.endpoint(request())).body_iterator
+
+@pytest.mark.parametrize("answered", [False, True])
+async def test_a_call_cut_off_by_a_stop_is_not_kept_as_failed(tmp_path, answered: bool) -> None:
+    """Cut off while the work runs: interrupted. Cut off while the finished answer is saved: it is saved."""
+    app, chat, runner = _app(tmp_path, on=True)
+    reached, go, saved = asyncio.Event(), asyncio.Event(), []
+    answer = runner.run_turn.return_value
+
+    async def run_turn(*_args: object, **_kw: object) -> object:
+        if not answered:
+            reached.set()
+            await go.wait()
+        return answer
+
+    async def save(turn: object, status: str) -> bool:
+        if answered:
+            reached.set()
+            await go.wait()
+        saved.append((status, [p["text"] for p in turn.parts]))
+        return True
+
+    runner.run_turn.side_effect = run_turn
+    chat._save = save
+    route, request = _request(app, "/chat")
+    call = asyncio.create_task(route.endpoint(request))
+    await asyncio.wait_for(reached.wait(), 5)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    go.set()
+    while chat._turns:
+        await asyncio.sleep(0)
+    assert saved == ([("done", ["hello"])] if answered else [("interrupted", [])])
+
+
+async def test_a_client_that_goes_away_leaves_no_running_reply(tmp_path) -> None:
+    app, chat, runner = _app(tmp_path, on=True)
+    route, request = _request(app, "/chat/stream")
+    never = (await route.endpoint(request)).body_iterator
     await never.aclose()  # closed before it ran: nothing was opened
     assert chat.kept == []
-    started = (await route.endpoint(request())).body_iterator
+    route, request = _request(app, "/chat/stream")
+    started = (await route.endpoint(request)).body_iterator
     await started.__anext__()
     await started.aclose()
     assert chat._save.await_args.args[1] == "interrupted"

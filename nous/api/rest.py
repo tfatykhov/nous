@@ -257,8 +257,13 @@ def create_app(
                     "recalled_procedure_ids": list(turn_context.recalled_procedure_ids),
                 }
             if turn is not None:
-                await owner_chat.finish(turn, "done", response_text)
+                await asyncio.shield(owner_chat.finish(turn, "done", response_text))  # a stop must not cut off the save
             return JSONResponse(result)
+        except asyncio.CancelledError:
+            # A stopping server ends the call: how far the work got is not known, so the reply is not "failed".
+            if turn is not None:
+                await owner_chat.finish(turn, "interrupted")  # does nothing once the reply is done
+            raise
         except Exception as e:
             logger.error("Chat error: %s", e)
             return JSONResponse({"error": str(e)}, status_code=500)
