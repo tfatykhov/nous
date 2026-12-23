@@ -301,7 +301,7 @@ Every screen has a bar at the top with a title and, after Connect and Pair, the 
 - **OkHttp clients:**
   - *stream:* `readTimeout` 45 s (3× the 15 s keepalive, which doubles as the watchdog), `callTimeout` 0;
   - *`/a2ui/call`:* `readTimeout` 200 s, since `app.refine` can run up to three 60 s compose rounds;
-  - *a read of the chat that waits for news* (§7.6): `readTimeout` 30 s, since the server holds it for up to 20 s;
+  - *a read of the chat that waits for news* (§7.6): `readTimeout` 30 s, since the server answers it after 22 s at the latest;
   - *other REST:* 15 s.
 - A `ConnectivityManager.NetworkCallback` (`onLost` / `onAvailable`) cancels the stream call, so R2 reconnects immediately on a network switch. The chat, when it is on screen, reads anew.
 
