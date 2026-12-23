@@ -419,7 +419,7 @@ class ChatTest {
         assertEquals(2, chat.entries.map { it.clientId }.toSet().size)
 
         val next = chat(ChatServer())
-        assertEquals(chat.entries, next.entries)
+        assertEquals(chat.entries.map { it.copy(setAside = true) }, next.entries)
         assertEquals(" and th", next.draft)
     }
 
@@ -519,7 +519,7 @@ class ChatTest {
         runCurrent(); assertFalse(chat.sending)
         assertEquals(6, server.sent.size, "after 0, 1, 3, 7, 15 and 31 s")
 
-        // From here on only a tap sends it: not the way back to the screen, and not a new start of the app.
+        // From here on only a tap on it sends it: not the way back to the screen, and not a new start of the app.
         chat.onScreen(true); runCurrent(); chat.onScreen(false); chat.onScreen(true); runCurrent()
         val next = chat(server)
         next.onScreen(true); runCurrent(); advanceTimeBy(3_600_000); runCurrent()
@@ -527,18 +527,21 @@ class ChatTest {
         assertEquals(ChatState.LIVE, next.state)
         assertFalse(next.sending)
         next.retry(); runCurrent()
+        assertEquals(6, server.sent.size)
+        next.retry(next.entries.single().clientId); runCurrent()
         assertEquals(List(7) { "Yes, do it" to next.entries.single().clientId }, server.sent)
     }
 
-    @Test fun a_tap_gives_everything_that_waits_a_new_minute() = runTest {
+    @Test fun a_later_tap_gives_what_waits_no_new_minute() = runTest {
         val server = ChatServer(*Array(20) { SEND to null })
         val chat = chat(server)
         chat.send("a"); runCurrent(); advanceTimeBy(50_000); runCurrent()
-        chat.send("b"); advanceTimeBy(60_000)
+        chat.send("b"); advanceTimeBy(10_000)
         assertTrue(chat.sending)
         runCurrent()
         assertFalse(chat.sending)
         assertEquals(setOf("a"), server.sent.map { it.first }.toSet())
+        assertEquals(listOf(true, true), chat.entries.map { it.setAside })
     }
 
     @Test fun message_after_new_chat_waits_for_it() = runTest {
@@ -559,22 +562,17 @@ class ChatTest {
         assertEquals(listOf(SEND, NEW), server.log)
     }
 
-    @Test fun a_new_send_sends_everything_that_waits_in_order() = runTest {
-        val server = ChatServer(*Array(6) { SEND to null })
+    @Test fun a_new_send_ends_the_pause_and_keeps_the_order() = runTest {
+        val server = ChatServer(*Array(3) { SEND to null })
         val chat = chat(server)
-        chat.send("a"); runCurrent(); advanceTimeBy(60_000); runCurrent()
-        chat.send("b"); runCurrent()
-        assertEquals(List(7) { "a" }, server.sent.map { it.first })
-
+        chat.send("a"); runCurrent(); advanceTimeBy(1000); runCurrent(); advanceTimeBy(1000)
+        assertEquals(2, server.sent.size)
         // A tap also ends a pause, and the pauses start again from the first.
-        repeat(3) { server.answer(SEND, null) }
-        runCurrent(); advanceTimeBy(1000); runCurrent(); advanceTimeBy(1000)
-        assertEquals(8, server.sent.size)
-        chat.retry(); runCurrent()
-        assertEquals(9, server.sent.size)
+        chat.send("b"); runCurrent()
+        assertEquals(3, server.sent.size)
         server.answer(SEND, accepted(104)); server.answer(SEND, accepted(106))
         advanceTimeBy(1000); runCurrent()
-        assertEquals(List(10) { "a" } + "b", server.sent.map { it.first })
+        assertEquals(List(4) { "a" } + "b", server.sent.map { it.first })
         assertEquals(listOf(104L, 106L), chat.entries.map { it.replyId })
     }
 
@@ -608,9 +606,10 @@ class ChatTest {
             assertEquals(ChatState.LIVE, chat.state)
             assertEquals(1, server.sent.size)
             val entry = chat.entries.single()
-            assertEquals(answer.status == 404, entry.setAside)
-            if (entry.setAside) chat.retry(entry.clientId) else chat.retry()
-            runCurrent()
+            assertTrue(entry.setAside)
+            chat.retry(); runCurrent()
+            assertEquals(1, server.sent.size)
+            chat.retry(entry.clientId); runCurrent()
             assertEquals(List(2) { "Yes" to entry.clientId }, server.sent)
         }
     }
@@ -624,23 +623,22 @@ class ChatTest {
             before.send("Yes, do it"); before.newChat(); runCurrent()
             if (byRead) { server.answer("$LIST?after=102&seen=k7-31", off); runCurrent() }
             assertNotEquals(ChatState.LIVE, before.state)
+            assertTrue(before.newChatLost, "the New chat behind it is dropped")
             before.onScreen(false)
 
             // Also after a new start: what is tapped now takes neither of the two along and does not wait for them.
             val chat = chat(server)
-            val (yes, new) = chat.entries
+            val yes = chat.entries.single()
+            assertTrue(yes.setAside)
             server.answer(SEND, accepted(104)); server.answer(NEW, newAccepted)
             chat.send("Hello"); chat.newChat(); chat.retry(); runCurrent()
-            val (hello, newer) = chat.entries.drop(2)
+            val (hello, newer) = chat.entries.drop(1)
             assertEquals(listOf("Hello" to hello.clientId, null to newer.clientId), server.sent.drop(1))
-            assertEquals(listOf(yes, new), chat.entries.filter { it.setAside })
+            assertEquals(listOf(yes), chat.entries.filter { it.setAside })
 
-            chat.retry(new.clientId); runCurrent()
-            assertEquals(null to new.clientId, server.sent.last())
-            server.answer(NEW, newAccepted); runCurrent()
             chat.retry(yes.clientId); runCurrent()
             assertEquals("Yes, do it" to yes.clientId, server.sent.last())
-            assertEquals(5, server.sent.size)
+            assertEquals(4, server.sent.size)
         }
     }
 
@@ -679,7 +677,7 @@ class ChatTest {
         runCurrent()
         assertEquals(List(12) { "a" to chat.entries.first().clientId }, server.sent)
         assertTrue(!chat.sending && chat.busy)
-        chat.retry()
+        chat.retry(chat.entries.first().clientId)
         assertTrue(chat.sending && !chat.busy, "until this try is answered, too")
     }
 
@@ -733,15 +731,11 @@ class ChatTest {
     }
 
     @Test fun new_chat_is_resent_with_the_same_client_id() = runTest {
-        val server = ChatServer(NEW to null, NEW to error(409, "BUSY_ELSEWHERE"))
+        val server = ChatServer(NEW to null, NEW to newAccepted)
         val chat = chat(server)
         chat.newChat(); runCurrent(); advanceTimeBy(1000); runCurrent()
-        // It has no final refusal: it waits for a tap.
-        assertEquals(2, server.log.size)
-        assertFalse(chat.sending)
-        assertNull(chat.entries.single().refusal)
-        chat.newChat(); runCurrent()
-        assertEquals(List(3) { null to chat.entries.single().clientId }, server.sent)
+        assertTrue(chat.entries.single().accepted)
+        assertEquals(List(2) { null to chat.entries.single().clientId }, server.sent)
     }
 
     @Test fun a_marker_with_its_client_id_ends_the_new_chat_entry() = runTest {
@@ -1111,19 +1105,6 @@ class ChatTest {
         assertEquals(1, chat.entries.size, "only a complete answer ends the line")
     }
 
-    @Test fun a_tap_on_a_set_aside_message_also_sends_the_new_chat_before_it() = runTest {
-        val server = ChatServer(LIST to page("first-page"), NEW to error(404, "CHAT_OFF"))
-        val chat = chat(server)
-        chat.onScreen(true); runCurrent()
-        chat.newChat(); chat.send("Into the new chat"); runCurrent()
-        assertEquals(ChatState.OFF, chat.state)
-        val (new, message) = chat.entries
-        assertTrue(new.setAside && message.setAside)
-        server.answer(NEW, newAccepted); server.answer(SEND, accepted(104))
-        chat.retry(message.clientId); runCurrent()
-        assertEquals(listOf(null to new.clientId, null to new.clientId, "Into the new chat" to message.clientId), server.sent)
-    }
-
     @Test fun a_stop_right_after_a_reply_ended_does_not_stop_the_next_one() = runTest {
         val (server, chat) = opened(page("waiting"))
         val ended = messagesOf("waiting").filter { it.id == 225L }.map { Json.parseToJsonElement(it.toString().replace("\"status\":\"running\"", "\"status\":\"done\"")) }
@@ -1258,5 +1239,63 @@ class ChatTest {
         // Nothing changed on the server: the complete answer ends the line all the same.
         server.answer("$LIST?after=102", page(emptyList(), "k7-31", more = false)); runCurrent()
         assertEquals(emptyList(), chat.entries)
+    }
+
+    @Test fun what_was_not_sent_in_its_minute_goes_only_by_its_own_tap() = runTest {
+        val server = ChatServer()
+        val chat = chat(server)
+        repeat(10) { server.answer(SEND, null) }   // after 0, 1, 3, 7 and 15 s, and after the tap at 30, 31, 33, 37 and 45 s
+        chat.send("Yes, do it"); runCurrent(); advanceTimeBy(30_000); chat.send("And then?"); advanceTimeBy(30_000); runCurrent()
+        assertEquals(listOf(true, true), chat.entries.map { it.setAside }, "the minute of the first one ends the run")
+        assertFalse(chat.sending)
+        val tries = server.sent.size
+
+        // Neither Send nor "Try again" nor a change of network sends them.
+        server.answer(SEND, accepted(104))
+        chat.send("Hello"); chat.retry(); chat.restart(); runCurrent()
+        assertEquals(listOf("Hello"), server.sent.drop(tries).map { it.first })
+        // Its own tap sends one, for a minute from that tap.
+        val old = chat.entries.first()
+        repeat(6) { server.answer(SEND, null) }
+        advanceTimeBy(3_600_000); chat.retry(old.clientId); runCurrent(); advanceTimeBy(59_000); runCurrent()
+        assertTrue(chat.sending)
+        assertEquals("Yes, do it" to old.clientId, server.sent.last())
+        advanceTimeBy(1000); runCurrent()
+        assertEquals(listOf(true, true, false), chat.entries.map { it.setAside })
+    }
+
+    @Test fun what_an_earlier_start_left_unsent_goes_only_by_its_own_tap() = runTest {
+        val before = chat(ChatServer())
+        before.send("Yes, do it"); before.newChat(); before.send("Hello"); runCurrent()
+
+        val server = ChatServer()
+        val chat = chat(server)
+        assertEquals(listOf("Yes, do it" to true, "Hello" to true), chat.entries.map { it.text to it.setAside }, "the New chat is dropped")
+        assertTrue(chat.newChatLost)
+        assertEquals(chat.entries, chat(ChatServer()).entries, "and so it is in the file")
+        server.answer(SEND, accepted(104))
+        chat.send("Now"); runCurrent()
+        assertEquals(listOf("Now"), server.sent.map { it.first })
+        assertFalse(chat.newChatLost)
+    }
+
+    @Test fun a_new_chat_that_did_not_reach_the_server_is_dropped_and_said() = runTest {
+        val server = ChatServer(LIST to page("first-page"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        repeat(6) { server.answer(NEW, null) }
+        chat.newChat(); chat.send("Hello"); runCurrent()
+        assertFalse(chat.newChatLost)
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(listOf("Hello" to true), chat.entries.map { it.text to it.setAside }, "what was typed behind it does not go into the old chat")
+        assertTrue(chat.newChatLost)
+        assertEquals(emptyList(), server.sent.filter { it.first != null })
+
+        // One that is refused is dropped as well, and what was typed behind it goes on.
+        server.answer(NEW, error(400, "BAD_REQUEST")); server.answer(SEND, accepted(104))
+        chat.newChat(); chat.send("Next"); runCurrent()
+        assertTrue(chat.newChatLost)
+        assertEquals(listOf("Hello", "Next"), chat.entries.map { it.text })
+        assertEquals("Next", server.sent.last().first)
     }
 }

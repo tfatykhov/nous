@@ -78,10 +78,13 @@ data class ChatEntry(
     val replyId: Long? = null,
     /** The server's sentence, once it has refused the message for good: a tap takes the text back ([Chat.takeBack]). */
     val refusal: String? = null,
-    /** It waited when the chat was switched off. The talk may have moved on since, so only a tap on it sends it ([Chat.retry]). */
+    /**
+     * It was not sent within its minute, or it waited when the app started anew or when an answer ended the sending.
+     * The talk may have moved on since, so only a tap on it sends it ([Chat.retry]).
+     */
     val setAside: Boolean = false,
 ) {
-    /** The next tap sends it, if it is not being sent already: [Chat.sending] and [Chat.busy] say how it goes on. */
+    /** It is being sent, or is next in line: [Chat.busy] says how it goes on. */
     val waits: Boolean get() = !accepted && refusal == null && !setAside
 }
 
@@ -148,10 +151,13 @@ class Chat(
         set(v) { kept = kept.copy(draft = v) }
     /** In the order of the taps, to be shown below [messages]. */
     val entries: List<ChatEntry> get() = kept.entries
-    /** What waits is sent by itself; else only the next tap sends it. */
+    /** What waits is being sent. */
     var sending = false; private set
     /** The last answer since the last tap was that Nous is busy. */
     var busy = false; private set
+
+    /** A New chat that was tapped did not reach the server and is not tried again. False again with the next tap on Send or New chat. */
+    var newChatLost = false; private set
 
     /** The server's sentence when it refused to stop a reply, for as long as that is being written. */
     var notice: String? = null; private set
@@ -167,8 +173,6 @@ class Chat(
     /** The wait before the next try of a send. */
     private var sendPause: Job? = null
     private var sendPauseMs = 0L
-    /** When sending by itself ends: a minute after the last tap. */
-    private var sendUntil = 0L
     /** The reply a Stop was tapped for, until the list shows its end. */
     private var stopping: Long? = null
     private var stopper: Job? = null
@@ -184,6 +188,8 @@ class Chat(
 
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     fun onChange(l: () -> Unit) { listeners += l }
+
+    init { giveUp() }   // what an earlier run of the app left unsent is old by now
     private fun changed() { listeners.forEach { it() } }
 
     /** Reads only while [visible]: leaving ends the waiting read, and no other follows. */
@@ -207,11 +213,10 @@ class Chat(
 
     private fun readNow() { if (visible) onScreen(true) }
 
-    /** "Try again": sends what waits, and reads at once and without `seen`, so the answer does not wait for news. */
+    /** "Try again": reads at once and without `seen`, so the answer does not wait for news. It sends nothing. */
     fun retry() {
         seen = null
         if (visible) onScreen(true)
-        sendWaiting()
     }
 
     /**
@@ -295,16 +300,20 @@ class Chat(
     fun newChat() = tap(null, draft)
 
     /** The text of a message whose reply broke off without a word, sent as a new message. A second tap makes no second one. */
-    fun sendAgain(text: String) = if (underWay()?.text == text) sendWaiting() else tap(text, draft)
+    fun sendAgain(text: String) {
+        val same = entries.lastOrNull { it.refusal == null }?.takeIf { it.text == text }
+        when {
+            same == null -> tap(text, draft)
+            same.setAside -> retry(same.clientId)
+            else -> sendWaiting()
+        }
+    }
 
-    /**
-     * A tap on an entry that was not sent: like the other [retry], and this one goes along even if it was set aside,
-     * with every New chat that was tapped before it, so that a message never lands in the chat before its own.
-     */
+    /** A tap on a message that was set aside: it is sent for a minute from now. Nothing else sends such a message. */
     fun retry(clientId: String) {
-        val at = entries.indexOfFirst { it.clientId == clientId }
-        kept = kept.copy(entries = entries.mapIndexed { i, e -> if (i == at || i < at && e.text == null) e.copy(setAside = false) else e })
+        replace(clientId) { if (it.setAside) it.copy(setAside = false, at = nowMs()) else it }
         retry()
+        sendWaiting()
     }
 
     /** A tap on a refused message: moves its text into the field, unless something is typed there. */
@@ -320,13 +329,13 @@ class Chat(
         val last = underWay()
         val newAlready = if (last != null) last.text == null else messages.lastOrNull()?.let { it.role == "new" } ?: (seen != null)
         val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs()).takeUnless { text == null && newAlready }
+        newChatLost = false
         kept = Kept(draft, entries + listOfNotNull(entry))
         sendWaiting()
     }
 
-    /** Every tap sends all that waits, in order and one at a time, also what was given up before. */
+    /** Sends all that waits, in order and one at a time; a try that pauses is made at once. */
     private fun sendWaiting() {
-        sendUntil = nowMs() + SEND_FOR_MS
         busy = false
         endSendPause()
         if (!sending) {
@@ -339,12 +348,15 @@ class Chat(
     private fun endSendPause() { sendPauseMs = FIRST_PAUSE_MS; sendPause?.cancel() }
 
     private suspend fun sendLoop() {
-        while (nowMs() in sendUntil - SEND_FOR_MS until sendUntil) {   // also over when the clock was set back
+        while (true) {
             val entry = entries.firstOrNull { it.waits } ?: break
+            // Each is tried for a minute from its own tap; the minute is also over when the clock was set back.
+            val until = entry.at + SEND_FOR_MS
+            if (nowMs() !in entry.at until until) { giveUp(); break }
             if (post(entry)) { sendPauseMs = FIRST_PAUSE_MS; continue }
             changed()
             val wait = if (busy) BUSY_PAUSE_MS else sendPauseMs.also { sendPauseMs *= 2 }
-            coroutineScope { sendPause = launch { delay(minOf(wait, sendUntil - nowMs())) } }
+            coroutineScope { sendPause = launch { delay(minOf(wait, until - nowMs())) } }
         }
         sending = false
         changed()
@@ -368,10 +380,21 @@ class Chat(
             (taken?.get("new") as? JsonPrimitive)?.booleanOrNull == true -> replace(entry.clientId) { null }
             reply != null -> replace(entry.clientId) { it.copy(accepted = true, replyId = reply) }
             answer == null || busy || answer.status < 400 -> return false
-            entry.text == null -> sendUntil = 0   // a New chat is never refused for good: it waits for a tap
+            entry.text == null -> { newChatLost = true; replace(entry.clientId) { null } }
             else -> replace(entry.clientId) { it.copy(refusal = answer.refusal) }
         }
         return true
+    }
+
+    /**
+     * Ends the tries for all that waits, so that nothing old goes out with a later tap on something else: a message
+     * is set aside for its own tap; a New chat is dropped and reported, since it would begin a new chat in the
+     * middle of what went on meanwhile.
+     */
+    private fun giveUp() {
+        if (entries.none { it.waits }) return
+        if (entries.any { it.waits && it.text == null }) newChatLost = true
+        kept = kept.copy(entries = entries.mapNotNull { if (!it.waits) it else if (it.text == null) null else it.copy(setAside = true) })
     }
 
     private fun replace(clientId: String, by: (ChatEntry) -> ChatEntry?) {
@@ -539,9 +562,7 @@ class Chat(
             clear()
             kept = kept.copy(entries = entries.filter { !it.accepted })
         }
-        if (end == ChatState.NOT_ALLOWED || end == ChatState.OFF || end == ChatState.NO_CHAT) {
-            kept = kept.copy(entries = entries.map { if (it.waits) it.copy(setAside = true) else it })
-        }
+        giveUp()
         say(end, answer.message)
         currentCoroutineContext().ensureActive()
         return null
