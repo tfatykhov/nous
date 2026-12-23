@@ -139,10 +139,11 @@ class ChatFiles:
             return Response(status_code=404)
         return FileResponse(path, stat_result=info, headers=headers, media_type=media_type)
 
-    def _scan(self, cutoff: float) -> tuple[set[UUID], list[Path]]:
+    def _scan(self, cutoff: float) -> tuple[set[UUID], list[Path]] | None:
         present, stale = set(), []
         if not self.root.exists():
-            return present, stale
+            logger.warning("Skipping chat file cleanup because the storage directory is missing")
+            return None
         for path in self.root.iterdir():
             try:
                 file_id = UUID(path.stem)
@@ -159,7 +160,10 @@ class ChatFiles:
     async def sweep(self, before: datetime) -> None:
         """Enforce retention per agent. Only a disk orphan check needs to consider all agents' ids."""
         yesterday = datetime.now(UTC) - timedelta(days=1)
-        present, stale = await asyncio.to_thread(self._scan, yesterday.timestamp())
+        scan = await asyncio.to_thread(self._scan, yesterday.timestamp())
+        if scan is None:
+            return
+        present, stale = scan
         async with self.db.session() as s:
             rows = (
                 await s.execute(
@@ -169,6 +173,9 @@ class ChatFiles:
                     .order_by(ChatFile.created_at, ChatFile.id)
                 )
             ).all()
+            if rows and not present:
+                logger.warning("Skipping chat file cleanup because the storage directory is empty but records exist")
+                return
             total = sum(row.size for row in rows if row.id in present)
             removed = []
             for row in rows:

@@ -39,6 +39,7 @@ import us.fatykhov.nous.companion.core.Node
 import us.fatykhov.nous.companion.core.Tone
 import us.fatykhov.nous.companion.ui.Dimens
 import us.fatykhov.nous.companion.ui.Hairline
+import us.fatykhov.nous.companion.ui.LocalLine
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousType
@@ -69,7 +70,7 @@ private fun Tile(content: @Composable ColumnScope.() -> Unit) = Column(
 
 /** How wide a card is inside: 16 dp are kept free at the edge of the page and 16 dp at the edge of the card. */
 @Composable
-internal fun roomInCard(): Dp = minOf(LocalConfiguration.current.screenWidthDp.dp, Dimens.line + Dimens.edge * 2) - Dimens.edge * 4
+internal fun roomInCard(): Dp = minOf(LocalConfiguration.current.screenWidthDp.dp, LocalLine.current + Dimens.edge * 2) - Dimens.edge * 4
 
 @Composable
 private fun rows(host: us.fatykhov.nous.companion.ui.SurfaceHost, node: Node.Render, key: String): Pair<List<JsonObject>, Int?> {

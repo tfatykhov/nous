@@ -2,20 +2,7 @@ package us.fatykhov.nous.companion.ui
 
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -28,9 +15,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -57,7 +41,6 @@ sealed interface Route {
     data class Surface(val id: String, val from: Route = Inbox) : Route
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     val t = if (isSystemInDarkTheme()) Themes.night else Themes.day
@@ -82,6 +65,8 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // A phone that is not paired or may not chat yet is not meant: the chat tells it what to do.
     val noChat = chatState == ChatState.OFF || chatState == ChatState.NO_CHAT
     val home = if (noChat) Route.Inbox else Route.Chat
+    // Then the cards have the whole window: a pane that only says so would lead to the pane beside it.
+    val chat = !noChat && chatState != ChatState.NOT_ALLOWED
     // Without a chat the app opens on the cards: once, at the first answer, and only while the person has not gone anywhere yet.
     var opened by rememberSaveable(configured) { mutableStateOf(false) }
     LaunchedEffect(configured, route, chatState) {
@@ -93,25 +78,21 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     val screen: @Composable (Route) -> Unit = { shown ->
         when (shown) {
             Route.Chat -> ChatScreen(graph, place, openCard = { navigate(Route.Surface(it, Route.Chat)) }, openCards = { navigate(Route.Inbox) }, openSettings = { navigate(Route.Settings) })
-            Route.Inbox -> InboxScreen(graph, navigate)
+            // Beside the chat a card covers nothing but this list, so Back leads to the chat when the tablet is held upright.
+            Route.Inbox -> InboxScreen(graph) { navigate(if (route == Route.Chat && it is Route.Surface) it.copy(from = Route.Chat) else it) }
             Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }) { navigate(home) }
             is Route.Surface -> key(shown.id) { SurfaceScreen(graph, shown.id) { navigate(shown.from) } }
         }
     }
     NousThemed(t) {
         CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }, LocalOpenPairing provides openPairing, LocalZone provides zone) {
-            // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
-            Column(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-                val bar = configured && !pairing && route !is Route.Surface && !WindowInsets.isImeVisible   // the keyboard needs the room more
-                Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)) else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)))) {
-                    if (pairing) PairScreen(graph, onBack = { pairing = false }) { pairing = false; configured = true }
-                    else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }
-                    else {
-                        BackHandler(enabled = route !is Route.Surface && route != home) { navigate(home) }   // before the screen: what that has open goes first
-                        screen(route)
-                    }
-                }
-                if (bar) BottomBar(route, graph.store.ordered().count(::needsYou), navigate)
+            // Before the screens: what these have open goes first.
+            val bothShown = route == Route.Inbox && chat && windowLayout() == WindowLayout.TWO_PANES   // the cards beside the chat: Back leaves the app
+            BackHandler(enabled = configured && !pairing && route !is Route.Surface && route != home && !bothShown) { navigate(home) }
+            AppShell(graph, route, alone = pairing || !configured, chat, navigate) { shown ->
+                if (pairing) PairScreen(graph, onBack = { pairing = false }) { pairing = false; configured = true }
+                else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }
+                else screen(shown)
             }
         }
     }
