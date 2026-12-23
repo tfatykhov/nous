@@ -63,8 +63,8 @@ _HR_RE = re.compile(r"^-{3,}$", re.MULTILINE)  # ---
 # Additional patterns for HTML conversion
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")  # **bold**
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")  # `inline code`
-_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")  # [text](url)
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_LINK_RE = re.compile(r"\[([^\]]+)(?:\]\(([^)]*)(\)?))?")  # [text](url)
+_HTML_TAG_RE = re.compile(r"<[^>]+(>?)")
 
 # ---- F099 Phase 2d: the owner's actions ------------------------------------------------------------------------
 # Deterministic: parsed in code, sent to the REST routes, never to a model (what the bot does not consume goes on to
@@ -333,7 +333,7 @@ def sanitize_telegram(text: str) -> str:
 
     def _stash_block(match: re.Match) -> str:
         stash.append(match.group(0))
-        return f"\x00CODEBLOCK{len(stash) - 1}\x00"
+        return f"\x00CODEBLOCK{len(stash) - 1}\x01"
 
     text = _FENCED_BLOCK_RE.sub(_stash_block, text)
 
@@ -353,10 +353,15 @@ def sanitize_telegram(text: str) -> str:
     text = re.sub(r"\n{3,}", "\n\n", text)
 
     # Restore fenced code blocks
-    for i, block in enumerate(stash):
-        text = text.replace(f"\x00CODEBLOCK{i}\x00", block)
+    text = _restore(text, "CODEBLOCK", stash)
 
     return text.strip()
+
+
+def _restore(text: str, kind: str, stash: list[str]) -> str:
+    """Put stashed pieces back in place of their markers (start and end differ, so none begins at another's end)."""
+    pieces = {f"\x00{kind}{i}\x01": piece for i, piece in enumerate(stash)}
+    return re.sub(rf"\x00{kind}\d+\x01", lambda m: pieces.get(m[0], m[0]), text)
 
 
 def _table_row_to_bullet(match: re.Match) -> str:
@@ -388,7 +393,7 @@ def format_telegram_html(text: str) -> str:
 
     def _stash_code(match: re.Match) -> str:
         code_stash.append(match.group(0))
-        return f"\x00CODEBLOCK{len(code_stash) - 1}\x00"
+        return f"\x00CODEBLOCK{len(code_stash) - 1}\x01"
 
     text = _FENCED_BLOCK_RE.sub(_stash_code, text)
 
@@ -397,7 +402,7 @@ def format_telegram_html(text: str) -> str:
 
     def _stash_inline(match: re.Match) -> str:
         inline_stash.append(match.group(1))
-        return f"\x00INLINE{len(inline_stash) - 1}\x00"
+        return f"\x00INLINE{len(inline_stash) - 1}\x01"
 
     text = _INLINE_CODE_RE.sub(_stash_inline, text)
 
@@ -417,7 +422,7 @@ def format_telegram_html(text: str) -> str:
     text = _BOLD_RE.sub(r"<b>\1</b>", text)
 
     # 7. Convert [text](url) → <a href="url">text</a>
-    text = _LINK_RE.sub(r'<a href="\2">\1</a>', text)
+    text = _LINK_RE.sub(lambda m: f'<a href="{m[2]}">{m[1]}</a>' if m[2] and m[3] else m[0], text)
 
     # 8. Remove horizontal rules
     text = _HR_RE.sub("", text)
@@ -428,7 +433,8 @@ def format_telegram_html(text: str) -> str:
     # 10. Restore inline code as <code> (with HTML escaping)
     for i, code in enumerate(inline_stash):
         escaped = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        text = text.replace(f"\x00INLINE{i}\x00", f"<code>{escaped}</code>")
+        inline_stash[i] = f"<code>{escaped}</code>"
+    text = _restore(text, "INLINE", inline_stash)
 
     # 11. Restore code blocks as <pre> (with HTML escaping)
     for i, block in enumerate(code_stash):
@@ -438,21 +444,17 @@ def format_telegram_html(text: str) -> str:
             code = block_match.group(2).rstrip()
             code = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             if lang:
-                text = text.replace(
-                    f"\x00CODEBLOCK{i}\x00",
-                    f'<pre><code class="language-{lang}">{code}</code></pre>',
-                )
+                code_stash[i] = f'<pre><code class="language-{lang}">{code}</code></pre>'
             else:
-                text = text.replace(f"\x00CODEBLOCK{i}\x00", f"<pre>{code}</pre>")
-        else:
-            text = text.replace(f"\x00CODEBLOCK{i}\x00", block)
+                code_stash[i] = f"<pre>{code}</pre>"
+    text = _restore(text, "CODEBLOCK", code_stash)
 
     return text.strip()
 
 
 def _strip_html_tags(text: str) -> str:
     """Strip HTML tags and unescape entities for plain text fallback."""
-    text = _HTML_TAG_RE.sub("", text)
+    text = _HTML_TAG_RE.sub(lambda m: "" if m[1] else m[0], text)
     text = text.replace("&lt;", "<")
     text = text.replace("&gt;", ">")
     text = text.replace("&amp;", "&")

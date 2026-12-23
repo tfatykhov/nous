@@ -325,6 +325,25 @@ class TestStripHtmlTags:
         assert _strip_html_tags(text) == "Hello, world!"
 
 
+class TestReply:
+    """Every link, tag and code piece of a long reply is converted and stays in its place."""
+
+    def test_links_and_code(self):
+        text = "\n".join(f"[page {i}](https://example.com/{i}) has `code {i}`:\n```\ntext {i}\n```" for i in range(300))
+        assert format_telegram_html(text) == "\n".join(
+            f'<a href="https://example.com/{i}">page {i}</a> has <code>code {i}</code>:\n<pre>text {i}</pre>'
+            for i in range(300)
+        )
+        assert sanitize_telegram(text) == text
+
+    def test_tags(self):
+        assert _strip_html_tags("".join(f"<b>{i}</b> " for i in range(300))) == "".join(f"{i} " for i in range(300))
+
+    def test_words_between_code_pieces(self):
+        assert format_telegram_html("```\na\n```INLINE1`b`") == "<pre>a</pre>INLINE1<code>b</code>"
+        assert sanitize_telegram("```a```CODEBLOCK0```b```") == "```a```CODEBLOCK0```b```"
+
+
 class TestDebugSystemPromptEncoding:
     """Tests for debug output HTML encoding of system prompts (#45).
 
