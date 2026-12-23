@@ -49,5 +49,11 @@
     "steps": {"seconds":240.2,"items":[{"kind":"page","label":"Read a web page","detail":null,"state":"stopped","seconds":229.7,"count":1}]},
     "summary": "1 step, 4 min.",
     "lines": [["Read a web page. Stopped.","3 min 49 sec"],["Thinking and writing","11 sec"]]
+  },
+  {
+    "name": "Under a second",
+    "steps": {"seconds":0.9,"items":[{"kind":"file","label":"Worked with files","detail":null,"state":"done","seconds":0.4,"count":1}]},
+    "summary": "1 step, under 1 sec.",
+    "lines": [["Worked with files","under 1 sec"],["Thinking and writing","under 1 sec"]]
   }
 ]

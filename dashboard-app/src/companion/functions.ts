@@ -23,7 +23,14 @@ export interface EvalContext {
   scope: Scope | null;
   /** Set only by a Button's press: the one place openUrl may run. */
   press?: boolean;
+  /** How many expressions this one is inside of. */
+  depth?: number;
+  /** How much was filled in so far, shared by all expressions of one text. */
+  work?: { filled: number };
 }
+
+/** Thrown at the limits on depth and length; the whole text then stays empty. */
+class TextLimit extends Error {}
 
 type FunctionCall = { call: string; args?: Record<string, unknown>; catalogId?: string };
 
@@ -274,6 +281,18 @@ export function openUrlSafe(url: string): void {
  * and the \${ escape.
  */
 export function formatString(template: string, ctx: EvalContext): string {
+  if (ctx.work) return fill(template, ctx, ctx.work);
+  // Not thrown further: an error while drawing would break the card.
+  try {
+    const work = { filled: 0 };
+    return fill(template, { ...ctx, work }, work);
+  } catch (e) {
+    if (e instanceof TextLimit) return '';
+    throw e;
+  }
+}
+
+function fill(template: string, ctx: EvalContext, work: { filled: number }): string {
   let out = '';
   let i = 0;
   while (i < template.length) {
@@ -282,7 +301,11 @@ export function formatString(template: string, ctx: EvalContext): string {
       i += 3;
     } else if (template[i] === '$' && template[i + 1] === '{') {
       const [expr, next] = scanBraced(template, i + 2);
-      out += toDisplayString(evalExpression(expr.trim(), ctx));
+      const text = toDisplayString(evalExpression(expr.trim(), ctx));
+      // Shared by nested texts, so it is the length of the whole that counts.
+      work.filled += 1 + text.length;
+      if (work.filled > 100_000) throw new TextLimit();
+      out += text;
       i = next;
     } else {
       out += template[i];
@@ -315,7 +338,10 @@ function scanBraced(s: string, start: number): [string, number] {
 }
 
 /** Evaluate one interpolated expression: path, literal, or function call. */
-function evalExpression(expr: string, ctx: EvalContext): unknown {
+function evalExpression(expr: string, outer: EvalContext): unknown {
+  const depth = (outer.depth ?? 0) + 1;
+  if (depth > 100) throw new TextLimit(); // before the stack overflows
+  const ctx = { ...outer, depth };
   if (expr === '') return '';
   // Nested wrapper: ${/path} inside an argument arrives with ${ } intact.
   if (expr.startsWith('${') && expr.endsWith('}')) {

@@ -405,7 +405,7 @@ class OwnerChat:
         if turn.finished:
             return
         turn.finished = True
-        turn.steps.finish()
+        turn.steps.finish(broken_off=status != "done")
         turn.write(text)
         if status == "interrupted" and turn.stopped:
             status = "stopped"

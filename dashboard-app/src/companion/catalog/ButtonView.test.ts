@@ -56,6 +56,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('ButtonView label', () => {
+  it('draws an address in the label as text, so the tap stays with the button', () => {
+    store.apply(null, {
+      version: 'v1.0',
+      createSurface: {
+        surfaceId: SURFACE,
+        catalogId: 'nous-core',
+        components: [
+          { id: 'root', component: 'Button', child: 'l', action: { event: { name: 'x', context: {} } } },
+          { id: 'l', component: 'Text', text: 'Open https://a.b or [**this**](https://c.d)' },
+        ],
+        dataModel: {},
+      },
+    } as never);
+    const { container } = render(Renderer, {
+      props: { surfaceId: SURFACE, componentId: 'root' },
+    });
+    const label = container.querySelector('button')!;
+    expect(label.querySelector('a')).toBeNull();
+    expect(label.textContent?.trim()).toBe('Open https://a.b or this');
+    expect(label.querySelector('strong')?.textContent).toBe('this');
+  });
+});
+
 describe('ButtonView notices', () => {
   it('a press clears the success notice of its sibling buttons only', async () => {
     seed();

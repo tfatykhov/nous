@@ -200,8 +200,10 @@
 
   function toEnd() {
     atEnd = true;
+    const top = scrollY;
     scrollTo?.(0, document.documentElement.scrollHeight);
     lastTop = scrollY;
+    if (lastTop !== top) store.moved(); // the cards moved with it
   }
 
   // What makes the page longer (new text, a card that has loaded, the field growing, a notice above the chat) moves it
@@ -214,11 +216,6 @@
     grown.observe(document.body);
     return () => grown.disconnect();
   });
-
-  function remove(clientId: string) {
-    chat.discard(clientId);
-    field?.focus(); // the button that had it is gone
-  }
 
   /** The pressed button is about to go: a press by keyboard, screen reader (detail 0) or mouse goes on in the field. A
    * finger's does not, since the field would open the keyboard. */
@@ -240,6 +237,8 @@
   async function older(e: MouseEvent) {
     if (loadingOlder) return;
     loadingOlder = true;
+    const wasAtEnd = atEnd;
+    atEnd = false; // who asks for older messages reads there, also when the list is shorter than the window
     const height = document.documentElement.scrollHeight;
     const top = scrollY;
     await chat.loadOlder();
@@ -250,6 +249,7 @@
     // Hold the place, unless the browser has done so itself (it does not at the very top).
     const grown = document.documentElement.scrollHeight - height;
     if (scrollY === top && grown > 0) scrollBy(0, grown);
+    if (grown <= 0) atEnd = wasAtEnd; // nothing came
   }
 
   // ---- said once to a screen reader; the growing text is not a live region ----
@@ -313,7 +313,7 @@
       void tick().then(() => scrollTo?.(0, place ?? 0));
     }
     return () => {
-      place = atEnd ? null : scrollY;
+      place = atEnd ? null : lastTop; // not scrollY: the list is gone by now, and the page has moved up
       chat.close();
     };
   });
@@ -374,7 +374,7 @@
               {:else if m.state === 'failed'}
                 <span class="bad">Not sent{m.error ? `. ${m.error}` : ''}</span>
                 {#if !m.final}<button class="link" onclick={(e) => (chat.retry(m.clientId), refocus(e))}>Send again</button>{/if}
-                <button class="link" onclick={() => remove(m.clientId)}>Remove</button>
+                <button class="link" onclick={(e) => (chat.discard(m.clientId), refocus(e))}>Remove</button>
               {:else if stuck >= 0 && m.state === 'sending' && chat.pending.indexOf(m) > stuck}
                 <span>Waits for the message above</span>
               {:else}

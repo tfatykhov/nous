@@ -47,6 +47,11 @@ describe('Text — markdown rendering', () => {
     expect(items).toEqual(['List item 1', 'List item 2']);
   });
 
+  it('counts a numbered list on after a blank line', () => {
+    const { container } = renderText('1. Stop\n\n2. Copy\n\n3. Start');
+    expect(Array.from(container.querySelectorAll('ol')).map((ol) => ol.start)).toEqual([1, 2, 3]);
+  });
+
   it('renders an allowed link with target and rel', () => {
     const { container } = renderText('[Link to Google](https://google.com)');
     const a = container.querySelector('a')!;
@@ -66,6 +71,25 @@ describe('Text — markdown rendering', () => {
     const { container } = renderText('<img src=x onerror=alert(1)> plain');
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).toContain('<img src=x onerror=alert(1)>');
+  });
+
+  it('lets no address or picture bring in markup, a script or another scheme', () => {
+    const hostile = [
+      '![<img src=x onerror=alert(1)>](https://a.b/"onmouseover="alert(1))',
+      '![x](javascript:alert(1)) [y](data:text/html,<script>alert(1)</script>) ![](vbscript:x)',
+      'https://a.b/"><script>alert(1)</script> javascript:https://a.b view-source:x',
+      '[<b>z</b>](https://a.b/<script>)',
+    ];
+    const { container } = renderText(hostile.join('\n\n'));
+    expect(container.querySelector('img, script, b')).toBeNull();
+    const links = Array.from(container.querySelectorAll('a'));
+    expect(links.length).toBeGreaterThan(2);
+    for (const a of links) {
+      expect(a.getAttribute('href')).toMatch(/^https:\/\/a\.b/);
+      expect(['class', 'href', 'rel', 'target']).toEqual(expect.arrayContaining(a.getAttributeNames()));
+    }
+    expect(container.textContent).toContain('x (javascript:alert(1))');
+    expect(container.textContent).toContain('<script>alert(1)</script>');
   });
 
   it('renders inline code and fenced code blocks', () => {

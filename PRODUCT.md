@@ -79,7 +79,7 @@ Out of scope or undecided:
 
 ## Brand Commitments
 
-- **Name:** Nous (Greek: mind, intellect). The companion installs under the name "Nous".
+- **Name:** Nous (Greek: mind, intellect). The web companion installs under the name "Nous web".
 - **Vocabulary:** Minsky's Society of Mind is the conceptual frame, and its vocabulary is product terminology (organs, frames, censors).
 
 ## Evidence on Hand
