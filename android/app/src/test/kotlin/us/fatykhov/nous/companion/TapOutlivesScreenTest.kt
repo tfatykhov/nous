@@ -43,14 +43,13 @@ class TapOutlivesScreenTest {
 
     @After fun close() { server.close(); call?.close() }
 
-    private fun open() {
+    private fun open(components: String = """{"id":"root","component":"Column","children":["go","no"]},
+            {"id":"go","component":"Button","child":"goText","action":{"event":{"name":"go"}}},{"id":"goText","component":"Text","text":"Go"},
+            {"id":"no","component":"Button","child":"noText","action":{"event":{"name":"no"}}},{"id":"noText","component":"Text","text":"No"}""") {
         graph = AppGraph(ApplicationProvider.getApplicationContext())
         graph.settings.baseUrl = "http://127.0.0.1:${server.localPort}"
         graph.store.connection = Connection.LIVE
-        graph.store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","components":[
-            {"id":"root","component":"Column","children":["go","no"]},
-            {"id":"go","component":"Button","child":"goText","action":{"event":{"name":"go"}}},{"id":"goText","component":"Text","text":"Go"},
-            {"id":"no","component":"Button","child":"noText","action":{"event":{"name":"no"}}},{"id":"noText","component":"Text","text":"No"}]}}""").jsonObject)
+        graph.store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","components":[$components]}}""").jsonObject)
         rule.setContent { CompanionApp(graph, route) { } }
     }
 
@@ -82,13 +81,37 @@ class TapOutlivesScreenTest {
         assertThrows(SocketTimeoutException::class.java) { s.getInputStream().readBytes() }
     }
 
-    @Test fun two_buttons_pressed_at_once_send_one_answer() {
-        open()
-        val clicks = listOf("Go", "No").map { rule.onNodeWithText(it).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
-        rule.runOnUiThread { clicks.forEach { it() } }   // before the card is drawn again with its buttons off
+    /** Presses both before the card is drawn again with its buttons off. */
+    private fun pressedAtOnceSendOne(first: String, second: String) {
+        val clicks = listOf(first, second).map { rule.onNodeWithText(it).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
+        rule.runOnUiThread { clicks.forEach { it() } }
         call = server.accept()
         server.soTimeout = 1000
         assertThrows(SocketTimeoutException::class.java) { server.accept() }
+    }
+
+    @Test fun two_buttons_pressed_at_once_send_one_answer() {
+        open()
+        pressedAtOnceSendOne("Go", "No")
+    }
+
+    private fun openFooter() = open("""{"id":"root","component":"AppFooter","agentActions":[{"id":"go","label":"Go"},{"id":"no","label":"No"}]}""")
+
+    @Test fun two_actions_of_a_footer_pressed_at_once_send_one() {
+        openFooter()
+        pressedAtOnceSendOne("Go", "No")
+    }
+
+    @Test fun a_refresh_pressed_together_with_close_is_not_sent() {
+        openFooter()
+        rule.onNodeWithText("close").performClick()
+        pressedAtOnceSendOne("sure? close", "refresh")
+    }
+
+    @Test fun a_close_pressed_together_with_refresh_is_not_sent() {
+        openFooter()
+        rule.onNodeWithText("close").performClick()
+        pressedAtOnceSendOne("refresh", "sure? close")
     }
 
     @Test fun a_card_opened_again_waits_for_the_reply_to_its_first_tap() {

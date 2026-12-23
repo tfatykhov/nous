@@ -142,9 +142,10 @@ fun AppFooterView(node: Node.Render) {
     }
     val refine = opts("refineOptions"); val actions = opts("agentActions")
     val showRefresh = (node.props["showRefresh"] as? JsonPrimitive)?.content != "false"
-    fun act(id: String) { if (locked) return; error = ""; val token = host.store.beginActivity(host.surfaceId, ActivityKind.ACT, id)
+    fun taken() = closing || host.store.activity[host.surfaceId] != null   // read at the tap: two buttons can be pressed before the footer is drawn again
+    fun act(id: String) { if (locked || taken()) return; error = ""; val token = host.store.beginActivity(host.surfaceId, ActivityKind.ACT, id)
         scope.launch { var held = false; try { val r = host.engine.postAction(host.surfaceId, "app.act", node.componentId, buildJsonObject { put("actionId", id) }); if (r.ok) held = host.store.holdForStamp(host.surfaceId, token) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
-    fun call(name: String, args: JsonObject, kind: ActivityKind, id: String) { if (locked) return; error = ""; val token = host.store.beginActivity(host.surfaceId, kind, id)
+    fun call(name: String, args: JsonObject, kind: ActivityKind, id: String) { if (locked || taken()) return; error = ""; val token = host.store.beginActivity(host.surfaceId, kind, id)
         scope.launch { var held = false; try { val r = host.engine.callAgentFunction(host.surfaceId, name, args); if (r.ok) held = host.store.holdForModel(host.surfaceId, token, ActivityRules.responseSeq(r.value)) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
     @Composable fun Ctl(label: String, pressed: Boolean, enabled: Boolean, primary: Boolean = false, onClick: () -> Unit) {
         us.fatykhov.nous.companion.ui.NousButton(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(999.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
@@ -158,6 +159,7 @@ fun AppFooterView(node: Node.Render) {
             for ((id, label) in refine) Ctl(label, pressed = activity?.kind == ActivityKind.REFINE && activity.id == id, enabled = !locked) { call("app.refine", buildJsonObject { put("id", id) }, ActivityKind.REFINE, id) }
             if (showRefresh) Ctl(if (activity?.kind == ActivityKind.REFRESH) "Refreshing" else "refresh", pressed = activity?.kind == ActivityKind.REFRESH, enabled = !locked) { call("app.refresh", JsonObject(emptyMap()), ActivityKind.REFRESH, "refresh") }
             Ctl(if (armed && closeArm.armed) "sure? close" else "close", pressed = false, enabled = live && !inFlight && !closing) {
+                if (taken()) return@Ctl
                 val ids = closeArm.tap(listOf(host.surfaceId)); armed = ids == null
                 if (ids != null) { closing = true; scope.launch { val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap())); if (!r.ok) { error = r.message; refusal = r.refusal; closing = false } } }
             }
