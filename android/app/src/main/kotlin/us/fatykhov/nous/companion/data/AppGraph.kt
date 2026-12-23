@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import us.fatykhov.nous.companion.push.PushManager
+import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.SecretBox
 import us.fatykhov.nous.companion.core.SurfaceStore
@@ -41,6 +42,11 @@ class AppGraph(
     /** Read like the store: each time the engine changes a value that a screen shows, it changes the store right after. */
     val engine: SyncEngine = SyncEngine(store, http, mainScope, tokenSent = ::tokenSent)
         get() = field.also { storeChanges.intValue }
+    private val chatChanges = mutableIntStateOf(0)
+    /** Read like the store, with a count of its own: a typed character draws no card again. */
+    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent)
+        .apply { onChange { chatChanges.intValue++ } }
+        get() = field.also { chatChanges.intValue }
 
     /**
      * Whether [address] (the configured one, or one that is being typed) is plain http on a build that will
