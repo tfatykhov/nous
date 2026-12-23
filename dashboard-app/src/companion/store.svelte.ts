@@ -343,6 +343,11 @@ export class SurfaceStore {
    * card also waits when another one changed. */
   private movedAt = -Infinity;
 
+  /** The page itself moved its cards, as the chat does when it follows new text. */
+  moved(): void {
+    this.movedAt = performance.now();
+  }
+
   /** What a press hears for half a second after that, else ''. It is not
    * sent then: the person looks at the card as it is now and presses again. */
   justMoved(): string {

@@ -189,8 +189,10 @@
 
   function toEnd() {
     atEnd = true;
+    const top = scrollY;
     scrollTo?.(0, document.documentElement.scrollHeight);
     lastTop = scrollY;
+    if (lastTop !== top) store.moved(); // the cards moved with it
   }
 
   // What makes the page longer (new text, a card that has loaded, the field growing, a notice above the chat) moves it

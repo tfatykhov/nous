@@ -272,6 +272,49 @@ describe('what the screen says', () => {
     expect(top).toBe(3400);
   });
 
+  it('sends no press on a card just after the chat followed new text, but does after a scroll by hand', async () => {
+    let grown = () => {};
+    let height = 2000;
+    let top = 1400;
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { grown = cb; } observe() {} disconnect() {} }); // prettier-ignore
+    vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => height);
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => top);
+    vi.stubGlobal('innerHeight', 600);
+    vi.stubGlobal('scrollTo', (_x: number, y: number) => (top = Math.min(y, height - 600)));
+    const post = vi.spyOn(transport, 'postAction').mockResolvedValue({ ok: true, message: '' });
+    store.apply(null, {
+      version: 'v1.0',
+      createSurface: {
+        surfaceId: 'nous:chat:micro_app:a', catalogId: 'nous-core', dataModel: {}, metadata: { extensions: { com_nous_nonce: 'n' } },
+        components: [{ id: 'root', component: 'Button', child: 'l', action: { event: { name: 'go' } } }, { id: 'l', component: 'Text', text: 'Go' }],
+      },
+    } as never); // prettier-ignore
+    await show([message({ parts: [surface()] }), running()]);
+
+    grown(); // nothing moved: the page is at its end already
+    await fireEvent.click(button('Go'));
+    expect(post).toHaveBeenCalledTimes(1);
+
+    height = 2100;
+    grown();
+    expect(top).toBe(1500);
+    await fireEvent.click(button('Go'));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert').textContent).toBe('The page just changed. Check it and press again.');
+    clock += 500;
+    await fireEvent.click(button('Go'));
+    expect(post).toHaveBeenCalledTimes(2);
+
+    top = 1000;
+    await fireEvent.scroll(window);
+    height = 2200;
+    grown(); // the reader has moved up: the chat does not follow
+    await fireEvent.click(button('Go'));
+    expect(post).toHaveBeenCalledTimes(3);
+    top = 1600; // at the end again: the next test starts there
+    await fireEvent.scroll(window);
+  });
+
   it('looks again whether the chat is on', async () => {
     await show([], 'off');
     const before = vi.mocked(chat.open).mock.calls.length;
