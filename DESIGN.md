@@ -279,7 +279,7 @@ components:
 
 **Creative North Star: "The Agent's Mind, Visible"**
 
-Two surfaces share one world. The dashboard is a nineteen-screen reading room for one expert reader; the companion is a phone-first column of cards the agent composes. Both sit on a cool chart-paper ground with white rounded cards, deep Atlantic-blue navigation, and dark ink. There is one look and no look switch.
+Three surfaces share one world. The dashboard is a nineteen-screen reading room for one expert reader; the companion is a phone-first column of cards the agent composes; the Android app shows the same cards on a phone. All sit on a cool chart-paper ground with white rounded cards, deep Atlantic-blue navigation, and dark ink. There is one look and no look switch; the Android app also has a dark one, which follows the phone. The last section, [Android app](#android-app), says what else differs there.
 
 Meaning is carried by plain words and colour. A turn is tinted with the colour of the frame the agent was in, the frame is named in a word, and a frame change is said in one sentence with its reason. A status is a word in a tinted pill. Nothing is encoded in an invented symbol. The app icon is the one picture: a capital N whose right leg is an amber bookmark ribbon, chosen by the owner on 2026-12-22.
 
@@ -312,7 +312,7 @@ A cool, low-chroma paper and ink, one deep navy for structure and action, and sm
 - **Companion marks** (`ok-mark`, `warn-mark`): a status tone drawn as a chart line, swatch or meter band in the companion, tuned to stay apart under red-green colour blindness.
 
 ### Neutral
-- **Chart Paper** (`chart-paper`, #eef2f3): the page ground on both surfaces.
+- **Chart Paper** (`chart-paper`, #eef2f3): the page ground on all three surfaces.
 - **Card White** (`card-white`): cards, fields, the selected pill.
 - **Wash** (`wash`): hovered rows, flat tiles inside a card, code and result blocks, the track behind a pill group.
 - **Rule** (`rule`): 1px row dividers, chart grids, tracks.
@@ -494,3 +494,56 @@ State changes take 0.2s on a decelerating curve (`cubic-bezier(0.16, 1, 0.3, 1)`
 - **Don't** let the Overview timeline lead or dominate its page.
 - **Don't** format a date with the browser's locale or local-time getters, or print a cut ISO date.
 - **Don't** describe or restyle the companion's legacy themes as part of this world.
+
+## Android app
+
+The Android app (F097) shows the companion's cards on a phone. It belongs to the same world: what stands above about colours, words, figures and timestamps holds for it too, except for what follows. `Theme.kt` holds every colour and text style of the app, and the sizes that all screens share. `Parts.kt` and `Buttons.kt` hold the parts that its screens share.
+
+### Colours by day and in the dark
+By day the app has the colours of this document. When the phone is set to dark, it has a second set. There is no switch in the app, and the theme that a card names changes nothing.
+
+| Where | By day | In the dark |
+|---|---|---|
+| Page | `chart-paper` | #0b1521 |
+| Card, field | `card-white` | #132235 |
+| Tile, pressed button | `wash` | #1a2d44 |
+| Text | `ink` | #e6eef5 |
+| Second text, chart axis | `ink-muted` | #9fb6c9 |
+| Thin line, chart grid | `rule` | #263c55 |
+| Edge of a button | `control-rule` | #3f5b78 |
+| Edge of a field, second chart series | `field-rule` | #6b86a1 |
+| Filled button | `atlantic` | #86a9d4 |
+| Words on a filled button | `card-white` | #0b1f36 |
+| Pressed filled button, first chart series | `series-0` | #b2c7dc |
+| Link | `link-blue` | #9db8ff |
+| Bar at the top | `atlantic` | #12304f |
+| Title in that bar | `card-white` | #ffffff |
+| Second line and state pill in that bar | `rail-ink` | #b2c7dc |
+| Good | `ok-text` on `ok-tint` | #86d3a0 on #153526 |
+| Warning | `warn-text` on `warn-tint` | #e9bd72 on #362a12 |
+| Error | `error-text` on `error-tint` | #ffa49c on #3d1d20 |
+| Waiting | `waiting` on `waiting-tint` | #c4b5fd on #2b2549 |
+| Information | `info-text` on `info-tint` | #8fc4ec on #16324a |
+| Third chart series | `series-3` | #d479c0 |
+| Fourth chart series | `series-4` | #d0620d |
+
+A card that needs nothing any more is `wash` by day and has the colour of the page in the dark. Text has a contrast of at least 4.5 to 1 on every ground it stands on. The edge of a field and the lines and bars of a chart have at least 3 to 1. `LookBaseTest` measures both looks.
+
+### Letters
+Archivo is part of the app, so it is there without a network. Code is set in the phone's own monospace font, because Red Hat Mono is not part of the app. Sizes are in sp, so they grow with the phone's text size: body text is 16, a card's title 18, the title in the bar 20, the value of a tile 22, a button 15, a hint or a time 14. Nothing is smaller than 13. `NousType` in `Theme.kt` has every style. At 200% nothing is cut: what no longer fits beside something goes below it.
+
+### Distances and shapes
+`Dimens` in `Theme.kt` names the five sizes that all screens share, in dp. A page keeps 16 from the edge, and its text never runs wider than 640. There is one column, also on a tablet. A card has the 18 radius. A tile and a field have 12 (a field on the web has 8). Everything one can press is at least 48 high (in the web companion 44); only a link inside a text and a point of the memory graph can be smaller.
+
+### Parts
+- **Bar at the top:** on every screen, in Atlantic, also behind the phone's status bar. It has the title and, after Connect and Pair, the state of the connection as a word on a light pill: Live, Connecting, Resyncing, Not connected, Not paired. A screen opened from another one also has "Back", and an open app a second line with the time of its last update.
+- **Bar at the bottom:** "Cards" and "Settings" in equal halves; the current one is a pill drawn like a card. The number of cards that need the owner is a round badge beside "Cards" and is read out with it ("Cards, 2 need you"). The bar is not there on an open card, during Connect and Pair, and while the keyboard is open.
+- **Card:** by day it has Android's own shadow, tinted Atlantic from Android 9 on. In the dark, and when it needs nothing any more, it has a line of 1 dp instead.
+- **Tile:** flat `wash`, as on the web, with 12 at its sides and 10 above and below. Up to three figures stand in a row, in equal columns; one that does not fit there gets a row of its own.
+- **Button:** the four kinds above, called `Primary`, `Default` (outline), `Borderless` (ghost) and `Danger` (destructive); a full pill. A press makes it 4% smaller. A paused button is drawn at 45%; a screen reader calls it disabled, and it keeps the keyboard's focus.
+- **Field:** its name stands above it, a hint below. A mistake takes the place of the hint and is read out.
+- **Value row:** a name at the left and its value at the right, or below it when both do not fit.
+- **Status pill:** the tints above, about 24 high. In the bar at the top, "Not connected" and "Not paired" have the warning colours.
+- **Time:** the app writes "Dec 22 14:02", in the phone's own time and without a zone, because it is read on a phone and not next to server logs. Only the record of the last crash says UTC, because it is read beside them. A time inside a text from Nous stays as Nous wrote it.
+- **Question first:** what cannot be taken back asks in a dialog. One button says what happens ("Close for good"), the other what does not ("Keep it"). The web asks with a second tap.
+- **Notice:** a screen that only says something has what happened, what to do, and at most one filled button.

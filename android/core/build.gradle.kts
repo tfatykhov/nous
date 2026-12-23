@@ -31,6 +31,8 @@ tasks.withType<Test>().configureEach {
     workingDir = projectDir
     // Relative, so the build-cache key is machine-independent (spec §7.1).
     systemProperty("nous.repoRoot", "../..")
+    // The app writes times in the zone of the phone: here always UTC, whatever the computer uses.
+    systemProperty("user.timezone", "UTC")
     // Declared as inputs so a change to a golden vector or a catalog can
     // never leave this task UP-TO-DATE or FROM-CACHE.
     val root = rootProject.layout.projectDirectory.dir("..")

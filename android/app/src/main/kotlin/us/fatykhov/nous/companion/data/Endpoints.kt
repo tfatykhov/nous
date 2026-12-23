@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion.data
 
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import us.fatykhov.nous.companion.core.Endpoint
 
@@ -11,4 +12,8 @@ import us.fatykhov.nous.companion.core.Endpoint
  */
 object Endpoints {
     fun of(url: String): Endpoint? = url.trim().toHttpUrlOrNull()?.let { Endpoint(it.scheme, it.host, it.port) }
+
+    /** Scheme, host and port of a typed address: a page's address copied from the browser leads to the same Nous. */
+    fun address(url: String): String =
+        url.trim().toHttpUrlOrNull()?.let { HttpUrl.Builder().scheme(it.scheme).host(it.host).port(it.port).build().toString().trimEnd('/') }.orEmpty()
 }

@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.time.OffsetDateTime
-import java.time.format.DateTimeParseException
 
 /**
  * F092.4 activity indicator — the pure part, ported from `activity.ts`.
@@ -44,10 +43,10 @@ object ActivityRules {
     /** F092.2 fallback only: used when a stamp predates the server's `timeout_s`. */
     const val PENDING_STALE_FALLBACK_MS = 5L * 60 * 1000
 
-    /** Epoch ms of an ISO stamp, or null when it does not parse (JS Date.parse → NaN). */
+    /** Epoch ms of an ISO stamp, or null when it does not parse or is too far off (JS Date.parse → NaN). */
     fun parseIsoMs(s: String?): Long? {
         if (s.isNullOrEmpty()) return null
-        return try { OffsetDateTime.parse(s).toInstant().toEpochMilli() } catch (_: DateTimeParseException) { null }
+        return try { OffsetDateTime.parse(s).toInstant().toEpochMilli() } catch (_: Exception) { null }
     }
 
     /** `value.seq` when it is a positive integer, else null. */

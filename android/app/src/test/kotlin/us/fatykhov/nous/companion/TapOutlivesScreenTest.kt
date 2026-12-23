@@ -5,7 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -83,7 +85,7 @@ class TapOutlivesScreenTest {
 
     /** Presses both before the card is drawn again with its buttons off. */
     private fun pressedAtOnceSendOne(first: String, second: String) {
-        val clicks = listOf(first, second).map { rule.onNodeWithText(it).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
+        val clicks = listOf(first, second).map { rule.onNode(hasText(it) and if (it == "Close for good") hasAnyAncestor(isDialog()) else isEnabled()).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
         rule.runOnUiThread { clicks.forEach { it() } }
         call = server.accept()
         server.soTimeout = 1000
@@ -104,14 +106,31 @@ class TapOutlivesScreenTest {
 
     @Test fun a_refresh_pressed_together_with_close_is_not_sent() {
         openFooter()
-        rule.onNodeWithText("close").performClick()
-        pressedAtOnceSendOne("sure? close", "refresh")
+        rule.onNodeWithText("Close for good").performClick()
+        pressedAtOnceSendOne("Close for good", "Refresh")
     }
 
     @Test fun a_close_pressed_together_with_refresh_is_not_sent() {
         openFooter()
-        rule.onNodeWithText("close").performClick()
-        pressedAtOnceSendOne("refresh", "sure? close")
+        rule.onNodeWithText("Close for good").performClick()
+        pressedAtOnceSendOne("Refresh", "Close for good")
+    }
+
+    /** One lock for the whole card: a button in its content and one of the footer. */
+    private fun openBoth() = open("""{"id":"root","component":"Column","children":["go","footer"]},
+        {"id":"go","component":"Button","child":"goText","action":{"event":{"name":"go"}}},{"id":"goText","component":"Text","text":"Go"},
+        {"id":"footer","component":"AppFooter"}""")
+
+    @Test fun a_footer_button_pressed_together_with_one_in_the_card_is_not_sent() {
+        openBoth()
+        pressedAtOnceSendOne("Go", "Refresh")
+        for (label in listOf("Refresh", "Close for good")) rule.onNodeWithText(label).assertIsNotEnabled()
+    }
+
+    @Test fun a_button_in_the_card_pressed_together_with_one_of_the_footer_is_not_sent() {
+        openBoth()
+        pressedAtOnceSendOne("Refresh", "Go")
+        rule.onNodeWithText("Go").assertIsNotEnabled()
     }
 
     @Test fun a_card_opened_again_waits_for_the_reply_to_its_first_tap() {

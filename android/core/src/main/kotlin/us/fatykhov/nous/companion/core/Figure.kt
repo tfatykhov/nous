@@ -2,7 +2,8 @@ package us.fatykhov.nous.companion.core
 
 /**
  * ScoreCard value classifier (port of `figure.ts`): is a row value a FIGURE
- * (preformatted scalar datum) or PROSE? Length is never a criterion. The
+ * (preformatted scalar datum) or PROSE? Length is no criterion, except that a
+ * text far longer than any figure is PROSE: matching it takes too much memory. The
  * regexes are copied verbatim and compiled through [JsRegex], which spells
  * out `\s` (NBSP/NNBSP…) and `\d` (ASCII) the way JS reads them on BOTH the
  * JVM and Android; `\p{L}`/`\p{Nd}`/`\p{Sc}`/`\p{M}` are portable as written.
@@ -60,8 +61,21 @@ object Figure {
 
     fun isTightUnit(unit: String): Boolean = ure("""^(?:$PERCENT|[°′″])""").containsMatchIn(unit)
 
+    private val MONEY = ure("^$SYMBOL$")
+    private val SIGNED = ure("""^($SIGN?)(\p{Nd}.*)$""")
+
+    /** A value with its unit: the sign of a currency before the number ("€920", "-€5"), every other unit behind it ("214 kWh", "920 EUR", "12%"). */
+    fun withUnit(value: String, unit: String): String {
+        val number = if (MONEY.matches(unit)) SIGNED.matchEntire(value) else null
+        return when {
+            number != null -> number.groupValues.let { (_, sign, digits) -> "$sign$unit$digits" }
+            unit.isEmpty() || isTightUnit(unit) -> "$value$unit"
+            else -> "$value $unit"
+        }
+    }
+
     fun isFigureValue(value: String): Boolean {
         val v = value.replace(BIDI, "").trim()
-        return v == "" || PATTERNS.any { it.matches(v) }
+        return v == "" || v.length <= 200 && PATTERNS.any { it.matches(v) }
     }
 }

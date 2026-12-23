@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import us.fatykhov.nous.companion.core.Pairing
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.RedeemOutcome
+import us.fatykhov.nous.companion.lastCrash
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.TokenState
 
@@ -71,19 +72,27 @@ class PairingActions(private val graph: AppGraph) {
      * Stop syncing, delete this installation's push row while the token still
      * works, revoke the device (when paired here), then clear the pairing and
      * every setting. Each step is bounded and best effort: a dead server must
-     * not trap the owner on this phone. [onDone] runs at the end.
+     * not trap the owner on this phone. [onDone] runs at the end. The sentence that
+     * is left when Nous did not confirm the revoke is shown by the Connect screen.
      */
     fun disconnect(onDone: () -> Unit) = enqueue(Op.DISCONNECT) {
+        if (!graph.settings.configured) { onDone(); return@enqueue null }   // asked twice: the first one's sentence stays
         graph.engine.stop()
+        graph.store.reset()
         graph.push.cancelRegistration()   // a registration still waiting must not put the row back
-        Pairing.unpair(graph.http, graph.settings.installationId, paired = graph.credential.pairedFor(graph.settings.baseUrl) != null, forget = { graph.credential.clear() })
+        val paired = graph.credential.pairedFor(graph.settings.baseUrl) != null
+        val report = Pairing.unpair(graph.http, graph.settings.installationId, paired, forget = { graph.credential.clear() })
         TokenState.registeredAt = null
         Notifications.cancelAll(graph.appContext)
         graph.credential.clear()
+        lastCrash(graph.appContext).delete()
         graph.settings.clear()
         onDone()
-        State()
+        if (paired && !report.revoked) State(note = PairingWords.UNPAIRED_UNCONFIRMED, isError = true) else State()
     }
+
+    /** For a new try: the sentence of the one before goes. Work that still runs keeps its state. */
+    fun clearNote() { if (!state.busy) state = State() }
 
     private fun reconnectIfForeground() { if (graph.lifecycle.inForeground) graph.engine.connect() }
 
@@ -95,7 +104,7 @@ class PairingActions(private val graph: AppGraph) {
             var result: State? = null
             try {
                 oneAtATime.withLock {
-                    state = State(busy = true, running = op)
+                    state = State(busy = true, note = state.note, isError = state.isError, running = op)
                     result = work()
                 }
             } finally {

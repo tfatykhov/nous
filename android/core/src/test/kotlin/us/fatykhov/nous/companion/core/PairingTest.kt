@@ -83,6 +83,7 @@ class PairingTest {
         assertEquals(PairingError.TooManyTries(37), errorFor(res(429, """{"error":"too many tries: wait a minute"}""", "Retry-After" to "37")))
         assertEquals(PairingError.TooManyTries(null), errorFor(res(429, "")))
         assertEquals(PairingError.Unsupported, errorFor(res(405, "Method Not Allowed")))
+        assertEquals(PairingError.TooManyDevices, errorFor(res(409, """{"error":"revoke a device first"}""")))
         assertEquals(PairingError.Failed(500), errorFor(res(500, """{"error":"the request could not be processed"}""")))
         assertEquals(PairingError.Failed(415), errorFor(res(415, """{"error":"Content-Type must be application/json"}""")))
         assertEquals(PairingError.Failed(200), errorFor(res(200, """{"device_id":"d","token":"not-a-token"}""")))
@@ -93,9 +94,10 @@ class PairingTest {
         assertEquals("Too many tries. Wait 37 seconds, then try again.", PairingWords.of(PairingError.TooManyTries(37)))
         assertEquals("Too many tries. Wait a minute, then try again.", PairingWords.of(PairingError.TooManyTries(null)))
         assertEquals("This server does not support pairing yet.", PairingWords.of(PairingError.Unsupported))
+        assertEquals("Ten devices are paired already. Revoke one in the dashboard, then show a new code there.", PairingWords.of(PairingError.TooManyDevices))
         assertEquals("Couldn't reach Nous. Check Tailscale and try again.", PairingWords.of(PairingError.Unreachable))
         assertTrue(PairingWords.of(PairingError.NoHttps).contains("https address"))
-        assertTrue(PairingWords.of(PairingError.Failed(500)).contains("HTTP 500"))
+        assertEquals("Pairing did not work. Try again in a moment.", PairingWords.of(PairingError.Failed(500)))
     }
 
     @Test fun a_404_with_no_json_body_means_the_server_has_no_pairing() = runTest {
@@ -134,9 +136,9 @@ class PairingTest {
     @Test fun no_sentence_or_error_string_contains_the_token_or_the_code() = runTest {
         val code = "B4XW9PQT"
         val errors = listOf(PairingError.Malformed, PairingError.NotValid, PairingError.TooManyTries(5), PairingError.TooManyTries(null),
-            PairingError.Unsupported, PairingError.NoHttps, PairingError.BadAddress, PairingError.Unreachable, PairingError.Failed(500))
+            PairingError.Unsupported, PairingError.TooManyDevices, PairingError.NoHttps, PairingError.BadAddress, PairingError.Unreachable, PairingError.Failed(500))
         val sentences = errors.map { PairingWords.of(it) } + errors.map { it.toString() } + listOf(
-            PairingWords.TAP_NOT_PAIRED, PairingWords.TOKEN_REJECTED, PairingWords.NOT_CHECKED, PairingWords.INBOX_NOT_PAIRED,
+            PairingWords.TAP_NOT_PAIRED, PairingWords.TOKEN_REJECTED, PairingWords.NOT_CHECKED, PairingWords.INBOX_NOT_PAIRED, PairingWords.INBOX_UNPAIRED,
             PairingWords.UNPAIRED, PairingWords.UNPAIRED_UNCONFIRMED, PairingWords.NOT_STORED, PairingWords.paired("Pixel"),
         )
         val done = Pairing.redeem(ScriptedHttp { _, _ -> res(200, """{"device_id":"d-1","name":"Pixel","token":"$SAMPLE_TOKEN"}""") }, base, code, "i", "n", false)

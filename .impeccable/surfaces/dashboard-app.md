@@ -79,5 +79,5 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
   - the companion's "Decided" state for an answered approval, which needs server work;
   - frame-coloured words in companion text;
   - self-hosting the two typefaces. They load from Google Fonts, as the old faces did; asked on 2026-11-11, the owner chose "Ship with Google Fonts" for this release, with bundling as a follow-up PR;
-  - the native Android companion, which keeps its own dark palette.
+  - the native Android companion, which kept its own dark palette then (since 2026-12 it has this look too, by day and in the dark).
 - Finish review (2026-11-11): the verdict was "ship" after two fix rounds. `nous-dark` renders as a dark card inside the paper shell; the owner looked at it and kept it for now.

@@ -8,6 +8,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.booleanOrNull
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import kotlin.math.abs
 
 /**
  * Two-way binding for the basic-catalog inputs (PR 4), ported from the
@@ -78,8 +79,10 @@ object Inputs {
 
     /** `steps` is a COUNT OF DIVISIONS: the step size is (max−min)/steps; absent = continuous. */
     fun sliderSpec(comp: JsonObject): SliderSpec {
-        val min = (comp["min"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: 0.0
-        val max = maxOf(min, (comp["max"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: 100.0)   // Compose refuses a range that ends below its start
+        // Compose counts in Float: a limit beyond that is as good as none.
+        fun limit(key: String) = (comp[key] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { abs(it) <= 1e30 }
+        val min = limit("min") ?: 0.0
+        val max = maxOf(min, limit("max") ?: 100.0)   // Compose refuses a range that ends below its start
         val steps = (comp["steps"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
         return SliderSpec(min, max, if (steps != null && steps > 0) (max - min) / steps else null)
     }
