@@ -116,6 +116,23 @@ class TapOutlivesScreenTest {
         pressedAtOnceSendOne("Refresh", "Close for good")
     }
 
+    /** One lock for the whole card: a button in its content and one of the footer. */
+    private fun openBoth() = open("""{"id":"root","component":"Column","children":["go","footer"]},
+        {"id":"go","component":"Button","child":"goText","action":{"event":{"name":"go"}}},{"id":"goText","component":"Text","text":"Go"},
+        {"id":"footer","component":"AppFooter"}""")
+
+    @Test fun a_footer_button_pressed_together_with_one_in_the_card_is_not_sent() {
+        openBoth()
+        pressedAtOnceSendOne("Go", "Refresh")
+        for (label in listOf("Refresh", "Close for good")) rule.onNodeWithText(label).assertIsNotEnabled()
+    }
+
+    @Test fun a_button_in_the_card_pressed_together_with_one_of_the_footer_is_not_sent() {
+        openBoth()
+        pressedAtOnceSendOne("Refresh", "Go")
+        rule.onNodeWithText("Go").assertIsNotEnabled()
+    }
+
     @Test fun a_card_opened_again_waits_for_the_reply_to_its_first_tap() {
         val s = tap()
         leave()

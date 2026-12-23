@@ -178,7 +178,7 @@ fun AppFooterView(node: Node.Render) {
     val activity = host.store.activity[host.surfaceId]
     val inFlight = activity != null
     val live = host.store.connection == Connection.LIVE   // actions pause while not LIVE, as in ButtonView
-    val canClose = live && !inFlight && !closing
+    val canClose = live && !inFlight && !closing && host.surfaceId !in host.graph.sending
     val locked = !canClose || pendingFresh
     // The hold bound (web: the footer's own timeout): past HOLD_WAIT_MS the record releases without claiming success.
     LaunchedEffect(activity?.token, activity?.holdSince) {
@@ -193,12 +193,15 @@ fun AppFooterView(node: Node.Render) {
     }
     val refine = opts("refineOptions"); val actions = opts("agentActions")
     val showRefresh = (node.props["showRefresh"] as? JsonPrimitive)?.content != "false"
-    fun taken() = closing || host.store.activity[host.surfaceId] != null   // read at the tap: two buttons can be pressed before the footer is drawn again
-    fun act(id: String) { if (locked || taken()) return; error = ""; val token = host.store.beginActivity(host.surfaceId, ActivityKind.ACT, id)
-        scope.launch { var held = false; try { val r = host.engine.postAction(host.surfaceId, "app.act", node.componentId, buildJsonObject { put("actionId", id) }); if (r.ok) held = host.store.holdForStamp(host.surfaceId, token) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
-    fun call(name: String, args: JsonObject, kind: ActivityKind, id: String) { if (locked || taken()) return; error = ""; val token = host.store.beginActivity(host.surfaceId, kind, id)
-        scope.launch { var held = false; try { val r = host.engine.callAgentFunction(host.surfaceId, name, args); if (r.ok) held = host.store.holdForModel(host.surfaceId, token, ActivityRules.responseSeq(r.value)) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
-    fun close() { if (taken()) return; error = ""; closing = true; scope.launch { val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap())); if (!r.ok) { error = r.message; refusal = r.refusal; closing = false } } }
+    // Asked at the press: two buttons can be pressed before the card is drawn again.
+    fun taken() = closing || host.surfaceId in host.graph.sending || host.store.activity[host.surfaceId] != null
+    /** One request per card at a time: the buttons in its content ask `sending` too. */
+    fun send(request: suspend () -> Unit) { error = ""; host.graph.sending[host.surfaceId] = Unit; scope.launch { try { request() } finally { host.graph.sending.remove(host.surfaceId) } } }
+    fun act(id: String) { if (locked || taken()) return; val token = host.store.beginActivity(host.surfaceId, ActivityKind.ACT, id)
+        send { var held = false; try { val r = host.engine.postAction(host.surfaceId, "app.act", node.componentId, buildJsonObject { put("actionId", id) }); if (r.ok) held = host.store.holdForStamp(host.surfaceId, token) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
+    fun call(name: String, args: JsonObject, kind: ActivityKind, id: String) { if (locked || taken()) return; val token = host.store.beginActivity(host.surfaceId, kind, id)
+        send { var held = false; try { val r = host.engine.callAgentFunction(host.surfaceId, name, args); if (r.ok) held = host.store.holdForModel(host.surfaceId, token, ActivityRules.responseSeq(r.value)) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
+    fun close() { if (taken()) return; closing = true; send { val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap())); if (!r.ok) { error = r.message; refusal = r.refusal; closing = false } } }
     @Composable fun Ctl(label: String, modifier: Modifier, pressed: Boolean, onClick: () -> Unit) = NousButton(onClick, modifier, enabled = !locked, busy = pressed) { Text(label) }
     val title = appTitle(host).ifEmpty { "this app" }
     val wide = LocalConfiguration.current.screenWidthDp >= 600
