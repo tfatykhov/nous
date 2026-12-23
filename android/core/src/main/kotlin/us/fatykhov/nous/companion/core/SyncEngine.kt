@@ -99,6 +99,10 @@ class SyncEngine(
             val idx = Json.parseToJsonElement(index.body).jsonObject
             val surfaces = (idx["surfaces"] as? JsonArray) ?: JsonArray(emptyList())
             val ids = surfaces.mapNotNull { (it as? JsonObject)?.get("surface_id")?.stringOrNull }
+            for (s in surfaces) (s as? JsonObject)?.get("surface_id")?.stringOrNull?.let { id ->
+                s["created_at"]?.stringOrNull?.let { store.createdAt[id] = it }
+                s["updated_at"]?.stringOrNull?.let { store.updatedAt[id] = it }
+            }
             store.pruneAbsent(ids.toSet())
             for (id in ids) {
                 val res = http.get("/a2ui/surfaces/" + encodeURIComponent(id))

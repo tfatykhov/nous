@@ -44,6 +44,11 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     val tappedAt = HashMap<String, Long>()
     val stampSeen = HashMap<String, String>()
 
+    /** ISO times by card. Only the list says when a card was made; a card that Nous replaces under its id keeps that time. */
+    val createdAt = HashMap<String, String>()
+    /** From the list, then from every change the stream brings. */
+    val updatedAt = HashMap<String, String>()
+
     /** Cards answered here, by id, in memory only: the screens show them in place until the person leaves. */
     private val _answered = LinkedHashMap<String, Answered>()
     val answered: Map<String, Answered> get() = _answered
@@ -90,6 +95,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
             lastSeq = maxOf(lastSeq, seq)
             val target = targetOf(envelope)
             if (target != null && seq <= (surfaceUpto[target] ?: 0L)) return
+            if (target != null) updatedAt[target] = java.time.Instant.ofEpochMilli(nowMs()).toString()
         }
         (envelope["createSurface"] as? JsonObject)?.let { cs ->
             val id = cs["surfaceId"]?.stringOrNull ?: return
