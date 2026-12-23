@@ -426,6 +426,23 @@ class ConnectScreensTest {
         rule.onNodeWithText("Version", substring = true).performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun the_distances_of_the_forms_are_the_drawn_ones() {
+        graph(); show()
+        fun gap(above: String, below: String) = (bounds(below).top - bounds(above).bottom).value
+        assertEquals("the page's name to the fields", 24f, gap("The phone reaches Nous through Tailscale. Keep Tailscale on while you use the app.", "Address of Nous") - 2f, 0.6f)
+        assertEquals("from field to field", 20f, gap("Tailscale shows it. It ends in ts.net.", "Name of this phone") - 2f, 0.6f)
+    }
+
+    /** A dialog is a window of its own and takes the text size from the phone, not from the screen below it. */
+    @Test fun the_question_before_removing_fits_at_200() {
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        graph(base, paired = true); route = Route.Settings; show()
+        button("Remove this phone").performScrollTo().performClick()
+        for (answer in listOf("Remove", "Keep it")) {
+            assertTrue("$answer is in large text", button(answer).assertIsDisplayed().getUnclippedBoundsInRoot().height.value > 52f)
+        }
+    }
+
     /** On a phone held sideways, in large text, the button starts below the window: only a notice that scrolls lets one reach it. */
     @Config(qualifiers = "w640dp-h360dp-land")
     @Test fun a_notice_scrolls_until_its_button_can_be_pressed() {

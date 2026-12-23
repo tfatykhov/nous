@@ -61,7 +61,7 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
             androidx.core.content.ContextCompat.checkSelfPermission(graph.appContext, LOCAL_NETWORK_PERMISSION) != android.content.pm.PackageManager.PERMISSION_GRANTED
     Column(Modifier.fillMaxSize()) {
     TopBar("Nous")
-    Page(gap = 24.dp) {
+    Page(gap = 20.dp) {
         // The phone was removed on another screen: as a pane this is said when it appears.
         val removed = graph.pairing.state.note
         if (removed == PairingWords.UNPAIRED_UNCONFIRMED) Text(removed, style = NousType.body, color = t.warn, modifier = Modifier.padding(top = 12.dp).semantics { paneTitle = removed })
@@ -114,7 +114,7 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
                 enabled = !wrong && Endpoints.of(url) != null, busy = busy, kind = ButtonKind.Primary, modifier = Modifier.fillMaxWidth(),
             ) { Text(if (busy) "Connecting…" else "Connect") }
         }
-        Text("Next, you pair the phone with a code from the dashboard. After that, you can answer cards on it.", style = NousType.small, color = t.muted)
+        Text("Next, you pair the phone with a code from the dashboard. After that, you can answer cards on it.", style = NousType.small, color = t.muted, modifier = Modifier.padding(top = 4.dp))
     }
     }
 }

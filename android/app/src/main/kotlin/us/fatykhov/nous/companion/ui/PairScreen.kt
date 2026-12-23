@@ -40,7 +40,7 @@ fun PairScreen(graph: AppGraph, onBack: () -> Unit, onPaired: () -> Unit) {
     val work = graph.pairing.state
     Column(Modifier.fillMaxSize()) {
         TopBar("Nous", onBack = onBack)
-        Page(gap = 24.dp) {
+        Page(gap = 20.dp) {
             Opening("Pair this phone", "The phone reached Nous. Now it needs a code.", "In the dashboard, open Integrations, scroll to Devices and choose Show a code.")
             LabelledField(
                 "Code from the dashboard", code, { code = it.take(20); graph.pairing.clearNote() },
@@ -51,7 +51,7 @@ fun PairScreen(graph: AppGraph, onBack: () -> Unit, onPaired: () -> Unit) {
             NousButton(onClick = { graph.pairing.pair(code) }, modifier = Modifier.fillMaxWidth(), enabled = code.isNotBlank(), kind = ButtonKind.Primary, busy = work.busy) {
                 Text(if (work.running == PairingActions.Op.PAIR) "Pairing…" else "Pair this phone")
             }
-            Text("After that, this phone shows your cards and apps, and you can answer here.", style = NousType.small, color = LocalNousTheme.current.muted)
+            Text("After that, this phone shows your cards and apps, and you can answer here.", style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }
@@ -60,7 +60,7 @@ fun PairScreen(graph: AppGraph, onBack: () -> Unit, onPaired: () -> Unit) {
 @Composable
 internal fun Opening(title: String, vararg lines: String) {
     val t = LocalNousTheme.current
-    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.padding(top = 12.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = NousType.headline, color = t.text, modifier = Modifier.semantics { heading() })
         for (line in lines) Text(line, style = NousType.body, color = t.text)
     }
