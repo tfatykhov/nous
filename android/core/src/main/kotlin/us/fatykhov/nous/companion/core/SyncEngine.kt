@@ -69,6 +69,8 @@ class SyncEngine(
     var attempt = 0; private set
     var reconnects = 0; private set
     var lastError: String? = null; private set
+    /** Whether anything answered the last read, also with an error: false means that the network ends before Nous. */
+    var reached = false; private set
     /** Why the loop stopped for the device proof; null while it runs. */
     var refused: Refusal? = null; private set
 
@@ -106,6 +108,7 @@ class SyncEngine(
         if (store.connection != Connection.ERROR) store.connection = if (attempt == 0) Connection.CONNECTING else Connection.RESYNCING
         try {
             val index = http.get("/a2ui/surfaces")
+            reached = true
             if (!index.ok) refusedRead(index)?.let { return it }
             if (!index.ok) throw IllegalStateException("HTTP ${index.status} for /a2ui/surfaces")
             val idx = Json.parseToJsonElement(index.body).jsonObject
@@ -154,6 +157,7 @@ class SyncEngine(
             return false
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) {
+            if (e is java.io.IOException) reached = false
             // Class name too: a Kotlin `!!` NPE carries no message, and "none" hides the failure.
             lastError = e.javaClass.simpleName + (e.message?.let { ": $it" } ?: "")
             store.connection = Connection.ERROR

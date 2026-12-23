@@ -123,6 +123,23 @@ class SyncEngineTest {
         assertEquals(listOf(Connection.CONNECTING, Connection.CONNECTING), during, "the store is empty by then: live would read as nothing to do")
     }
 
+    @Test fun theEngineKnowsWhetherAnythingAnswered() = runTest {
+        val store = SurfaceStore()
+        var answer: () -> Http.Response = { throw IOException("offline") }
+        val http = object : FakeHttp(emptyMap()) { override suspend fun get(path: String) = answer() }
+        val e = SyncEngine(store, http, unconfined)
+        val shown = mutableListOf<Boolean>()   // read when the store tells the screens
+        store.onChange { if (store.connection == Connection.ERROR) shown.add(e.reached) }
+
+        e.cycle()
+        answer = { Http.Response(502, "", emptyMap()) }
+        e.cycle()
+        answer = { throw IOException("offline") }
+        e.cycle()
+
+        assertEquals(listOf(false, true, false), shown)
+    }
+
     @Test fun runLoopsWithoutRecursionAndStops() = runTest {
         // A stream that ends instantly on every cycle must not grow the stack
         // (the recursive scheduleNext did: StackOverflowError).
