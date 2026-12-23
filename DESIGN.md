@@ -553,5 +553,5 @@ Archivo is part of the app, so it is there without a network. Code is set in the
 - **What Nous is doing** stands in words below the reply, with the time since the question. There is no cursor, no moving dots and no fade: the text that grows is the sign of life.
 - **A card with nothing left to do** (answered, closed, or shown again further down) is a quiet card: its title and what became of it, without buttons.
 - **Field and button:** the field is a pill with 24 radius. "Message" stands in it while it is empty, and it grows to 160 before it scrolls. The one button beside it is filled as "Send" and an outline as "Stop".
-- **Lines in the middle:** a new day ("22 December") and "New chat, Dec 22 14:05 UTC".
+- **Lines in the middle:** a new day ("22 December") and "New chat, Dec 22 14:05".
 - **When something is wrong:** what was not sent says so in the error colour below the bubble. A lost connection is a card on `warn-tint` at the end of the list. Without a chat, a notice takes the place of the field.
