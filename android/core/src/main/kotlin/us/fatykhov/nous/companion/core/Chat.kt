@@ -376,10 +376,11 @@ class Chat(
 
     /** Drops the entries that the list shows or has passed; after a [complete] answer also each New chat the server has. */
     private fun settle(complete: Boolean) {
-        val shown = messages.mapNotNull { it.clientId }.toSet()
+        // A message that the server read as a new chat comes back as a marker with its id: that is not the message.
+        val shown = messages.mapNotNull { m -> m.clientId?.let { it to m.role } }.toSet()
         val top = messages.lastOrNull()?.id ?: 0
         val (done, left) = entries.partition {
-            it.clientId in shown || it.replyId != null && it.replyId <= top || complete && it.accepted && it.text == null
+            (it.clientId to if (it.text == null) "new" else "user") in shown || it.replyId != null && it.replyId <= top || complete && it.accepted && it.text == null
         }
         if (done.isEmpty()) return
         kept = kept.copy(entries = left)

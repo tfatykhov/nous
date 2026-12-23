@@ -1207,4 +1207,22 @@ class ChatTest {
         advanceTimeBy(500); chat.restart(); runCurrent()
         assertEquals(List(3) { "Yes" to chat.entries.single().clientId }, server.sent)
     }
+
+    @Test fun a_message_read_as_a_new_chat_is_not_taken_for_sent() = runTest {
+        val (server, chat) = opened(page("first-page"))
+        server.answer(SEND, null)
+        chat.send("/new and more"); chat.send("Hello"); runCurrent()
+        val (first, hello) = chat.entries
+        // Its answer was lost. The list shows the marker it made, with its client_id.
+        val marker = Json.parseToJsonElement("""{"id":103,"role":"new","origin":"companion","status":"done","reply_to":null,"session":null,"at":"2026-12-22T13:25:00+00:00","activity":null,"client_id":"${first.clientId}","parts":[]}""")
+        server.answer("$LIST?after=102&seen=k7-31", page(listOf(marker), "k7-32", more = false)); runCurrent()
+        assertEquals(first.clientId, chat.messages.last().clientId)
+        assertEquals(listOf(first, hello), chat.entries, "a marker is not the message")
+
+        server.answer(SEND, res(202, sample("sent-slash-new-accepted"))); server.answer(SEND, accepted(105))
+        advanceTimeBy(1000); runCurrent()
+        assertEquals(listOf("/new and more", "/new and more", "Hello"), server.sent.map { it.first })
+        assertEquals(listOf(hello.clientId to null), chat.entries.map { it.clientId to it.refusal })
+        assertEquals(1, chat.messages.count { it.role == "new" })
+    }
 }
