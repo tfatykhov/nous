@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
@@ -10,6 +11,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -31,6 +34,7 @@ import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.DeviceToken
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.push.Notifications
 import java.io.File
 import java.net.InetAddress
 import java.time.Duration
@@ -44,14 +48,14 @@ private const val FIRST = "GET /conversation/messages"
 private const val WAITING = "GET /conversation/messages?after=7&seen=r1"
 
 private fun answer(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
-private fun refusal(code: String) = answer(403, """{"error":{"code":"$code","message":"Words for $code."}}""")
+private fun refusal(code: String, status: Int = 403) = answer(status, """{"error":{"code":"$code","message":"Words for $code."}}""")
 private fun page(rev: String, id: Long, more: Boolean = false) = answer(200, """{"rev":"$rev","reset":false,"more":$more,"messages":[
     {"id":$id,"role":"user","origin":"companion","status":"done","reply_to":null,"client_id":null,"session":"s","at":"2026-01-05T09:00:00+00:00",
      "activity":null,"parts":[{"type":"text","text":"What is open?"}]}]}""")
 
 /**
  * The chat inside the app, against a server that can hold its answers: how long a read may wait, when it is asked
- * again, and that nothing of the chat outlives the pairing.
+ * again, and that nothing of the chat or the cards outlives the pairing.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = TestApp::class, sdk = [34])
@@ -61,6 +65,7 @@ class ChatWiringTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val pairingFile = File(ctx.noBackupFilesDir, "device.properties")
     private val chatFiles get() = ctx.noBackupFilesDir.list().orEmpty().filter { it.startsWith("chat") }
+    private val lastCrash = File(ctx.filesDir, "last-crash.txt")
 
     private val seen = CopyOnWriteArrayList<RecordedRequest>()
     private val RecordedRequest.line get() = "$method $target"
@@ -115,6 +120,17 @@ class ChatWiringTest {
         idleMainForNow()   // what goes out at once is on its way
         assertEquals(1, it.chat.messages.size); assertEquals(2, it.chat.entries.size); assertEquals(listOf("chat.json"), chatFiles)
     }
+
+    /** ... that shows a card and its notification, and keeps the record of a crash. */
+    private fun AppGraph.withCard() = also {
+        store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"s1","catalogId":"c","components":[{"id":"root","component":"Text","text":"May I?"}]}}""").jsonObject)
+        Notifications.post(ctx, "s1", "May I?", "Two filters", priority = 2, expiresAt = null)
+        lastCrash.writeText("java.lang.IllegalStateException")
+        assertCards("before", 1)
+    }
+
+    private fun AppGraph.assertCards(what: String, count: Int) = assertEquals("$what: cards, notifications, crash records", listOf(count, count, count),
+        listOf(store.surfaces.size, ctx.getSystemService(NotificationManager::class.java).activeNotifications.size, if (lastCrash.exists()) 1 else 0))
 
     /** Runs the main looper, where the app's own scope resumes, until [done]. */
     private fun idleMainUntil(what: String, seconds: Int = 5, done: () -> Boolean) {
@@ -184,11 +200,12 @@ class ChatWiringTest {
 
     // -------------------------------------------------- what stays on the phone
 
-    @Test fun a_plain_403_or_login_page_keeps_the_pairing() {
+    @Test fun a_refusal_of_the_chat_alone_keeps_the_pairing_and_the_cards() {
         val login = "<html><body>Sign in</body></html>"
         val answers = listOf(
             answer(403, """{"error":"forbidden"}""") to ChatState.NOT_ALLOWED,
             refusal("DEVICE_CHAT_NOT_ALLOWED") to ChatState.NOT_ALLOWED,
+            refusal("CHAT_OFF", 404) to ChatState.OFF,
             answer(403, login) to ChatState.NOT_ALLOWED,
             answer(401, login) to ChatState.SIGN_IN,
             answer(302, "") to ChatState.SIGN_IN,
@@ -196,17 +213,18 @@ class ChatWiringTest {
         )
         for ((answer, state) in answers) {
             reply = { answer }
-            val g = graph()
+            val g = graph().withCard()
             g.chat.draft = "Yes"
             g.chat.onScreen(true)
             idleMainUntil("$state after ${answer.status}") { g.chat.state == state }
             assertEquals("the pairing was on the request", SAMPLE_TOKEN, seen.last().headers[DeviceToken.HEADER])
             assertNotNull("${answer.status}", g.credential.pairedFor(base))
             assertEquals("Yes", g.chat.draft)
+            g.assertCards("${answer.status}", 1)
         }
     }
 
-    @Test fun removing_the_phone_or_a_rejected_token_leaves_no_chat() {
+    @Test fun removing_the_phone_or_a_rejected_token_leaves_no_chat_and_no_card() {
         val ways = mapOf<String, (AppGraph) -> Unit>(
             "Unpair" to { it.pairing.unpair() },
             "Disconnect" to { it.pairing.disconnect { } },
@@ -216,17 +234,27 @@ class ChatWiringTest {
             },
         )
         for ((way, remove) in ways) {
-            val g = talking()
+            val g = talking().withCard()
             val before = asked
             remove(g)
             idleMainUntil("$way ends the pairing") { g.credential.pairedFor(base) == null }
             gate.countDown()   // now the answers come in that were on their way
             idleMainForLong()
             assertNoChat(g, way)
+            g.assertCards(way, 0)
             assertEquals("$way, nothing more is asked or sent", before, asked)
             assertEquals(way, ChatState.NOT_PAIRED, g.chat.state)
             g.engine.stop()
         }
+    }
+
+    @Test fun a_token_rejected_on_the_chats_own_read_leaves_no_card_either() {
+        reply = { refusal("DEVICE_TOKEN_REJECTED") }
+        val g = graph().withCard()
+        g.chat.onScreen(true)
+        idleMainUntil("the pairing ends") { g.credential.pairedFor(base) == null }
+        idleMainForNow()
+        g.assertCards("the chat", 0)
     }
 
     @Test fun nothing_is_sent_while_the_server_is_asked_to_remove_the_phone() {

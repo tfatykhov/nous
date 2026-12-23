@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.Functions
@@ -51,9 +52,16 @@ class AppGraph(
         get() = field.also { chatChanges.intValue }
 
     init {
-        // The chat goes with the pairing. A refused token is dropped on a network thread, the chat belongs to the main one;
-        // whether a pairing is left is asked here, so that one made before the main thread gets to it does not keep the old chat.
-        credential.onChange { if (credential.pairedFor(settings.baseUrl) == null) mainScope.launch { chat.forget() } }
+        // What Nous showed on this phone goes with the pairing. A refused token is dropped on a network thread, the rest belongs to the
+        // main one; whether a pairing is left is asked here, so that one made before the main thread gets to it does not keep the old chat.
+        credential.onChange {
+            if (credential.pairedFor(settings.baseUrl) == null) mainScope.launch {
+                chat.forget()
+                store.reset()   // its place in the events too: the next server counts them from its own start
+                Notifications.cancelAll(appContext)
+                File(appContext.filesDir, "last-crash.txt").delete()   // the record of the last crash can quote what was shown
+            }
+        }
         // The app may have ended in between. A pairing that is there but cannot be read has not been removed.
         if (!pairingFile.exists()) chat.forget()
     }

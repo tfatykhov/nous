@@ -89,7 +89,6 @@ class PairingActions(private val graph: AppGraph) {
         graph.credential.clear()
         lastCrash(graph.appContext).delete()
         graph.settings.clear()
-        graph.store.reset()   // the next server counts its events from its own start
         onDone()
         if (paired && !report.revoked) State(note = PairingWords.UNPAIRED_UNCONFIRMED, isError = true) else State()
     }
