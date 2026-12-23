@@ -1,17 +1,14 @@
 package us.fatykhov.nous.companion.ui.catalog
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -27,6 +24,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +52,10 @@ import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.Render
+import us.fatykhov.nous.companion.ui.SurfaceHost
+import us.fatykhov.nous.companion.ui.arr
 import us.fatykhov.nous.companion.ui.rememberShown
 import us.fatykhov.nous.companion.ui.str
 
@@ -65,44 +69,70 @@ private fun rememberNow(fast: Boolean): Long {
     return now
 }
 
-private fun metaOf(host: us.fatykhov.nous.companion.ui.SurfaceHost) = (host.surface?.dataModel as? JsonObject)?.get("meta")
+private fun metaOf(host: SurfaceHost) = (host.surface?.dataModel as? JsonObject)?.get("meta")
+
+/** Why the last action of the agent changed nothing, in the server's words. */
+private fun actionErrorOf(host: SurfaceHost): String = (metaOf(host) as? JsonObject)?.str("actionError").orEmpty()
 
 /** One definition of "working" (activity.ts): the footer's in-flight record wins, else a fresh server stamp. */
-private fun activityOf(host: us.fatykhov.nous.companion.ui.SurfaceHost, nowMs: Long): Activity? =
+private fun activityOf(host: SurfaceHost, nowMs: Long): Activity? =
     host.store.activity[host.surfaceId] ?: ActivityRules.pendingActivity(metaOf(host), nowMs)
 
 // -------------------------------------------------------------- AppHeader
 
+private const val NO_UPDATE = "No update"
+
+/** The header of an app, reached through the root as in [Shell.headerTitle]; null on a card that is no app. */
+private fun headerOf(host: SurfaceHost): JsonObject? {
+    val parts = host.surface?.components.orEmpty()
+    return parts["root"]?.arr("children").orEmpty().firstNotNullOfOrNull { id -> id.stringOrNull?.let(parts::get)?.takeIf { it.str("component") == "AppHeader" } }
+}
+
+/** The name of an app, as its header has it; empty on a card that is no app. */
+internal fun appTitle(host: SurfaceHost): String =
+    host.surface?.let { s -> Shell.headerTitle(s, host.functions).ifEmpty { Shell.chipName(s, host.functions) } }.orEmpty()
+
+/**
+ * The second line of the bar: what Nous is doing with the app, else when it was updated and, once it is stale, how long ago.
+ * On it lies the one part of the bar that speaks by itself. It says the word for the work, never the seconds. It is there from
+ * the start and always has a size: Android does not know a part without one, and then says nothing when the part gets its words.
+ */
+@Composable
+fun AppStamp(host: SurfaceHost) {
+    val t = LocalNousTheme.current
+    val header = rememberShown(host) { headerOf(host) }
+    val pending = ActivityRules.pendingActionOf(metaOf(host))
+    val doneAt = host.store.doneAt[host.surfaceId] ?: 0L
+    val now = rememberNow(fast = host.store.activity[host.surfaceId] != null || pending != null || System.currentTimeMillis() - doneAt < ActivityRules.DONE_FLASH_MS)
+    val activity = activityOf(host, now)
+    val composedAt = host.text(header?.get("composedAt"), null)
+    val staleAfterS = (header?.get("staleAfterS") as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull() ?: 3600.0   // R10: prop first, 3600 only as fallback
+    val (word, rest) = when {
+        activity != null -> wordFor(activity.kind) to ", ${ActivityRules.formatElapsed(now - activity.startedAt)}"
+        now - doneAt < ActivityRules.DONE_FLASH_MS -> "Updated" to " just now"
+        pending != null -> NO_UPDATE to " after ${ActivityRules.formatElapsed(pending.staleMs)}"
+        else -> "" to FreshnessFormatter.format(composedAt, now, staleAfterS).label
+    }
+    val said = word.ifEmpty { if (actionErrorOf(host).isNotEmpty()) NO_UPDATE else "" }
+    Box {
+        if (header != null) Text(word + rest, style = NousType.small, color = if (word.isEmpty()) t.barSoft else t.barInk, modifier = Modifier.testTag("stamp"))
+        Box(Modifier.size(1.dp).testTag("said").clearAndSetSemantics { contentDescription = said; liveRegion = LiveRegionMode.Polite })
+    }
+}
+
+private fun wordFor(kind: ActivityKind) = when (kind) {
+    ActivityKind.REFRESH -> "Refreshing"; ActivityKind.REFINE -> "Rethinking the layout"; ActivityKind.ACT -> "Nous is working"
+}
+
+private fun headerWords(host: SurfaceHost, header: JsonObject): List<String> =
+    listOf("subtitle", "note").map { Functions.toDisplayString(host.resolve(header[it], null, pressed = false)) }.filter { it.isNotEmpty() }
+
+/** The title and the time of an app stand in the bar. What is left for the card is the subtitle, and how far the data reaches. */
 @Composable
 fun AppHeaderView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
-    val meta = metaOf(host)
-    val pending = ActivityRules.pendingActionOf(meta)
-    val activityNow = host.store.activity[host.surfaceId] != null || pending != null
-    val now = rememberNow(fast = activityNow || System.currentTimeMillis() - (host.store.doneAt[host.surfaceId] ?: 0L) < ActivityRules.DONE_FLASH_MS)
-    val activity = activityOf(host, now)
-    val flashing = activity == null && now - (host.store.doneAt[host.surfaceId] ?: 0L) < ActivityRules.DONE_FLASH_MS
-    val pendingStale = pending != null && !ActivityRules.pendingIsFresh(pending, now)
-    val composedAt = host.text(node.props["composedAt"], node.scope)
-    val staleAfterS = (node.props["staleAfterS"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull() ?: 3600.0   // R10: prop first, 3600 only as fallback
-    val freshness = FreshnessFormatter.format(composedAt, now, staleAfterS)
-    val note = host.text(node.props["note"], node.scope)
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // F092.4 rail: a 2dp line on the card's top edge while working.
-        if (activity != null) Box(Modifier.fillMaxWidth().height(2.dp).background(t.accent, RoundedCornerShape(2.dp)))
-        Text(host.text(node.props["title"], node.scope), color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = t.display)
-        host.text(node.props["subtitle"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, color = t.soft, fontSize = 14.sp) }
-        val (stamp, color) = when {
-            activity != null -> "${activity.kind.verb} · ${ActivityRules.formatElapsed(now - activity.startedAt)}" to t.accent
-            flashing -> "✓ updated just now" to t.ok
-            pendingStale -> "no update after ${ActivityRules.formatElapsed(pending!!.staleMs)}" to t.warn
-            else -> freshness.label to (if (freshness.stale) t.warn else t.muted)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(stamp, color = color, fontFamily = t.mono, fontSize = 12.sp, modifier = Modifier.testTag("stamp"))
-            if (note.isNotEmpty()) Text(note, color = t.muted, fontSize = 12.sp)
-        }
-    }
+    val words = rememberShown(host, node) { headerWords(host, node.props) }
+    if (words.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { for (w in words) Text(w, style = NousType.small, color = t.muted) }
 }
 
 // -------------------------------------------------------------- AppFooter

@@ -19,16 +19,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import us.fatykhov.nous.companion.core.Connection
-import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.ui.catalog.AppStamp
+import us.fatykhov.nous.companion.ui.catalog.appTitle
 
 @Composable
 fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val s = graph.store.surfaces[id]
     val t = LocalNousTheme.current
+    val host = remember(id) { SurfaceHost(graph, id) }
     Column(Modifier.fillMaxSize()) {
-        TopBar(s?.let { Shell.chipLabel(it, graph.functions) } ?: "", graph.store.connection, graph.engine.refused, onBack)
+        // A card that is no app has its title inside.
+        TopBar(appTitle(host).ifEmpty { "Card" }, graph.store.connection, graph.engine.refused, onBack) { AppStamp(host) }
         val refused = graph.engine.refused
         if (refused != null) {
             // Refused for the device proof: no stale card, and not "no longer live" either.
@@ -47,7 +50,6 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
                 }
             }
         } else {
-            val host = remember(id) { SurfaceHost(graph, id) }
             androidx.compose.runtime.CompositionLocalProvider(LocalSurfaceHost provides host) {
                 Page(gap = 0.dp) {
                     // ERROR keeps the last snapshot visible (the web does too) but says
