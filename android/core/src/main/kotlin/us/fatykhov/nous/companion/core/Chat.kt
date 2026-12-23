@@ -596,7 +596,7 @@ class Chat(
                 else -> ChatState.SIGN_IN
             }
             // Where a page was read there is a chat: without it, the answer came from something in between.
-            404, 405 -> if (answer.code == "CHAT_OFF") ChatState.OFF else if (pageRead) return null else ChatState.NO_CHAT
+            404, 405 -> if (answer.code == "ATTACHMENTS_OFF") return answer else if (answer.code == "CHAT_OFF") ChatState.OFF else if (pageRead) return null else ChatState.NO_CHAT
             else -> return answer
         }
         end()

@@ -757,6 +757,14 @@ class ChatTest {
         assertEquals("Look" to files, chat(ChatServer()).run { draft to attached.map { it.file } })
     }
 
+    @Test fun a_message_with_files_is_refused_at_once_while_attachments_are_off() = runTest {
+        val chat = chat(ChatServer(LIST to page("first-page"), SEND to error(404, "ATTACHMENTS_OFF")))
+        chat.onScreen(true); runCurrent()
+        chat.attach(attachment(1)); chat.send("Look"); runCurrent()
+        assertEquals("Words for ATTACHMENTS_OFF." to listOf(attachment(1)), chat.entries.single().run { refusal to files })
+        assertEquals(ChatState.LIVE, chat.state)
+    }
+
     @Test fun a_message_set_aside_keeps_its_files_and_goes_out_with_them() = runTest {
         val chat = chat(ChatServer(LIST to page("first-page")))
         chat.onScreen(true); runCurrent()

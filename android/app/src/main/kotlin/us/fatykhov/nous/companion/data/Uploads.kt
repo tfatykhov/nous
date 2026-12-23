@@ -19,6 +19,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import us.fatykhov.nous.companion.core.Attached
 import us.fatykhov.nous.companion.core.Chat
@@ -58,17 +60,27 @@ class Uploads(
     /** More was picked than one message takes. */
     var tooMany by mutableStateOf(false)
 
+    private var adding: Job? = null
+    /** One at a time: a photo of a camera takes some 60 MB while it is made into a JPEG. */
+    private val making = Mutex()
+
     operator fun get(key: String): Upload? = running[key]
 
     fun add(files: List<Uri>) {
         tooMany = false
-        for (uri in files) {
-            // Only what another app offers. A path, or an address of this app, would name files of its own.
-            if (uri.scheme != "content" || context.packageName in uri.authority.orEmpty()) continue
-            val key = UUID.randomUUID().toString()
-            if (!chat().attach(Attached(key, nameOf(uri)))) { tooMany = true; break }
-            running[key] = Upload(uri, ask { context.contentResolver.getType(uri) })
-            start(key)
+        // Only what another app offers. A path, or an address of this app, would name files of its own.
+        val theirs = files.filter { it.scheme == "content" && context.packageName !in it.authority.orEmpty() }
+        val before = adding
+        adding = scope.launch {
+            before?.join()   // in the order picked
+            for (uri in theirs) {
+                // The other app may have to ask its own server.
+                val (name, type) = withContext(Dispatchers.IO) { nameOf(uri) to ask { context.contentResolver.getType(uri) } }
+                val key = UUID.randomUUID().toString()
+                if (!chat().attach(Attached(key, name))) { tooMany = true; break }
+                running[key] = Upload(uri, type?.takeIf(TYPE::matches))
+                start(key)
+            }
         }
     }
 
@@ -84,11 +96,16 @@ class Uploads(
 
     /** With the pairing. What Nous has already stays beside the draft. */
     fun clear() {
-        val ending = running.values.mapNotNull { it.job } + cleaning
+        adding?.cancel(); adding = null
+        val ending = running.values.mapNotNull { it.job }
+        val keys = running.keys.toList()
         for ((key, upload) in running.toMap()) { upload.job?.cancel(); chat().detach(key) }
         running.clear()
         tooMany = false
-        cleaning = scope.launch(Dispatchers.IO) { ending.joinAll(); folder.deleteRecursively() }
+        cleaning = scope.launch(Dispatchers.IO) { folder.deleteRecursively() }
+        // Another app can hold up the end of a copy for as long as it likes. The next upload does not wait for that.
+        val left = keys.map { File(folder, it) }
+        scope.launch(Dispatchers.IO) { ending.joinAll(); left.forEach { it.delete() } }
     }
 
     private fun start(key: String) {
@@ -102,7 +119,7 @@ class Uploads(
             if (!upload.copied || !file.exists()) {   // Android may empty the cache at any time
                 upload.trouble = copy(upload, file)
                 if (upload.trouble != null) return@launch
-                upload.jpeg = withContext(Dispatchers.IO) { toJpeg(file) }
+                upload.jpeg = making.withLock { withContext(Dispatchers.IO) { toJpeg(file) } }
                 upload.copied = true
             }
             val picked = chat().attached.find { it.key == key }?.name ?: return@launch
@@ -159,6 +176,7 @@ class Uploads(
                 if (scale < 1) decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
             }
             val done = made.outputStream().use { picture.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            picture.recycle()
             if (done) Files.move(made.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             done
         } catch (_: Exception) { false } catch (_: OutOfMemoryError) { false } finally { made.delete() }
@@ -177,6 +195,8 @@ class Uploads(
         /** A photo above [MOST_PICTURE] is made smaller first. */
         const val MOST_PHOTO = 100L * 1024 * 1024
         const val MOST_PICTURE = 20L * 1024 * 1024
+        /** Anything else that another app calls a type would break the header it stands in. */
+        val TYPE = Regex("[A-Za-z0-9.+*_-]+/[A-Za-z0-9.+*_-]+")
         val READ = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
         const val UNREADABLE = "This file could not be read."
         const val NO_ROOM = "No room on this device."

@@ -57,7 +57,7 @@ class OtherApp : ContentProvider() {
     override fun onCreate() = true
     override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?): Cursor =
         MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply { addRow(arrayOf(names[uri.lastPathSegment] ?: uri.lastPathSegment)) }
-    override fun getType(uri: Uri) = if (uri.lastPathSegment!!.endsWith("pdf")) "application/pdf" else "image/*"
+    override fun getType(uri: Uri) = if (uri.lastPathSegment!!.endsWith("odd")) "text/plain; name=\"\u00fc\"" else if (uri.lastPathSegment!!.endsWith("pdf")) "application/pdf" else "image/*"
     override fun insert(uri: Uri, values: ContentValues?) = null
     override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<String>?) = 0
     override fun delete(uri: Uri, selection: String?, args: Array<String>?) = 0
@@ -116,14 +116,14 @@ class UploadsTest {
         val end = System.nanoTime() + 10_000_000_000
         while (!done()) { check(System.nanoTime() < end) { "never: $what" }; Snapshot.sendApplyNotifications(); shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(2) }
     }
-    private fun untilAllAreThere() = until("all are there") { attached.isNotEmpty() && attached.all { it.file != null } }
+    private fun untilAllAreThere(n: Int = 1) = until("all are there") { attached.size == n && attached.all { it.file != null } }
     private fun trouble() = attached.singleOrNull()?.let { uploads[it.key]?.trouble }
 
     @Test fun the_bytes_arrive_with_the_name_the_token_and_the_ids_of_the_draft() {
         val jpeg = byteArrayOf(-1, -40, -1, 0, 1, 2)
         uploads.add(listOf(other("a.jpg", jpeg))); untilAllAreThere()
         OtherApp.names["b.pdf"] = "../secret/\u202fÜber uns.pdf"
-        uploads.add(listOf(other("b.pdf"))); untilAllAreThere()
+        uploads.add(listOf(other("b.pdf"))); untilAllAreThere(2)
         val (first, second) = asked
         assertArrayEquals(jpeg, first.body!!.toByteArray())
         assertEquals(listOf("a.jpg", SAMPLE_TOKEN, null), listOf(first.headers["X-Nous-Filename"], first.headers[DeviceToken.HEADER], first.headers["X-Nous-Draft-Files"]))
@@ -169,17 +169,31 @@ class UploadsTest {
     @Test fun only_what_another_app_offers_is_taken() {
         val own = File(ctx.noBackupFilesDir, "device.properties")
         uploads.add(listOf(Uri.fromFile(own), Uri.parse(own.path), Uri.parse("content://${ctx.packageName}.files/device.properties"), Uri.parse("content://0@${ctx.packageName}/x"), Uri.parse("https://other.app/a.jpg")))
-        assertEquals(emptyList<Any>(), attached)
+        uploads.add(listOf(other("a.jpg"))); untilAllAreThere()
+        assertEquals(listOf("a.jpg"), attached.map { it.name })
+    }
+
+    @Test fun a_type_that_no_header_can_hold_is_not_sent() {
+        uploads.add(listOf(other("a.odd"))); untilAllAreThere()
+        assertEquals("application/octet-stream", asked.single().headers["Content-Type"])
+    }
+
+    /** Android does not always check what is in the list. */
+    @Test fun a_share_of_something_else_than_addresses_is_let_be() {
+        graph.chat.onScreen(true)
+        takeShared(graph, Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(android.os.Bundle(), other("a.jpg"))))
+        untilAllAreThere()
+        assertEquals(1, asked.size)
     }
 
     @Test fun five_files_and_what_is_removed_does_not_come_back() {
         upload = { kept(it).newBuilder().headersDelay(300, TimeUnit.MILLISECONDS).build() }
         uploads.add((1..6).map { other("$it.jpg") })
+        until("the sixth is refused") { uploads.tooMany }
         assertEquals(5, attached.size)
-        assertTrue(uploads.tooMany)
         uploads.remove(attached.first().key)
         assertFalse(uploads.tooMany)
-        untilAllAreThere()
+        untilAllAreThere(4)
         assertEquals(listOf("2.jpg", "3.jpg", "4.jpg", "5.jpg"), attached.map { it.name })
     }
 
@@ -219,6 +233,7 @@ class UploadsTest {
         untilAllAreThere()
         rule.onNodeWithText("Nous reads pictures, PDFs and text files.").assertDoesNotExist()
         rule.runOnIdle { uploads.add((1..5).map { other("$it.pdf") }) }
+        until("the sixth is refused") { uploads.tooMany }
         rule.onNodeWithText("Attach up to five files per message.").assertExists()
         rule.onNodeWithText("Attach").assertIsNotEnabled()
         rule.onNodeWithContentDescription("Remove a.jpg").performClick()

@@ -17,9 +17,12 @@ internal fun isShare(intent: Intent?) = intent?.action == Intent.ACTION_SEND || 
 /** What another app shares goes into the message field. No message is sent before a press on Send. */
 internal fun takeShared(graph: AppGraph, intent: Intent) {
     if (!isShare(intent) || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return   // from the list of recent apps the old one comes again
-    val files = if (intent.action == Intent.ACTION_SEND) listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
-        else IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
-    val words = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+    // Another app wrote it, so what it holds can be anything. Before Android 13 a list is not checked for what is in it.
+    val (files, words) = try {
+        val files: List<*> = if (intent.action == Intent.ACTION_SEND) listOf(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            else IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        files.filterIsInstance<Uri>() to intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+    } catch (_: RuntimeException) { return }
     graph.mainScope.launch {
         // An app that was just started does not know yet whether there is a chat.
         if (graph.tokenSent()) withTimeoutOrNull(5_000) { snapshotFlow { graph.chat.state }.first { it != ChatState.LOADING } }
