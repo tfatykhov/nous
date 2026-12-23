@@ -331,6 +331,13 @@ class ConnectScreensTest {
         rule.onNodeWithText(PairingWords.UNPAIRED_UNCONFIRMED).assertDoesNotExist()
     }
 
+    @Test fun removing_the_phone_deletes_the_last_crash() {
+        graph(base, paired = true); show()
+        lastCrash(ctx).writeText("report")
+        remove()
+        assertTrue(!lastCrash(ctx).exists())
+    }
+
     @Test fun remove_pressed_twice_still_says_that_nous_did_not_confirm() {
         answer = { if (it == "/a2ui/devices/unpair") json(500, "") else null }
         graph(base, paired = true)
@@ -459,11 +466,12 @@ class ConnectScreensTest {
         rule.onNodeWithText("Last crash").assertDoesNotExist()   // there was none
         button("Back").performClick()
 
-        val report = "0.1.57-beta Android 34 Pixel 8 Dec 22 14:05 UTC\njava.lang.IllegalStateException: boom"
+        val report = "0.1.57-beta Android 34 Pixel 8 2026-12-22 14:05 UTC\njava.lang.IllegalStateException: boom\n" + "\tat somewhere\n".repeat(200)
         lastCrash(ctx).writeText(report)
         button("Connection details").performClick()
         heading("Last crash").assertExists()
-        rule.onNodeWithText("0.1.57-beta Android 34 Pixel 8 Dec 22 14:05 UTC").assertExists()
+        rule.onNodeWithText(report).assertExists()   // all that is sent can be read before
+        rule.onNodeWithText("The report can quote text from a card or the chat. You choose who gets it.").assertExists()
         button("Send").performScrollTo().performClick()
         val chooser = shadowOf(ctx as Application).nextStartedActivity
         assertEquals(Intent.ACTION_CHOOSER, chooser.action)

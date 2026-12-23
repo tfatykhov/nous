@@ -22,6 +22,7 @@ class CrashLogTest {
         Thread { throw boom }.apply { start(); join() }
         Thread.setDefaultUncaughtExceptionHandler(old)
         assertSame(boom, passedOn); assertTrue("boom" in file.readText())
+        assertTrue(file.readText(), Regex("""test \d{4}-\d\d-\d\d \d\d:\d\d UTC""").matches(file.readLines().first()))
     }
 
     @Test fun theRecordSaysItsTimeInUtcWhereverThePhoneIs() {
@@ -34,7 +35,7 @@ class CrashLogTest {
             recordCrashes(file, "test")
             Thread { error("boom") }.apply { start(); join() }
         } finally { TimeZone.setDefault(zone); Thread.setDefaultUncaughtExceptionHandler(old) }
-        val say = DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US)
+        val say = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
         val minutes = listOf(from, LocalDateTime.now(ZoneOffset.UTC)).map { "test ${say.format(it.truncatedTo(ChronoUnit.MINUTES))} UTC" }   // a minute may end in between
         val said = file.readLines().first()
         assertTrue(said, said in minutes)

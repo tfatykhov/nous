@@ -9,7 +9,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -208,8 +211,8 @@ private fun LastCrash() {
     val report = remember { runCatching { lastCrash(context).readText() }.getOrNull() } ?: return
     GroupHeading("Last crash", Modifier.padding(top = 12.dp))
     NousCard(gap = 8.dp) {
-        Text(report.lineSequence().first(), style = NousType.small, color = t.text)
-        Text("The report can quote text from a card. You choose who gets it.", style = NousType.small, color = t.muted)
+        Text(report, style = NousType.small, color = t.text, modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()))
+        Text("The report can quote text from a card or the chat. You choose who gets it.", style = NousType.small, color = t.muted)
         NousButton(
             onClick = { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), null)) },
             modifier = if (largeText()) Modifier.fillMaxWidth() else Modifier,

@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import us.fatykhov.nous.companion.core.Pairing
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.RedeemOutcome
+import us.fatykhov.nous.companion.lastCrash
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.TokenState
 
@@ -83,6 +84,7 @@ class PairingActions(private val graph: AppGraph) {
         TokenState.registeredAt = null
         Notifications.cancelAll(graph.appContext)
         graph.credential.clear()
+        lastCrash(graph.appContext).delete()
         graph.settings.clear()
         onDone()
         if (paired && !report.revoked) State(note = PairingWords.UNPAIRED_UNCONFIRMED, isError = true) else State()
