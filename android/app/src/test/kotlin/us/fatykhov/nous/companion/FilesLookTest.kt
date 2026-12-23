@@ -1,0 +1,175 @@
+package us.fatykhov.nous.companion
+
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Intent
+import android.database.Cursor
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowMediaPlayer
+import us.fatykhov.nous.companion.core.ChatFile
+import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.VideoPlayer
+import us.fatykhov.nous.companion.ui.NousThemed
+import us.fatykhov.nous.companion.ui.ReplyFile
+import us.fatykhov.nous.companion.ui.Themes
+import us.fatykhov.nous.companion.ui.Viewer
+import us.fatykhov.nous.companion.ui.Zoom
+import us.fatykhov.nous.companion.ui.clock
+import java.io.File
+
+/** Android's own list of downloads, in memory. */
+class FakeMedia : ContentProvider() {
+    override fun onCreate() = true
+    override fun insert(uri: Uri, values: ContentValues?): Uri { rows += values!!; return Uri.parse("content://media/external/downloads/${rows.size}") }
+    override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<String>?): Int { rows.last().putAll(values); return 1 }
+    override fun delete(uri: Uri, s: String?, a: Array<String>?): Int { deleted += uri; return 1 }
+    override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor? = null
+    override fun getType(uri: Uri): String? = null
+    companion object { val rows = mutableListOf<ContentValues>(); val deleted = mutableListOf<Uri>() }
+}
+
+/** What Nous attached: in the reply, on the whole screen, and on its way to Downloads. The copies are there already, so nothing is fetched. */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = TestApp::class, sdk = [34], qualifiers = "w390dp-h844dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class FilesLookTest {
+    @get:Rule val rule = createComposeRule()
+    private lateinit var graph: AppGraph
+    private val saved = java.io.ByteArrayOutputStream()
+    private var full = false
+    private var shown by mutableStateOf<ChatFile?>(null)
+
+    @Before fun start() {
+        FakeMedia.rows.clear(); FakeMedia.deleted.clear()
+        Robolectric.setupContentProvider(FakeMedia::class.java, MediaStore.AUTHORITY)
+        shadowOf(ApplicationProvider.getApplicationContext<Application>().contentResolver).run {
+            val first = Uri.parse("content://media/external/downloads/1")
+            registerOutputStreamSupplier(first) { if (full) object : java.io.OutputStream() { override fun write(b: Int) = throw java.io.IOException("full") } else saved }
+            registerInputStreamSupplier(first) { saved.toByteArray().inputStream() }
+        }
+        graph = AppGraph(ApplicationProvider.getApplicationContext())
+        rule.setContent { NousThemed(Themes.day) { Box(Modifier.width(358.dp)) { shown?.let { ReplyFile(it, graph) } }; graph.viewing?.let { Viewer(graph, it) } } }
+        rule.waitForIdle(); Thread.sleep(100)   // the start without a pairing empties the folder
+    }
+
+    private fun file(kind: ChatFile.Kind, name: String, type: String, width: Int? = null, height: Int? = null, caption: String? = null, bytes: ByteArray = ByteArray(9)) =
+        ChatFile(kind, "00000000-0000-4000-8000-00000000000${kind.ordinal}", name, type, bytes.size.toLong(), width, height, caption)
+            .also { File(graph.appContext.cacheDir, "chat-files").run { mkdirs(); File(this, it.id).writeBytes(bytes) } }
+    private fun png(w: Int, h: Int) = java.io.ByteArrayOutputStream().also { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    private fun show(file: ChatFile) { rule.runOnIdle { shown = file }; rule.waitForIdle() }
+    private fun wait(done: () -> Boolean) = rule.waitUntil(5_000) { rule.waitForIdle(); done() }
+
+    @Test fun a_picture_keeps_its_room_opens_large_and_closes() {
+        show(file(ChatFile.Kind.IMAGE, "chart.png", "image/png", 800, 400, "Energy", png(800, 400)))
+        val picture = rule.onNodeWithContentDescription("Picture: Energy")
+        picture.getUnclippedBoundsInRoot().run { assertEquals(358f, width.value, 1f); assertEquals(179f, height.value, 1f) }
+        wait { graph.pictures.run { try { picture.performClick(); graph.viewing != null } catch (_: AssertionError) { false } } }
+        rule.onNodeWithText("chart.png").assertExists(); rule.onNodeWithText("Save").assertExists()
+        wait { rule.onAllNodesWithText("Loading").fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithContentDescription("Energy").assertExists()
+        rule.onNodeWithText("Close").performClick(); rule.waitForIdle()
+        assertNull(graph.viewing)
+    }
+
+    @Test fun a_picture_that_cannot_be_read_says_so() {
+        show(file(ChatFile.Kind.IMAGE, "chart.png", "image/png", 800, 400))
+        wait { rule.onAllNodesWithText("This picture could not be loaded.").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Try again").assertHasClickAction()
+    }
+
+    @Test fun a_document_is_saved_whole_and_then_opened_alone() {
+        show(file(ChatFile.Kind.FILE, "report.pdf", "application/pdf", bytes = "%PDF-words".toByteArray()))
+        rule.onNodeWithText("PDF, 10 bytes").assertExists()
+        rule.onNodeWithText("Save").performClick()
+        wait { rule.onAllNodesWithText("Saved to Downloads.").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("%PDF-words", saved.toString())
+        FakeMedia.rows.single().run { assertEquals("report.pdf", getAsString("_display_name")); assertEquals("application/pdf", getAsString("mime_type")); assertEquals(0, getAsInteger("is_pending")) }
+        rule.onNodeWithText("Open").performClick()
+        val intent = shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, intent.action); assertEquals("application/pdf", intent.type); assertEquals("content://media/external/downloads/1", intent.data.toString())
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK, intent.flags)
+    }
+
+    @Test fun a_program_is_saved_and_not_opened() {
+        show(file(ChatFile.Kind.FILE, "tool.apk", "application/octet-stream"))
+        rule.onNodeWithText("Save").performClick()
+        wait { rule.onAllNodesWithText("Saved to Downloads.").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Open").assertDoesNotExist()
+    }
+
+    @Test fun a_save_that_fails_leaves_nothing_behind() {
+        show(file(ChatFile.Kind.FILE, "report.pdf", "application/pdf"))
+        full = true
+        rule.onNodeWithText("Save").performClick()
+        wait { rule.onAllNodesWithText("It could not be saved.").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, FakeMedia.deleted.size)
+        rule.onNodeWithText("Try again").assertHasClickAction()
+    }
+
+    @Test fun a_video_plays_on_the_whole_screen_and_ends_with_it() {
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(65_000, 0) }
+        show(file(ChatFile.Kind.VIDEO, "clip.mp4", "video/mp4", caption = "The workshop"))
+        rule.onNodeWithContentDescription("Play video: The workshop").performClick()
+        wait { graph.viewing?.player?.state == VideoPlayer.State.READY }
+        val player = graph.viewing!!.player!!
+        assertTrue(player.playing)
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithText("Pause").performClick(); rule.mainClock.advanceTimeBy(500)
+        assertEquals(false, player.playing)
+        rule.mainClock.autoAdvance = true
+        rule.onNodeWithText("Close").performClick(); rule.waitForIdle()
+        assertNull(graph.viewing); assertEquals(false, player.playing)
+    }
+
+    @Test fun the_end_of_the_chat_closes_the_large_view_and_removes_the_copies() {
+        show(file(ChatFile.Kind.IMAGE, "chart.png", "image/png", 800, 400, bytes = png(80, 40)))
+        wait { rule.onNodeWithContentDescription("Picture: chart.png").performClick(); graph.viewing != null }
+        rule.runOnIdle { graph.chat.forget() }
+        assertNull(graph.viewing)
+        wait { !File(graph.appContext.cacheDir, "chat-files").exists() }
+    }
+
+    @Test fun a_large_picture_stays_under_the_fingers_and_inside_its_edges() {
+        val picture = Size(400f, 300f); val window = Size(400f, 800f)
+        val near = Zoom().moved(Offset(300f, 400f), Offset.Zero, 2f, picture, window)
+        assertEquals(Zoom(2f, -100f, 0f), near)
+        near.moved(Offset(200f, 400f), Offset(-900f, -900f), 1f, picture, window).run { assertEquals(-200f, x, 0f); assertEquals(0f, y, 0f) }
+        near.moved(Offset(0f, 0f), Offset.Zero, 0.1f, picture, window).run { assertEquals(1f, scale, 0f); assertEquals(0f, x, 0f) }
+        assertEquals(8f, near.moved(Offset(0f, 0f), Offset.Zero, 99f, picture, window).scale)
+        assertEquals(listOf("0:00", "0:09", "1:05"), listOf(400, 9_900, 65_000).map(::clock))
+    }
+}

@@ -244,7 +244,7 @@ private data class Heard(val messages: List<ChatMessage>, val working: List<Long
     }.joinToString(". ")
 
     private fun answered(reply: ChatMessage): String {
-        val words = reply.parts.flatMap { part -> when (part) { is ChatPart.Text -> part.blocks.map { it.plain() }; is ChatPart.Chart -> listOf(part.chart.sentence); else -> emptyList() } }.joinToString("\n")
+        val words = reply.parts.flatMap { part -> when (part) { is ChatPart.Text -> part.blocks.map { it.plain() }; is ChatPart.Chart -> listOf(part.chart.sentence); is ChatPart.File -> listOf(part.file.spoken); else -> emptyList() } }.joinToString("\n")
         return if (words.length < 300) "Nous has answered. $words" else "Nous has answered."
     }
 }

@@ -5,8 +5,12 @@ import android.content.pm.ApplicationInfo
 import android.os.Looper
 import android.os.SystemClock
 import android.security.NetworkSecurityPolicy
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,9 +52,17 @@ class AppGraph(
     /** Read like the store: each time the engine changes a value that a screen shows, it changes the store right after. */
     val engine: SyncEngine = SyncEngine(store, http, mainScope, tokenSent = ::tokenSent)
         get() = field.also { storeChanges.intValue }
+    /** What Nous attached to its replies and what cards show, as far as it was looked at. */
+    val copies = FileCopies(File(appContext.cacheDir, "chat-files"), { settings.baseUrl }, http.files, http.elsewhere, mainScope)
+    val downloads = Downloads(appContext, copies, mainScope)
+    val pictures = Pictures()
+    /** The picture or video that covers the screen. Kept here, so that a video goes on when the screen is built again. */
+    var viewing by mutableStateOf<Viewing?>(null); private set
+    /** The card and the other address that the person let it show something from. Asked again when the app starts anew. */
+    val allowed = mutableStateSetOf<Pair<String, String>>()
     private val chatChanges = mutableIntStateOf(0)
     /** Read like the store, with a count of its own: a typed character draws no card again. */
-    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime)
+    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime, onCleared = ::forgetFiles)
         .apply { onChange { chatChanges.intValue++ } }
         get() = field.also { chatChanges.intValue }
 
@@ -65,6 +77,19 @@ class AppGraph(
         }
         // The app may have ended in between. A pairing that is there but cannot be read has not been removed.
         if (!pairingFile.exists()) chat.forget()
+    }
+
+    fun view(what: Viewing?) {
+        viewing?.player?.close()
+        viewing = what
+    }
+
+    /** With the messages. What was saved to Downloads is the person's own and stays. */
+    private fun forgetFiles() {
+        downloads.clear()
+        view(null)
+        pictures.clear()
+        copies.clear()
     }
 
     /** What Nous showed on this phone goes with the pairing. */

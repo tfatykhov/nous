@@ -1,0 +1,164 @@
+package us.fatykhov.nous.companion.ui
+
+import androidx.compose.foundation.AndroidEmbeddedExternalSurface
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import us.fatykhov.nous.companion.core.ChatFile
+import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.FileTrouble
+import us.fatykhov.nous.companion.data.Room
+import us.fatykhov.nous.companion.data.Trouble
+import us.fatykhov.nous.companion.data.VideoPlayer
+import us.fatykhov.nous.companion.data.Viewing
+import kotlin.math.max
+import kotlin.math.min
+
+/** One picture or video on the whole screen, on a dark ground by day too: its name, Save and Close above it. Back closes it. */
+@Composable
+internal fun Viewer(graph: AppGraph, shown: Viewing) {
+    val close = { graph.view(null) }
+    Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        NousThemed(Themes.night) {
+            val t = LocalNousTheme.current
+            Column(Modifier.fillMaxSize().background(t.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Row(Modifier.fillMaxWidth().padding(start = Dimens.edge, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(shown.file.name, Modifier.weight(1f), style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                    SaveButton(shown.file, graph)
+                    TextButton("Close", close)
+                }
+                Box(Modifier.padding(horizontal = Dimens.edge)) { SaveWords(shown.file, graph) }
+                if (shown.player == null) LargePicture(graph, shown) else Video(graph, shown, shown.player)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.LargePicture(graph: AppGraph, shown: Viewing) = BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
+    val w = constraints.maxWidth; val h = constraints.maxHeight
+    // Sharp when it is looked at closely, and as large as two screens at most. The same for both ways to hold the device.
+    val look = rememberLook(graph, shown.file.source, remember(w * h) { Room(MOST_PIXELS, MOST_PIXELS, most = 2L * w * h) })
+    val picture = look.picture
+    if (picture == null) { Words(look.trouble, "This picture could not be loaded.", look::again); return@BoxWithConstraints }
+    val scale = min(w / picture.intrinsicWidth.toFloat(), h / picture.intrinsicHeight.toFloat()).coerceAtMost(3f)
+    val size = Size(picture.intrinsicWidth * scale, picture.intrinsicHeight * scale); val window = Size(w.toFloat(), h.toFloat())
+    var zoom by remember(w, h) { mutableStateOf(Zoom()) }
+    Box(
+        Modifier.fillMaxSize()
+            .pointerInput(size, window) { detectTapGestures(onDoubleTap = { at -> zoom = if (zoom.scale > 1f) Zoom() else zoom.moved(at, Offset.Zero, 2.5f, size, window) }) }
+            .pointerInput(size, window) { detectTransformGestures { at, pan, by, _ -> zoom = zoom.moved(at, pan, by, size, window) } },
+        contentAlignment = Alignment.Center,
+    ) {
+        PictureView(picture, shown.description, Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x; translationY = zoom.y })
+    }
+}
+
+private const val MOST_PIXELS = 8_190
+
+/** How a large picture is held. [x] and [y] move its middle away from the middle of the window. */
+internal data class Zoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f) {
+    /** The point under the fingers stays under them, and no edge comes further in than the window's own. */
+    fun moved(at: Offset, pan: Offset, by: Float, picture: Size, window: Size): Zoom {
+        val next = (scale * by).coerceIn(1f, 8f); val real = next / scale
+        val fromX = at.x - window.width / 2; val fromY = at.y - window.height / 2
+        val farX = max(0f, (picture.width * next - window.width) / 2); val farY = max(0f, (picture.height * next - window.height) / 2)
+        return Zoom(next, (fromX - (fromX - x) * real + pan.x).coerceIn(-farX, farX), (fromY - (fromY - y) * real + pan.y).coerceIn(-farY, farY))
+    }
+}
+
+@Composable
+private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlayer) {
+    val t = LocalNousTheme.current
+    val life = LocalLifecycleOwner.current
+    var trouble by remember(player) { mutableStateOf<Trouble?>(null) }
+    var tries by remember(player) { mutableIntStateOf(0) }
+    LaunchedEffect(player, tries, life) {
+        // In the background the player is given back. It comes back paused, at the same place.
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (trouble == null) try {
+                graph.copies.use(shown.file.source) { copy -> try { player.open(copy); awaitCancellation() } finally { player.close() } }
+            } catch (e: FileTrouble) { trouble = e.trouble }
+        }
+    }
+    if (player.playing) LaunchedEffect(player) { while (true) { player.tell(); delay(200) } }
+    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val coming = graph.copies.coming[shown.file.source.key]
+        when {
+            trouble != null -> Words(trouble, "This video could not be loaded.") { trouble = null; tries++ }
+            player.state == VideoPlayer.State.BROKEN -> Text("This device cannot play this video.", style = NousType.body, color = t.text)
+            player.state == VideoPlayer.State.WAITING -> Text(if (coming == null || coming == 0L) "Loading" else "${ChatFile.size(coming)} loaded", style = NousType.body, color = t.muted)
+        }
+        val ratio = if (player.width > 0 && player.height > 0) player.width / player.height.toFloat() else 16 / 9f
+        // Always there, so that the first picture has a place to go.
+        if (trouble == null && player.state != VideoPlayer.State.BROKEN) AndroidEmbeddedExternalSurface(
+            Modifier.aspectRatio(ratio).semantics { contentDescription = "Video: ${shown.description}" }.then(if (player.playing) Modifier.keepScreenOn() else Modifier), isOpaque = false,
+        ) { onSurface { surface, _, _ -> player.show(surface); surface.onDestroyed { player.show(null) } } }
+    }
+    if (player.state == VideoPlayer.State.READY) Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.edge)) {
+        Slider(
+            player.position.toFloat(), { player.seek(it.toInt()) }, Modifier.semantics { contentDescription = "Position"; stateDescription = clock(player.position) },
+            valueRange = 0f..player.length.coerceAtLeast(1).toFloat(), colors = SliderDefaults.colors(thumbColor = t.accent, activeTrackColor = t.accent, inactiveTrackColor = t.border),
+        )
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("${clock(player.position)} of ${clock(player.length)}", style = NousType.small, color = t.muted)
+            NousButton({ if (player.playing) player.pause() else player.play() }, kind = ButtonKind.Primary) { Text(if (player.playing) "Pause" else "Play") }
+        }
+    }
+}
+
+/** "1:05". */
+internal fun clock(ms: Int): String = (ms / 1_000).let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
+
+@Composable
+private fun Words(trouble: Trouble?, lost: String, again: () -> Unit) {
+    val t = LocalNousTheme.current
+    Column(Modifier.padding(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(when (trouble) { null -> "Loading"; Trouble.GONE -> "No longer kept"; Trouble.NO_ROOM -> NO_ROOM; else -> lost }, style = NousType.body, color = if (trouble == null) t.muted else t.text, textAlign = TextAlign.Center)
+        if (trouble != null && trouble != Trouble.GONE) TextButton("Try again", again)
+    }
+}

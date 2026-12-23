@@ -218,6 +218,7 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
                 is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = ended.takeIf { one == parts.last() })
                 is ChatPart.Surface -> CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
                 is ChatPart.Chart -> ReplyChart(part.chart)
+                is ChatPart.File -> ReplyFile(part.file, graph)
                 is ChatPart.Unknown -> Quiet(NEWER_APP)
             }
         }
