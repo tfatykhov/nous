@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -21,6 +22,7 @@ private const val GONE = "This card is no longer live"
 fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
     val leave = { graph.store.forgetAnswered(); onBack() }
     BackHandler(onBack = leave)
+    DisposableEffect(Unit) { onDispose { graph.store.forgetAnswered() } }   // a notification can open another card without "Back", which forgets first so that the list never draws the answer
     val s = graph.store.surfaces[id]
     val t = LocalNousTheme.current
     val host = remember(id) { SurfaceHost(graph, id) }

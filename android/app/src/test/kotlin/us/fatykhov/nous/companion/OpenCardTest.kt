@@ -323,6 +323,14 @@ class OpenCardTest {
         assertTrue(graph.store.answered.isEmpty())
     }
 
+    @Test fun an_answer_is_forgotten_when_another_card_is_opened() {
+        openGate()
+        rule.runOnIdle { graph.store.keepAnswered(GATE, Answered("Which story should lead?", "Harbour at night", "2026-12-22T14:05:00+00:00")) }
+        rule.runOnIdle { route = Route.Surface(APP) }   // as from a notification, without "Back"
+        rule.waitForIdle()
+        assertTrue(graph.store.answered.isEmpty())
+    }
+
     @Test fun a_card_without_a_connection_says_so_and_waits() {
         openApp()
         connection(Connection.ERROR)
