@@ -860,6 +860,35 @@ describe('Chat steps', () => {
   });
 });
 
+describe('the still sign at the end of the newest reply', () => {
+  const signs = (root: ParentNode) => [...root.querySelectorAll('.reply')].map((reply) => reply.querySelectorAll('svg.still').length);
+
+  it('stands beside the time, only at the newest reply, until the next message of the owner', async () => {
+    const { container } = await show([message(), message()]);
+    expect(signs(container)).toEqual([0, 1]);
+    const line = container.querySelector('svg.still')!.parentElement!;
+    expect(line.querySelector('.meta time')).toBeTruthy();
+    expect(container.querySelectorAll('.reply .meta')).toHaveLength(2);
+
+    chat.messages.push(message({ role: 'new', parts: [] }));
+    await tick();
+    expect(signs(container)).toEqual([0, 1]);
+    chat.pending = [{ clientId: 'c', text: 'Next', state: 'sending' } as (typeof chat.pending)[number]];
+    await tick();
+    expect(signs(container)).toEqual([0, 0]);
+    chat.pending = [];
+    chat.messages.push(message({ role: 'user' }), running('thinking'));
+    await tick();
+    expect(signs(container)).toEqual([0, 0, 0]);
+    expect(container.querySelectorAll('.reply svg')).toHaveLength(1);
+  });
+
+  it.each([['failed', 'Failed'], ['stopped', 'Stopped']])('stands at a reply that %s, on the line that says so', async (status, words) => {
+    const { container } = await show([message({ status: status as Message['status'], parts: [] })]);
+    expect(container.querySelector('svg.still')!.parentElement!.textContent).toContain(words);
+  });
+});
+
 describe('Copy on a block of a reply', () => {
   const draft = 'Hello Alex,\n\nthe **plan** for next week <b>stands</b>.';
   const reply = () => show([message({ parts: [{ type: 'text', text: '```text\n' + draft + '\n```\n\n```bash\nnpm test\n```' }] })]);

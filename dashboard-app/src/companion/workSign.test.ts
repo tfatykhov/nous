@@ -131,6 +131,18 @@ describe('the sign beside the steps', () => {
     expect(picture(container)).toBe('write');
   });
 
+  it('becomes the still N itself when the reply ends, at once', async () => {
+    const { container, rerender } = show(null, { writing: true });
+    const first = sign(container);
+    await vi.advanceTimersByTimeAsync(100);
+    await rerender({ live: false, writing: false });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sign(container)).toBe(first);
+    expect(picture(container)).toBe('nous');
+    expect(first.classList.contains('still')).toBe(true);
+    expect(container.querySelector('ol, button')).toBeNull(); // no steps, so nothing to show
+  });
+
   it.each(['done', 'stopped', 'failed'])('is the still N before the summary when the last step is %s', (state) => {
     const { container } = show([step('search', state)], { live: false });
     expect(container.querySelectorAll('svg')).toHaveLength(1);

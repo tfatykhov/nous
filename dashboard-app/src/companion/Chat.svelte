@@ -89,6 +89,12 @@
     return at;
   });
 
+  /** The newest reply ends with the sign of Nous until the owner's next message; "New chat" is not one. */
+  const signed = $derived.by(() => {
+    const last = chat.shown.findLast((m) => 'clientId' in m || m.role !== 'new');
+    return last && !('clientId' in last) && last.role !== 'user' ? last.id : 0;
+  });
+
   // ---- the buttons ----
   // After Send the field is empty, so the button turns into Stop under the same finger, and the next reply can begin
   // under it. A tap counts only when what the button does has not changed for half a second and was the same when the
@@ -387,6 +393,7 @@
         {:else if m.role === 'new'}
           <li class="divider"><span>New chat</span></li>
         {:else}
+          {@const alone = m.id === signed && !m.steps?.items.length}
           <li class="reply" aria-busy={m.status === 'running'}>
             <span class="sr">Nous</span>
             {#each m.parts as part, i (i)}
@@ -412,19 +419,20 @@
                 <p class="gone">This part cannot be shown here.</p>
               {/if}
             {/each}
-            {#if m.steps?.items.length || m.status === 'running'}
+            {#if m.steps?.items.length || m.status === 'running' || alone}
               <Steps
                 steps={m.steps} live={m.status === 'running'} word={word(ACTIVITY, m.activity?.state, 'Working')}
-                writing={m.activity?.state === 'writing'} canStop={stopKey === `Stop ${m.id}`} now={nowMs}
+                writing={m.activity?.state === 'writing'} canStop={stopKey === `Stop ${m.id}`} now={nowMs} {meta}
               />
             {/if}
-            {#if m.status !== 'running'}
+            {#if m.status !== 'running' && !alone}{@render meta()}{/if}
+            {#snippet meta()}
               <p class="meta">
                 {#if word(ENDED, m.status, '')}<span class={m.status === 'failed' ? 'bad' : 'ended'}>{word(ENDED, m.status, '')}</span>{/if}
                 {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
                 <time datetime={m.at}>{when(m.at)}</time>
               </p>
-            {/if}
+            {/snippet}
           </li>
         {/if}
       {/each}
