@@ -1,11 +1,6 @@
 package us.fatykhov.nous.companion.ui
 
 import android.os.SystemClock
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -32,10 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -46,25 +38,43 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.Steps
 
-/** What Nous is doing now, with the last three steps before it. The words say everything; the marks beside them are only marks. */
+/** What Nous is doing: the sign, and beside it [words] with the time since the question ([asked]) until there are [steps]. */
 @Composable
-internal fun StepsNow(steps: Steps, canStop: Boolean) {
+internal fun Working(words: String, asked: Long?, steps: Steps?, writing: Boolean, canStop: Boolean) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val since = steps?.let { rememberSince(it) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(BESIDE)) {
+            WorkSign(pictureOf(steps?.items?.last()?.takeIf { it.running }?.kind, writing))
+            if (since != null) Line("Nous is working", NousType.rowValue, LocalNousTheme.current.text, LocalNousTheme.current.muted) { steps.seconds + since() }
+            else Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(words, style = NousType.body, color = LocalNousTheme.current.text)
+                if (asked != null) SinceAsked(asked)
+            }
+        }
+        if (since != null) StepsNow(steps, since, canStop)
+    }
+}
+
+/** From the sign, and from the marks under it, to the words. */
+private val BESIDE = 12.dp
+
+/** The running step, with the last three before it. The words say everything; the marks beside them are only marks. */
+@Composable
+private fun StepsNow(steps: Steps, since: () -> Double, canStop: Boolean) {
     val t = LocalNousTheme.current
     var all by rememberSaveable { mutableStateOf(false) }
-    val since = rememberSince(steps)
     val now = steps.items.last().takeIf { it.running }
     val done = if (now == null) steps.items else steps.items.dropLast(1)
     val earlier = (done.size - 3).coerceAtLeast(0)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Line("Nous is working", NousType.rowValue, t.text, t.muted) { steps.seconds + since() }
-        if (earlier > 0) StepsButton("${if (all) "Hide" else "Show"} $earlier earlier ${if (earlier == 1) "step" else "steps"}", Modifier.offset(x = (-12).dp)) { all = !all }
-        for (step in if (all) done else done.drop(earlier)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (earlier > 0) StepsButton("${if (all) "Hide" else "Show"} $earlier earlier ${if (earlier == 1) "step" else "steps"}", Modifier.padding(start = 40.dp + BESIDE - 12.dp)) { all = !all }
+        for (step in if (all) done else done.drop(earlier)) Row(horizontalArrangement = Arrangement.spacedBy(BESIDE)) {
             val ink = if (step.state == "failed") t.crit else t.muted
-            Mark { Canvas(Modifier.size(7.dp)) { drawCircle(ink) } }
+            Mark(ink)
             Line(step.words, NousType.row, ink, t.muted) { step.seconds }
         }
-        if (now != null) Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Mark { Ring() }
+        if (now != null) Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(BESIDE)) {
+            Mark(t.accent)
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Line(now.words, NousType.rowValue, t.text, t.text, oneStop = false) { now.seconds + since() }
                 now.detail?.takeIf { it.isNotBlank() }?.let { Text(it, style = NousType.small, color = t.muted) }
@@ -82,8 +92,12 @@ internal fun StepsDone(steps: Steps) {
     var open by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
-            Text(steps.summary, style = NousType.small, color = t.muted)
-            StepsButton(if (open) "Hide steps" else "Show steps", Modifier.offset(x = 12.dp)) { open = !open }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StillSign()
+                Text(steps.summary, style = NousType.small, color = t.muted)
+            }
+            // Its words end where the line ends, or begin under those of the summary.
+            StepsButton(if (open) "Hide steps" else "Show steps", Modifier.padding(start = 8.dp).offset(x = 12.dp)) { open = !open }
         }
         if (open) {
             val longest = maxOf(steps.rest, steps.items.maxOf { it.seconds })
@@ -121,23 +135,11 @@ private fun Time(style: TextStyle, ink: Color, seconds: () -> Double) {
 private fun StepsButton(words: String, modifier: Modifier, onClick: () -> Unit) =
     NousButton(onClick, modifier, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) { Text(words) }
 
-/** In the middle of the first line of the words beside it. */
+/** Under the middle of the sign, in the middle of the first line of the words beside it. */
 @Composable
-private fun Mark(mark: @Composable () -> Unit) {
+private fun Mark(ink: Color) {
     val line = with(LocalDensity.current) { NousType.row.lineHeight.toDp() }
-    Box(Modifier.size(width = 16.dp, height = line), Alignment.Center) { mark() }
-}
-
-/** The only thing in the chat that moves. It stands still when the phone is set to show no animations. */
-@Composable
-private fun Ring() {
-    val t = LocalNousTheme.current
-    val turn = rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(1_100, easing = LinearEasing)))
-    Canvas(Modifier.size(14.dp)) {
-        val line = Stroke(2.dp.toPx()); val edge = line.width / 2
-        drawCircle(t.border, size.minDimension / 2 - edge, style = line)
-        drawArc(t.accent, turn.value, 270f, useCenter = false, Offset(edge, edge), Size(size.width - line.width, size.height - line.width), style = line)
-    }
+    Box(Modifier.size(width = 40.dp, height = line), Alignment.Center) { Canvas(Modifier.size(7.dp)) { drawCircle(ink) } }
 }
 
 /** The seconds since [steps] came in, counted while the app is in front. */

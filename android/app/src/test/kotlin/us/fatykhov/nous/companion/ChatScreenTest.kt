@@ -256,7 +256,7 @@ class ChatScreenTest {
         of("running", "something new", some); says("Nous is working on it")
         of("running", null); says("Nous is working on it")
         of("running", "writing", text(" ")); says("Nous is writing")
-        of("running", "writing", some); says()
+        of("running", "writing", some); says("Nous is writing")
         of("stopped", null, some); says("Stopped")
         of("failed", null, some); says("Nous could not finish this reply")
         of("interrupted", null, some); says("This reply was cut off")
@@ -304,7 +304,7 @@ class ChatScreenTest {
         hold(listOf(reply(2, status = "running", activity = "tool", at = asked)))
         rule.onNodeWithText("40 seconds since you asked").assertExists()
         hold(listOf(reply(2, text("some text"), status = "running", activity = "writing", at = asked)))
-        rule.onAllNodesWithText("since you asked", substring = true).assertCountEquals(0)
+        rule.onNodeWithText("40 seconds since you asked").assertExists()
         hold(listOf(reply(2, status = "stopped", at = asked)))
         rule.onAllNodesWithText("since you asked", substring = true).assertCountEquals(0)
     }

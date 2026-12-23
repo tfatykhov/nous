@@ -197,7 +197,7 @@ All data values are strings. `v:"1"`, and `android.restricted_package_name` = th
 
 | type | Fields | FCM priority / TTL | Sent when |
 |---|---|---|---|
-| `surface` | `surface_id, title (≤100 chars), body (≤240 chars; notify_text or ""), priority, kind, expires_at?` | HIGH; TTL = `clamp(expires_at − now, 60 s, 24 h)`, else 24 h | the Telegram condition (`created && should_notify`) |
+| `surface` | `surface_id, title, body, priority, kind, expires_at?`; `title` is always "Nous needs an answer" and `body` is empty | HIGH; TTL = `clamp(expires_at − now, 60 s, 24 h)`, else 24 h | the Telegram condition (`created && should_notify`) |
 | `dismiss` | `surface_id` | NORMAL; TTL 28 d | after commit of a terminal transition of a row whose `push_notified_at` is set |
 | `test` | `title, body` | HIGH; 1 h | `POST /a2ui/push/test` |
 
@@ -217,7 +217,7 @@ Dedup replacement never dismisses.
 - Installations with a token **and** `notifications_enabled`. FCM deprioritises apps whose notifications are denied.
 - Sends fan out concurrently (`asyncio.gather`) under one overall `NOUS_A2UI_PUSH_TIMEOUT_SECONDS`. "Sent" means **accepted by FCM**; the server cannot observe delivery.
 - The token is cleared and `last_error` recorded on `UNREGISTERED`, on `SENDER_ID_MISMATCH`, and on `INVALID_ARGUMENT` **only** when the structured `BadRequest.fieldViolations` names `message.token`. A send that ended in a network error, a timeout or a 5xx, and a failed sign-in token, get one more try ten seconds later; a 429 and any other error do not. `_send` and `notify_surface` return how many messages FCM accepted, which decides the Telegram message above.
-- Title and body are truncated at code-point boundaries, and the payload is checked against FCM's 4,096-byte data limit.
+- Title and body are fixed words, the same for every card. The payload is checked against FCM's 4,096-byte data limit, which only an unusually long surface id could reach.
 
 ### 6.5 Delivery policy
 
@@ -341,6 +341,7 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 - The list keeps its end in view while a reply grows. For a reader who has scrolled up it stays where it is.
 - The text of a reply can be selected. Its web and mail links open outside the app.
 - What Nous is doing stands in words below the reply ("Nous is thinking", "40 seconds since you asked"). A reply that ended early says "Stopped", "Nous could not finish this reply" or "This reply was cut off". While the chat is off, one still being written says "Nous finishes this reply. You see it when chat is on again." A screen reader hears that work has begun and that the reply is there (one under 300 characters in full), not the text as it grows; also "No connection to Nous", "Connected again" and "New chat started".
+- A moving sign stands to the left of those words and shows by a picture what kind of step runs (`ui/WorkSign.kt`; how it looks and when it rests is in `DESIGN.md`).
 - When the server sends the steps of a reply, they stand in place of those words: "Nous is working" with the whole time, the running step with its reason and time, and the last three before it; earlier ones are behind a button. The app counts the time on from the moment the values came in, once a second and only while the reply is on the screen. A step of a minute or more says "This step is taking long.", and "You can wait or press Stop." while the button is Stop and ends this reply. An ended reply shows one line ("7 steps, 4 min 12 sec. 1 did not work.") that opens to all its steps. A screen reader hears the name of each new step once, never the time.
 - When Nous answers but cannot check a paired phone, as when cards are switched off, the chat and the list say "Nous can't check this device" and that the connection works, and the app goes on trying.
 - The app asks for `tables=1` and draws a table with the layout of the cards' `DataTable`, without its limit of six columns. One wider than the text moves sideways; columns past the widest table the phone can draw are left out, and a line below says how many. While a reply grows, a table that has only begun is held back until its second line is there.
@@ -546,7 +547,7 @@ existing A2UI tests unchanged.
 | The native renderer drifts behind the web | prop-level manifest in required CI, fallback card |
 | Duplicate alerts (Telegram + push) | accepted for the beta; §6.5 names the ack-based path |
 | Out-of-order or lost FCM messages | tombstones, reconcile on hydration and after `onDeletedMessages`, `setTimeoutAfter`, TTL clamp |
-| Anyone who can reach `/a2ui/*` can register an FCM token and receive every future notification's title and body | the same audience can already read full surfaces, so what is exposed doesn't grow; what changes is persistence and channel. Bounded by the installation cap, the Telegram tripwire on each new installation, the list + delete endpoints, `/push/test` rate limiting and field escaping |
+| Anyone who can reach `/a2ui/*` can register an FCM token and receive every future alert | an alert carries fixed words, the card's id, kind, priority and expiry, never its title or text; the same audience can already read full surfaces, so what is exposed doesn't grow; what changes is persistence and channel. Bounded by the installation cap, the Telegram tripwire on each new installation, the list + delete endpoints, `/push/test` rate limiting and field escaping |
 | Push payload passes through Google | an alert carries fixed words ("Nous needs an answer") and no title or text of the card |
 | Malformed Firebase options crash on every start | validated on both server and app before caching; auto-init disabled |
 | Backup or device transfer clones `installation_id` | `noBackupFilesDir` plus `dataExtractionRules` |
