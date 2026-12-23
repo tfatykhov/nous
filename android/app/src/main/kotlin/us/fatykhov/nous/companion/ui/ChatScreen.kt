@@ -90,11 +90,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
         Column(Modifier.fillMaxSize()) {
             TopBar(
                 "Chat",
-                when (state) {
-                    ChatState.LOADING -> Connection.CONNECTING
-                    ChatState.NOT_CONNECTED, ChatState.NOT_PAIRED, ChatState.SIGN_IN -> Connection.ERROR
-                    else -> Connection.LIVE   // the server answers, also that there is no chat
-                },
+                connectionOf(state),
                 Refusal.NOT_PAIRED.takeIf { state == ChatState.NOT_PAIRED },
                 action = if (state.open) { { BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { chat().newChat() } } } else null,
             )
@@ -103,6 +99,12 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
         }
         Aloud(chat)
     }
+}
+
+internal fun connectionOf(state: ChatState) = when (state) {
+    ChatState.LOADING -> Connection.CONNECTING
+    ChatState.NOT_CONNECTED, ChatState.NOT_PAIRED, ChatState.SIGN_IN -> Connection.ERROR
+    else -> Connection.LIVE   // the server answers, also that there is no chat
 }
 
 /** Far below the top of any last row. Int.MAX_VALUE would overflow inside the list. */

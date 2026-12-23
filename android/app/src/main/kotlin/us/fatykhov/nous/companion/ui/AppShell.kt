@@ -63,6 +63,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
 
 enum class WindowLayout { PHONE, ONE_PANE, TWO_PANES }
@@ -109,11 +111,11 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, navigate: (Route) ->
     val window = LocalWindowInfo.current.containerDpSize
     val wide = !alone && layoutFor(window.width, window.height, rail = 0.dp) != WindowLayout.PHONE
     val card = if (alone) null else route as? Route.Surface
-    val list = if (card == null) route else Route.Inbox   // where the card was opened
-    val needsYou = graph.store.ordered().count { it.priority >= 2 }
+    val list = card?.from ?: route
+    val waiting = graph.store.ordered().count(::needsYou)
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-        if (wide) Rail(graph, list, needsYou, navigate)
+        if (wide) Rail(graph, list, waiting, navigate)
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words; what it leaves decides about the second pane
             val direction = LocalLayoutDirection.current; val end = covered.only(WindowInsetsSides.End)
             val room = maxWidth - with(LocalDensity.current) { (end.getLeft(this, direction) + end.getRight(this, direction)).toDp() }
@@ -134,7 +136,7 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, navigate: (Route) ->
                         line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low),
                     ) { screen(card) }
                 }
-                if (bar) BottomBar(route, needsYou, navigate)
+                if (bar) BottomBar(route, waiting, navigate)
             }
         }
     }
@@ -155,7 +157,7 @@ internal class Place(val name: String, val route: Route, val count: Int = 0) {
     val spoken get() = if (count == 0) name else "$name, $count ${if (count == 1) "needs" else "need"} you"
 }
 
-internal fun places(needsYou: Int) = listOf(Place("Cards", Route.Inbox, needsYou), Place("Settings", Route.Settings))
+internal fun places(needsYou: Int) = listOf(Place("Chat", Route.Chat), Place("Cards", Route.Inbox, needsYou), Place("Settings", Route.Settings))
 
 /** A count is as wide as it is high, so that one digit stands in a circle in every text size. */
 @Composable
@@ -165,7 +167,7 @@ internal fun countSize(): Dp = with(LocalDensity.current) { (NousType.count.font
 internal fun Count(count: Int, ground: Color, ink: Color) =
     Text("$count", style = NousType.count, color = ink, textAlign = TextAlign.Center, modifier = Modifier.background(ground, CircleShape).widthIn(min = countSize()).padding(horizontal = 6.dp, vertical = 2.dp))
 
-/** The items of the bar at the side of a wide window, and at the lower end the state of the connection. 112 wide, or what the longest row needs. */
+/** The items of the bar at the side of a wide window, and at the lower end the state of the connection, of the chat's own while that is the list. 112 wide, or what the longest row needs. */
 @Composable
 private fun Rail(graph: AppGraph, current: Route, needsYou: Int, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
@@ -183,7 +185,10 @@ private fun Rail(graph: AppGraph, current: Route, needsYou: Int, navigate: (Rout
             Text("Nous", style = NousType.railTitle, color = t.barInk, modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 16.dp).semantics { heading() })
             for (place in places(needsYou)) RailItem(place, place.route == current) { navigate(place.route) }
         }
-        Box(Modifier.padding(start = 20.dp, top = Dimens.edge).width(least - 22.dp)) { LivePill(graph.store.connection, graph.engine.refused) }
+        Box(Modifier.padding(start = 20.dp, top = Dimens.edge).width(least - 22.dp)) {
+            if (current == Route.Chat) { val state = rememberShown(graph) { graph.chat.state }; LivePill(connectionOf(state), Refusal.NOT_PAIRED.takeIf { state == ChatState.NOT_PAIRED }) }
+            else LivePill(graph.store.connection, graph.engine.refused)
+        }
     }
 }
 
@@ -206,6 +211,7 @@ private fun RailItem(place: Place, current: Boolean, onClick: () -> Unit) {
 internal fun PaneHead(title: String, onBack: (() -> Unit)?, action: (@Composable () -> Unit)?, second: @Composable () -> Unit) {
     val t = LocalNousTheme.current
     val hides = LocalHead.current == Head.BESIDE
+    val scroll = rememberScrollState(); val tooLong = scroll.canScrollForward || scroll.canScrollBackward   // what fits is nothing to scroll
     // What was made for the navy bar asks for the inks of the bar. Here it gets [ink] and the muted one.
     @Composable fun OnPage(ink: Color, content: @Composable () -> Unit) =
         CompositionLocalProvider(LocalNousTheme provides t.copy(barInk = ink, barSoft = t.muted), LocalContentColor provides t.muted, content = content)
@@ -217,8 +223,8 @@ internal fun PaneHead(title: String, onBack: (() -> Unit)?, action: (@Composable
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (onBack != null && !hides) OnPage(t.muted) { BarButton("Back", onClick = onBack) }
-            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(title, style = NousType.screenTitle, color = t.text, modifier = Modifier.alignByBaseline().semantics { heading() })
+            FlowRow(Modifier.weight(1f).heightIn(max = LocalWindowInfo.current.containerDpSize.height * 0.4f).verticalScroll(scroll, enabled = tooLong), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(title.replace(LINE_BREAKS, " "), style = NousType.screenTitle, color = t.text, modifier = Modifier.alignByBaseline().semantics { heading() })
                 Box(Modifier.alignByBaseline()) { OnPage(t.text) { CompositionLocalProvider(LocalTextStyle provides NousType.small) { Column { second() } } } }
             }
             if (action != null) OnPage(t.muted, action)
