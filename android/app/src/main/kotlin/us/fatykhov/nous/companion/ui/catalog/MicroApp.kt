@@ -73,7 +73,7 @@ import us.fatykhov.nous.companion.ui.str
 
 /** A clock that ticks fast only while something is being counted (web: 1 s working, 30 s idle). Read again on every return to the app: the wait does not count the phone's sleep. */
 @Composable
-private fun rememberNow(fast: Boolean): Long {
+internal fun rememberNow(fast: Boolean): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val life = LocalLifecycleOwner.current
     LaunchedEffect(fast, life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -140,10 +140,10 @@ private fun wordFor(kind: ActivityKind) = when (kind) {
 private fun headerWords(host: SurfaceHost, header: JsonObject): List<String> =
     listOf("subtitle", "note").map { Functions.toDisplayString(host.resolve(header[it], null, pressed = false)) }.filter { it.isNotEmpty() }
 
-private const val FIGURES = "Figures from Nous, not from a data source"
+internal const val FIGURES = "Figures from Nous, not from a data source"
 
 /** Said once by the header instead of under every title. */
-private fun figuresFromNous(host: SurfaceHost) = headerOf(host) != null && host.surface?.let(Shell::onlyModelFigures) == true
+internal fun figuresFromNous(host: SurfaceHost) = headerOf(host) != null && host.surface?.let(Shell::onlyModelFigures) == true
 
 /** The title and the time of an app stand in the bar. What is left for the card: whose figures these are, the subtitle, and how far the data reaches. */
 @Composable
@@ -238,7 +238,7 @@ private fun SaidLine(text: String, color: Color) {
 // ---------------------------------------------------------------- Section
 
 /** Whether nothing is drawn above this part of the card: then no line belongs there. A header can be empty. */
-private fun startsCard(host: SurfaceHost, id: String): Boolean {
+internal fun startsCard(host: SurfaceHost, id: String): Boolean {
     val parts = host.surface?.components.orEmpty()
     return parts["root"]?.arr("children").orEmpty().mapNotNull { it.stringOrNull }
         .firstOrNull { child -> parts[child]?.let { it.str("component") != "AppHeader" || figuresFromNous(host) || headerWords(host, it).isNotEmpty() } ?: true } == id
