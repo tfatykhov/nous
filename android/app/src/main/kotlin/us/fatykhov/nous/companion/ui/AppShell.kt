@@ -187,7 +187,8 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
             val room = maxWidth - with(LocalDensity.current) { (end.getLeft(this, direction) + end.getRight(this, direction)).toDp() }
             // The place under the finger. It is kept as a share only when the finger lets go; another window begins without it.
             var dragged by remember(room) { mutableStateOf<Dp?>(null) }
-            fun chatNow() = fit(dragged ?: graph.settings.chatShare?.let { room * it } ?: chatWidth(room), room)
+            // Not a function: two references to a local one are equal, whatever they hold, and the handle would go on with the old room.
+            val chatNow = { fit(dragged ?: graph.settings.chatShare?.let { room * it } ?: chatWidth(room), room) }
             val chatPane = chatNow()
             val bar = card == null && !wide && !alone && !WindowInsets.isImeVisible   // the keyboard needs the room more
             val low = if (bar) Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)) else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
@@ -207,7 +208,7 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
                 }
                     // After the panes, so that it lies above them, and in the middle of what the keyboard leaves.
                     if (two) PaneHandle(
-                        ::chatNow, room, Modifier.align(Alignment.CenterStart).then(low).offset { IntOffset((chatNow() - 23.5.dp).roundToPx(), 0) }, drag = { dragged = it },
+                        chatNow, room, Modifier.align(Alignment.CenterStart).then(low).offset { IntOffset((chatNow() - 23.5.dp).roundToPx(), 0) }, drag = { dragged = it },
                         keep = { width ->
                             dragged = null
                             val to = width?.let { fit(it, room) }

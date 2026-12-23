@@ -495,6 +495,19 @@ class AppShellTest {
         assertEquals(null, kept().chatShare)
     }
 
+    @Test fun the_line_follows_the_finger_also_after_the_window_has_changed() {
+        window = DpSize(1100.dp, 876.dp)
+        show()
+        awaitChat()
+        for (size in listOf(DpSize(1100.dp, 876.dp), DpSize(1400.dp, 876.dp), DpSize(1200.dp, 876.dp))) {
+            turn(size)
+            for (by in listOf(60f, 40f, -50f)) {
+                val before = panes().first; drag(by)
+                assertEquals("$size, $by", before + by - 18 * (if (by > 0) 1 else -1), panes().first.toFloat(), 2f)
+            }
+        }
+    }
+
     @Test fun the_width_is_kept_as_a_share_that_a_smaller_window_does_not_change() {
         window = DpSize(1400.dp, 876.dp)
         show()
