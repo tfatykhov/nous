@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { Message, Step } from './talk.svelte';
+  import WorkSign from './WorkSign.svelte';
 
-  let { steps, live, canStop, now }: {
-    steps: NonNullable<Message['steps']>; live: boolean; canStop: boolean; now: number;
+  /** `word` stands beside the sign until the first step is there. */
+  let { steps, live, word, writing, canStop, now }: {
+    steps: Message['steps']; live: boolean; word: string; writing: boolean; canStop: boolean; now: number;
   } = $props();
 
   let expanded = $state(false);
@@ -12,16 +14,17 @@
     return performance.now();
   });
   const elapsed = $derived(live ? Math.max(0, now - received) / 1000 : 0);
-  const items = $derived(steps.items);
+  const items = $derived(steps?.items ?? []);
+  const total = $derived(steps?.seconds ?? 0);
   const hidden = $derived(Math.max(0, items.length - (items.at(-1)?.state === 'running' ? 4 : 3)));
   const failures = $derived(items.filter((item) => item.state === 'failed').length);
   // Subtract what the reader sees, so fractional seconds never leave a gap in the total.
   const rest = $derived(Math.max(0,
-    Math.floor(steps.seconds) - items.reduce((sum, item) => sum + Math.floor(item.seconds), 0),
+    Math.floor(total) - items.reduce((sum, item) => sum + Math.floor(item.seconds), 0),
   ));
   const longest = $derived(Math.max(rest, ...items.map((item) => item.seconds)));
   const summary = $derived(
-    `${items.length} ${items.length === 1 ? 'step' : 'steps'}, ${duration(steps.seconds)}.` +
+    `${items.length} ${items.length === 1 ? 'step' : 'steps'}, ${duration(total)}.` +
       (failures ? ` ${failures} did not work.` : ''),
   );
 
@@ -44,9 +47,13 @@
   <span class="track" aria-hidden="true"><span style:width={longest ? 100 * seconds / longest + '%' : '0'}></span></span>
 {/snippet}
 
-<section aria-label="Reply steps" class:live>
+<section aria-label={items.length ? 'Reply steps' : undefined} class:live>
   {#if live}
-    <div class="head"><strong>Nous is working</strong><span class="time">{duration(steps.seconds + elapsed)}</span></div>
+    <div class="head">
+      <WorkSign kind={items.findLast((item) => item.state === 'running')?.kind} {writing} />
+      <strong>{items.length ? 'Nous is working' : word}</strong>
+      {#if items.length}<span class="time">{duration(total + elapsed)}</span>{/if}
+    </div>
     {#if hidden}
       <button aria-expanded={earlier} onclick={() => earlier = !earlier}>
         {earlier ? 'Hide' : 'Show'} {hidden} earlier {hidden === 1 ? 'step' : 'steps'}
@@ -54,7 +61,8 @@
     {/if}
   {:else}
     <div class="head">
-      <span>{summary}</span>
+      <WorkSign still />
+      <span class="summary">{summary}</span>
       <button aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? 'Hide steps' : 'Show steps'}</button>
     </div>
   {/if}
@@ -94,11 +102,10 @@
   .head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     flex-wrap: wrap;
-    gap: 0 0.75rem;
+    gap: 0 0.7rem;
   }
-  .live .head { margin-bottom: 0.4rem; }
+  .head strong, .summary { flex: 1 1 8em; }
   strong, .active { color: var(--text); font-weight: 600; }
   button {
     background: none;
@@ -112,9 +119,11 @@
     text-underline-offset: 0.2em;
     cursor: pointer;
   }
-  .live button { display: block; margin: 0 auto; }
+  /* In line with the words of the steps: the list's indent, a step's dot and its gap. */
+  .live button { display: block; margin-left: calc(40px + 0.7rem + 1rem + 0.55rem); text-align: left; }
   button:focus-visible { outline: var(--field-focus); }
   ol { list-style: none; padding: 0; margin: 0; }
+  .live ol { padding-left: calc(40px + 0.7rem); margin-top: 0.6rem; }
   li {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(1rem, 32%) min(25%, 6.5rem);
@@ -131,7 +140,9 @@
   @container (max-width: 17rem) {
     li { grid-template-columns: minmax(0, 1fr) auto; }
     .live li { grid-template-columns: 1rem minmax(0, 1fr); }
-    .live .time { grid-column: 2; }
+    .live ol { padding-left: 0; }
+    .live button { margin-left: 1.55rem; }
+    .live li .time { grid-column: 2; }
     li > span:first-child:not(.mark) { grid-column: 1 / -1; }
   }
   .time { text-align: right; font-family: var(--font-numeric); font-stretch: var(--figure-stretch); }
@@ -146,18 +157,6 @@
     align-self: start;
     margin-top: 0.5em;
   }
-  .active .mark {
-    width: 0.88rem;
-    height: 0.88rem;
-    background: none;
-    margin-top: 0.22em;
-    border: 2px solid var(--accent);
-    border-top-color: var(--border);
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .active .mark { animation: spin 1.1s linear infinite; }
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
   .detail, .slow { grid-column: 2 / -1; font-weight: 400; }
   .detail { color: var(--muted); }
   .track, .track span { height: 0.35rem; border-radius: var(--radius-sm); }
