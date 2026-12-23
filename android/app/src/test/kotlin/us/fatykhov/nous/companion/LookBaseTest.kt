@@ -50,9 +50,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -294,6 +297,24 @@ class LookBaseTest {
             assertEquals("both at the edge", 16f to 16f, title.left.value to below.left.value)
             assertAllTextIsWhole("card at 200%, $narrow")
         }
+    }
+
+    /** A title comes from the server: up to 120 characters, line breaks too. */
+    @Config(qualifiers = "w390dp-h400dp-xhdpi")
+    @Test fun a_long_title_leaves_room_for_the_page() {
+        val lines = (10..49).toList(); var presses = 0
+        show { Column { TopBar(lines.joinToString("\n"), Connection.LIVE, onBack = {}) { Text("Updated Dec 20 18:30") }; Page(Modifier.testTag("page")) { NousButton({ presses++ }) { Text("Answer") } } } }
+        for ((i, size) in listOf(1f to 390.dp, 2f to 390.dp, 2f to 320.dp).withIndex()) {
+            resize(size.first, size.second)
+            val page = rule.onNodeWithTag("page").getUnclippedBoundsInRoot()
+            assertTrue("$size: the page begins at ${page.top}", page.top <= 200.dp && page.bottom <= 400.dp)
+            rule.onNodeWithText("Answer").performScrollTo().performClick()
+            assertEquals("$size", i + 1, presses)
+        }
+        val title = rule.onNodeWithText(lines.joinToString(" "))
+        repeat(9) { title.performTouchInput { swipeUp() } }
+        val moved = title.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue("the rest of the title can be reached", moved.maxValue() > 0f && moved.value() == moved.maxValue())
     }
 
     /** Drawn as title, state, button. What does not fit goes into the next row, and nothing lies over anything. */

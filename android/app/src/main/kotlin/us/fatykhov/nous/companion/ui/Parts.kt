@@ -73,6 +73,7 @@ import us.fatykhov.nous.companion.core.Refusal
  * [second] is the line under the title: "Updated Dec 22 14:02" on an open card. [action] is a [BarButton] at the end, null when there is none.
  * In large text, what does not fit beside goes below: on an open card the title, since Back and the state keep the
  * first row, on a list the state; the second line gets the whole width.
+ * The bar takes at most two fifths of the height, so that the page keeps its place: a title too long for that scrolls in it.
  */
 @Composable
 fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = null, onBack: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null, second: @Composable () -> Unit = {}) {
@@ -81,7 +82,11 @@ fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = nu
         Layout(
             listOf(
                 { if (onBack != null) BarButton("Back", onClick = onBack) },
-                { Text(title, style = NousType.screenTitle, modifier = Modifier.semantics { heading() }) },
+                {
+                    val scroll = rememberScrollState()
+                    val tooLong = scroll.canScrollForward || scroll.canScrollBackward   // a title that fits is nothing to scroll, for a finger or a screen reader
+                    Text(title.replace(LINE_BREAKS, " "), style = NousType.screenTitle, modifier = Modifier.verticalScroll(scroll, enabled = tooLong).semantics { heading() })
+                },
                 {
                     if (connection != null || action != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                         if (connection != null) LivePill(connection, refused)
@@ -105,9 +110,12 @@ fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = nu
             val room = (column - if (state == null) 0 else state.width + gap).coerceAtLeast(0)
             // Beside Back and the state a long title may wrap, but only where a few words fit on a line.
             val beside = titles.single().fits(room) || room > 7 * NousType.screenTitle.fontSize.toPx()
-            val name = titles.single().measure(Constraints(maxWidth = if (beside) room else whole))
             val under = beside && seconds.single().fits(column)
             val line = seconds.single().measure(Constraints(maxWidth = if (under) column else whole))
+            val others = line.height + (if (under) 0 else gap) + if (beside) 0 else if (back == null) state?.height ?: 0 else maxOf(back.height, state?.height ?: 0)
+            val most = minOf(c.maxHeight, 1000.dp.roundToPx()) * 2 / 5 - others   // a number also where the height has no end: what scrolls needs one
+            // Never less than a line and a half, which shows that it goes on.
+            val name = titles.single().measure(Constraints(maxWidth = if (beside) room else whole, maxHeight = maxOf(most, (2 * NousType.screenTitle.fontSize.toPx()).toInt())))
             val right = c.maxWidth - end - (state?.width ?: 0)
             if (beside) {
                 val row = maxOf(name.height, state?.height ?: 0)
@@ -133,6 +141,8 @@ fun TopBar(title: String, connection: Connection? = null, refused: Refusal? = nu
         }
     }
 }
+
+private val LINE_BREAKS = Regex("\\s*\\R\\s*")
 
 /** What one presses in the navy bar. Paused like a [NousButton]: it keeps the keyboard's focus. */
 @OptIn(ExperimentalMaterial3Api::class)
