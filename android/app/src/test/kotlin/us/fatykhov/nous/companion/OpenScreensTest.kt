@@ -285,9 +285,9 @@ class OpenScreensTest {
 
     @Test fun close_all_pauses_while_the_app_connects() {
         rule.runOnIdle { receiveApp("x:y:micro_app:1"); receiveApp("x:y:micro_app:2"); route = Route.Inbox }
-        rule.onNodeWithText("close all apps (2)").assertIsEnabled()
+        rule.onNodeWithText("Close all").assertIsEnabled()
         rule.runOnIdle { graph.store.connection = Connection.CONNECTING }
-        rule.onNodeWithText("close all apps (2)").assertIsNotEnabled()
+        rule.onNodeWithText("Close all").assertIsNotEnabled()
     }
 
     @Test fun settings_show_a_new_push_error() {

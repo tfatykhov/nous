@@ -32,6 +32,8 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -424,6 +426,47 @@ class CardsScreenTest {
         words("Send it").performKeyInput { pressKey(Key.Enter) }
         awaitText("You answered: Send it.")
         words("You answered: Send it.").assertIsFocused()
+    }
+
+    // --------------------------------------------------------------- close all
+
+    private val closeAll get() = rule.onNodeWithContentDescription("Close all apps")
+    private fun inDialog(words: String) = rule.onNode(hasText(words) and hasAnyAncestor(isDialog()))
+
+    @Test fun close_all_asks_first() {
+        answering()
+        app("1", "Lisbon trip budget")
+        show()
+        closeAll.assertDoesNotExist()   // one app has its own way to close
+        rule.runOnIdle { app("2", "Energy use") }
+        val question = "Close all 2 apps for good?"
+        closeAll.performClick()
+        inDialog(question).assertExists()
+        inDialog("Lisbon trip budget, Energy use. Nous would have to build them again.").assertExists()
+        inDialog("Keep them").performClick()
+        words(question).assertDoesNotExist()
+        closeAll.performClick()
+        rule.runOnIdle { assertEquals("only asked so far", emptyList<Any>(), presses); app("3", "Packing list") }
+        inDialog("Close all").performClick()
+        words(question).assertDoesNotExist()
+        await { presses.size == 2 }
+        assertEquals("not the app that came while it asked", setOf("nous:refine:micro_app:1", "nous:refine:micro_app:2"), presses.map { it.first }.toSet())
+        assertEquals(setOf("app.close"), presses.map { it.second }.toSet())
+    }
+
+    @Test fun close_all_needs_the_connection_and_tells_a_refusal() {
+        answering()
+        for (id in listOf("1", "2")) { app(id, "App $id"); replies["nous:refine:micro_app:$id"] = 409 to """{"error":{"message":"It is being built."}}""" }
+        show()
+        closeAll.performClick()
+        rule.runOnIdle { graph.store.connection = Connection.CONNECTING }
+        rule.onNode(isDialog()).assertDoesNotExist()
+        closeAll.assertIsNotEnabled()
+        rule.runOnIdle { graph.store.connection = Connection.LIVE }
+        rule.onNode(isDialog()).assertDoesNotExist()   // it does not come back by itself
+        closeAll.performClick()
+        inDialog("Close all").performClick()
+        awaitText("It is being built.")
     }
 
     // ------------------------------------------------------- the parts of a card

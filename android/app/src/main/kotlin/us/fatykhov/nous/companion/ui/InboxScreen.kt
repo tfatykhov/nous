@@ -43,9 +43,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import us.fatykhov.nous.companion.core.ActionResult
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Pointer
@@ -81,10 +81,13 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     places += answered.keys   // also one whose reply came after the person had left
     places += whole.map { it.surfaceId }
     // Notification reconcile moved to ForegroundLifecycle (store-driven, every hydration).
-    val closeAll = remember { Shell.CloseAll { System.currentTimeMillis() } }
-    var closeAllArmed by remember { mutableStateOf(false) }
-    // Disarm on a timer; the getter alone never recomposed, so "sure?" could stay up indefinitely (codex P2).
-    LaunchedEffect(closeAllArmed) { if (closeAllArmed) { delay(Shell.CLOSE_ALL_ARM_MS); closeAllArmed = false; closeAll.disarm() } }
+    // The apps the question is about: those the person saw, not one that comes while it is asked. A lost connection takes it back.
+    var closing by remember(conn) { mutableStateOf(emptyList<SurfaceState>()) }
+    var notClosed by remember { mutableStateOf<ActionResult?>(null) }
+    // One launch per app, on the app's scope: every request is made in this tap, and leaving the list stops none of them.
+    fun close(ids: List<String>) = ids.filter { it in graph.store.surfaces }.forEach { id ->
+        graph.mainScope.launch { val r = graph.engine.postAction(id, "app.close", "footer", JsonObject(emptyMap())); if (!r.ok) { notClosed = r; list.news = r.message } }
+    }
     Column(Modifier.fillMaxSize()) {
         TopBar("Cards", conn, graph.engine.refused)
         Spoken(list.news)
@@ -107,16 +110,14 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
                 }
             }
             if (others.isNotEmpty()) Group("Also from Nous") { Rows(graph, others) { navigate(Route.Surface(it)) } }
-            if (apps.isNotEmpty()) Group("Apps") {
+            if (apps.isNotEmpty()) Group("Apps", action = {
+                if (apps.size >= 2) NousButton(
+                    onClick = { notClosed = null; closing = apps }, Modifier.semantics { contentDescription = "Close all apps" }, enabled = conn == Connection.LIVE,
+                    kind = ButtonKind.Borderless, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) { Text("Close all") }
+            }) {
                 Rows(graph, apps) { navigate(Route.Surface(it)) }
-                if (apps.size >= 2) NousButton(onClick = {
-                    val ids = closeAll.tap(apps.map { it.surfaceId })
-                    closeAllArmed = ids == null
-                    // One launch per app, on the app's scope: every request is made in this tap, and leaving the list stops none of them.
-                    ids?.forEach { id -> if (graph.store.surfaces.containsKey(id)) graph.mainScope.launch { graph.engine.postAction(id, "app.close", "footer", JsonObject(emptyMap())) } }
-                }, enabled = conn == Connection.LIVE, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (closeAllArmed && closeAll.armed) "sure? close ${closeAll.armedIds.size} apps" else "close all apps (${apps.size})")
-                }
+                notClosed?.let { ActionError(it.message, it.refusal) }
             }
             if (whole.isEmpty() && rest.isEmpty() && answered.isEmpty()) Text(
                 if (conn == Connection.LIVE) "Nothing needs you right now. When Nous has a question, a decision for you or an app, it appears here." else "Connecting…",
@@ -124,6 +125,10 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
             )
         }
     }
+    if (closing.isNotEmpty()) AskFirst(
+        "Close all ${closing.size} apps for good?", closing.joinToString { nameOf(graph, it) } + ". Nous would have to build them again.", confirm = "Close all", keep = "Keep them",
+        onConfirm = { val ids = closing.map { it.surfaceId }; closing = emptyList(); close(ids) }, onDismiss = { closing = emptyList() },
+    )
 }
 
 @Composable
@@ -137,7 +142,10 @@ private fun WontRing(modifier: Modifier = Modifier) = Column(modifier) {
 }
 
 @Composable
-private fun Group(name: String, cards: @Composable ColumnScope.() -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { GroupHeading(name); cards() }
+private fun Group(name: String, action: @Composable () -> Unit = {}, cards: @Composable ColumnScope.() -> Unit) =
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { GroupHeading(name, action = action); cards() }
+
+private fun nameOf(graph: AppGraph, s: SurfaceState) = Shell.chipName(s, graph.functions).ifEmpty { s.title }.ifEmpty { Shell.chipLabel(s, graph.functions) }
 
 /** A card that needs an answer, as on its own screen. One that Nous replaces under its id starts afresh. */
 @Composable
@@ -169,8 +177,7 @@ private fun Rows(graph: AppGraph, cards: List<SurfaceState>, open: (String) -> U
                 Modifier.fillMaxWidth().clickable(onClickLabel = "open", role = Role.Button) { open(s.surfaceId) }.heightIn(min = Dimens.touch).padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                val name = Shell.chipName(s, graph.functions).ifEmpty { s.title }.ifEmpty { Shell.chipLabel(s, graph.functions) }
-                Text(name, style = NousType.appRow, color = LocalNousTheme.current.text, modifier = Modifier.padding(end = 12.dp))
+                Text(nameOf(graph, s), style = NousType.appRow, color = LocalNousTheme.current.text, modifier = Modifier.padding(end = 12.dp))
                 // An app says itself when it was made: a tap in it changes the card, not what it shows.
                 val updated = Pointer.get(s.dataModel, "/meta/composedAt")?.stringOrNull ?: graph.store.updatedAt[s.surfaceId]
                 Text(Words.updated(updated), style = NousType.small, color = LocalNousTheme.current.muted)
