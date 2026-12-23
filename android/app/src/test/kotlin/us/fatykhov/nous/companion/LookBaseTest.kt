@@ -408,6 +408,31 @@ class LookBaseTest {
         assertEquals("a paused button sends nothing", 1, presses)
     }
 
+    /** The old button was switched off for Android, which did not count such a press either. */
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun a_press_that_began_on_a_paused_button_does_not_count() {
+        var paused by mutableStateOf(false); val presses = mutableListOf<String>()
+        lateinit var input: InputModeManager
+        show { input = LocalInputModeManager.current; Column { NousButton({ presses += "Refresh" }, busy = paused) { Text("Refresh") }; BarButton("New chat", enabled = !paused) { presses += "New chat" } } }
+        for (name in listOf("Refresh", "New chat")) {
+            presses.clear()
+            val button = rule.onNodeWithText(name)
+            fun press(how: String, down: () -> Unit, up: () -> Unit) {
+                rule.runOnIdle { paused = true }
+                down(); rule.mainClock.advanceTimeBy(300)
+                rule.runOnIdle { paused = false }
+                up()
+                rule.runOnIdle { assertEquals("$name, $how: begun while paused", emptyList<String>(), presses) }
+                down(); up()
+                rule.runOnIdle { assertEquals("$name, $how: a new press", listOf(name), presses); presses.clear() }
+            }
+            press("finger", { button.performTouchInput { down(center) } }, { button.performTouchInput { up() } })
+            rule.runOnIdle { assertTrue(input.requestInputMode(InputMode.Keyboard)) }
+            button.requestFocus()
+            press("Enter", { button.performKeyInput { keyDown(Key.Enter) } }, { button.performKeyInput { keyUp(Key.Enter) } })
+        }
+    }
+
     /** A tree from the server can lead back into itself, a thousand times over. */
     @Test fun a_button_that_contains_itself_does_not_stop_the_list() {
         val selves = List(1000) { "\"column\"" }.joinToString(",")

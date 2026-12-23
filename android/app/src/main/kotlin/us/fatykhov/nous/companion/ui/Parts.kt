@@ -148,9 +148,10 @@ private val LINE_BREAKS = Regex("\\s*\\R\\s*")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BarButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val press = rememberPress(enabled, onClick)
     CompositionLocalProvider(LocalRippleConfiguration provides pressLook(pressed = enabled)) {
         Box(
-            Modifier.clip(CircleShape).clickable(role = Role.Button) { if (enabled) onClick() }.semantics { if (!enabled) disabled() }
+            Modifier.clip(CircleShape).then(press.watch).clickable(role = Role.Button, onClick = press::end).semantics { if (!enabled) disabled() }
                 .heightIn(min = Dimens.touch).padding(horizontal = 13.dp).alpha(if (enabled) 1f else PAUSED),
             contentAlignment = Alignment.Center,
         ) { Text(label, style = NousType.label, color = LocalNousTheme.current.barInk) }

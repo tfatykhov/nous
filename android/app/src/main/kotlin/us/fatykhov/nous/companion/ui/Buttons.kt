@@ -5,6 +5,8 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,6 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +56,20 @@ const val PRESSED_SCALE = 0.96f
 
 /** How strongly a paused button or field is drawn. */
 internal const val PAUSED = 0.45f
+
+/** Counts a press only when it also began while the button was [on]. A button switched off for Android does that by itself, a paused one does not. */
+internal class Press {
+    var on = true
+    var onClick: () -> Unit = {}
+    private var beganPaused = false
+    val watch = Modifier
+        .pointerInput(Unit) { awaitEachGesture { beganPaused = false; awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); beganPaused = !on } }
+        .onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) beganPaused = !on; false }   // a key held down repeats
+    fun end() { val counts = on && !beganPaused; beganPaused = false; if (counts) onClick() }
+}
+
+@Composable
+internal fun rememberPress(on: Boolean, onClick: () -> Unit) = remember { Press() }.also { it.on = on; it.onClick = onClick }
 
 /**
  * Every button in the app, so they all look and respond like one. A press answers three ways: a ripple, the surface
@@ -73,6 +94,7 @@ fun NousButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val on = enabled && !busy
+    val press = rememberPress(on, onClick)
     val active = pressed && on
     val scale by animateFloatAsState(
         targetValue = if (active) PRESSED_SCALE else 1f,
@@ -97,8 +119,8 @@ fun NousButton(
     val border = if (kind == ButtonKind.Default) BorderStroke(1.dp, if (active) t.accent else t.ctl) else null
     CompositionLocalProvider(LocalRippleConfiguration provides pressLook(pressed = on)) {
         Button(
-            onClick = { if (on) onClick() },
-            modifier = modifier.heightIn(min = Dimens.touch).graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (on) 1f else PAUSED }.semantics { if (!on) disabled() },
+            onClick = press::end,
+            modifier = modifier.then(press.watch).heightIn(min = Dimens.touch).graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (on) 1f else PAUSED }.semantics { if (!on) disabled() },
             shape = shape,
             colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = ink),
             border = border,
