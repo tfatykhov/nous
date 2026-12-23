@@ -73,6 +73,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
@@ -106,6 +107,7 @@ import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Settings
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class WindowLayout { PHONE, ONE_PANE, TWO_PANES }
@@ -261,10 +263,12 @@ private fun PaneHandle(width: () -> Dp, room: Dp, modifier: Modifier, drag: (Dp)
             }
             .pointerInput(Unit) {
                 val first = PointerEventPass.Initial   // before what lies below, so that a tap does not press that
+                // Only on the line, where nothing else stands. Further out a tap is meant for the words or the button there, a drag still for the line.
+                fun PointerInputChange.taken() = (abs(position.x - size.width / 2) <= Dimens.edge.toPx()).also { if (it) consume() }
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, first).consume()
+                    if (!awaitFirstDown(requireUnconsumed = false, first).taken()) return@awaitEachGesture
                     waitForUpOrCancellation(first) ?: return@awaitEachGesture
-                    (withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown(requireUnconsumed = false, first) } ?: return@awaitEachGesture).consume()
+                    if (withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown(requireUnconsumed = false, first) }?.taken() != true) return@awaitEachGesture
                     if (waitForUpOrCancellation(first) != null) stay(null)
                 }
             }

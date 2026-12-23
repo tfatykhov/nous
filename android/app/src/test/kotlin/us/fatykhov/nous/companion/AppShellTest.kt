@@ -575,7 +575,7 @@ class AppShellTest {
     }
 
     /** The card's edge lies under a part of the handle. */
-    @Test fun a_tap_on_the_handle_does_not_open_what_lies_below_it() {
+    @Test fun a_tap_beside_the_line_reaches_what_lies_there() {
         window = DpSize(1400.dp, 876.dp)
         show()
         awaitChat()
@@ -584,10 +584,10 @@ class AppShellTest {
         turn(DpSize(1400.dp, card().let { it.top + it.bottom }))   // now it is as high as the handle
         val on = handle.getUnclippedBoundsInRoot().right - card().left
         assertTrue("the handle lies on $on of it", on > 4.dp && card().let { (it.top + it.bottom) / 2 in handle.getUnclippedBoundsInRoot().run { top..bottom } })
+        handle.performTouchInput { click(center) }
+        assertEquals("on the line itself", Route.Inbox, at())
         handle.performTouchInput { click(centerRight - Offset(2f, 0f)) }
-        assertEquals(Route.Inbox, at())
-        handle.performTouchInput { doubleClick(centerRight - Offset(2f, 0f)) }
-        assertEquals(Route.Inbox, at())
+        assertTrue("${at()}", at() is Route.Surface)
     }
 
     // ------------------------------------------------------------ Hide, Back
