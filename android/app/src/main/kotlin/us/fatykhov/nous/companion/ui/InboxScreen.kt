@@ -6,6 +6,7 @@ import android.provider.Settings
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,8 +61,8 @@ import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.NoAlerts
 
-/** What the buttons of a card know about the list they stand in. An open card stands alone and has none. */
-internal class CardList(val scroll: ScrollState) {
+/** What the buttons of a card know about the list they stand in, or about the page of an open card. */
+internal class CardList(val scroll: ScrollableState) {
     /** What the last press did. The list says it in one place, because a place inside a card can be off the screen, and then it stays silent. */
     var news by mutableStateOf("")
     /** When the screen last moved by itself, which moves every button. A finger that scrolls does not count. */
@@ -74,6 +75,21 @@ internal class CardList(val scroll: ScrollState) {
 internal suspend fun CardList?.scrollTo(view: BringIntoViewRequester) = try { view.bringIntoView() } finally { this?.movedAt = SystemClock.uptimeMillis() }
 
 internal val LocalCardList = staticCompositionLocalOf<CardList?> { null }
+
+@Composable
+internal fun rememberCardList(conn: Connection, scroll: ScrollableState): CardList {
+    val list = remember(scroll) { CardList(scroll) }
+    // A page also moves when it gets shorter than it was scrolled, and when the keyboard comes or goes.
+    if (scroll is ScrollState) LaunchedEffect(list) {
+        var shown = 0; var height = 0
+        snapshotFlow { Triple(scroll.value, scroll.maxValue, scroll.viewportSize) }.collect { (value, most, room) ->
+            if (shown > most || height != room) list.movedAt = SystemClock.uptimeMillis()
+            shown = value; height = room
+        }
+    }
+    LaunchedEffect(conn) { list.movedAt = SystemClock.uptimeMillis() }   // the buttons come alive again
+    return list
+}
 
 /** Speaks when its words come. For that it is on the screen from the start, with a size, and it is no stop while it has nothing to say. */
 @Composable
@@ -92,16 +108,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     val answered = graph.store.answered
     DisposableEffect(Unit) { onDispose { graph.store.forgetAnswered() } }
     val scroll = rememberScrollState()
-    val list = remember(scroll) { CardList(scroll) }
-    // The screen also moves when the list gets shorter than it was scrolled, and when the keyboard comes or goes.
-    LaunchedEffect(list) {
-        var shown = 0; var height = 0
-        snapshotFlow { Triple(scroll.value, scroll.maxValue, scroll.viewportSize) }.collect { (value, most, room) ->
-            if (shown > most || height != room) list.movedAt = SystemClock.uptimeMillis()
-            shown = value; height = room
-        }
-    }
-    LaunchedEffect(conn) { list.movedAt = SystemClock.uptimeMillis() }   // the buttons come alive again
+    val list = rememberCardList(conn, scroll)
     // While this screen is open a card keeps its place and a new one comes last, so that nothing slides under a finger.
     val places = remember { LinkedHashSet<String>() }
     places += answered.keys   // also one whose reply came after the person had left

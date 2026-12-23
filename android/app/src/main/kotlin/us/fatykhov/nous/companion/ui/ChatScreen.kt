@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -103,13 +105,17 @@ private const val END = 1_000_000
 @Composable
 private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, openCard: (String) -> Unit, modifier: Modifier) {
     val list = place.list
+    val cards = rememberCardList(rememberShown(graph) { graph.store.connection }, list)
     val now = chat()
     val rows = remember(now.messages, now.entries, now.hasOlder, now.state, ZoneId.systemDefault()) { chatRows(now) }
 
     // Looked at after every layout: not only a message moves the end out of view, also a card, the keyboard or larger text.
     LaunchedEffect(place) {
         snapshotFlow { Triple(list.layoutInfo, list.isScrollInProgress, place.following) }.collect { (_, scrolling, following) ->
-            if (following && !scrolling && list.canScrollForward) list.requestScrollToItem(list.layoutInfo.totalItemsCount - 1, END)
+            if (following && !scrolling && list.canScrollForward) {
+                cards.movedAt = SystemClock.uptimeMillis()
+                list.requestScrollToItem(list.layoutInfo.totalItemsCount - 1, END)
+            }
         }
     }
     // With every step the reader scrolls, so text that grows under a resting finger does not count as having left the end.
@@ -135,16 +141,18 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
         scope.launch {
             place.following = false
             list.scrollToItem(chatRows(chat()).indexOfLast { row -> row.message?.parts.orEmpty().any { it is ChatPart.Surface && it.surfaceId == card } }.coerceAtLeast(0))
+            cards.movedAt = SystemClock.uptimeMillis()
             place.following = !list.canScrollForward
         }
     }
 
     Box(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+        Spoken(cards.news)
         LazyColumn(
             Modifier.fillMaxSize().nestedScroll(reader), list, PaddingValues(start = Dimens.edge, top = Dimens.edge, end = Dimens.edge),
             verticalArrangement = Arrangement.spacedBy(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            items(rows, key = { it.key }) { ChatRowView(it, graph, chat, place, toNewest, openCard) }
+            items(rows, key = { it.key }) { CompositionLocalProvider(LocalCardList provides cards) { ChatRowView(it, graph, chat, place, toNewest, openCard) } }
             // Always there, so the end is a row of its own.
             item(key = "end") {
                 val lost = rememberShown(chat) { chat().state == ChatState.NOT_CONNECTED }

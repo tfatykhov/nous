@@ -2,6 +2,7 @@ package us.fatykhov.nous.companion
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -212,6 +213,7 @@ class OpenScreensTest {
                 {"id":"go","component":"Button","child":"goText","action":{"functionCall":{"call":"openUrl","args":{"url":"https://example.com/button"}}}},
                 {"id":"goText","component":"Text","text":"[Go on](https://example.com/label)"}]}}""")
         }
+        rule.waitForIdle(); SystemClock.sleep(600)   // a button rests for a moment after it has come
         rule.onNodeWithText("Go on").performClick()
         assertEquals("https://example.com/button", shadowOf(ApplicationProvider.getApplicationContext<TestApp>()).nextStartedActivity?.dataString)
     }
@@ -240,7 +242,7 @@ class OpenScreensTest {
                 {"id":"sum","component":"Button","child":"sendText","action":{"event":{"name":"send","context":{"link":{"call":"openUrl","args":{"url":"https://example.com/sent"}}}}}},
                 {"id":"sendText","component":"Text","text":"Send"}]}}""")
         }
-        rule.waitForIdle()
+        rule.waitForIdle(); SystemClock.sleep(600)   // a button rests for a moment after it has come
         assertNull(app.nextStartedActivity)
         for ((button, address) in listOf("Go" to "https://example.com/button", "Send" to "https://example.com/sent")) {
             rule.onNodeWithText(button).performClick()

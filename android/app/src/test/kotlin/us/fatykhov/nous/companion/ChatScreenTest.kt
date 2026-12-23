@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion
 
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,6 +31,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -48,6 +50,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import mockwebserver3.MockWebServer
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -63,6 +67,7 @@ import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.ChatMessage
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.Markdown
 import us.fatykhov.nous.companion.data.AppGraph
@@ -72,6 +77,7 @@ import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.SinceAsked
 import us.fatykhov.nous.companion.ui.Themes
 import java.io.File
+import java.net.InetAddress
 import java.time.Instant
 import java.util.TimeZone
 
@@ -709,6 +715,107 @@ class ChatScreenTest {
         assertEquals(tall, between())
         hold(before + growing(4, card()))
         assertTrue("${between()} of $tall", between() < tall / 2)
+    }
+
+    // ------------------------------------------------------------------ a button that has moved
+
+    /** A Nous that takes every call and leaves it open, so a press that counts stays in [AppGraph.sending]. */
+    private val nous = MockWebServer()
+    @After fun theServerEnds() = nous.close()
+
+    /** The card "s" with one button. The chat holds [messages]; the reader has scrolled up to the row [at], or is at the end. */
+    private fun openWithButton(messages: List<ChatMessage>, at: Int? = null) {
+        nous.start(InetAddress.getByName("127.0.0.1"), 0)
+        graph.settings.baseUrl = "http://127.0.0.1:${nous.port}"
+        graph.store.connection = Connection.LIVE
+        receiveCard(root = """"component":"Button","child":"a","action":{"event":{"name":"yes"}}""")
+        hold(messages)
+        open()
+        if (at != null) rule.runOnIdle { place.following = false; place.list.requestScrollToItem(at) }
+        still()
+    }
+
+    /** Lets time pass, as when a person looks at the chat before pressing. */
+    private fun still() { rule.waitForIdle(); SystemClock.sleep(600) }
+    private fun button() = rule.onNodeWithText("row a", substring = true)
+    private fun buttonTop() = button().getUnclippedBoundsInRoot().top
+    private fun assertSent(vararg cards: String) = rule.runOnIdle { assertEquals(cards.toList(), graph.sending.keys.toList()) }
+
+    /** The button takes no answer now and says why, and a moment later it takes one. */
+    private fun assertRests() {
+        button().performClick()
+        assertSent()
+        assertEquals(1, count("This card just moved or changed. Check it and press again."))
+        still()
+        button().performClick()
+        assertSent("s")
+    }
+
+    @Test fun a_press_just_after_a_new_reply_pushed_the_card_up_sends_nothing() {
+        val talk = talk(1L..20L) + yours(21, "q") + reply(22, card())
+        openWithButton(talk)
+        val before = buttonTop()
+        hold(talk + yours(23, "next") + reply(24, lines(3)))
+        assertTrue("it has not moved", buttonTop() < before)
+        assertRests()
+    }
+
+    @Test fun a_card_that_loads_late_holds_the_buttons_below_it_in_the_same_reply() {
+        val late = ChatPart.Surface("late", "Four trains", "report", "open", null)
+        openWithButton(talk(1L..20L) + yours(21, "q") + reply(22, late, card()) + talk(23L..60L), at = 21)
+        val before = buttonTop()
+        fun row() = place.list.run { firstVisibleItemIndex to firstVisibleItemScrollOffset }
+        val row = row()
+        rule.runOnIdle { graph.store.apply(null, buildJsonObject { putJsonObject("createSurface") {
+            put("surfaceId", "late"); put("catalogId", "c")
+            putJsonArray("components") { addJsonObject { put("id", "root"); put("component", "Text"); put("text", "08:05\n\n09:05\n\n10:05\n\n11:05") } }
+        } }) }
+        assertTrue("it has not moved", buttonTop() > before)
+        assertEquals("the reply itself stays", row, row())
+        assertRests()
+    }
+
+    /** The card stands in two replies, and both are on the screen. */
+    private val twice = talk(1L..20L) + reply(22, card()) + talk(23L..26L) + reply(28, card()) + talk(29L..60L)
+
+    @Test fun a_press_just_after_going_to_the_newer_card_sends_nothing() {
+        openWithButton(twice, at = 19)
+        val before = buttonTop()
+        rule.onNodeWithText(MOVED).performClick()
+        assertTrue("it has not moved", buttonTop() < before)
+        assertRests()
+    }
+
+    /** A screen reader can press while the list still glides. */
+    @Test fun going_to_the_newer_card_while_the_list_glides_holds_its_buttons_too() {
+        openWithButton(twice, at = 17)
+        rule.mainClock.autoAdvance = false
+        list.performTouchInput { swipeUp(bottom - 10f, bottom - 110f, 50) }
+        repeat(2) { rule.mainClock.advanceTimeByFrame() }
+        assertTrue("it does not glide", place.list.isScrollInProgress)
+        val before = buttonTop()
+        rule.onNodeWithText(MOVED).performSemanticsAction(SemanticsActions.OnClick)
+        repeat(3) { rule.mainClock.advanceTimeByFrame() }
+        assertTrue("it has not moved", buttonTop() < before)
+        rule.mainClock.autoAdvance = true
+        assertRests()
+    }
+
+    @Test fun after_a_drag_by_hand_a_press_counts_at_once() {
+        openWithButton(talk(1L..20L) + yours(21, "q") + reply(22, card()) + talk(23L..60L), at = 21)
+        val before = buttonTop()
+        drag(200.dp)
+        assertTrue("it has not moved", buttonTop() > before)
+        button().performClick()
+        assertSent("s")
+    }
+
+    @Test fun scrolled_up_a_reply_growing_below_leaves_the_buttons_alive() {
+        val talk = talk(1L..20L) + yours(21, "q") + reply(22, card()) + yours(23, "a long one")
+        openWithButton(talk + growing(24, lines(30)), at = 21)
+        hold(talk + growing(24, lines(60)))
+        button().performClick()
+        assertSent("s")
     }
 
     // ------------------------------------------------------------------ reading

@@ -1,6 +1,7 @@
 package us.fatykhov.nous.companion.ui.catalog
 
 import android.os.SystemClock
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -395,8 +396,9 @@ private class Steady(private val list: CardList) {
     fun changed() { since = SystemClock.uptimeMillis() }
     val watch = Modifier.onGloballyPositioned {
         at = it
-        val now = Rect(it.positionInRoot() + Offset(0f, list.scroll.value.toFloat()), it.size.toSize())   // where it is in the list, however far that is scrolled
-        if (now != place) { place = now; changed() }
+        val page = list.scroll as? ScrollState   // the chat cannot tell how far it is scrolled: what moves there while it scrolls has not changed its place
+        val now = Rect(it.positionInRoot() + Offset(0f, page?.value?.toFloat() ?: 0f), it.size.toSize())   // where it is in the list, however far that is scrolled
+        if (now != place) { place = now; if (page != null || !list.scroll.isScrollInProgress) changed() }
     }.pointerInput(Unit) { awaitEachGesture { downAt = null; awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); downAt = SystemClock.uptimeMillis() } }
     val onScreen get() = at?.let { it.isAttached && !it.boundsInRoot().isEmpty } == true
     /** Counts from the moment the finger came down, not from when it is lifted. A key or a screen reader has no finger. */
