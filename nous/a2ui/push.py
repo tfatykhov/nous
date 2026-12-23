@@ -522,7 +522,11 @@ class PushService:
             await asyncio.sleep(_RETRY_DELAY_SECONDS)
             # Read anew: a phone may have been removed or have got another token meanwhile.
             ids = {installation_id for installation_id, _ in again}
-            again = [recipient for recipient in await self._recipients() if recipient[0] in ids]
+            try:
+                again = [recipient for recipient in await self._recipients() if recipient[0] in ids]
+            except Exception:  # what the first round got accepted still counts
+                logger.warning("F097: phones not read for a second try; push not repeated", exc_info=True)
+                return accepted
             accepted += (await self._round(token, again, data, ttl_seconds, high_priority))[0] if again else 0
         return accepted
 
@@ -540,9 +544,11 @@ class PushService:
             asyncio.ensure_future(self._send_one(token, iid, tok, data, ttl_seconds, high_priority))
             for iid, tok in recipients
         ]
-        _, late = await asyncio.wait(tasks, timeout=timeout)
-        for task in late:
-            task.cancel()
+        try:
+            _, late = await asyncio.wait(tasks, timeout=timeout)
+        finally:  # the late ones, and all of them when this round is itself cancelled
+            for task in tasks:
+                task.cancel()
         if late:
             logger.warning("F097: FCM fan-out exceeded %ss", timeout)
         accepted, again = 0, []

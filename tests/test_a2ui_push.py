@@ -1075,6 +1075,42 @@ async def test_the_second_try_goes_to_the_phones_there_are_by_then(push_settings
     assert sent == [("a", "old"), ("b", "tok-b"), ("a", "new")]
 
 
+async def test_what_was_accepted_counts_when_the_second_try_cannot_read_the_phones(push_settings, monkeypatch) -> None:
+    svc = _counting(push_settings, monkeypatch, 200, 503, phones=2)
+    phones = await svc._recipients()
+    reads: list[int] = []
+
+    async def recipients():
+        reads.append(1)
+        if len(reads) > 1:
+            raise RuntimeError("no database")
+        return phones
+
+    monkeypatch.setattr(svc, "_recipients", recipients)
+    assert await _notify(svc) == 1
+    assert len(reads) == 2 and svc._http.posts == 2
+
+
+async def test_a_cancelled_round_ends_its_sends(push_settings, monkeypatch) -> None:
+    svc = _counting(push_settings, monkeypatch, 200)
+    started, ended = asyncio.Event(), asyncio.Event()
+
+    async def post(url: str, **kwargs: Any) -> httpx.Response:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    svc._http.post = post
+    push = asyncio.create_task(_notify(svc))
+    await asyncio.wait_for(started.wait(), 5)
+    push.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await push
+    await asyncio.wait_for(ended.wait(), 5)
+
+
 async def test_the_second_try_is_the_last(push_settings, monkeypatch) -> None:
     svc = _counting(push_settings, monkeypatch, 503)
     assert await _notify(svc) == 0
