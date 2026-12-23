@@ -127,7 +127,7 @@ def make_settings(**over) -> SimpleNamespace:
 @pytest.fixture
 async def env(db):
     settings, runner = make_settings(), FakeRunner()
-    surfaces = SimpleNamespace(push_listeners=[])
+    surfaces = SimpleNamespace(push_listeners=[], close_listeners=[])
     counting, guard = CountingDb(db), OwnerGuard(settings)
     chat = OwnerChat(database=counting, settings=settings, runner=runner, guard=guard, surfaces=surfaces)
     yield Env(chat, runner, settings, guard, counting, surfaces)
@@ -770,6 +770,51 @@ async def test_a_part_of_an_unknown_kind_does_not_break_the_read(env):
     assert (await env.chat.page())["messages"][0]["parts"] == [{"type": "text", "text": "a"}, {"type": "later"}]
 
 
+async def test_every_answer_names_the_cards_that_are_open_now_and_no_others(env):
+    closed = {"type": "surface", "surface_id": f"{env.agent}-res", "title": "T", "kind": "micro_app"}
+    first, last = [await put(env, "assistant", age=2 - i, parts=[closed]) for i in range(2)]
+    async with env.db.inner.session() as s:
+        for name, status in (("b", "live"), ("a", "live"), ("res", "resolved"), ("exp", "expired")):
+            s.add(card(env, f"{env.agent}-{name}", status))
+        other = card(env, f"{env.agent}-other", "live")
+        other.agent_id = "another-agent"
+        s.add(other)
+        await s.commit()
+    after_a_restart = {"after": last, "seen": "deadbeef-7"}  # nothing to read, and a rev of an earlier run
+    for query in ({}, {"after": first}, {"after": last}, {"before": last}, after_a_restart):
+        page = await asyncio.wait_for(env.chat.page(**query), 5)
+        assert page["open_surfaces"] == [f"{env.agent}-a", f"{env.agent}-b"], query
+
+
+@pytest.mark.parametrize("closes", ["while the next read waits", "while the answer is on its way"])
+async def test_a_read_says_at_once_that_a_card_was_closed_also_before_the_first_message_of_this_run(env, closes):
+    shown = f"{env.agent}-shown"
+    async with env.db.inner.session() as s:
+        s.add(card(env, shown, "live"))
+        await s.commit()
+    part = {"type": "surface", "surface_id": shown, "title": "T", "kind": "micro_app"}
+    last = await put(env, "assistant", parts=[part])
+
+    async def close() -> None:
+        async with env.db.inner.session() as s:
+            await s.execute(update(A2uiSurface).where(A2uiSurface.surface_id == shown).values(status="resolved"))
+            await s.commit()
+        for listener in env.surfaces.close_listeners:
+            listener()
+
+    answer = await env.chat.page()
+    assert (answer["messages"][0]["parts"][0]["state"], answer["open_surfaces"]) == ("open", [shown])
+    if closes == "while the answer is on its way":
+        await close()
+    read = asyncio.create_task(env.chat.page(after=last, seen=answer["rev"]))
+    if closes == "while the next read waits":
+        await asyncio.sleep(0.05)
+        assert not read.done()
+        await close()
+    page = await asyncio.wait_for(read, 5)
+    assert (page["messages"], page["open_surfaces"]) == ([], [])
+
+
 async def test_a_surface_part_shows_its_state_when_read_and_the_stored_part_is_unchanged(env):
     async with env.db.inner.session() as s:
         for name, status in (("live", "live"), ("res", "resolved"), ("exp", "expired")):
@@ -1114,18 +1159,43 @@ async def test_a_call_that_only_names_the_owners_channel_gets_no_reply_of_the_sh
     assert await rows(env) == []
 
 
-async def test_rows_older_than_a_year_are_deleted_and_only_this_agents(env):
+async def test_the_sweep_deletes_rows_older_than_a_year_of_this_agent_with_the_switch_off(env):
+    env.settings.companion_chat_enabled = False
     other = f"other-{uuid4().hex}"
     year = 366 * 86400
     old = await put(env, "user", age=year)
+    hidden = await put(env, "user", age=year, status="deleted")
     stranger = await put(env, "user", age=year, agent=other)
     recent = await put(env, "user", age=3600)
-    await env.chat.send("go", None)
-    await settled(env)
-    kept = {r.id for r in await rows(env)}
-    assert old not in kept and recent in kept
+    assert await env.chat.sweep() == 2
+    assert {r.id for r in await rows(env)} >= {recent} and not {old, hidden} & {r.id for r in await rows(env)}
     async with env.db.inner.session() as s:
         assert (await s.execute(select(ChatMessage.id).where(ChatMessage.id == stranger))).first() is not None
+
+
+async def test_the_retention_loop_sweeps_at_the_start_and_again_after_a_day_and_survives_an_error(monkeypatch, caplog):
+    from nous import main
+
+    real_sleep, pauses, calls = asyncio.sleep, [], []
+
+    class Chat:
+        async def sweep(self) -> int:
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("secret text")
+            return 0
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(main.asyncio, "sleep", pause)
+    task = asyncio.create_task(main._owner_chat_retention_loop(Chat()))
+    await real_sleep(0.05)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert set(pauses) == {86400} and len(calls) >= 3 and task.done()  # start, a day later, an error, and it goes on
+    assert "RuntimeError" in caplog.text and "secret text" not in caplog.text
 
 
 # ---- routes ------------------------------------------------------------------------------------------------------
@@ -1280,6 +1350,107 @@ async def test_slash_new_starts_a_new_chat_and_is_not_a_message(env, client):
     assert (response.status_code, response.json()) == (202, {"new": True})
     assert [r.role for r in await rows(env)] == ["user", "new"]
     assert env.runner.calls == []
+
+
+HELLO = ("/conversation/messages", {"text": "hi", "client_id": "n"})
+NEW = ("/conversation/new", {"client_id": "n"})
+SLASH_NEW = ("/conversation/messages", {"text": "/new", "client_id": "n"})
+route_and_text = pytest.mark.parametrize(
+    ("call", "answer"), [(NEW, {"ok": True}), (SLASH_NEW, {"new": True})], ids=["route", "text"]
+)
+
+
+async def post(env: Env, path: str, body: dict) -> httpx.Response:
+    """A call to the routes of the chat as it is now, so also after a restart."""
+    app = Starlette(routes=build_owner_chat_routes(env.chat, env.guard))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        return await c.post(path, json=body, headers=OWNER)
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["", "restart"])
+@pytest.mark.parametrize(
+    ("before", "markers"),
+    [(["user"], ["n"]), (["user", "new"], [None]), ([], [])],
+    ids=["a chat to end", "one just ended", "an empty one"],
+)
+@route_and_text
+async def test_a_new_chat_sent_again_does_not_cut_off_what_came_in_between(env, call, answer, before, markers, restart):
+    for role in before:
+        await put(env, role)
+    first = await post(env, *call)  # its answer is lost
+    entry = await telegram(env, "in between")
+    await run_telegram(env, entry)
+    if restart:
+        env.chat = OwnerChat(database=env.db, settings=env.settings, runner=env.runner, guard=env.guard)
+    again = await post(env, *call)
+    assert [(r.status_code, r.json()) for r in (first, again)] == [(202, answer)] * 2
+    await env.chat.send("next", None)
+    await settled(env)
+    assert (await rows(env))[-1].session_id == entry.session_id
+    assert entry.session_id not in env.runner.ended
+    assert [m["client_id"] for m in (await env.chat.page())["messages"] if m["role"] == "new"] == markers
+
+
+@route_and_text
+async def test_the_late_first_try_of_a_new_chat_changes_nothing(env, call, answer):
+    """The client had sent it again by then, and its next message is in the new chat."""
+    await env.chat.send("one", None)
+    await settled(env)
+    again = await post(env, *call)
+    await env.chat.send("two", None)
+    await settled(env)
+    late = await post(env, *call)
+    await env.chat.send("three", None)
+    await settled(env)
+    assert [(r.status_code, r.json()) for r in (again, late)] == [(202, answer)] * 2
+    one, _, new, *others = await rows(env)
+    assert new.role == "new" and [r.role for r in others] == ["user", "assistant"] * 2
+    assert one.session_id not in {r.session_id for r in others} and len(await sessions(env)) == 2
+
+
+async def test_the_same_new_chat_twice_at_once_is_one(env):
+    await put(env, "user")
+    storing, go_on = asyncio.Event(), asyncio.Event()
+    env.db.pause = (storing, go_on)
+    first = asyncio.create_task(post(env, *NEW))
+    await storing.wait()
+    between = asyncio.create_task(telegram(env, "in between"))
+    await asyncio.sleep(0.01)
+    again = asyncio.create_task(post(env, *NEW))
+    await asyncio.sleep(0.01)
+    go_on.set()
+    answers = [(await call).status_code for call in (first, again)]
+    await env.chat.finish((await between).turn, "done")  # else a second marker would wait for this reply for ever
+    assert answers == [202, 202]
+    assert [r.role for r in await rows(env)] == ["user", "new", "user", "assistant"]
+
+
+@pytest.mark.parametrize(("first", "second"), [(HELLO, NEW), (HELLO, SLASH_NEW), (NEW, HELLO), (SLASH_NEW, HELLO)])
+async def test_a_client_id_of_a_message_is_refused_for_a_new_chat_and_the_other_way_round(env, first, second):
+    assert (await post(env, *first)).status_code == 202
+    await settled(env)
+    kept = len(await rows(env))
+    refused = await post(env, *second)
+    assert refused.status_code == 400 and code(refused) == "BAD_REQUEST"
+    assert len(await rows(env)) == kept
+
+
+@pytest.mark.parametrize("client_id", [5, "", "x" * 65, "a\x00b"])
+async def test_a_new_chat_with_a_bad_client_id_is_a_400(env, client_id):
+    await put(env, "user")
+    refused = await post(env, "/conversation/new", {"client_id": client_id})
+    assert refused.status_code == 400 and code(refused) == "BAD_REQUEST"
+    assert len(await rows(env)) == 1
+
+
+@pytest.mark.parametrize(
+    "sent", [{}, {"content": b"\xff{"}, {"content": b"[" * 200_000}, {"json": []}, {"json": {"client_id": None}}]
+)
+async def test_a_new_chat_without_a_client_id_takes_any_body(env, client, sent):
+    await put(env, "user")
+    response = await client.post("/conversation/new", headers=OWNER, **sent)
+    assert (response.status_code, response.json()) == (202, {"ok": True})
+    assert [r.role for r in await rows(env)] == ["user", "new"]
 
 
 @pytest.mark.parametrize("text", ["/approve 3", "/start", "/answer 5", "/done", "/reject@nous_bot x", " /GOAL x"])

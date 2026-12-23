@@ -142,6 +142,8 @@ class SurfaceService:
         # Called with (session_id, surface_id, title, kind) after each push. A dedup retry re-enters push_built, so
         # one push can call a listener twice.
         self.push_listeners: list[Callable[[str | None, str, str, str], None]] = []
+        # Called after each deleteSurface: a card was closed, or is being replaced.
+        self.close_listeners: list[Callable[[], None]] = []
         # Per-surface serialization shared by the ActionRouter AND the expiry
         # sweep (codex P1): an action could pass its live check and still be
         # mid-handler when the sweep claimed the surface, recording both a
@@ -1641,6 +1643,12 @@ class SurfaceService:
         self._subscribers.discard(q)
 
     def _broadcast(self, seq: int, envelope: dict) -> None:
+        if "deleteSurface" in envelope:
+            for listener in self.close_listeners:
+                try:
+                    listener()
+                except Exception:
+                    logger.exception("a close listener failed")
         for q in list(self._subscribers):
             try:
                 q.put_nowait((seq, envelope))

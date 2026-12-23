@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 
 from nous.a2ui import service as service_module
 from nous.a2ui.actions import EXPIRED_UNANSWERED_ACTIONS, is_expired_unanswered
@@ -36,6 +36,7 @@ from nous.a2ui.service import SurfaceService, _pointer_set
 from nous.api.anthropic_client import StreamEvent
 from nous.api.owner_chat import OwnerChat
 from nous.api.owner_guard import OwnerGuard
+from nous.config import Settings
 from nous.storage.models import A2uiAction, A2uiOutbox, A2uiSurface, ChatMessage
 
 # ---------------------------------------------------------------------------
@@ -486,6 +487,46 @@ async def test_a_card_pushed_in_the_middle_of_a_reply_is_shown_there_with_its_st
         async with db.session() as session:
             await session.execute(delete(ChatMessage).where(ChatMessage.agent_id == a2ui_agent_id))
             await session.commit()
+
+
+FINDING = heartbeat_findings({"findings": [{"fingerprint": "fa"}]})
+# what happens to a card: how its row differs from a new one, and the call that does it
+ENDS: dict[str, tuple[dict[str, Any], Any]] = {
+    "answered": ({}, lambda s, card: s.resolve(card)),
+    "withdrawn": ({}, lambda s, card: s.close(card)),
+    "all its findings settled": ({"data_model": {"findings": {"fa": "resolve"}}}, lambda s, _: s.expire_sweep()),
+    "expired": ({"expires_at": datetime(2026, 1, 1, tzinfo=UTC)}, lambda s, _: s.expire_sweep()),
+    "over the limit of live apps": ({"kind": "micro_app"}, lambda s, _: s._reconcile_cap()),
+    "the server started": ({}, lambda s, _: s.invalidate_heartbeat_surfaces()),
+    "replaced": ({}, lambda s, _: s.push_built(FINDING, dedup_key="heartbeat:findings")),
+}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("happens", ENDS)
+async def test_a_waiting_read_of_the_chat_hears_of_every_way_a_card_ends(
+    service: SurfaceService, db, a2ui_settings, happens: str
+) -> None:
+    row, end = ENDS[happens]
+    a2ui_settings.a2ui_max_live_apps = 0
+    chat = OwnerChat(
+        database=db, settings=a2ui_settings, runner=None, guard=OwnerGuard(a2ui_settings), surfaces=service
+    )
+    other = await service.push_built(approval_gate(APPROVAL_PARAMS))
+    card = await service.push_built(FINDING, dedup_key="heartbeat:findings")
+    async with db.session() as session:
+        await session.execute(update(A2uiSurface).where(A2uiSurface.surface_id == card).values(title="T", **row))
+        await session.commit()
+    before = await chat.page()
+    assert before["open_surfaces"] == sorted([other, card])
+    waiting = asyncio.create_task(chat.page(after=0, seen=before["rev"]))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+
+    await end(service, card)
+
+    page = await asyncio.wait_for(waiting, 5)
+    assert page["open_surfaces"] == (sorted([other, card]) if happens == "replaced" else [other])
 
 
 # ---------------------------------------------------------------------------
@@ -1351,6 +1392,19 @@ async def test_startup_invalidation_expires_only_heartbeat_surfaces(
         ).scalars().all()
     assert [a.action_name for a in audit] == ["invalidated"]
     assert audit[0].actor == "system:restart"
+
+
+async def test_a_close_listener_that_fails_keeps_no_one_else_from_hearing() -> None:
+    service = SurfaceService(None, Settings(_env_file=None))
+    heard: list[str] = []
+
+    def broken() -> None:
+        raise RuntimeError("no")
+
+    service.close_listeners += [broken, lambda: heard.append("closed")]
+    stream = service.subscribe()
+    service._broadcast(1, {"deleteSurface": {"surfaceId": "x"}})
+    assert heard == ["closed"] and stream.qsize() == 1
 
 
 @pytest.mark.postgres_only

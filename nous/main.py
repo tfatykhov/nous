@@ -42,6 +42,7 @@ from nous.storage.migrator import run_migrations
 
 if TYPE_CHECKING:
     from nous.a2ui.service import SurfaceService
+    from nous.api.owner_chat import OwnerChat
     from nous.cognitive.ledger_store import LedgerStore
     from nous.heart.result_reconciler import TerminalSubtaskReconciler
 
@@ -407,6 +408,25 @@ async def _promise_gate_log_retention_loop(settings: Settings, database: Databas
         except Exception:
             # WARNING, not DEBUG: a sweep that keeps failing lets the log grow without bound.
             logger.warning("F111: promise_gate_log retention sweep failed", exc_info=True)
+
+
+async def _owner_chat_retention_loop(owner_chat: OwnerChat) -> None:
+    """F127: delete the owner chat's messages past a year, at startup and then daily, the switch on or off."""
+    first = True
+    while True:
+        try:
+            if first:
+                first = False
+            else:
+                await asyncio.sleep(_RETENTION_SWEEP_INTERVAL_SECONDS)
+            logger.info("F127: chat retention sweep deleted %d message(s)", await owner_chat.sweep())
+        except asyncio.CancelledError:
+            if cancel_requested():
+                break
+            logger.exception("F127: chat retention sweep was cancelled from within; the loop continues")
+        except Exception as exc:
+            # WARNING, by class only: the error text of the database may quote what it holds.
+            logger.warning("F127: chat retention sweep failed (%s)", type(exc).__name__)
 
 
 async def _a2ui_sweep_loop(settings: Settings, surface_service: SurfaceService) -> None:
@@ -2815,6 +2835,10 @@ def build_app(settings: Settings) -> Starlette:
         # Armed only once startup is done: a slow startup is not a stall.
         watchdog = start_event_loop_watchdog(settings)
         app.state.entry_notice_task = _start_entry_notice(app, settings)
+        # The migrations ran in create_components; the first sweep runs in this task, not before the app serves.
+        app.state.chat_retention_task = asyncio.create_task(
+            _owner_chat_retention_loop(app.state.owner_chat), name="owner-chat-retention"
+        )
         try:
             yield
         finally:
@@ -2822,6 +2846,7 @@ def build_app(settings: Settings) -> Starlette:
             # process-global and must not outlive the app it guards.
             await stop_event_loop_watchdog(watchdog)
             await _stop_task(app.state.entry_notice_task)
+            await _stop_task(app.state.chat_retention_task)  # before the database closes
             await _entry_notice_at_shutdown(app, settings)
 
         # Shutdown (reverse order)
