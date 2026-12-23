@@ -413,6 +413,12 @@ export class SurfaceStore {
     this.surfaceUpto = {};
   }
 
+  /** The live surface of that id. Ids come from the server, so one that an object has by birth finds nothing. */
+  find(id: string): SurfaceState | undefined {
+    const found = this.surfaces[id]; // read first: this is what a view follows, also for a card that is not there yet
+    return Object.hasOwn(this.surfaces, id) ? found : undefined;
+  }
+
   /** Feed order: priority desc, then surface age via insertion order. */
   ordered(): SurfaceState[] {
     return Object.values(this.surfaces).sort((a, b) => b.priority - a.priority);

@@ -32,25 +32,25 @@
   {#each blocks as block, i (i)}
     {#if block.type === 'heading'}
       {#if block.level === 1}
-        <h1><MarkdownInline nodes={block.children} /></h1>
+        <h1 dir="auto"><MarkdownInline nodes={block.children} /></h1>
       {:else if block.level === 2}
-        <h2><MarkdownInline nodes={block.children} /></h2>
+        <h2 dir="auto"><MarkdownInline nodes={block.children} /></h2>
       {:else if block.level === 3}
-        <h3><MarkdownInline nodes={block.children} /></h3>
+        <h3 dir="auto"><MarkdownInline nodes={block.children} /></h3>
       {:else}
-        <h4><MarkdownInline nodes={block.children} /></h4>
+        <h4 dir="auto"><MarkdownInline nodes={block.children} /></h4>
       {/if}
     {:else if block.type === 'paragraph'}
-      <p><MarkdownInline nodes={block.children} /></p>
+      <p dir="auto"><MarkdownInline nodes={block.children} /></p>
     {:else if block.type === 'list'}
       {#if block.ordered}
-        <ol>
+        <ol dir="auto">
           {#each block.items as item, j (j)}
             <li><MarkdownInline nodes={item} /></li>
           {/each}
         </ol>
       {:else}
-        <ul>
+        <ul dir="auto">
           {#each block.items as item, j (j)}
             <li><MarkdownInline nodes={item} /></li>
           {/each}

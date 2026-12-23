@@ -204,3 +204,42 @@ describe('parseInline — link scheme allowlist', () => {
     expect(parseInline('[x](  javascript:alert)').some((n) => n.type === 'link')).toBe(false);
   });
 });
+
+describe('reading time stays in step with the length of the text', () => {
+  const N = 50_000;
+  const texts: Record<string, string> = {
+    brackets: '['.repeat(N),
+    'brackets then close': '['.repeat(N - 1) + ']',
+    'open links': '[a '.repeat(N / 3),
+    'links without close': '[a](b'.repeat(N / 5),
+    'links with open paren': '[a](('.repeat(N / 5),
+    'bracket and star': '*['.repeat(N / 2),
+    'list marker, spaces, line break': '-' + ' '.repeat(N) + 'x\r',
+    'heading marker, spaces, line break': '#' + ' '.repeat(N) + 'x\r',
+    stars: '*a **b '.repeat(N / 7),
+    'code marks': '`a '.repeat(N / 3),
+    'open fence': '```\n' + 'x\n'.repeat(N / 2),
+  };
+  for (const [name, src] of Object.entries(texts)) {
+    it(`reads 50,000 characters of ${name} within the time limit`, () => {
+      const start = performance.now();
+      parseMarkdown(src.slice(0, N));
+      expect(performance.now() - start).toBeLessThan(500);
+    });
+  }
+
+  it('links text up to 300 and address up to 2,000 characters', () => {
+    const link = (label: number, href: number) =>
+      `[${'a'.repeat(label)}](https://x/${'b'.repeat(href - 10)})`;
+    expect(parseInline(link(300, 2000)).map((n) => n.type)).toEqual(['link']);
+    expect(parseInline(link(301, 100)).map((n) => n.type)).toEqual(['text']);
+    expect(parseInline(link(5, 2001)).map((n) => n.type)).toEqual(['text']);
+  });
+
+  it('reads a list item and a heading that follow odd spaces as before', () => {
+    expect(parseMarkdown('-  \u2028 x')).toEqual([
+      { type: 'list', ordered: false, items: [[text('x')]] },
+    ]);
+    expect(parseMarkdown('#   a')).toEqual([{ type: 'heading', level: 1, children: [text('a')] }]);
+  });
+});
