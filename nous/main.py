@@ -1647,12 +1647,10 @@ async def create_components(settings: Settings) -> dict:
     sandbox_services = SandboxServices(dispatcher, service_store, box_tools, request_service_output)
     await sandbox_services.reload()
 
-    # Issue #220: Register Telegram file delivery tool (gated on bot token)
-    if settings.telegram_bot_token:
-        from nous.api.telegram_tools import register_telegram_tools
+    # Owner chat can keep a file without a bot. Every other turn still needs Telegram.
+    from nous.api.telegram_tools import register_telegram_tools
 
-        register_telegram_tools(dispatcher, settings, web_http)
-        logger.info("Telegram file delivery tool registered (send_file)")
+    register_telegram_tools(dispatcher, settings, web_http)
 
     # F078.1: Register guarded send_email tool (gated on SMTP login user).
     # Additive — the agent-authored bash+smtplib path stays available (BC).

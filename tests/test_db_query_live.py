@@ -555,6 +555,7 @@ async def test_reader_denied_reply_text(db, reader_role, reader_settings):
         "select logical_key from brain.goal_review_dispatches",
         "select block from brain.goal_review_turns",
         "select parts from heart.chat_messages",
+        "select name from heart.chat_files",
         "select embedding from heart.facts",
         "select search_tsv from brain.decisions",
         "select * from heart.facts",

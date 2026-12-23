@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileInfo, type FilePart } from './ChatFile.svelte';
 import { axis, sentence, numbers, type Chart } from './chartData';
 import Text from './catalog/Text.svelte';
 import { parseMarkdown, type TableBlock } from './markdown';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
-import { chat, type Message } from './talk.svelte';
+import { chat, type Message, type Part } from './talk.svelte';
 import Companion from './Companion.svelte';
 import { store } from './store.svelte';
 import { transport } from './transport';
@@ -991,5 +992,82 @@ describe('charts in the chat', () => {
     expect(container.querySelectorAll('circle')).toHaveLength(4);
     await fireEvent.keyDown(plot, {key:'ArrowRight'});
     expect(plot.getAttribute('aria-valuetext')).toContain('Dec 12: Cups 8 pcs');
+  });
+});
+
+const files: { part: FilePart; fallback: Part; meta: string; description: string }[] = fixture('files.json');
+
+describe('outgoing chat files', () => {
+  for (const { part, fallback, meta, description } of files) {
+    it(part.name, async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 200 }));
+      const { container } = await show([message({ parts: [part] })]);
+      expect(fileInfo(part)).toBe(meta);
+      const path = '/conversation/files/' + part.id;
+      if (part.type === 'image') {
+        const img = screen.getByRole('img', { name: description }) as HTMLImageElement;
+        expect(img.getAttribute('src')).toBe(path);
+        expect(img.width).toBe(part.width);
+        expect(img.height).toBe(part.height);
+        expect(button(description).style.width).toBe(Math.min(part.width!, 320 * part.width! / part.height!) + 'px');
+        if (part.caption) expect(container.querySelector('figcaption')?.textContent).toBe(part.caption);
+      } else if (part.type === 'video') {
+        const video = container.querySelector('video')!;
+        expect(video.getAttribute('src')).toBe(path);
+        expect(video.getAttribute('aria-label')).toBe(description);
+        expect(video.controls && video.playsInline && !video.autoplay).toBe(true);
+        expect(video.preload).toBe('metadata');
+        expect(video.style.aspectRatio).toBe(part.width ? '640 / 480' : '16 / 9');
+        expect(screen.getByText(description)).toBeTruthy();
+        expect(screen.getByRole('link', { name: 'Save' }).getAttribute('href')).toBe(path + '?download=1');
+        await fireEvent.error(video);
+        expect(screen.getByText('This video cannot be played here.')).toBeTruthy();
+        expect(screen.getByRole('link', { name: 'Save' }).getAttribute('download')).toBe(part.name);
+      } else {
+        expect(container.querySelector('.file .name')?.textContent).toBe(part.name);
+        expect(screen.getByText(meta)).toBeTruthy();
+        expect(screen.getByRole('link', { name: 'Save' }).getAttribute('href')).toBe(path + '?download=1');
+      }
+      chat.messages = [message({parts: [fallback]})];
+      await tick();
+      expect(container.textContent).toContain(fallback.text);
+    });
+  }
+
+  it('opens a picture from the keyboard and restores focus on close', async () => {
+    const {container} = await show([message({ parts: [files[0].part] })]);
+    const opener = button(files[0].description);
+    const modal = container.querySelector('dialog')!;
+    modal.showModal = () => modal.setAttribute('open', '');
+    modal.close = () => { modal.removeAttribute('open'); modal.dispatchEvent(new Event('close')); };
+    opener.focus();
+    await fireEvent.click(opener, {detail: 0});
+    expect(screen.getByRole('dialog', { name: files[0].part.name })).toBe(modal);
+    expect(modal.querySelector('img')?.alt).toBe(files[0].description);
+    expect(screen.getByRole('link', {name: 'Save'}).getAttribute('download')).toBe(files[0].part.name);
+    button('Close').focus();
+    await fireEvent.click(button('Close'));
+    expect(document.activeElement).toBe(opener);
+    await fireEvent.click(opener);
+    await fireEvent.click(modal);
+    expect(modal.open).toBe(false);
+  });
+
+  it('retries a transient image failure and reports an evicted image or document', async () => {
+    const head = vi.fn().mockResolvedValueOnce({status: 503}).mockResolvedValue({status: 404});
+    vi.stubGlobal('fetch', head);
+    const {part} = files[0];
+    await show([message({ parts: [part] })]);
+    await fireEvent.error(screen.getByRole('img'));
+    expect(screen.getByText(/This picture could not be loaded/)).toBeTruthy();
+    await fireEvent.click(button('Try again'));
+    const retried = screen.getByRole('img');
+    expect(retried.getAttribute('src')).toContain('?retry=1');
+    await fireEvent.error(retried);
+    expect(await screen.findByText('No longer kept')).toBeTruthy();
+    chat.messages = [message({ parts: [files[4].part] })];
+    await tick();
+    expect(await screen.findByText('No longer kept')).toBeTruthy();
+    expect(screen.queryByRole('link', {name: 'Save'})).toBeNull();
   });
 });

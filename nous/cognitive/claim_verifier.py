@@ -101,6 +101,7 @@ class ClaimKind:
 
 
 CLAIM_KINDS: dict[str, ClaimKind] = {
+    "chat_file": ClaimKind("send_file", frozenset({"send_file"})),
     "file_write": ClaimKind("write_file", frozenset({
         "write_file", "bash", "run_python",
         "compose_surface", "push_surface", "learn_fact", "ingest_document"})),
@@ -223,6 +224,8 @@ _MESSAGE = r"\b(?:e-?mail|message|report|note|reminder|summary|heads-up|invite|n
 # under the first-person rule in _extract_claims; the targeted file pattern
 # runs first so its target wins over the untargeted one on the same span.
 _CLAIM_PATTERNS: list[tuple[str, str]] = [
+    (rf"{_FIRST}put (?:the|a|your) (?:file|picture|document|image|video) "
+     r"in (?:the|this) (?:chat|reply)\b", "chat_file"),
     (rf"{_SUBJECT}(?:saved|wrote|written|exported|stored)\b{_NOT_ELSEWHERE}{_OBJ}"
      rf"\s+(?:to|at|in|into)\s+{_PATH}", "file_write"),
     (rf"{_SUBJECT}(?:saved|wrote|written|created|generated)\b{_NOT_ELSEWHERE}{_OBJECT}"
@@ -1831,7 +1834,11 @@ def evidence_level(claim: Claim, ev: Evidence) -> str:
     # uses) or never given
     if ev.tool_name in _PRODUCERS:  # writes to memory or the companion: no destination
         return "none" if claim.target else "plausible"
-    if ev.tool_name == "send_file":  # a Telegram send: no named address, and no e-mail
+    if ev.tool_name == "send_file":
+        if claim.kind == "chat_file":
+            return "exact" if ev.args.get("destination") == "reply" else "none"
+        if ev.args.get("destination") == "reply":
+            return "none"  # an attachment in the app proves no external send
         if claim.target:
             return "none"
         # the whole sentence from the claim's clause on: "to the user — Bob", "to the user: Bob"

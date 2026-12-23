@@ -253,6 +253,7 @@ def test_the_application_gains_eight_mounts_and_nothing_else_of_the_boxes():
     assert mounts("nous") == {
         "/root/.cache/huggingface": ("huggingface_cache", "rw"),
         "/tmp/nous-workspace": ("nous-workspace", "rw"),
+        "/var/lib/nous/chat-files": ("nous-chat-files", "rw"),
         "/run/nous-boxes/1": ("nous-box1-sock", READ),
         "/run/nous-boxes/2": ("nous-box2-sock", READ),
         "/run/nous-boxes-conf": ("nous-box-conf", "rw"),

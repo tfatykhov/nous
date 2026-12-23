@@ -35,15 +35,16 @@ from uuid import uuid4
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from nous.api import chat_chart
+from nous.api import chat_chart, chat_files
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_steps import Steps, activity_name, interrupted
+from nous.api.execution_context import ChatDelivery
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
 from nous.heart.result_inbox import derive_channel
-from nous.storage.models import A2uiSurface, ChatMessage
+from nous.storage.models import A2uiSurface, ChatFile, ChatMessage
 from nous.tables_to_lists import tables_to_lists
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,7 @@ class Turn:
     cut: bool = False  # it is to end now
     stopped: bool = False  # by the owner
     finished: bool = False  # its end is being saved
+    file_shown: bool = False  # the current send already placed a part in the reply
 
     def write(self, text: str) -> None:
         if not text:
@@ -143,6 +145,7 @@ class OwnerChat:
     ) -> None:
         self._db = database
         self._settings = settings
+        self.files = chat_files.ChatFiles(database, settings.agent_id)
         self._runner = runner
         self._guard = guard
         self._surfaces = surfaces
@@ -338,6 +341,7 @@ class OwnerChat:
                 text,
                 platform="companion",
                 extra_tools={"show_chart": (chat_chart.SCHEMA, chat_chart.for_app)},
+                chat_delivery=self.delivery(turn),
                 user_id=self._owner_id,
                 **({"channel": self._channel} if self._channel else {}),
             )
@@ -347,6 +351,28 @@ class OwnerChat:
             logger.error("a turn of the companion chat failed (%s)", type(exc).__name__)
         finally:
             await self.finish(turn, "failed")  # only for a stream that never ran: follow has ended any other
+
+    def delivery(self, turn: Turn, *, streaming: bool = True) -> ChatDelivery:
+        """Only the admitted turn can publish a file. Save the row and the part in one transaction."""
+
+        async def save(name: str, data: bytes, caption: str | None) -> str | None:
+            try:
+                row = await asyncio.to_thread(
+                    self.files.prepare, turn.id, _clean(name), data, _clean(caption) if caption else None
+                )
+                if not turn.finished and await self._save(turn, "running", file=row):
+                    turn.file_shown = turn.new_paragraph = True
+                    self._note_change()
+                    return str(row.id)
+                await self.files.discard(row)
+            except Exception as exc:
+                logger.warning("Could not save an owner chat attachment (%s)", type(exc).__name__)
+            if not streaming and not turn.finished:  # a Telegram call without a tool_end event
+                turn.write(f"Sent to Telegram: {name}")
+                turn.new_paragraph = True
+            return None
+
+        return ChatDelivery(turn.origin != "telegram", save)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
         """Only an admitted chat turn supplies this tool. POST /chat has no event stream to follow."""
@@ -403,7 +429,16 @@ class OwnerChat:
             turn.parts.append(chat_chart.part(chat_chart.normalize(event.tool_input)))
             turn.new_paragraph = True
             text_ends = True
-        elif event.type == "tool_end" and event.tool_name == "send_file" and event.tool_input.get("file_path"):
+        elif event.type == "tool_run" and event.tool_name == "send_file":
+            turn.file_shown = False
+            changed = False
+        elif (
+            event.type == "tool_end"
+            and event.tool_name == "send_file"
+            and not event.is_error
+            and not turn.file_shown
+            and event.tool_input.get("file_path")
+        ):
             turn.write(f"Sent to Telegram: {os.path.basename(str(event.tool_input['file_path']))}")
             turn.new_paragraph = True
             text_ends = True  # saved at once, as the text before a tool is
@@ -442,16 +477,21 @@ class OwnerChat:
             self._turns.pop(turn.id, None)
             self._note_change()
 
-    async def _save(self, turn: Turn, status: str) -> bool:
+    async def _save(self, turn: Turn, status: str, *, file: ChatFile | None = None) -> bool:
         parts = [{**p, "text": _clean(p["text"])} if p["type"] == "text" else p for p in turn.parts]
         try:
             async with self._db.session() as s:
+                if file is not None:
+                    s.add(file)
+                    parts.append(chat_files.part(file))
                 await s.execute(
                     update(ChatMessage)
-                    .where(ChatMessage.id == turn.id)
+                    .where(self._mine, ChatMessage.id == turn.id)
                     .values(parts=parts, steps=turn.steps.snapshot(), status=status, updated_at=datetime.now(UTC))
                 )
                 await s.commit()
+                if file is not None:
+                    turn.parts.append(parts[-1])
             return True
         except Exception as exc:
             logger.warning("a reply of the owner's chat could not be saved (%s)", type(exc).__name__)
@@ -564,11 +604,14 @@ class OwnerChat:
     async def sweep(self) -> int:
         """Delete this agent's messages past their year, hidden (`deleted`) ones too, whatever the switch says. The
         number of rows. No lock: an insert never touches a row this old, and a page read that misses one is harmless."""
+        before = datetime.now(UTC) - timedelta(days=KEEP_DAYS)
+        try:
+            await self.files.sweep(before)
+        except OSError as exc:
+            logger.warning("Could not sweep chat files (%s)", type(exc).__name__)
         async with self._db.session() as s:
             result = await s.execute(
-                delete(ChatMessage).where(
-                    self._mine, ChatMessage.created_at < datetime.now(UTC) - timedelta(days=KEEP_DAYS)
-                )
+                delete(ChatMessage).where(self._mine, ChatMessage.created_at < before, ChatMessage.status != "running")
             )
             await s.commit()
         return result.rowcount
@@ -593,6 +636,7 @@ class OwnerChat:
         limit: int = 50,
         tables: bool = False,
         charts: bool = False,
+        files: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -645,7 +689,9 @@ class OwnerChat:
             "reset": False,
             "more": more,
             "open_surfaces": sorted(surface_id for surface_id, status in states.items() if status == "live"),
-            "messages": [_message(row, running.get(row.id), parts[row.id], states, tables, charts) for row in rows],
+            "messages": [
+                _message(row, running.get(row.id), parts[row.id], states, tables, charts, files) for row in rows
+            ],
         }
 
 
@@ -658,7 +704,12 @@ def _surface(part: dict[str, Any], status: str | None) -> dict[str, Any]:
     return {**part, "state": "closed", "message": message}
 
 
-def _shown_part(role: str, part: dict[str, Any], states: dict[str, str], tables: bool, charts: bool) -> dict[str, Any]:
+def _shown_part(
+    role: str, part: dict[str, Any], states: dict[str, str], tables: bool, charts: bool, files: bool
+) -> dict[str, Any]:
+    if part["type"] in ("file", "image", "video") and not files:
+        label = {"image": "Picture", "video": "Video", "file": "File"}[part["type"]]
+        return {"type": "text", "text": f"{label}: {' '.join(part['name'].splitlines())}"}
     if part["type"] == "chart" and not charts:
         part = {"type": "text", "text": chat_chart.table(part["chart"])}
     if part["type"] == "surface":
@@ -670,7 +721,13 @@ def _shown_part(role: str, part: dict[str, Any], states: dict[str, str], tables:
 
 
 def _message(
-    row: ChatMessage, turn: Turn | None, parts: list[dict[str, Any]], states: dict[str, str], tables: bool, charts: bool
+    row: ChatMessage,
+    turn: Turn | None,
+    parts: list[dict[str, Any]],
+    states: dict[str, str],
+    tables: bool,
+    charts: bool,
+    files: bool,
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -691,7 +748,7 @@ def _message(
         "activity": activity,
         "steps": steps,
         "client_id": row.client_key if row.role in ("user", "new") else None,
-        "parts": [_shown_part(row.role, part, states, tables, charts) for part in parts],
+        "parts": [_shown_part(row.role, part, states, tables, charts, files) for part in parts],
     }
 
 
@@ -747,8 +804,8 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         if not caller.granted:
             raise Refused(guard.chat_refusal(request, caller, path), caller.refusal != DEVICE_TOKEN_UNCHECKED)
 
-    def while_on(handler: Callable[[Request], Awaitable[JSONResponse]]) -> Callable[[Request], Awaitable[JSONResponse]]:
-        async def checked(request: Request) -> JSONResponse:
+    def while_on(handler: Callable[[Request], Awaitable[Response]]) -> Callable[[Request], Awaitable[Response]]:
+        async def checked(request: Request) -> Response:
             if not chat.enabled:
                 return _refuse(404, "CHAT_OFF", "Chat in the companion app is switched off.")
             try:
@@ -761,6 +818,9 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 return _refuse(400, "BAD_REQUEST", str(exc))
 
         return checked
+
+    async def file(request: Request) -> Response:
+        return await chat.files.serve(request.path_params["id"], request.query_params.get("download") == "1")
 
     async def read(request: Request) -> JSONResponse:
         """GET /conversation/messages"""
@@ -779,6 +839,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 limit=limit,
                 tables=request.query_params.get("tables") == "1",
                 charts=request.query_params.get("charts") == "1",
+                files=request.query_params.get("files") == "1",
                 recheck=lambda: recheck(request, "/conversation/messages"),
             )
         except Refused:
@@ -841,6 +902,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         return JSONResponse({"ok": True}, status_code=202)
 
     return [
+        guard.chat_route("/conversation/files/{id}", while_on(file), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(read), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(send), methods=["POST"]),
         guard.chat_route("/conversation/messages/{id}/stop", while_on(stop), methods=["POST"]),
