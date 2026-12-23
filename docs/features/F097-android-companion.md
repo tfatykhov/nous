@@ -100,11 +100,11 @@ Both POSTs require `Content-Type: application/json` (415 otherwise). Push endpoi
 **Shell**
 - **R15 — Titles and close-all.**
   - Chip and list titles are never evaluated through effectful functions or `formatString` (`Companion.svelte:85-148`).
-  - Close-all closes only the set the user saw. The web asks with a second tap within 4 s (`Companion.svelte:222-246`), the app in a dialog. FILL (planned: the list still has the second tap)
+  - Close-all closes only the set the user saw. The web asks with a second tap within 4 s (`Companion.svelte:222-246`), the app in a dialog.
 - **R16 — Surface screen.**
   - It never navigates away on `deleteSurface`, because replacement arrives as delete + create for the same id.
   - A surface absent after hydration says so. The web: "Surface not found — it may have resolved or expired" (`Companion.svelte:313`). The app: "This card is no longer live", "It was answered or closed, or it has expired."
-  - FILL (planned): a card answered on this phone stays, with the answer, until the owner leaves the screen. The answer is kept in memory only.
+  - A card answered on this phone stays, with the answer, until the owner leaves the screen. The answer is kept in memory only.
 - **R17 — Warm resume.** On `ON_START` the store is marked *resyncing*, and actions are disabled until R1 completes. A process that survived in the background must not present old state as current.
 
 **Formatting parity** (JS semantics are the reference; checked by golden vectors, §10.1)
@@ -227,9 +227,9 @@ Telegram and FCM both fire, and there is no setting. Duplicate alerts are the ac
 
 ### 6.6 Android handling
 
-- **App in the foreground** (`ProcessLifecycleOwner` STARTED): priority 0 and 1 post no system notification, because the live UI already shows the surface. Priority 2 always posts one: the app may have no connection, or have just been left.
-- **`surface`:** ignored if tombstoned. Otherwise `notify(tag = surface_id, id = 1)`:
-  - on versioned channels `approvals_v1` (priority 2, high), `updates_v1` (1, default), `general_v1` (0, low);
+- **App in the foreground** (`ProcessLifecycleOwner` STARTED): priority 0 and 1 post no system notification, because the live UI already shows the surface. Priority 2 and above always posts one: the app may have no connection, or have just been left.
+- **`surface`:** ignored if tombstoned, or if the same message came within the last minute. Otherwise `notify(tag = surface_id, id = 1)`:
+  - on versioned channels `approvals_v1` (priority 2 and above, high), `updates_v1` (1, default), `general_v1` (0, low);
   - with `setTimeoutAfter(expires_at − now)` when present;
   - the tap is an **explicit** `PendingIntent` to `MainActivity` (`FLAG_IMMUTABLE`), whose data URI `nouscompanion://s/<id>` exists only to make each intent distinct. It is not an exported intent filter; there is no public scheme.
   - `MainActivity` is `singleTop` and handles `onNewIntent`.
@@ -287,11 +287,9 @@ Each gets a `docker-compose.yml` line with a real default, plus a read-only volu
 
 Every screen has a bar at the top with a title and, after Connect and Pair, the state of the connection in a word. The list of cards and Settings have a second bar at the bottom that leads from one to the other. [DESIGN.md](../../DESIGN.md), section "Android app", describes the look.
 
-FILL (check at the end against the committed code: this section, R15, R16, §6.6 and §7.5)
-
 1. **Connect** — base URL (the tailnet `ts.net` URL) and device name. The local-network permission is requested when needed (§5), then the notification permission. A failure says what failed and suggests checking Tailscale. A plain http address is named at the field while it is typed.
 2. **Pair** — the code from the dashboard (§7.5). It follows Connect, and no button goes past it. "Pair this phone" opens it too, wherever Nous refuses the phone and in Settings. Back returns to the screen before.
-3. **Cards** (`InboxScreen`) — three groups. "Needs you" has every surface of priority 2, drawn whole with its buttons; the bar at the bottom shows how many there are. While the list is open, such a card keeps its place and a new one comes last, so that nothing slides under a finger. "Also from Nous" has the other cards and "Apps" the micro-apps, as rows with the time of the last update; "Apps" also has "Close all" (R15). When an approval would not alert, a line says so and offers Android's notification settings (§6.6).
+3. **Cards** (`InboxScreen`) — three groups. "Needs you" has every surface of priority 1 and above, drawn whole with its buttons; the bar at the bottom shows how many there are. While the list is open, such a card keeps its place and a new one comes last, so that nothing slides under a finger. "Also from Nous" has the other cards and "Apps" the micro-apps, as rows with the time of the last update; "Apps" also has "Close all" (R15). When an approval would not alert, a line says so and offers Android's notification settings (§6.6).
 4. **Open card** (`SurfaceScreen`) — the renderer, following R16. The bar has "Back", the name of a micro-app ("Card" for any other surface), and the time of its last update or what Nous is doing with it ("Refreshing, 3s"). When Nous wrote every figure of a micro-app itself, one line at its top says "Figures from Nous, not from a data source"; when that is so for some sections only, the line stands under their titles (the web marks each with "model-supplied"). A micro-app ends with its actions, "Refresh" and "Close for good", which asks first.
 5. **Settings** — this phone (name, address, "Remove this phone"), whether it may answer cards, notifications with "Send a test", "Connection details" (last problem, reconnects, last seq, installation, push status, registration, and the last crash, which stays on the phone until the owner presses "Send"), "Open web companion", the version.
 
