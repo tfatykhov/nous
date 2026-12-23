@@ -166,7 +166,8 @@ private fun Aloud(chat: () -> Chat) {
             if (news.isNotEmpty()) { said = news; delay(2_000); said = "" }
         }
     }
-    Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = said })
+    // An empty description would be a silent stop.
+    Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; if (said.isNotEmpty()) contentDescription = said })
 }
 
 private data class Heard(val messages: List<ChatMessage>, val working: List<Long>, val entries: List<ChatEntry>, val state: ChatState) {
@@ -177,7 +178,9 @@ private data class Heard(val messages: List<ChatMessage>, val working: List<Long
         if (state == ChatState.LIVE && before.state == ChatState.NOT_CONNECTED) add("Connected again")
         val tapped = before.entries.map { it.clientId }
         if (entries.any { it.text == null && it.clientId !in tapped }) add("New chat started")
-        if (before.state == ChatState.LOADING) return@buildList   // the first answer brings what was there before
+        val unsent = before.entries.filter { it.refusal != null || it.setAside }.map { it.clientId }
+        entries.lastOrNull { (it.refusal != null || it.setAside) && it.clientId !in unsent }?.let { add("Not sent. ${it.refusal.orEmpty()}".trim()) }
+        if (before.messages.isEmpty() && before.state != ChatState.LIVE) return@buildList   // the first answer brings what was there before
         val old = before.messages.associateBy { it.id }
         val newest = before.messages.lastOrNull()?.id ?: 0
         // A reply may be there all at once. What is new below the newest known one is an older page.

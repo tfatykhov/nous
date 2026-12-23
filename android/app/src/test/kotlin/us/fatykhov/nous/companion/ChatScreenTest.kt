@@ -772,6 +772,34 @@ class ChatScreenTest {
         assertEquals(listOf("New chat started"), aloud())
     }
 
+    @Test fun an_old_reply_is_no_news_when_the_connection_comes_late() {
+        open()
+        hold(emptyList(), ChatState.NOT_CONNECTED)
+        aMomentLater()
+        hold(talk(1L..2L))
+        assertEquals(listOf("Connected again"), aloud())
+    }
+
+    @Test fun a_message_that_was_not_sent_is_said_once() {
+        val talk = talk(1L..2L)
+        hold(talk)
+        open()
+        val file = File(graph.appContext.cacheDir, "refused.json")
+        file.writeText("""{"draft":"","entries":[{"client_id":"c","text":"q","at":0,"refusal":"It is too long."}]}""")
+        held = Chat(silent, file, graph.mainScope, hasDeviceToken = { true })
+        hold(talk)
+        assertEquals(listOf("Not sent. It is too long."), aloud())
+        aMomentLater()
+        hold(talk, hasOlder = true)
+        assertEquals(emptyList<String>(), aloud())
+    }
+
+    @Test fun the_spoken_node_is_no_stop_while_it_has_nothing_to_say() {
+        open()
+        hold(talk(1L..2L))
+        assertTrue(rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNodes().none { SemanticsProperties.ContentDescription in it.config })
+    }
+
     @Test fun large_text_360_wide_cuts_nothing_and_new_chat_is_reachable() {
         hold(listOf(
             yours(1, "How are we doing on the trip budget? Make it something I can keep open."), growing(2, activity = "tool"),
