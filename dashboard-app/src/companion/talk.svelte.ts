@@ -264,9 +264,9 @@ export class Chat {
     return this.call<number>(`/conversation/files/${encodeURIComponent(id)}`, 'HEAD', undefined, signal);
   }
 
-  /** 200 while a picture of Nous's browser is kept, 410 afterwards. */
-  viewStatus(url: string) {
-    return this.call<number>(url, 'HEAD');
+  /** 200 while a picture of what Nous sees is kept, 410 afterwards. */
+  viewStatus({ run, n }: { run: string; n: number }) {
+    return this.call<number>(`/conversation/views/${encodeURIComponent(run)}/${n}`, 'HEAD');
   }
 
   /**

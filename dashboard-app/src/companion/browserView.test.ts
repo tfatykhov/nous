@@ -163,7 +163,7 @@ describe('while the browser is used', () => {
 describe('afterwards', () => {
   const done = (step: Partial<Step>) => reply([browser({ state: 'done', ...step })], { status: 'done', activity: null });
   const joined = { views: [{ run: RUN, count: 5 }, { run: LATER, count: 3 }], count: 2 };
-  const status = (answer: (path: string) => number) => vi.spyOn(chat, 'viewStatus').mockImplementation(async (path) => answer(path));
+  const status = (answer: (path: string) => number) => vi.spyOn(chat, 'viewStatus').mockImplementation(async ({ run, n }) => answer(url(n, run)));
 
   async function press(name: string) {
     await fireEvent.click(button(name));

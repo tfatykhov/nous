@@ -44,7 +44,7 @@
     const first = all.filter((picture) => picture.n === 1);
     const key = pictureUrl(all[0]);
     try {
-      const found = await Promise.all(first.map((picture) => chat.viewStatus(pictureUrl(picture))));
+      const found = await Promise.all(first.map((picture) => chat.viewStatus(picture)));
       const kept = all.filter((picture) => found[first.findIndex((p) => p.run === picture.run)] === 200);
       missing[key] = kept.length ? '' : found.some((status) => status >= 500) ? FAILED : GONE;
       if (kept.length) onpictures?.(kept, opener);

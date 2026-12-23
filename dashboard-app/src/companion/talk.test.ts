@@ -229,7 +229,7 @@ describe('reading', () => {
 
   it('asks past the browser cache whether a picture is still kept', async () => {
     const asked = vi.fn().mockResolvedValue({ status: 410 });
-    expect(await new Chat({ fetchImpl: asked as never }).viewStatus('/conversation/views/0123456789ab/1')).toBe(410);
+    expect(await new Chat({ fetchImpl: asked as never }).viewStatus({ run: '0123456789ab', n: 1 })).toBe(410);
     expect(asked.mock.calls[0]).toEqual(['/conversation/views/0123456789ab/1', expect.objectContaining({ method: 'HEAD', cache: 'no-store' })]);
   });
 
