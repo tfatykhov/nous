@@ -409,7 +409,7 @@ class OpenCardTest {
         gone()
         assertEquals(Themes.night.bg, ground(GONE))
         rule.runOnIdle { graph.store.keepAnswered(APP, Answered("Lisbon", "Yes", "2026-12-22T14:05:00+00:00")) }
-        assertEquals(Themes.night.surfaceHover, ground("Lisbon"))
+        assertEquals("quiet, so not brighter than a live card", Themes.night.bg, ground("Lisbon"))
     }
 
     // ---------------------------------------- what a screen reader is told

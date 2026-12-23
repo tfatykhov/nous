@@ -387,7 +387,7 @@ private class Steady(private val list: CardList) {
 private fun rememberSteady(list: CardList, host: SurfaceHost, node: Node.Render): Steady {
     val steady = remember(list) { Steady(list) }
     val words = rememberShown(host, node) { wordsOn(host, node.props["child"], node.scope) }
-    remember(node.props, words) { steady.changed() }
+    remember(node.props, words) { steady.changed(); words }   // runs in the same drawing that brings the new words; lint wants a value from `remember`
     return steady
 }
 
