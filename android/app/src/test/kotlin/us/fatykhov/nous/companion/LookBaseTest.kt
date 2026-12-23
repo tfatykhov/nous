@@ -1,12 +1,73 @@
 package us.fatykhov.nous.companion
 
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.util.TypedValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.DarkMode
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.width
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -15,14 +76,74 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import us.fatykhov.nous.companion.core.Connection
+import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.ui.BottomBar
+import us.fatykhov.nous.companion.ui.CompanionApp
+import us.fatykhov.nous.companion.ui.LabelledField
+import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NousButton
+import us.fatykhov.nous.companion.ui.NousCard
+import us.fatykhov.nous.companion.ui.NousTheme
+import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.NousType
+import us.fatykhov.nous.companion.ui.Page
+import us.fatykhov.nous.companion.ui.Render
+import us.fatykhov.nous.companion.ui.Route
+import us.fatykhov.nous.companion.ui.SurfaceHost
+import us.fatykhov.nous.companion.ui.Themes
+import us.fatykhov.nous.companion.ui.TopBar
+import us.fatykhov.nous.companion.ui.ValueRow
+import java.io.File
 
 /** What every screen shares: the letters, the colours, the bars, the buttons and the window. */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = TestApp::class, sdk = [34])
+@Config(application = TestApp::class, sdk = [34], qualifiers = "w390dp-h844dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LookBaseTest {
     @get:Rule val rule = createComposeRule()
+
+    private var scale by mutableFloatStateOf(1f)
+    private var width by mutableStateOf(390.dp)
+
+    private fun show(content: @Composable () -> Unit) = rule.setContent {
+        DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(scale)) { NousThemed(Themes.day) { Box(Modifier.width(width)) { content() } } }
+    }
+
+    private fun resize(scale: Float, width: Dp = 390.dp) = rule.runOnIdle { this.scale = scale; this.width = width }
+
+    private fun bounds(text: String) = rule.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+    private fun AppGraph.receive(envelope: String) = store.apply(null, Json.parseToJsonElement(envelope).jsonObject)
+
+    private fun graph(vararg envelopes: String) = AppGraph(ApplicationProvider.getApplicationContext()).apply {
+        settings.baseUrl = "https://nous.invalid"
+        store.connection = Connection.LIVE
+        for (e in envelopes) receive(e)
+    }
+
+    /** The card "s" as it stands on its screen. */
+    @Composable private fun Shown(graph: AppGraph) =
+        Page { NousCard { CompositionLocalProvider(LocalSurfaceHost provides SurfaceHost(graph, "s")) { Render("root", null, 0, emptyList()) } } }
+
+    /** Every text has its room: none is cut off or covered, and no line ends inside a word. What moves sideways may lie outside. */
+    private fun assertAllTextIsWhole(at: String) {
+        val texts = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes()
+        assertTrue("$at: nothing is shown", texts.isNotEmpty())
+        for (node in texts) {
+            val shown = mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
+            val text = shown.layoutInput.text.text
+            assertFalse("$at: cut off below: $text", shown.didOverflowHeight)
+            for (line in 0 until shown.lineCount) assertTrue("$at: cut off at the side: $text", shown.getLineRight(line) - shown.getLineLeft(line) <= node.size.width + 1f)
+            if (generateSequence(node) { it.parent }.none { SemanticsProperties.HorizontalScrollAxisRange in it.config }) assertEquals("$at: covered: $text", node.size.width.toFloat(), node.boundsInRoot.width, 1f)
+            assertEquals("$at: covered: $text", node.size.height.toFloat(), node.boundsInRoot.height, 1f)
+            for (line in 0 until shown.lineCount - 1) {
+                val end = shown.getLineEnd(line)
+                assertFalse("$at: broken inside a word: $text", text[end - 1].isLetterOrDigit() && text[end].isLetterOrDigit())
+            }
+        }
+    }
 
     /** The font's own default is weight 600 at full width, so a weight or a width that is not asked for shows here. */
     @Test fun letters_come_from_the_bundled_font_in_every_weight_and_figures_are_narrow() {
@@ -35,5 +156,256 @@ class LookBaseTest {
         assertNotEquals("the phone's own letters", width(text, NousType.body.copy(fontFamily = FontFamily.SansSerif)), byWeight.first())
         assertTrue("a figure is narrower than a title", width("1,840 kWh", NousType.figure) < width("1,840 kWh", NousType.headline) * 0.95)
         assertEquals("figures stand under each other", width("111", NousType.body), width("888", NousType.body))
+    }
+
+    // ---------------------------------------------------------------- colours
+
+    private fun contrast(a: Color, b: Color): Float { val (dark, light) = listOf(a.luminance(), b.luminance()).sorted(); return (light + 0.05f) / (dark + 0.05f) }
+
+    /** WCAG 2.1 AA, computed from the tokens: 4.5 to 1 for text, 3 to 1 for the edge of a field and for the bars and lines of a chart. */
+    @Test fun text_and_field_edges_meet_contrast_light_and_dark() {
+        for ((name, t) in listOf("day" to Themes.day, "night" to Themes.night)) with(t) {
+            fun need(least: Float, inks: Map<String, Color>, grounds: Map<String, Color>) {
+                for ((ink, a) in inks) for ((ground, b) in grounds) assertTrue("$name: $ink on $ground is ${contrast(a, b)} to 1, needs $least", contrast(a, b) >= least)
+            }
+            val sheets = mapOf("a card" to surface, "the page" to bg, "a tile" to surfaceHover)
+            need(4.5f, mapOf("text" to text, "muted" to muted, "link" to link, "ok" to ok, "warn" to warn, "crit" to crit, "wait" to wait, "info" to info), sheets)
+            need(4.5f, mapOf("text" to text, "muted" to muted), mapOf("my own message" to mine))
+            for ((word, ink, tint) in listOf(Triple("ok", ok, okTint), Triple("warn", warn, warnTint), Triple("crit", crit, critTint), Triple("wait", wait, waitTint), Triple("info", info, infoTint)))
+                need(4.5f, mapOf(word to ink), mapOf("its pill" to tint))
+            need(4.5f, mapOf("the label" to onAccent), mapOf("the main button" to accent, "the pressed main button" to accentDim))
+            need(4.5f, mapOf("the title" to barInk, "the time" to barSoft), mapOf("the navy bar" to bar))
+            need(4.5f, mapOf("the state" to bar), mapOf("its pill on the navy bar" to barSoft))
+            need(3f, mapOf("a field's edge" to field, "the edge in use" to accent, "the edge of an error" to crit), sheets - "a tile")
+            need(3f, mapOf("series 1" to series1, "series 2" to series2, "series 3" to series3, "series 4" to series4), sheets - "the page")
+        }
+    }
+
+    /** The server still names a theme with every app. The web draws them, the app has one look. */
+    @Test fun old_theme_ids_draw_the_current_look() {
+        fun app(id: String, theme: String) = """{"createSurface":{"surfaceId":"nous:agent:micro_app:$id","catalogId":"c","metadata":{"extensions":{"com_nous_title":"Energy use"$theme}},"components":[
+            {"id":"root","component":"Column","children":["a","b"]},{"id":"a","component":"Text","text":"214 kWh"},{"id":"b","component":"Button","child":"a","action":{"event":{"name":"go"}}}]}}"""
+        val old = listOf("nous-default", "nous-dark", "alpine-dusk", "harbor", "paper", "signal", "report", "no-such-theme")
+        val graph = graph(app("none", ""), *old.map { app(it, ""","com_nous_theme":"$it"""") }.toTypedArray())
+        var open by mutableStateOf("none")
+        rule.setContent { CompanionApp(graph, Route.Surface("nous:agent:micro_app:$open")) { } }
+        fun picture() = rule.onRoot().captureToImage().asAndroidBitmap().let { b -> IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) } }
+        rule.onNodeWithText("Energy use").assertExists()
+        val current = picture()
+        for (id in old) { rule.runOnIdle { open = id }; assertArrayEquals(id, current, picture()) }
+    }
+
+    @Test fun a_dark_phone_gets_the_dark_look() {
+        val graph = graph()
+        var dark by mutableStateOf(true)
+        rule.setContent { DeviceConfigurationOverride(DeviceConfigurationOverride.DarkMode(dark)) { CompanionApp(graph, Route.Settings) { } } }
+        fun check(t: NousTheme) {
+            val shot = rule.onRoot().captureToImage().asAndroidBitmap()
+            assertEquals("the bar", t.bar.toArgb(), shot.getPixel(4, 4))
+            assertEquals("the page", t.bg.toArgb(), shot.getPixel(4, shot.height / 2))
+            assertEquals("the bar below", t.bg.toArgb(), shot.getPixel(4, shot.height - 4))
+        }
+        check(Themes.night)
+        rule.runOnIdle { dark = false }
+        check(Themes.day)
+    }
+
+    // ----------------------------------------------------------------- window
+
+    /** The switch does not build the screen anew: what is open and typed stays. What Android itself draws has to be told. */
+    @Config(application = NousApp::class)
+    @Test fun a_dark_switch_keeps_the_open_card() {
+        val app = ApplicationProvider.getApplicationContext<NousApp>()
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(app.graph.lifecycle)   // a later test that puts the process in front must not make this app connect
+        app.graph.settings.baseUrl = "https://nous.invalid"
+        app.graph.receive("""{"createSurface":{"surfaceId":"a","catalogId":"c","dataModel":{"day":""},"components":[{"id":"root","component":"Column","children":["where","day"]},
+            {"id":"where","component":"ChoicePicker","label":"Where","filterable":true,"options":[{"label":"Ballroom","value":"b"}],"value":{"path":"/where"}},
+            {"id":"day","component":"DateTimeInput","label":"Day","enableDate":true,"value":{"path":"/day"}}]}}""")
+        app.graph.store.connection = Connection.LIVE
+        ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).setData(Uri.parse("nouscompanion://s/a"))).use { scenario ->
+            fun darkIcons(): Pair<Boolean, Boolean> { lateinit var found: Pair<Boolean, Boolean>
+                scenario.onActivity { a -> found = WindowCompat.getInsetsController(a.window, a.window.decorView).let { it.isAppearanceLightStatusBars to it.isAppearanceLightNavigationBars } }
+                return found }
+            rule.onNode(hasSetTextAction()).performTextInput("Ball")
+            assertEquals("light icons on the navy bar, dark ones on the pale page", false to true, darkIcons())
+
+            scenario.onActivity { a ->
+                val night = Configuration(a.resources.configuration).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES }
+                @Suppress("DEPRECATION") a.resources.updateConfiguration(night, a.resources.displayMetrics)
+                a.onConfigurationChanged(night); a.window.decorView.dispatchConfigurationChanged(night)
+            }
+            rule.onNodeWithText("Ball").assertExists()
+            assertEquals("light icons above and below", false to false, darkIcons())
+            val shot = rule.onRoot().captureToImage().asAndroidBitmap()
+            assertEquals("the page is dark", Themes.night.bg.toArgb(), shot.getPixel(4, shot.height - 4))
+
+            rule.onNodeWithTag("datetime:day").performClick()
+            val light = TypedValue().also { assertTrue(ShadowDialog.getLatestDialog().context.theme.resolveAttribute(android.R.attr.isLightTheme, it, true)) }
+            assertEquals("the date dialog is dark too", 0, light.data)
+        }
+    }
+
+    /** Without `uiMode` there Android builds the screen anew at the switch. */
+    @Test fun the_manifest_keeps_the_screen_when_dark_is_switched() =
+        assertTrue(Regex("""android:configChanges="[^"]*\buiMode\b""").containsMatchIn(File("src/main/AndroidManifest.xml").readText()))
+
+    // ------------------------------------------------------------------- bars
+
+    /** At normal size everything stands as drawn. At 200% "Not connected" goes under the title; on an open card Back and the state come first, then the title, then the time. */
+    @Test fun top_bar_wraps_at_200() {
+        val time = "Updated Dec 20 18:30 UTC, 2 days ago"
+        var open by mutableStateOf(false)
+        show {
+            Column {
+                if (open) TopBar("Lisbon trip budget", Connection.LIVE, onBack = {}) { Text(time) } else TopBar("Settings", Connection.ERROR)
+                Text("page")
+            }
+        }
+        assertEquals("56 high under the status bar", 56f, bounds("page").top.value, 0.5f)
+        assertEquals("16 from the edge", 16f, bounds("Settings").left.value, 0.5f)
+        assertTrue("the state stands beside it", bounds("Not connected").left > bounds("Settings").right && bounds("Not connected").top < bounds("Settings").bottom)
+        resize(2f, 320.dp)
+        assertTrue("the state goes under the title when both do not fit", bounds("Not connected").top >= bounds("Settings").bottom)
+        assertAllTextIsWhole("list at 200%")
+
+        rule.runOnIdle { open = true }
+        resize(1f)
+        assertEquals("one height for every screen", 56f, bounds("page").top.value, 0.5f)
+        assertTrue("the title stands beside Back", bounds("Lisbon trip budget").left > bounds("Back").right)
+        assertEquals("the time stands under the title", bounds("Lisbon trip budget").left, bounds(time).left)
+        rule.onNodeWithText("Back").assertHeightIsAtLeast(48.dp)
+        for (narrow in listOf(390.dp, 320.dp)) {
+            resize(2f, narrow)
+            val (back, live, title, below) = listOf("Back", "Live", "Lisbon trip budget", time).map(::bounds)
+            assertTrue("Back and the state first", back.top < live.bottom && live.top < back.bottom && title.top >= maxOf(back.bottom, live.bottom))
+            assertTrue("then the time", below.top >= title.bottom)
+            assertEquals("both at the edge", 16f to 16f, title.left.value to below.left.value)
+            assertAllTextIsWhole("card at 200%, $narrow")
+        }
+    }
+
+    @Test fun the_bar_below_grows_with_its_words_and_the_count_stays_round() {
+        show { BottomBar(Route.Inbox, 2) { } }
+        val cards = rule.onNodeWithContentDescription("Cards, 2 need you"); val settings = rule.onNodeWithContentDescription("Settings")
+        /** Width and height of the navy circle with the number in it. */
+        fun count(): Pair<Float, Float> {
+            val shot = rule.onRoot().captureToImage().asAndroidBitmap(); val navy = Themes.day.accent.toArgb()
+            val spots = (0 until shot.height).flatMap { y -> (0 until shot.width).filter { x -> shot.getPixel(x, y) == navy }.map { x -> x to y } }
+            return (spots.maxOf { it.first } - spots.minOf { it.first } + 1) / 2f to (spots.maxOf { it.second } - spots.minOf { it.second } + 1) / 2f
+        }
+        cards.assertHeightIsEqualTo(48.dp)
+        assertEquals("the count is a circle of 22", 22f, count().first, 1f); assertEquals(count().first, count().second, 1f)
+        assertEquals("two equal columns", cards.getUnclippedBoundsInRoot().width.value, settings.getUnclippedBoundsInRoot().width.value, 0.6f)
+        for (narrow in listOf(390.dp, 320.dp)) {
+            resize(2f, narrow)
+            cards.assertHeightIsAtLeast(56.dp); settings.assertHeightIsAtLeast(56.dp)
+            assertEquals("the count is still round", count().first, count().second, 1f)
+            assertTrue("side by side", settings.getUnclippedBoundsInRoot().left >= cards.getUnclippedBoundsInRoot().right)
+            assertAllTextIsWhole("the bar below at 200%, $narrow")
+        }
+    }
+
+    // ------------------------------------------------------ buttons and fields
+
+    /** Without its focus the next Tab would start at the top of the screen. */
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun a_paused_button_is_disabled_and_keeps_focus() {
+        val graph = graph("""{"createSurface":{"surfaceId":"s","catalogId":"c","components":[
+            {"id":"root","component":"Button","child":"goText","action":{"event":{"name":"go"}}},{"id":"goText","component":"Text","text":"Go"}]}}""")
+        var busy by mutableStateOf(false); var presses = 0
+        lateinit var input: InputModeManager
+        show { input = LocalInputModeManager.current; Column { NousButton(onClick = { presses++ }, busy = busy) { Text("Refresh") }; Shown(graph) } }
+        rule.runOnIdle { assertTrue("a button takes no focus in touch mode", input.requestInputMode(InputMode.Keyboard)) }
+
+        rule.onNodeWithText("Go").requestFocus().assertIsFocused()
+        rule.runOnIdle { graph.store.connection = Connection.ERROR }
+        rule.onNodeWithText("Go").assertIsNotEnabled().assertIsFocused()
+
+        val refresh = rule.onNodeWithText("Refresh").requestFocus().assertIsFocused()
+        refresh.performKeyInput { pressKey(Key.Enter) }
+        assertEquals(1, presses)
+        rule.runOnIdle { busy = true }
+        refresh.assertIsNotEnabled().assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        refresh.performClick()
+        assertEquals("a paused button sends nothing", 1, presses)
+    }
+
+    @Test fun a_field_shows_a_long_address_whole_and_is_read_with_its_name_and_hint() {
+        val hint = "Tailscale shows it. It ends in ts.net."
+        var typed by mutableStateOf("https://nous.example-tailnet.ts.net"); var wrong by mutableStateOf("")
+        show { LabelledField("Address of Nous", typed, { typed = it }, hint, wrong, singleLine = false) }
+        val field = rule.onNode(hasSetTextAction())
+        field.assertTextContains("Address of Nous").assertTextContains(hint)
+        assertFalse("TalkBack would step through this instead of the typed text", SemanticsProperties.ContentDescription in field.fetchSemanticsNode().config)
+        assertEquals("the name, 8, the box (48), 6, the hint", 48f, (bounds(hint).top - bounds("Address of Nous").bottom).value - 14, 1f)
+        resize(2f)
+        val shown = mutableListOf<TextLayoutResult>().also { field.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
+        assertEquals("two lines", 2, shown.lineCount)
+
+        val line = rule.onNodeWithText(hint, useUnmergedTree = true).fetchSemanticsNode()
+        assertFalse("a hint is not news", SemanticsProperties.LiveRegion in line.config)
+        rule.runOnIdle { typed = "nous"; wrong = "This is not an address." }
+        val error = rule.onNodeWithText("This is not an address.").fetchSemanticsNode()   // no part of the field any more
+        assertEquals("said once, where the hint was", line.id to LiveRegionMode.Polite, error.id to error.config[SemanticsProperties.LiveRegion])
+        assertEquals("This is not an address.", field.fetchSemanticsNode().config[SemanticsProperties.Error])
+        assertAllTextIsWhole("a field at 200%")
+    }
+
+    @Test fun a_value_goes_under_its_name_when_the_text_is_large() {
+        show { ValueRow("Address of Nous", "nous.example.ts.net") }
+        rule.onNodeWithText("Address of Nous").assertTextContains("nous.example.ts.net").assertHeightIsAtLeast(44.dp)   // one stop for a screen reader
+        assertEquals("at the right end", 390f, bounds("nous.example.ts.net").right.value, 0.6f)
+        resize(2f)
+        assertTrue(bounds("nous.example.ts.net").top >= bounds("Address of Nous").bottom)
+        assertEquals("at the left", 0f, bounds("nous.example.ts.net").left.value, 0.6f)
+        assertAllTextIsWhole("a value at 200%")
+    }
+
+    // ----------------------------------------------------- the parts of a card
+
+    @Config(qualifiers = "w390dp-h3000dp-mdpi")
+    @Test fun what_one_can_press_in_a_form_is_48_high_and_whole_at_200() {
+        val options = """"options":[{"label":"Ballroom","value":"b"},{"label":"Terrace","value":"t"},{"label":"Conference","value":"c"}]"""
+        val graph = graph("""{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{"agree":false,"one":["b"],"many":["t"],"day":"","n":3},"components":[
+            {"id":"root","component":"Column","children":["agree","one","many","chips","day","n","tabs"]},
+            {"id":"agree","component":"CheckBox","label":"I agree","value":{"path":"/agree"}},
+            {"id":"one","component":"ChoicePicker","label":"One","variant":"mutuallyExclusive",$options,"value":{"path":"/one"}},
+            {"id":"many","component":"ChoicePicker","label":"Many","variant":"multipleSelection","filterable":true,$options,"value":{"path":"/many"}},
+            {"id":"chips","component":"ChoicePicker","label":"Chips","displayStyle":"chips",$options,"value":{"path":"/many"}},
+            {"id":"day","component":"DateTimeInput","label":"Day","enableDate":true,"value":{"path":"/day"}},
+            {"id":"n","component":"Slider","label":"Guests","min":0,"max":10,"value":{"path":"/n"}},
+            {"id":"tabs","component":"Tabs","tabs":[{"title":"Overview","child":"text"},{"title":"Details","child":"text"},{"title":"History","child":"text"}]},
+            {"id":"text","component":"Text","text":"first"}]}}""")
+        show { Shown(graph) }
+        for (size in listOf(1f, 2f)) {
+            resize(size)
+            val pressable = rule.onAllNodes(hasClickAction())
+            val found = pressable.fetchSemanticsNodes().size
+            assertEquals("a box, 9 choices, a filter, a date and 3 tabs, each one stop", 15, found)
+            for (i in 0 until found) pressable[i].assertHeightIsAtLeast(48.dp)
+            assertAllTextIsWhole("a form at $size")
+        }
+    }
+
+    @Config(qualifiers = "w390dp-h4000dp-mdpi")
+    @Test fun texts_of_charts_and_tables_have_their_room() {
+        val graph = graph("""{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{
+            "p":[{"t":"Transport","v":310},{"t":"Hotel","v":1920.5},{"t":"Entertainment","v":-46}],
+            "l":[{"t":"1","december":10.5,"november":13},{"t":"2","december":1012,"november":14}],
+            "rows":[{"use":"Heating","kwh":96,"change":"9 less"},{"use":"Everything else","kwh":25,"change":"7 less"}]},"components":[
+            {"id":"root","component":"Column","children":["side","up","lines","list","score","metric","chips","table"]},
+            {"id":"side","component":"BarChart","label":"By category","path":"/p","orientation":"horizontal"},
+            {"id":"up","component":"BarChart","label":"Upright","path":"/p"},
+            {"id":"lines","component":"LineChart","label":"kWh a day","path":"/l","series":[{"key":"december","label":"December this year"},{"key":"november","label":"November this year"}]},
+            {"id":"list","component":"DeltaList","rows":[{"label":"Transport","delta":"+60","from":"250","to":"310","tone":"warn"}]},
+            {"id":"score","component":"ScoreCard","title":"Regression suite","status":"passing","tone":"ok","items":[{"label":"Passed","value":"1,204"},{"label":"Skipped","value":"3"}]},
+            {"id":"metric","component":"MetricCard","label":"Cost of the month","value":"1,840","unit":"EUR","delta":"+4%","tone":"crit","caption":"to pay"},
+            {"id":"chips","component":"ChipRow","items":[{"label":"Open pull requests","value":"12","detail":"3 new"}]},
+            {"id":"table","component":"DataTable","columns":[{"key":"use","label":"Use"},{"key":"kwh","label":"kWh","align":"end"},{"key":"change","label":"Change","align":"end"}],"rows":{"path":"/rows"}}]}}""")
+        show { Shown(graph) }
+        for (size in listOf(1f, 2f)) { resize(size); assertAllTextIsWhole("a report at $size") }
+        resize(1f)
+        val sideways = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)).fetchSemanticsNodes()
+        assertTrue("what fits does not move sideways", sideways.all { it.config[SemanticsProperties.HorizontalScrollAxisRange].maxValue() == 0f })
     }
 }

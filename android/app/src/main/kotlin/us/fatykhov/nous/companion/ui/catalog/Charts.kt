@@ -6,11 +6,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,13 +23,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -39,8 +44,9 @@ import us.fatykhov.nous.companion.core.Node
 import us.fatykhov.nous.companion.core.ReadSeries
 import us.fatykhov.nous.companion.core.Tone
 import us.fatykhov.nous.companion.ui.LocalNousTheme
-import us.fatykhov.nous.companion.ui.NousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NousTheme
+import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.str
 
 /** F094 §3.1 renderer-owned states: a non-series or empty series says WHY, never a blank box. */
@@ -52,7 +58,7 @@ private fun SeriesState(series: ReadSeries, kind: Degenerate): Boolean {
         kind == Degenerate.EMPTY -> series.reason ?: "no data"
         else -> return false
     }
-    Text(msg, color = t.muted, fontSize = 12.sp, modifier = Modifier.testTag("series-state"))
+    Text(msg, style = NousType.small, color = t.muted, modifier = Modifier.testTag("series-state"))
     return true
 }
 
@@ -102,14 +108,14 @@ fun SparklineView(node: Node.Render) {
     val tone = Chart.normalizeTone(node.props["tone"])
     val label = Functions.toDisplayString(node.props["label"])
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = t.muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-            values.lastOrNull()?.let { Text(Chart.formatTick(it) + series.unit, color = t.text, fontFamily = t.mono, fontSize = 13.sp) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(label, style = NousType.small, color = t.muted, modifier = Modifier.weight(1f))
+            values.lastOrNull()?.let { Text(Chart.formatTick(it) + series.unit, style = NousType.rowValue, color = t.text) }
         }
         if (!SeriesState(series, kind)) SparkCanvas(label, series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true")
         val dropped = Chart.countDropped(series.points, listOf("v"))
-        if (dropped > 0) Text("$dropped reading${if (dropped == 1) "" else "s"} missing", color = t.muted, fontSize = 11.sp)
-        series.downsampledFrom?.let { Text("downsampled from $it", color = t.muted, fontSize = 11.sp) }
+        if (dropped > 0) Text("$dropped reading${if (dropped == 1) "" else "s"} missing", style = NousType.small, color = t.muted)
+        series.downsampledFrom?.let { Text("downsampled from $it", style = NousType.small, color = t.muted) }
     }
 }
 
@@ -126,7 +132,7 @@ fun LineChartView(node: Node.Render) {
     val py: (Double) -> Double = { v -> val usable = h - padT - padB; val span = (domain.max - domain.min).let { if (it == 0.0) 1.0 else it }; padT + usable * (1 - (v - domain.min) / span) }
     val label = Functions.toDisplayString(node.props["label"])
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, color = t.muted, fontSize = 12.sp)
+        if (label.isNotEmpty()) Text(label, style = NousType.small, color = t.muted)
         if (!SeriesState(series, kind)) Canvas(modifier = Modifier.fillMaxWidth().height(160.dp).testTag("linechart").semantics { contentDescription = label.ifEmpty { "Line chart" }; role = Role.Image }) {
             val sx = size.width / w.toFloat(); val sy = size.height / h.toFloat()
             for (tick in Chart.ticks(domain, 3)) { val yy = py(tick).toFloat() * sy; drawLine(t.chartGrid, Offset(padL.toFloat() * sx, yy), Offset(size.width - padR.toFloat() * sx, yy), 1f) }
@@ -136,11 +142,11 @@ fun LineChartView(node: Node.Render) {
                 drawSegments(Chart.lineSegments(Chart.seriesValues(series.points, s.str("key")!!), px, py), color, 2f * sx, sx, sy)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             specs.forEachIndexed { si, s -> val tone = Chart.normalizeTone(s["tone"]); val c = if (tone != Tone.NEUTRAL) t.tone(tone) else t.token("series-${Chart.seriesSlot(si)}")
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Box(Modifier.width(10.dp).height(3.dp).background(c)); Text(s.str("label") ?: s.str("key")!!, color = t.muted, fontSize = 11.sp) } }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Box(Modifier.width(12.dp).height(3.dp).background(c)); Text(s.str("label") ?: s.str("key")!!, style = NousType.small, color = t.muted) } }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { for (tick in Chart.ticks(domain, 3).reversed()) Text(Chart.formatTick(tick) + series.unit, color = t.chartAxis, fontSize = 10.sp, fontFamily = t.mono) }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { for (tick in Chart.ticks(domain, 3).reversed()) Text(Chart.formatTick(tick) + series.unit, style = NousType.small, color = t.chartAxis) }
     }
 }
 
@@ -153,9 +159,11 @@ fun BarChartView(node: Node.Render) {
     val domain = Chart.yDomain(bars.map { it.second }, zeroBase = true)   // F094: zero-based is normative for bars
     val maxAbs = maxOf(Math.abs(domain.min), Math.abs(domain.max)).let { if (it == 0.0) 1.0 else it }
     val tone = Chart.normalizeTone(node.props["tone"])
-    val horizontal = node.props.str("orientation") == "horizontal"
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(Functions.toDisplayString(node.props["label"]), color = t.muted, fontSize = 12.sp)
+    val label = Functions.toDisplayString(node.props["label"])
+    val room = roomInCard(); val measurer = rememberTextMeasurer(); val density = LocalDensity.current
+    fun widest(texts: List<String>, style: TextStyle) = with(density) { texts.maxOf { measurer.measure(it, style, softWrap = false).size.width }.toDp() }
+    Column(modifier = Modifier.fillMaxWidth().widthIn(max = room), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (label.isNotEmpty()) Text(label, style = NousType.small, color = t.muted)
         if (!SeriesState(series, kind)) {
             // A negative bar is as long as its magnitude (zero-based, §3) and must
             // never read as positive: the web hatches it and prints the signed value.
@@ -163,15 +171,30 @@ fun BarChartView(node: Node.Render) {
             // vertical layout previously showed only the category, so −10 and +10
             // were identical (codex P1).
             @Composable fun bar(v: Double, m: Modifier) = Box(
-                if (v < 0) m.background(t.tone(tone).copy(alpha = 0.25f), RoundedCornerShape(2.dp)).border(1.dp, t.tone(tone), RoundedCornerShape(2.dp))
-                else m.background(t.tone(tone), RoundedCornerShape(2.dp)),
+                if (v < 0) m.background(t.tone(tone).copy(alpha = 0.25f), RoundedCornerShape(4.dp)).border(1.dp, t.tone(tone), RoundedCornerShape(4.dp))
+                else m.background(t.tone(tone), RoundedCornerShape(4.dp)),
             )
-            if (horizontal) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { for ((cat, v) in bars) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(cat, color = t.muted, fontSize = 11.sp, modifier = Modifier.width(72.dp)); Box(Modifier.weight(1f).height(10.dp)) { bar(v, Modifier.fillMaxWidth((Math.abs(v) / maxAbs).toFloat().coerceIn(0f, 1f)).height(10.dp)) }
-                Text(Chart.formatTick(v), color = t.text, fontFamily = t.mono, fontSize = 11.sp) } }
-            else Row(Modifier.fillMaxWidth().height(140.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) { for ((cat, v) in bars) Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(Chart.formatTick(v), color = t.text, fontFamily = t.mono, fontSize = 9.sp)
-                bar(v, Modifier.fillMaxWidth().height((100 * Math.abs(v) / maxAbs).toFloat().coerceIn(0f, 100f).dp)); Text(cat.takeLast(5), color = t.chartAxis, fontSize = 9.sp, fontFamily = t.mono) } }
+            val numbers = bars.map { Chart.formatTick(it.second) }; val ends = bars.map { it.first.takeLast(5) }
+            // Upright only while every number and every name has its room at its bar.
+            if (node.props.str("orientation") == "horizontal" || (widest(numbers + ends, NousType.small) + 4.dp) * bars.size > room) {
+                val names = maxOf(76.dp, widest(bars.map { it.first }, NousType.row)); val values = maxOf(52.dp, widest(numbers, NousType.rowValue))
+                val beside = names + values <= room * 0.6f   // else the bar goes under its name
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { bars.forEachIndexed { i, (cat, v) ->
+                    val line = Modifier.fillMaxWidth((Math.abs(v) / maxAbs).toFloat().coerceIn(0f, 1f)).height(12.dp)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(cat, style = NousType.row, color = t.text, modifier = if (beside) Modifier.width(names) else Modifier.weight(1f))
+                        if (beside) Box(Modifier.weight(1f)) { bar(v, line) }
+                        Text(numbers[i], style = NousType.rowValue, color = t.text, textAlign = TextAlign.End, modifier = Modifier.width(values))
+                    }
+                    if (!beside) bar(v, line)
+                } }
+            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) { bars.forEachIndexed { i, (_, v) ->
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(numbers[i], style = NousType.small, color = t.text)
+                    bar(v, Modifier.fillMaxWidth().height((100 * Math.abs(v) / maxAbs).toFloat().coerceIn(0f, 100f).dp))
+                    Text(ends[i], style = NousType.small, color = t.chartAxis)
+                }
+            } }
         }
     }
 }
