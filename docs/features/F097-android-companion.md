@@ -370,7 +370,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 - **The server decides whether this phone may chat.** If not, the notice says so, in the server's words if there are any, and shows the way to the cards. The messages go from the screen and from memory; the draft and what has not been sent stay. The pairing stays too, and the cards go on working.
 - **Pair this phone, or sign in again:** the notice says which.
 - While such a notice stands in place of the field, the app does not read the chat. It starts again when the chat is opened anew, "Check again" is tapped or the network changes.
-- The app opens on the chat. When it is off, missing or not for this phone, and nothing is held for it, the app opens on the cards instead. "Chat" stays in the bar at the bottom all the same, so nothing appears by itself later.
+- **The app opens on the chat,** and Back leads there from the cards and Settings. When the first answer says that the chat is off or that the server has none, the app goes to the cards once, unless a message or a draft is held or the person has gone somewhere else. A phone that is not paired, or may not chat, stays on the chat, where the notice says what helps. "Chat" is always in the bar at the bottom, so nothing appears by itself later.
 - **Removing the phone,** or a token that Nous rejects (§7.5), ends every request of the chat and deletes messages, draft and unsent messages. "Remove this phone" does this first, so nothing goes out while Nous is asked.
 
 **Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. A tablet shows the phone's one column. A micro-app appears when it is finished, not part by part.
