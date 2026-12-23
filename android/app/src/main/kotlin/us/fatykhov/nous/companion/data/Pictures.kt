@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion.data
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
@@ -45,7 +46,7 @@ class Pictures {
             val w = info.size.width; val h = info.size.height
             val scale = (if (info.isAnimated) room.copy(most = min(room.most, MOVING)) else room).scale(w, h)
             if (scale < 1) decoder.setTargetSize(max(1, (w * scale).roundToInt()), max(1, (h * scale).roundToInt()))
-        } else {
+        }.takeIf { it is BitmapDrawable || it is AnimatedImageDrawable } else {   // a PNG made to be stretched is neither
             // shortcut: Android 8 shows a photo as it was stored, turned by the camera or not. Read its orientation if anybody uses that version.
             val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, size)

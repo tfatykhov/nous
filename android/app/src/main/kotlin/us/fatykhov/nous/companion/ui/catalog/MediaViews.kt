@@ -63,7 +63,7 @@ fun ImageView(node: Node.Render) {
     val address = media.host
     if (address != null && host.surfaceId to address !in graph.allowed) {
         val label = "Show picture from $address"
-        TextOnButton(if (small != null) "Show" else label, if (desc.isEmpty()) label else "$label: $desc") { graph.allowed += host.surfaceId to address }
+        TextOnButton(label, if (desc.isEmpty()) label else "$label: $desc") { graph.allowed += host.surfaceId to address }
         return
     }
     val fit = node.props.str("fit")

@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -45,6 +47,7 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
         val saved = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("no entry")
         try {
             write(copy, saved)
+            currentCoroutineContext().ensureActive()   // nothing appears after the pairing has ended
             resolver.update(saved, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
         } catch (e: Exception) { resolver.delete(saved, null, null); throw e }
         saved.takeIf { file.openAs != null }
@@ -53,11 +56,16 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
     /** Android 8 and 9: into the place that was chosen on the system's own page. */
     fun saveTo(file: Saveable, place: Uri) = run(file) { copy -> write(copy, place); null }
 
-    private fun write(copy: File, place: Uri) {
-        (context.contentResolver.openOutputStream(place) ?: throw IOException("no place")).use { out -> copy.inputStream().use { it.copyTo(out) } }
+    private suspend fun write(copy: File, place: Uri) {
+        (context.contentResolver.openOutputStream(place) ?: throw IOException("no place")).use { out ->
+            copy.inputStream().use { from ->
+                val bytes = ByteArray(64 * 1024)
+                while (true) { val n = from.read(bytes); if (n < 0) break; currentCoroutineContext().ensureActive(); out.write(bytes, 0, n) }
+            }
+        }
     }
 
-    private fun run(file: Saveable, block: (File) -> Uri?) {
+    private fun run(file: Saveable, block: suspend (File) -> Uri?) {
         val key = file.source.key
         if (saves[key] == Save.Running) return
         saves[key] = Save.Running

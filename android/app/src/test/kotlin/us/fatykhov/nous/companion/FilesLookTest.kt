@@ -50,6 +50,8 @@ import us.fatykhov.nous.companion.ui.Viewer
 import us.fatykhov.nous.companion.ui.Zoom
 import us.fatykhov.nous.companion.ui.clock
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Android's own list of downloads, in memory. */
 class FakeMedia : ContentProvider() {
@@ -71,6 +73,7 @@ class FilesLookTest {
     private lateinit var graph: AppGraph
     private val saved = java.io.ByteArrayOutputStream()
     private var full = false
+    private var slow: java.io.OutputStream? = null
     private var shown by mutableStateOf<ChatFile?>(null)
 
     @Before fun start() {
@@ -78,7 +81,7 @@ class FilesLookTest {
         Robolectric.setupContentProvider(FakeMedia::class.java, MediaStore.AUTHORITY)
         shadowOf(ApplicationProvider.getApplicationContext<Application>().contentResolver).run {
             val first = Uri.parse("content://media/external/downloads/1")
-            registerOutputStreamSupplier(first) { if (full) object : java.io.OutputStream() { override fun write(b: Int) = throw java.io.IOException("full") } else saved }
+            registerOutputStreamSupplier(first) { if (full) object : java.io.OutputStream() { override fun write(b: Int) = throw java.io.IOException("full") } else slow ?: saved }
             registerInputStreamSupplier(first) { saved.toByteArray().inputStream() }
         }
         graph = AppGraph(ApplicationProvider.getApplicationContext())
@@ -138,6 +141,18 @@ class FilesLookTest {
         wait { rule.onAllNodesWithText("It could not be saved.").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(1, FakeMedia.deleted.size)
         rule.onNodeWithText("Try again").assertHasClickAction()
+    }
+
+    @Test fun a_save_that_runs_when_the_pairing_ends_does_not_appear_in_downloads() {
+        val writing = CountDownLatch(1); val go = CountDownLatch(1)
+        slow = object : java.io.OutputStream() { override fun write(b: Int) { writing.countDown(); go.await(5, TimeUnit.SECONDS) } }
+        show(file(ChatFile.Kind.FILE, "report.pdf", "application/pdf"))
+        rule.onNodeWithText("Save").performClick()
+        wait { writing.count == 0L }
+        rule.runOnIdle { graph.downloads.clear() }
+        go.countDown()
+        wait { FakeMedia.deleted.isNotEmpty() }
+        assertEquals("still pending", 1, FakeMedia.rows.single().getAsInteger("is_pending"))
     }
 
     @Test fun a_video_plays_on_the_whole_screen_and_ends_with_it() {

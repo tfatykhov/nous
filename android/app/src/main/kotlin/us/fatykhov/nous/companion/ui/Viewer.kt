@@ -50,6 +50,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.ChatFile
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.data.FileTrouble
 import us.fatykhov.nous.companion.data.Room
 import us.fatykhov.nous.companion.data.Trouble
@@ -84,7 +85,7 @@ private fun ColumnScope.LargePicture(graph: AppGraph, shown: Viewing) = BoxWithC
     // Sharp when it is looked at closely, and as large as two screens at most. The same for both ways to hold the device.
     val look = rememberLook(graph, shown.file.source, remember(w * h) { Room(MOST_PIXELS, MOST_PIXELS, most = 2L * w * h) })
     val picture = look.picture
-    if (picture == null) { Words(look.trouble, "This picture could not be loaded.", look::again); return@BoxWithConstraints }
+    if (picture == null) { Words(graph, shown, look.trouble, "This picture could not be loaded.", look::again); return@BoxWithConstraints }
     val scale = min(w / picture.intrinsicWidth.toFloat(), h / picture.intrinsicHeight.toFloat()).coerceAtMost(3f)
     val size = Size(picture.intrinsicWidth * scale, picture.intrinsicHeight * scale); val window = Size(w.toFloat(), h.toFloat())
     var zoom by remember(w, h) { mutableStateOf(Zoom()) }
@@ -129,7 +130,7 @@ private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlay
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         val coming = graph.copies.coming[shown.file.source.key]
         when {
-            trouble != null -> Words(trouble, "This video could not be loaded.") { trouble = null; tries++ }
+            trouble != null -> Words(graph, shown, trouble, "This video could not be loaded.") { trouble = null; tries++ }
             player.state == VideoPlayer.State.BROKEN -> Text("This device cannot play this video.", style = NousType.body, color = t.text)
             player.state == VideoPlayer.State.WAITING -> Text(if (coming == null || coming == 0L) "Loading" else "${ChatFile.size(coming)} loaded", style = NousType.body, color = t.muted)
         }
@@ -155,10 +156,12 @@ private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlay
 internal fun clock(ms: Int): String = (ms / 1_000).let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
 
 @Composable
-private fun Words(trouble: Trouble?, lost: String, again: () -> Unit) {
+private fun Words(graph: AppGraph, shown: Viewing, trouble: Trouble?, lost: String, again: () -> Unit) {
     val t = LocalNousTheme.current
+    val outside = shown.file.source.url?.takeIf { trouble == Trouble.NOT_HERE }
     Column(Modifier.padding(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(when (trouble) { null -> "Loading"; Trouble.GONE -> "No longer kept"; Trouble.NO_ROOM -> NO_ROOM; else -> lost }, style = NousType.body, color = if (trouble == null) t.muted else t.text, textAlign = TextAlign.Center)
-        if (trouble != null && trouble != Trouble.GONE) TextButton("Try again", again)
+        Text(when (trouble) { null -> "Loading"; Trouble.GONE -> "No longer kept"; Trouble.NO_ROOM -> NO_ROOM; else -> if (outside != null) "Cannot be shown here." else lost }, style = NousType.body, color = if (trouble == null) t.muted else t.text, textAlign = TextAlign.Center)
+        if (outside != null) TextButton("Open ${outside.host}") { UrlOpener.open(graph.appContext, outside.toString()) }
+        else if (trouble != null && trouble != Trouble.GONE) TextButton("Try again", again)
     }
 }
