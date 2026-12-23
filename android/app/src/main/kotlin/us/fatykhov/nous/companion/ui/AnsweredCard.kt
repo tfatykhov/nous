@@ -10,7 +10,7 @@ import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Words
 
-/** What stays of a card that was answered on this phone, in the list and where the open card was, until the person leaves. For a screen reader it is one stop. */
+/** What stays of a card that was answered on this phone, in the list and where the open card was, until the person leaves. */
 @Composable
 fun AnsweredCard(a: Answered, modifier: Modifier = Modifier) {
     val t = LocalNousTheme.current

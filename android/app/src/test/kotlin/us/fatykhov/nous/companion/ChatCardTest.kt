@@ -382,18 +382,21 @@ class ChatCardTest {
         assertEquals(1, sent.size)
     }
 
-    @Test fun a_card_that_ends_before_the_reply_to_its_answer_says_nothing_until_then() {
+    @Test fun a_card_that_ends_before_the_reply_to_its_answer_does_not_say_closed_until_then() {
         val reply = CountDownLatch(1)
         answers = { if (it.startsWith("POST")) reply.await(10, TimeUnit.SECONDS); res(200) }
         receive(question())
         show(place(ASK, title = QUESTION))
         rule.onNodeWithText("Send it").performClick()
+        now(place(ASK, title = QUESTION, state = "closed", why = CLOSED))
+        rule.onNodeWithText("Send it").assertIsNotEnabled()
+        notShown(CLOSED)
         rule.runOnIdle { delete(ASK) }
         shown(QUESTION)
-        notShown("Send it", "Loading")
+        notShown("Loading", CLOSED)
+        now(place(ASK, title = QUESTION))
+        notShown("Loading")
         now(place(ASK, title = QUESTION, state = "closed", why = CLOSED))
-        shown(QUESTION)
-        notShown(CLOSED)
         reply.countDown()
         until("without an answer to show it says what the message says") { says(CLOSED) }
     }

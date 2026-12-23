@@ -62,10 +62,10 @@ internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, 
     val title = part.title.ifBlank { "Card" }
     val answered = rememberShown(graph, id) { graph.store.answered[id] }
     val here = rememberShown(graph, id) { id in graph.store.surfaces }
-    // A card ends just before the reply to its answer is here, and that reply says more than "closed".
-    val replyToCome = !here && rememberShown(graph, id) { id in graph.sending }
+    // A card can end, and the message say so, before the reply to its answer is here. That reply says more than "closed".
+    val replyToCome = rememberShown(graph, id) { id in graph.sending }
     when {
-        answered != null -> AnsweredCard(answered)
+        answered != null -> AnsweredCard(answered, Modifier.semantics(mergeDescendants = true) {})   // one stop, as a [QuietCard]
         part.state == "closed" && !replyToCome -> QuietCard(title, part.message.orEmpty())
         newerBelow -> QuietCard(title, "Shown again further down", Modifier.clip(RoundedCornerShape(Dimens.card)).clickable(onClickLabel = "go there", role = Role.Button, onClick = toNewest))
         here -> {
