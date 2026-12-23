@@ -500,4 +500,14 @@ class LookBaseTest {
         assertAllTextIsWhole("a list at 200%")
         assertTrue(bounds("Food").top >= bounds("two").bottom)
     }
+
+    @Test fun a_dialog_is_closed_by_a_word() {
+        val graph = graph("""{"createSurface":{"surfaceId":"s","catalogId":"c","components":[{"id":"root","component":"Modal","trigger":"more","content":"text"},
+            {"id":"more","component":"Text","text":"More"},{"id":"text","component":"Text","text":"All the details"}]}}""")
+        show { Shown(graph) }
+        rule.onNodeWithTag("modal-trigger:root").performClick()
+        rule.onNodeWithText("All the details").assertExists()
+        rule.onNodeWithText("Close").performClick()
+        rule.onNodeWithText("All the details").assertDoesNotExist()
+    }
 }

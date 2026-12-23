@@ -236,7 +236,7 @@ fun ModalView(node: Node.Render) {
     }
     if (open) Dialog(onDismissRequest = { open = false }) {
         Column(Modifier.semantics { testTagsAsResourceId = true }.background(t.surface, RoundedCornerShape(Dimens.card)).border(1.dp, t.border, RoundedCornerShape(Dimens.card)).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { NousButton(onClick = { open = false }, kind = ButtonKind.Borderless) { Text("✕") } }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { NousButton(onClick = { open = false }, kind = ButtonKind.Borderless) { Text("Close") } }
             node.props.str("content")?.let { Render(it, node.scope, node.depth, node.ancestors) }
         }
     }
