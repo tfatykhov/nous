@@ -121,6 +121,7 @@ def make_settings(**over) -> SimpleNamespace:
         "session_idle_timeout": IDLE,
         "owner_route_secret_sha256": sha(OWNER_SECRET),
         "mcp_client_ui_secret_sha256": sha(PROXY_SECRET),
+        "workspace_dir": "no-such-workspace",
     }
     return SimpleNamespace(**{**base, **over})
 

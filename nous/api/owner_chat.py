@@ -40,8 +40,9 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from nous.api import chat_chart, chat_files
+from nous.api import chat_chart, chat_files, chat_screens
 from nous.api.anthropic_client import StreamEvent
+from nous.api.chat_screens import Screens
 from nous.api.chat_steps import Steps, activity_name, interrupted
 from nous.api.execution_context import ChatDelivery
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
@@ -70,8 +71,9 @@ _BOT_COMMAND = re.compile(
     r"/(start|debug|identity|goal|approve|reject|answer|cancel_intention|drop|done)(@\w+)?(\s|$)", re.IGNORECASE
 )
 
-# A browser run's id and the number of one of its pictures, as an address names them.
-_RUN = re.compile(r"[0-9a-f]{12}")
+# The id of a run with pictures (a browser run, or a row of a computer's) and the number of one of them, as an address
+# names them.
+_RUN = re.compile(r"(screen-)?[0-9a-f]{12}")
 _VIEW = re.compile(r"[1-9][0-9]?")
 
 
@@ -382,8 +384,10 @@ class OwnerChat:
             if turn.steps.view(run, count):
                 self._note_change()
 
-        app = turn.origin != "telegram"
-        return ChatDelivery(app, save, view if app else None)
+        if turn.origin == "telegram":
+            return ChatDelivery(False, save)
+        screens = Screens(self._views, turn.steps.computer, view, lambda: not turn.finished)
+        return ChatDelivery(True, save, view, screens)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
         """Only an admitted chat turn supplies this tool. POST /chat has no event stream to follow."""
@@ -620,6 +624,7 @@ class OwnerChat:
             await self.files.sweep(before)
         except Exception as exc:
             logger.warning("Could not sweep chat files (%s)", type(exc).__name__)
+        await asyncio.to_thread(chat_screens.sweep, self._views)
         async with self._db.session() as s:
             result = await s.execute(
                 delete(ChatMessage).where(self._mine, ChatMessage.created_at < before, ChatMessage.status != "running")
@@ -706,8 +711,12 @@ class OwnerChat:
             ],
         }
 
+    @property
+    def _views(self) -> Path:
+        return Path(self._settings.workspace_dir) / "browser-task"
+
     async def view(self, run_id: str, n: str) -> Response:
-        """One picture of a browser run that a step of this chat names."""
+        """One picture of a run that a step of this chat names."""
         if not _RUN.fullmatch(run_id) or not _VIEW.fullmatch(n):
             return Response(status_code=404)
         found = [turn.steps.snapshot() for turn in self._turns.values()]
@@ -725,11 +734,11 @@ class OwnerChat:
         ]
         if int(n) > max(kept, default=0):
             return Response(status_code=404)
-        path = Path(self._settings.workspace_dir) / "browser-task" / run_id / f"view-{int(n):03d}.jpg"
+        path = self._views / run_id / f"view-{int(n):03d}.jpg"
         try:
             info = await asyncio.to_thread(path.lstat)
         except (FileNotFoundError, NotADirectoryError):
-            return Response(status_code=410)  # `prune_runs` has deleted the run
+            return Response(status_code=410)  # `prune_runs` or `chat_screens.sweep` has deleted the run
         if not stat.S_ISREG(info.st_mode):
             return Response(status_code=404)
         headers = {

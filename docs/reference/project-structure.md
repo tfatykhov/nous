@@ -245,6 +245,7 @@ nous/
 │       ├── intention_routes.py # F099 Phase 2d/2e: the owner-action routes (decide, answer, list, cancel), thin over ContinuationRunner; the POSTs require the owner's or the proxy's secret
 │       ├── chat_chart.py # F127 validates owner chat charts and makes text alternatives for Telegram and older clients
 │       ├── chat_files.py # F127 stores, serves and expires owner chat attachments (heart.chat_files, migration 163)
+│       ├── chat_screens.py # F127 keeps pictures of a computer Nous uses through an external MCP server, for the owner chat
 │       ├── chat_steps.py # F127: bounded reply timeline, fixed tool labels and elapsed time (migration 162)
 │       ├── owner_chat.py # F127: the owner's one chat shared by Telegram and the companion app (heart.chat_messages, migration 160): OwnerChat (turns, session choice, paged and waiting reads) and the five /conversation routes; format in `docs/reference/companion-chat.md`
 │       ├── owner_guard.py # Owner routes require the owner's or the proxy's secret: the check and the route wrapper (OwnerGuard), and which proof grants which capability

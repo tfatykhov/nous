@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from nous.api.chat_screens import new_run
 from nous.api.tool_classes import TOOL_CLASSES, mcp_tool_background
 from nous.api.tool_loading import LOADER_NAME
 from nous.tool_names import CHANGED_TOOLS
@@ -53,7 +54,7 @@ class _Step:
     state: str = "running"
     seconds: float = 0
     count: int = 1
-    views: list[dict[str, Any]] = field(default_factory=list)  # browser runs and how many pictures each has
+    views: list[dict[str, Any]] = field(default_factory=list)  # runs and how many pictures each has
 
     def show(self, now: float) -> dict[str, Any]:
         running = self.state == "running"
@@ -147,20 +148,44 @@ class Steps:
         return bool(self.running)
 
     def view(self, run: str, count: int) -> bool:
-        """A browser run has ``count`` pictures of its page now. False when no browser step is running."""
+        """A run has ``count`` pictures now, whether its step is still running or not. A browser run not seen before
+        belongs to the running browser step. False when there is no step for it."""
+        for item in reversed(self.items):
+            for seen in item.views:
+                if seen["run"] == run:
+                    seen["count"] = count
+                    return True
         step = self.running
         if not step or step.kind != "browser":
             return False
-        if step.views and step.views[-1]["run"] == run:
-            step.views[-1]["count"] = count
-        else:
-            step.views.append({"run": run, "count": count})
+        step.views.append({"run": run, "count": count})
         return True
+
+    def computer(self, run: str | None) -> str | None:
+        """The running step uses a computer whose last pictures are ``run``. The run its pictures go to: the same one,
+        moved to this step, while only connected services were used since, so they share one row. Else a new one. It
+        counts 0 pictures at first, which keeps their place."""
+        step = self.running
+        if not step or step.kind != "service":
+            return run
+        for item in reversed(self.items):
+            if item.kind not in ("think", "service"):
+                break
+            for seen in item.views:
+                if seen["run"] == run:
+                    item.views.remove(seen)
+                    step.views.append(seen)
+                    return run
+        run = new_run()
+        step.views.append({"run": run, "count": 0, "source": "computer"})
+        return run
 
     def finish(self, broken_off: bool) -> None:
         """Freeze the timeline before saving. Only a reply that broke off leaves its last step stopped."""
         self.end = time.monotonic()
         self._close(self.end, "stopped" if broken_off else "done")
+        for step in self.items:
+            step.views = [seen for seen in step.views if seen["count"]]
 
     def snapshot(self) -> dict[str, Any] | None:
         """Return a detached copy for a read or a save."""

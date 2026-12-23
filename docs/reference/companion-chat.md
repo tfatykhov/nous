@@ -186,19 +186,40 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   A time below one second reads `under 1 sec`.
   [Example replies and display lines](../../tests/fixtures/chat/steps.json) are shared by clients.
 
-### Pictures of Nous's browser
+### Pictures of what Nous sees
 
-With `views=1` a step of `kind` `browser` whose runs have pictures also carries
+**Its browser.** With `views=1` a step of `kind` `browser` whose runs have pictures also carries
 `"views": [{"run": "0123456789ab", "count": 8}]`, one entry a browser run, in order: joined steps can hold several. Every
-other step, and every step without `views=1`, has the six fields only. A new picture raises `count` and wakes a read.
+step without pictures, and every step without `views=1`, has the six fields only. A new picture raises `count` and wakes a read.
 
-`GET /conversation/views/{run}/{n}` is picture `n` of a run, from 1 to `count`: a JPEG of 1280 by 800, with the same
+`GET /conversation/views/{run}/{n}` is picture `n` of a run, from 1 to `count`: a JPEG, a browser's 1280 by 800, with the same
 access as a message. While the step runs, load only the newest one. 404 for a run that no step of this chat names or a
 number it does not have; 410 once the run is gone: its pictures are kept for 7 days, and only the newest 50 runs. An
 answer may come from a cache for a day, so ask with `HEAD` and no cache whether they are still there.
 
 Pictures are taken in replies to the app and the web page, not to Telegram: one after an action, at most one a second
 and 40 a run, only while every page and frame in the tab is on the run's allowed addresses. A run can have none.
+
+**A computer it uses** through an [external MCP server](agent-tools.md). A step of `kind` `service` then carries
+`"views": [{"run": "screen-0123456789ab", "count": 3, "source": "computer"}]`. `count` is 0 from the start of the first
+call until the first picture is there, so keep a place for it; an ended reply has no entry with 0. Pictures come after
+their step has ended too. Steps that follow each other share one entry, which moves to the newest of them; after any other
+kind of step a new one starts. These pictures are at most 1280 pixels a side, in the shape of the screen, and are kept for
+7 days whatever their number.
+
+A server counts as a computer when the owner has turned on its images and allowed its tool named `Screenshot`, and the
+reply may call that tool. A picture that a call's result brings is kept. After a call that brought none, Nous's server
+asks that tool once by itself, beside the reply:
+
+- only while no call to that server runs or waits, since a server can answer one call at a time; a call of Nous ends it;
+- at most one every 2 seconds, 5 seconds long and 60 a reply. One that was skipped is made up for by the next;
+- after one that failed it waits 30 seconds, and after a lost connection it asks no more in this reply. It opens no
+  connection and ends none, and a failure is a line in the debug log;
+- it is no call of Nous: the model, the tool-call record and the execution ledger never see it. With
+  `NOUS_ACTION_GATING_ENABLED` on there are no pictures of a computer, because that check is for a call the model made.
+
+The server must not change what a later call relies on when it takes a picture. One that numbers the things on the screen
+has to keep those numbers.
 
 ## Reading
 

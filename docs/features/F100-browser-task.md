@@ -71,7 +71,7 @@ named like a run id are touched.
 directory, taken beside the run after an action: one a second and 40 a run at most, 2 s each, and only while the active
 tab and its frames are on the allowlist. The next action waits at most 0.2 s for one. A picture that fails or hangs is
 a debug line; it never changes an action's result, the inner model's messages or the outcome. The chat gets the run's
-id and the number of pictures ([companion chat](../reference/companion-chat.md#pictures-of-nouss-browser)); the outer
+id and the number of pictures ([companion chat](../reference/companion-chat.md#pictures-of-what-nous-sees)); the outer
 result does not mention them, and `read_file` refuses them like the screenshots.
 
 ## Safety boundary
