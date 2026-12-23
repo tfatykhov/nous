@@ -2825,6 +2825,7 @@ def build_app(settings: Settings) -> Starlette:
             await _entry_notice_at_shutdown(app, settings)
 
         # Shutdown (reverse order)
+        await app.state.owner_chat.close()  # F127: its turns use every component below
         # MCP session manager cleanup (F25)
         mcp_manager = getattr(app.state, "mcp_manager", None)
         if mcp_manager:
@@ -2889,6 +2890,7 @@ def build_app(settings: Settings) -> Starlette:
                         brain=components["brain"],
                         heart=components["heart"],
                         settings=settings,
+                        guest_session=app.state.owner_chat.guest_session,
                     )
                     app.state.mcp_manager = _mcp_manager
                 await _mcp_manager.handle_request(scope, receive, send)

@@ -167,6 +167,10 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
     ("POST", "/admin/search-weights"): (b'{"vector_weight": "x"}', 400, {"error": "vector_weight must be a number"}),
     ("POST", "/admin/said-date"): (b'{"enabled": "yes"}', 400, {"error": "enabled must be true or false"}),
     ("POST", "/undo/snapshots/abc/restore"): (b"{}", 503, {"error": "Undo journal not enabled"}),
+    # F127: the owner's chat, switched off (the default)
+    ("POST", "/conversation/messages"): (b'{"text": "hi"}', 404, None),
+    ("POST", "/conversation/messages/1/stop"): (b"{}", 404, None),
+    ("POST", "/conversation/new"): (b"{}", 404, None),
     # F114: the goal changes, with goals off (the default)
     **{
         ("POST", path): (b"{}", 503, {"error": "goals are off", "goals_enabled": False})
@@ -333,6 +337,12 @@ GOAL_ROUTE_SET = {
         for method, path in OWNER_ROUTES
         if path.startswith("/goals") and "/tools/" not in path
     },
+}
+CHAT_ROUTE_SET = {
+    ("GET", "/conversation/messages"),
+    ("POST", "/conversation/messages"),
+    ("POST", "/conversation/messages/{id}/stop"),
+    ("POST", "/conversation/new"),
 }
 INTENTION_ROUTE_SET = {
     ("POST", "/intentions/proposals/{id}/decide"),
@@ -586,6 +596,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | AUTONOMY_ROUTE_SET
         | JUDGE_SECOND_ROUTE_SET
         | TOOL_LOADING_ROUTE_SET
+        | CHAT_ROUTE_SET
     )
     assert len(GOAL_ROUTE_SET) == 33
     assert len(AUTONOMY_ROUTE_SET) == 17

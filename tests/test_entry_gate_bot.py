@@ -111,7 +111,8 @@ async def test_a_403_on_new_is_answered_in_the_same_fixed_words() -> None:
     bot = _bot(api)
     bot._sessions[42] = "old-session"
     await bot._handle_update(_message("/new"))
-    assert api.requests == [("DELETE", "/chat/old-session", SECRET)]
+    # the new-chat route is asked first; its 404 here sends /new on to the DELETE
+    assert api.requests == [("POST", "/conversation/new", SECRET), ("DELETE", "/chat/old-session", SECRET)]
     assert _sent(bot) == [CHAT_REFUSED]
 
 
@@ -155,3 +156,93 @@ async def test_identity_still_works_with_no_secret() -> None:
 def test_the_refusal_names_the_setting_and_echoes_nothing() -> None:
     assert "NOUS_OWNER_ROUTE_SECRET" in CHAT_REFUSED
     assert json.dumps(REFUSED_BODY) not in CHAT_REFUSED
+
+
+NEW_ROUTE = ("POST", "/conversation/new")
+NEW_FAILED = "⚠️ Could not start a new session. Send /new again."
+
+
+async def test_new_202_forgets_the_session_and_does_not_delete() -> None:
+    api = _Api({NEW_ROUTE: (202, {})})
+    bot = _bot(api)
+    bot._sessions[42] = "old-session"
+    bot._session_last_active[42] = 1.0
+    await bot._handle_update(_message("/new"))
+    assert api.requests == [("POST", "/conversation/new", SECRET)]
+    assert _sent(bot) == ["🔄 New session started."]
+    assert 42 not in bot._sessions and 42 not in bot._session_last_active
+
+
+@pytest.mark.parametrize("remembered", [True, False])
+async def test_new_404_ends_the_remembered_session(remembered: bool) -> None:
+    api = _Api({NEW_ROUTE: (404, {}), **OK_ANSWERS})
+    bot = _bot(api)
+    if remembered:
+        bot._sessions[42] = "old-session"
+    await bot._handle_update(_message("/new"))
+    expected = [("POST", "/conversation/new", SECRET)]
+    if remembered:
+        expected.append(("DELETE", "/chat/old-session", SECRET))
+    assert api.requests == expected
+    assert _sent(bot) == ["🔄 New session started."]
+
+
+async def test_new_403_ends_the_remembered_session() -> None:
+    api = _Api({NEW_ROUTE: (403, REFUSED_BODY), **OK_ANSWERS})
+    bot = _bot(api)
+    bot._sessions[42] = "old-session"
+    await bot._handle_update(_message("/new"))
+    assert [m for m, _p, _h in api.requests] == ["POST", "DELETE"]
+    assert _sent(bot) == ["🔄 New session started."]
+
+
+@pytest.mark.parametrize("status", [503, 0])
+async def test_new_503_or_unreachable_says_so_and_keeps_the_session(status: int) -> None:
+    api = _Api({NEW_ROUTE: (503, {})})
+    bot = _bot(api)
+    if status == 0:
+
+        def unreachable(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+        bot._http = httpx.AsyncClient(transport=httpx.MockTransport(unreachable))
+    bot._sessions[42] = "old-session"
+    bot._session_last_active[42] = 1.0
+    await bot._handle_update(_message("/new"))
+    assert _sent(bot) == [NEW_FAILED]
+    assert bot._sessions[42] == "old-session" and bot._session_last_active[42] == 1.0
+    assert all(m != "DELETE" for m, _p, _h in api.requests)
+
+
+async def test_new_does_not_wait_longer_for_the_route_than_the_delete_did() -> None:
+    limits = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        limits.append(request.extensions["timeout"]["read"])
+        return httpx.Response(202, json={})
+
+    bot = _bot(_Api())
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    await bot._handle_update(_message("/new"))
+    assert limits == [10]
+
+
+async def test_new_never_calls_the_route_for_others() -> None:
+    api = _Api(OK_ANSWERS)
+    # a group chat the owner id belongs to is not private: chat id differs from user id
+    group = _bot(api)
+    group.owner_chat_id = -100
+    group.allowed_users = {42}
+    msg = _message("/new")
+    msg["message"]["chat"]["id"] = -100
+    await group._handle_update(msg)
+    # another user in the owner's chat
+    other = _bot(api)
+    other.allowed_users = None
+    msg = _message("/new")
+    msg["message"]["from"]["id"] = 7
+    await other._handle_update(msg)
+    # no secret
+    await _bot(api, secret=None)._handle_update(_message("/new"))
+    assert all(p != "/conversation/new" for _m, p, _h in api.requests)
+    assert _sent(group) == ["🔄 New session started."] and _sent(other) == ["🔄 New session started."]

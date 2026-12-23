@@ -4955,6 +4955,13 @@ class Settings(BaseSettings):
             "and the tool is not registered."
         ),
     )
+    companion_chat_enabled: bool = Field(
+        False,
+        description=(
+            "Gives the companion app a chat that is one conversation with your private Telegram chat. "
+            "What you write while it is off is not part of it. While it is on, messages older than a year are deleted."
+        ),
+    )
     # F092: max outbox rows replayed on SSE reconnect before the server gives up and sends a resync control event
     # (client then re-hydrates from snapshots).
     a2ui_outbox_replay_window: int = Field(

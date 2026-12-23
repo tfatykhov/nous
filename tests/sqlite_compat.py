@@ -54,11 +54,18 @@ sqlite3.register_adapter(uuid.UUID, _adapt_uuid)
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.dialects.postgresql import JSONB, ARRAY
 from pgvector.sqlalchemy import Vector
+from sqlalchemy import BigInteger
 
 
 @compiles(Vector, "sqlite")
 def _compile_vector_sqlite(type_, compiler, **kw):
     return "TEXT"
+
+
+@compiles(BigInteger, "sqlite")
+def _compile_biginteger_sqlite(type_, compiler, **kw):
+    # SQLite numbers a key by itself only when its type is exactly INTEGER (BIGINT would not).
+    return "INTEGER"
 
 
 @compiles(JSONB, "sqlite")

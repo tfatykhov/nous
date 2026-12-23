@@ -811,6 +811,21 @@ class NousTelegramBot:
 
         # Handle /new - end current session properly, then start fresh
         if text == "/new":
+            headers = self._owner_headers()
+            # The server picks the owner's session while the shared chat is on, so the bot cannot end it itself.
+            if headers and chat_id == user_id and self._is_owner(chat_id, user_id):
+                # Not left open for long: the bot does nothing else meanwhile. No answer (status 0) is refused below,
+                # because the server may have started the new chat, and then ending the old session is not the bot's
+                # job; asking again is safe.
+                status, _body = await self._owner_post("/conversation/new", {}, headers, read=10)
+                if 200 <= status < 300:
+                    self._sessions.pop(chat_id, None)
+                    self._session_last_active.pop(chat_id, None)
+                    await self._send(chat_id, "🔄 New session started.")
+                    return
+                if status not in (403, 404):
+                    await self._send(chat_id, "⚠️ Could not start a new session. Send /new again.")
+                    return
             old_session_id = self._sessions.pop(chat_id, None)
             self._session_last_active.pop(chat_id, None)
             if old_session_id:
@@ -1001,14 +1016,19 @@ class NousTelegramBot:
         await self._send(chat_id, CHAT_REFUSED)
 
     async def _owner_post(
-        self, path: str, payload: dict[str, Any], headers: dict[str, str] | None = None
+        self,
+        path: str,
+        payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        *,
+        read: float = OWNER_REQUEST_TIMEOUT,
     ) -> tuple[int, dict]:
         """POST to a REST owner route: ``(status, body)``; status 0 when the server could not be reached."""
         try:
             response = await self._http.post(
                 f"{self.nous_url}{path}",
                 json=payload,
-                timeout=httpx.Timeout(connect=10, read=OWNER_REQUEST_TIMEOUT, write=10, pool=10),
+                timeout=httpx.Timeout(connect=10, read=read, write=10, pool=10),
                 **({"headers": headers} if headers else {}),
             )
         except Exception as exc:

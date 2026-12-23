@@ -635,7 +635,9 @@ class AgentRunner:
         # run_turn coroutine has interleaved during one of cognitive's
         # internal awaits. abort_if was only a point-in-time check; the
         # lock makes the mutation block ACTUALLY exclusive.
-        self._session_locks: dict[str, asyncio.Lock] = {}
+        # Weak: a lock lives as long as a turn or a close holds it or waits for it, so a turn that waits while its
+        # session ends and one that arrives after it still share one lock.
+        self._session_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
         # F035.4: Context visibility
         self._context_logger: Any | None = None
@@ -2284,7 +2286,7 @@ class AgentRunner:
 
     def _get_session_lock(self, session_id: str) -> asyncio.Lock:
         """Per-session lock for serializing run_turn / stream_chat against
-        end_conversation. Created on first use; popped on successful close.
+        end_conversation. Created on first use; gone once nobody holds it or waits for it.
         """
         lock = self._session_locks.get(session_id)
         if lock is None:
@@ -3044,10 +3046,6 @@ class AgentRunner:
                 self._cache_break_detectors.pop(session_id, None)
             await self._delete_conversation_state(session_id)
 
-        # Lock released — safe to pop the lock entry itself. Aborted closes
-        # (early return False above) intentionally retain the lock entry so
-        # the resumed run_turn keeps using the same mutex object.
-        self._session_locks.pop(session_id, None)
         return True
 
     # ------------------------------------------------------------------
@@ -6358,6 +6356,16 @@ class AgentRunner:
     # ------------------------------------------------------------------
 
     # Platform-specific formatting instructions
+    _COMPANION_FORMAT_INSTRUCTIONS = """## Output Formatting (companion app)
+You are answering in the chat of the companion app. Format accordingly:
+
+- Shown: headings, **bold**, *italic*, `code`, code blocks, bullet and numbered lists, and links as [text](https://...).
+- Not shown: tables, lists inside lists, quotes, rules, strikethrough, images and HTML. Use a list instead.
+- An app or card you make in this turn is shown inside your reply. Do not paste a link to it.
+- Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
+  An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.
+"""
+
     _TELEGRAM_FORMAT_INSTRUCTIONS = """## Output Formatting (Telegram)
 You are responding in Telegram. Format accordingly:
 
@@ -6402,6 +6410,11 @@ Rules:
         Runner-appended sections (frame instructions, ledger, corrections)
         go into the dynamic tier. Otherwise returns a flat string (legacy).
         """
+        platform_instructions = {
+            "telegram": self._TELEGRAM_FORMAT_INSTRUCTIONS,
+            "companion": self._COMPANION_FORMAT_INSTRUCTIONS,
+        }.get(platform if isinstance(platform, str) else "")  # a caller's body can hold anything
+
         # F036: 3-tier split path
         if self._settings.cache_split_system_prompt and turn_context.sections_by_tier:
             tiers = dict(turn_context.sections_by_tier)  # copy to avoid mutation
@@ -6419,8 +6432,8 @@ Rules:
                     dynamic_extras.append(ledger_section)
             if corrections:
                 dynamic_extras.append("[Previous Turn Corrections]\n" + "\n".join(corrections))
-            if platform == "telegram":
-                dynamic_extras.append(self._TELEGRAM_FORMAT_INSTRUCTIONS)
+            if platform_instructions:
+                dynamic_extras.append(platform_instructions)
 
             # Append runner extras to dynamic tier
             if dynamic_extras:
@@ -6444,8 +6457,8 @@ Rules:
                 parts.append(ledger_section)
         if corrections:
             parts.append("[Previous Turn Corrections]\n" + "\n".join(corrections))
-        if platform == "telegram":
-            parts.append(self._TELEGRAM_FORMAT_INSTRUCTIONS)
+        if platform_instructions:
+            parts.append(platform_instructions)
 
         return "\n\n".join(parts)
 

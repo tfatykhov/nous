@@ -151,7 +151,7 @@ async def test_all_tables_exist(db):
         ("brain", "goal_review_dispatches"),
         # the review's role runs (migration 152)
         ("brain", "goal_review_turns"),
-        # heart (21)
+        # heart (22)
         ("heart", "episodes"),
         # heart.episode_decisions dropped by migration 068 (no runtime writer;
         # episode <-> decision now derived from the shared session_id)
@@ -180,6 +180,8 @@ async def test_all_tables_exist(db):
         ("heart", "result_memory_log"),
         # F116 why a stale pending item stopped surfacing (migration 119)
         ("heart", "pending_resolutions"),
+        # F127 the owner's chat shared by Telegram and the companion app (migration 160)
+        ("heart", "chat_messages"),
     }
     async with db.engine.connect() as conn:
         result = await conn.execute(
