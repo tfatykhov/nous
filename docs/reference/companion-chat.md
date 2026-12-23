@@ -95,8 +95,19 @@ alignment colons. Outside pipes are optional. A backslash before a pipe makes it
 empty positions, and draw a short row to the end of the header. While streaming, hold back only a final group of
 pipe-led lines that has yet to form a table. Show all remaining text at the end. See [table
 examples](../../tests/fixtures/chat/tables.json). A numbered list starts with the number of its first line. Other marks
-can still occur (quotes, nested lists): show them as written, never drop them. The text of a `user` message is not
+can still occur (nested lists): show them as written, never drop them. The text of a `user` message is not
 Markdown: show it as it was typed.
+
+**Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
+row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
+A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the
+start, and a single line that is only a figure (`> 100`, `> 5 %`).
+
+**Text blocks.** A code block is words to use elsewhere, such as a drafted message, when its language is `text`, `txt`,
+`plain`, `plaintext`, `markdown`, `md` or `email`, or when it has none and a line is longer than 80 characters. A tab, a
+box-drawing character or two spaces between words in any line make it code. The web chat draws it in the reading font
+with wrapped lines and no Markdown read inside, and both kinds have a Copy button. While a block without a language is
+still being written it is drawn as text until something in it says code, so it changes its look once at most.
 
 ## Files
 

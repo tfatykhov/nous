@@ -860,6 +860,52 @@ describe('Chat steps', () => {
   });
 });
 
+describe('Copy on a block of a reply', () => {
+  const draft = 'Hello Alex,\n\nthe **plan** for next week <b>stands</b>.';
+  const reply = () => show([message({ parts: [{ type: 'text', text: '```text\n' + draft + '\n```\n\n```bash\nnpm test\n```' }] })]);
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(navigator, 'clipboard'); // jsdom has none
+  });
+
+  it('copies the exact words, says so for two seconds and names the language of code', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const { container } = await reply();
+    const [words, code] = [...container.querySelectorAll('.block')];
+    expect(words.querySelector('pre')?.textContent).toBe(draft);
+    expect(words.querySelector('code, strong, b')).toBeNull();
+    expect(code.querySelector('.lang')?.textContent).toBe('bash');
+    expect(code.querySelector('code')?.textContent).toBe('npm test');
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await fireEvent.click(words.querySelector('button')!);
+    await tick();
+    expect(writeText).toHaveBeenCalledWith(draft);
+    expect(words.querySelector('button')?.textContent).toBe('Copied');
+    expect(words.querySelector('[role=status]')?.textContent).toBe('Copied');
+    expect(code.querySelector('button')?.textContent).toBe('Copy');
+    vi.advanceTimersByTime(1999);
+    await tick();
+    expect(words.querySelector('button')?.textContent).toBe('Copied');
+    vi.advanceTimersByTime(1);
+    await tick();
+    expect(words.querySelector('button')?.textContent).toBe('Copy');
+    expect(words.querySelector('[role=status]')?.textContent).toBe('');
+  });
+
+  it('selects the words and says so where there is no clipboard', async () => {
+    const { container } = await reply();
+    const words = container.querySelector('.block')!;
+    await fireEvent.click(words.querySelector('button')!);
+    await tick();
+    expect(getSelection()?.toString()).toBe(draft);
+    expect(words.querySelector('button')?.textContent).toBe('Copy');
+    expect(words.querySelector('.lang')?.textContent).toMatch(/^Selected\./);
+    expect(words.querySelector('[role=status]')?.textContent).toMatch(/^Selected\./);
+  });
+});
+
 describe('Chat tables', () => {
   for (const { name, markdown, streaming, visible, table } of tables) {
     it(name, () => {

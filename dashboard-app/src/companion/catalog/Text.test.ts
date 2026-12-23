@@ -101,6 +101,24 @@ describe('Text — markdown rendering', () => {
     );
   });
 
+  it('draws a quote in a card, and a text block there as the code block it was', () => {
+    const { container } = renderText('> Said **so**\n> - one\n\n```text\nHi\n```');
+    expect(container.querySelector('blockquote p strong')?.textContent).toBe('so');
+    expect(container.querySelector('blockquote li')?.textContent).toBe('one');
+    expect(container.querySelector('pre code')?.textContent).toBe('Hi');
+    expect(container.querySelector('button')).toBeNull();
+  });
+
+  it('leaves the words of a button as written', () => {
+    store.reset();
+    const { container } = render(Text, {
+      props: { surfaceId: SURFACE, comp: { id: 't', component: 'Text', text: '> one' } },
+      context: new Map([['inButton', true]]),
+    });
+    expect(container.querySelector('blockquote')).toBeNull();
+    expect(container.textContent).toContain('> one');
+  });
+
   it('resolves a DynamicString binding before parsing it as markdown', () => {
     const { container } = renderText({ call: 'formatString', args: { value: '**${/who}**' } });
     expect(container.querySelector('strong')?.textContent).toBe('Ada');

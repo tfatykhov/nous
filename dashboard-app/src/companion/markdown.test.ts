@@ -151,7 +151,7 @@ describe('parseMarkdown — blocks', () => {
   it('takes ~~~ as a fence only where tables are drawn, closed by its own marks', () => {
     const src = '~~~md\n```\nA | B\n~~~~\nafter';
     expect(parseMarkdown(src, { tables: true })).toEqual([
-      { type: 'codeblock', value: '```\nA | B', lang: 'md' },
+      { type: 'codeblock', value: '```\nA | B', lang: 'md', text: true },
       { type: 'paragraph', children: [text('after')] },
     ]);
     expect(parseMarkdown('~~~\na\n~~~')).toEqual([{ type: 'paragraph', children: [text('~~~\na\n~~~')] }]);
@@ -164,6 +164,117 @@ describe('parseMarkdown — blocks', () => {
   it('returns no blocks for empty or whitespace-only input', () => {
     expect(parseMarkdown('')).toEqual([]);
     expect(parseMarkdown('\n\n')).toEqual([]);
+  });
+});
+
+describe('parseMarkdown — quotes', () => {
+  const p = (value: string): BlockNode => ({ type: 'paragraph', children: [text(value)] });
+  const quote = (...children: BlockNode[]): BlockNode => ({ type: 'quote', children });
+  const table = '> | a | b |\n> |---|---|\n> | 1 | 2 |';
+
+  // The same cases as in the app's MarkdownTest.kt.
+  const cases: [string, BlockNode[]][] = [
+    ['> one', [quote(p('one'))]],
+    ['>one', [quote(p('one'))]],
+    ['   > one', [quote(p('one'))]],
+    ['    > one', [p('    > one')]],
+    ['>  one', [quote(p(' one'))]],
+    ['He said:\n> one\n> two\nafter', [p('He said:'), quote(p('one\ntwo')), p('after')]],
+    ['> one\r\n>\r\n> two', [quote(p('one'), p('two'))]],
+    ['> one\n\n> two', [quote(p('one')), quote(p('two'))]],
+    ['> - a\n> - b', [quote({ type: 'list', ordered: false, items: [[text('a')], [text('b')]] })]],
+    ['> a\n> > b', [quote(p('a'), quote(p('b')))]],
+    ['a > b', [p('a > b')]],
+    ['```\n> one\n```', [{ type: 'codeblock', value: '> one' }]],
+    ['> ```\n> x\nafter', [quote({ type: 'codeblock', value: 'x' }), p('after')]],
+    ['>', [quote()]],
+    ['> 100', [p('> 100')]],
+    ['At most:\n> 5 %', [p('At most:\n> 5 %')]],
+    ['>= 100 days', [p('>= 100 days')]],
+    ['> 1\n> 2', [quote(p('1\n2'))]],
+  ];
+  for (const [src, blocks] of cases) {
+    it(`reads ${JSON.stringify(src)}`, () => {
+      expect(parseMarkdown(src)).toEqual(blocks);
+      expect(parseMarkdown(src, { tables: true })).toEqual(blocks);
+    });
+  }
+
+  it('has none in the words of a button, and at most four in one another', () => {
+    expect(parseMarkdown('> one', { quotes: 0 })).toEqual([p('> one')]);
+    expect(parseMarkdown('>'.repeat(50_000))).toEqual([quote(quote(quote(quote(p('>'.repeat(49_996))))))]);
+  });
+
+  it('holds a table, and waits for one while the reply grows', () => {
+    expect(parseMarkdown(table, { tables: true })).toMatchObject([{ type: 'quote', children: [{ type: 'table' }] }]);
+    for (const src of ['> | a | b |', '> | a | b |\n']) {
+      expect(parseMarkdown(src, { tables: true, streaming: true })).toEqual([quote()]);
+      expect(parseMarkdown(src, { tables: true })).toEqual([quote(p('| a | b |'))]);
+    }
+  });
+});
+
+describe('parseMarkdown — text blocks of the chat', () => {
+  const long = 'Hello Alex, thank you for the notes, the plan for next week looks good to me so far.';
+  const isText = (body: string, lang = '') => {
+    const [block] = parseMarkdown('```' + lang + '\n' + body + '\n```', { tables: true });
+    return block.type === 'codeblock' && block.value === body && block.text === true;
+  };
+
+  it('is text by its language, or without one by a line longer than 80 characters', () => {
+    for (const lang of ['text', 'txt', 'plain', 'plaintext', 'markdown', 'md', 'email', 'Text']) {
+      expect(isText('Hi', lang), lang).toBe(true);
+    }
+    expect(isText(`${long}\n\n  See **you**`)).toBe(true);
+    expect(isText('x'.repeat(81))).toBe(true);
+    expect(isText('x'.repeat(80))).toBe(false);
+    expect(isText(long, 'bash')).toBe(false);
+  });
+
+  it('is code when something in it is aligned', () => {
+    for (const line of ['a\tb', '└ a', 'Name  Price']) {
+      expect(isText(`${long}\n${line}`), line).toBe(false);
+      expect(isText(line, 'text'), line).toBe(false);
+    }
+  });
+
+  it('is never marked in a card', () => {
+    expect(parseMarkdown('```text\n' + long + '\n```')).toEqual([{ type: 'codeblock', value: long, lang: 'text' }]);
+  });
+
+  const growing: Record<string, string> = {
+    'a drafted message': '```\n' + long + '\n\nBest\n```\nDone.',
+    'a drafted message with a language': '```text\n' + long + '\n```\nDone.',
+    'a command': '```\nnpm run build\n```\nDone.',
+    'code with a language': '```python\nprint("a  b")\n```\nDone.',
+    'a table after a long line': '```\n' + long + '\nName  Price\n```\nDone.',
+    'a quote that begins with a number': '> 1 big step\n> and more\n\nDone.',
+    'a limit': '> 100\nDone.',
+    'a limit with =': '>= 100\nDone.',
+    'a fence in a quote': '> ```\n> npm run build\n> ```\n\nDone.',
+  };
+  for (const [name, src] of Object.entries(growing)) {
+    it(`changes the look of ${name} once at most while the reply grows`, () => {
+      const look = (block: BlockNode | undefined): string =>
+        !block ? '' : block.type === 'quote' ? `quote ${look(block.children[0])}`.trim() :
+        block.type === 'codeblock' ? (block.text ? 'text' : `code ${block.lang ?? ''}`) : block.type;
+      const looks: string[] = [];
+      for (let end = 1; end <= src.length; end += 1) {
+        const now = look(parseMarkdown(src.slice(0, end), { tables: true, streaming: true })[0]);
+        // Nothing yet, or a quote with nothing in it yet, is no look of its own.
+        if (now && now !== 'quote' && now !== looks.at(-1)) looks.push(now);
+      }
+      expect(looks.length, looks.join(' > ')).toBeLessThanOrEqual(2);
+      expect(looks.at(-1)).toBe(look(parseMarkdown(src, { tables: true })[0]));
+    });
+  }
+
+  it('does not show the mark that is about to close a block', () => {
+    for (const end of ['`', '``', '```']) {
+      expect(parseMarkdown('```\nHi\n' + end, { tables: true, streaming: true })).toEqual([
+        { type: 'codeblock', value: 'Hi', text: true },
+      ]);
+    }
   });
 });
 
@@ -343,11 +454,15 @@ describe('reading time stays in step with the length of the text', () => {
     'stars before a word': '*'.repeat(N - 1) + 'a',
     'bold in open italic': '*a **b** '.repeat(N / 9),
     'stars and code': '[a](b`c) ' + '*a `x` '.repeat(N / 7),
+    'marks of quotes': '>'.repeat(N),
+    'quoted lines': '> a\n'.repeat(N / 4),
+    'spaces in a block': '```\n' + 'a' + ' '.repeat(N - 5),
     'signs in an address': 'https://a' + ']'.repeat(N - 10) + 'b',
   };
   for (const [name, src] of Object.entries(texts)) {
     it(`reads 50,000 characters of ${name} within the time limit`, () => {
       const start = performance.now();
+      parseMarkdown(src.slice(0, N), { tables: true, streaming: true });
       parseMarkdown(src.slice(0, N));
       expect(performance.now() - start).toBeLessThan(500);
     });
