@@ -61,6 +61,8 @@ class PairingOrderTest {
     private val release = CountDownLatch(1)
     /** The request whose answer waits for [release]. */
     private var heldPath = ""
+    /** The server's last event. */
+    @Volatile private var latestSeq = 0
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -70,7 +72,7 @@ class PairingOrderTest {
                 return when {
                     path == "/a2ui/devices/redeem" -> json(200, """{"device_id":"d-1","name":"Pixel","token":"$SAMPLE_TOKEN"}""")
                     path == "/a2ui/devices/unpair" -> json(200, """{"revoked":true}""")
-                    path == "/a2ui/surfaces" -> json(200, """{"latest_seq":0,"surfaces":[]}""")
+                    path == "/a2ui/surfaces" -> json(200, """{"latest_seq":$latestSeq,"surfaces":[]}""")
                     else -> json(200, "{}")
                 }
             }
@@ -177,6 +179,21 @@ class PairingOrderTest {
         assertTrue(calls("POST", "/a2ui/devices/redeem").isEmpty())
         assertNull(g.credential.pairedFor(base))
         assertFalse(g.settings.configured)
+    }
+
+    @Test fun after_disconnect_the_next_server_is_read_from_its_own_events_on() {
+        latestSeq = 50
+        val g = graph(paired = true)
+        fun readFrom() = seen.mapNotNull { it.url.queryParameter("since") }.distinct()
+        g.engine.connect()
+        idleMainUntil("the first server is read") { readFrom() == listOf("50") }
+        g.pairing.disconnect { }
+        idleMainUntil("the disconnect finished") { !g.pairing.state.busy }
+
+        latestSeq = 3
+        g.settings.baseUrl = base   // the same address stands for another server, whose events are fewer
+        g.engine.connect()
+        idleMainUntil("from 50 on, its next cards would be missing") { readFrom() == listOf("50", "3") }
     }
 
     // -------------------------------------------------- answered in the background

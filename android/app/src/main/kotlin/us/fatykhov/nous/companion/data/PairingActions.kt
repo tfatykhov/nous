@@ -59,9 +59,10 @@ class PairingActions(private val graph: AppGraph) {
         }
     }
 
-    /** Delete the push row, revoke the device, forget the token (see [Pairing.unpair]). Nothing when not paired here. */
+    /** Delete the chat and the push row, revoke the device, forget the token (see [Pairing.unpair]). Nothing when not paired here. */
     fun unpair() = enqueue(Op.UNPAIR) {
         if (!graph.settings.configured || graph.credential.pairedFor(graph.settings.baseUrl) == null) return@enqueue null
+        graph.chat.forget()   // first, so that nothing goes out while the server is asked
         val report = Pairing.unpair(graph.http, graph.settings.installationId, paired = true, forget = { graph.credential.clear() })
         TokenState.registeredAt = null
         reconnectIfForeground()
@@ -69,7 +70,7 @@ class PairingActions(private val graph: AppGraph) {
     }
 
     /**
-     * Stop syncing, delete this installation's push row while the token still
+     * Delete the chat, stop syncing, delete this installation's push row while the token still
      * works, revoke the device (when paired here), then clear the pairing and
      * every setting. Each step is bounded and best effort: a dead server must
      * not trap the owner on this phone. [onDone] runs at the end. The sentence that
@@ -77,6 +78,7 @@ class PairingActions(private val graph: AppGraph) {
      */
     fun disconnect(onDone: () -> Unit) = enqueue(Op.DISCONNECT) {
         if (!graph.settings.configured) { onDone(); return@enqueue null }   // asked twice: the first one's sentence stays
+        graph.chat.forget()   // first, as in [unpair]
         graph.engine.stop()
         graph.store.reset()
         graph.push.cancelRegistration()   // a registration still waiting must not put the row back
@@ -87,6 +89,7 @@ class PairingActions(private val graph: AppGraph) {
         graph.credential.clear()
         lastCrash(graph.appContext).delete()
         graph.settings.clear()
+        graph.store.reset()   // the next server counts its events from its own start
         onDone()
         if (paired && !report.revoked) State(note = PairingWords.UNPAIRED_UNCONFIRMED, isError = true) else State()
     }

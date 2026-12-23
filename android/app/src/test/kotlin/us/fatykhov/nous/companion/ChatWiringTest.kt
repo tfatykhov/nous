@@ -229,6 +229,31 @@ class ChatWiringTest {
         }
     }
 
+    @Test fun nothing_is_sent_while_the_server_is_asked_to_remove_the_phone() {
+        for ((way, remove) in mapOf<String, (AppGraph) -> Unit>("Unpair" to { it.pairing.unpair() }, "Disconnect" to { it.pairing.disconnect { } })) {
+            val removal = CountDownLatch(1)
+            reply = {
+                when {
+                    it.startsWith("DELETE") -> { removal.await(10, TimeUnit.SECONDS); answer(200, "{}") }
+                    it.startsWith("POST /conversation/") -> answer(503, "")   // so the message waits for its next try
+                    else -> null
+                }
+            }
+            val g = talking()
+            val before = asked
+            remove(g)
+            idleMainUntil("$way has asked the server") { seen.any { it.method == "DELETE" } }
+            gate.countDown()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(4))   // the next try would be due, and the removal's own limit is not over
+            idleMainForNow()
+            assertNotNull("$way still waits", g.credential.pairedFor(base))
+            assertEquals("$way, nothing more is asked or sent", before, asked)
+            assertNoChat(g, way)
+            removal.countDown()
+            idleMainUntil("$way is done") { !g.pairing.state.busy }
+        }
+    }
+
     @Test fun a_new_pairing_does_not_keep_the_chat_of_the_one_before() {
         val g = talking()
         val changedOn = CopyOnWriteArrayList<Thread>()
