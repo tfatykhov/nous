@@ -147,6 +147,7 @@ class MarkdownTest {
             Block.CodeBlock(long, "python") to false,
             Block.CodeBlock("$long\n    indented is no gap") to true,
             Block.CodeBlock("name  price\n$long", "text") to false,
+            Block.CodeBlock("Hi Ann.  How are you?  Fine!  Note:  $long") to true,
             Block.CodeBlock("a\tb", "text") to false,
             Block.CodeBlock("\u250c\u2500\u2510", "text") to false,
         )) assertEquals(text, block.isText, "$block")

@@ -683,6 +683,7 @@ class AppShellTest {
     @Test fun every_word_can_be_read_by_day_and_in_the_dark() {
         route = Route.Surface(TRIP)
         show()
+        awaitChat()
         for (night in listOf(false, true)) for (working in listOf(false, true)) {
             rule.runOnIdle { dark = night; if (working) graph.store.beginActivity(TRIP, ActivityKind.REFRESH, "refresh") else graph.store.endActivity(TRIP, false) }
             val picture = image().toPixelMap(); val texts = texts()

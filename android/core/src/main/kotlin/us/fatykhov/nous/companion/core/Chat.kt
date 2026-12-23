@@ -534,7 +534,7 @@ class Chat(
 
     private suspend fun fetch(query: String): Page? {
         // With these the server sends tables and charts as they are; without, it makes lists and tables of them.
-        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1") } ?: return null
+        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1&files=1") } ?: return null
         val body = answer.body ?: return null
         val held = messages
         return withContext(parsing) { try { Page(body, held.associateBy { it.id }, answer.at) } catch (_: Exception) { null } }?.also { pageRead = true }

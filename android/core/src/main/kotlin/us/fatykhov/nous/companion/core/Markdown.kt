@@ -19,7 +19,7 @@ sealed interface Block {
     data class Paragraph(val children: List<Inline>) : Block
     data class ListBlock(val ordered: Boolean, val items: List<List<Inline>>, val start: Int = 1) : Block
     data class CodeBlock(val value: String, val lang: String? = null) : Block {
-        /** Tabs, drawn lines or gaps between words: its columns fit together only in letters of one width and on whole lines. */
+        /** Tabs, drawn lines or gaps between words, but not the gap after a sentence: its columns fit together only in letters of one width and on whole lines. */
         val aligned: Boolean by lazy(LazyThreadSafetyMode.NONE) { ALIGNED.containsMatchIn(value) }
 
         /** A drafted message or another text to read, not code. The web has the same rule. */
@@ -28,7 +28,7 @@ sealed interface Block {
         }
 
         private companion object {
-            val ALIGNED = JsRegex.compile("""[\t\u2500-\u257f]|\S {2,}\S""")
+            val ALIGNED = JsRegex.compile("""[\t\u2500-\u257f]|[^\s.!?:] {2,}\S""")
             val TEXTS = setOf("text", "txt", "plain", "plaintext", "markdown", "md", "email")
         }
     }
