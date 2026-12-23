@@ -694,6 +694,30 @@ class CardsScreenTest {
     @Config(qualifiers = "+h2000dp")
     @Test fun every_text_can_be_read_by_day_and_in_the_dark() {
         approval("1", "Send the December newsletter?", "Send it (recommended)", "Don't send", summary = "It is ready for 214 readers.", risk = "Sending cannot be undone.")
+    /** The refusal comes below the edge, so the page slides up to it, and with it every button. Compose itself takes a touch then as one that stops the page. */
+    @Test fun while_the_page_slides_no_press_counts() {
+        answering()
+        replies[gate("1")] = 409 to """{"error":{"message":"It has expired. ${"Nothing was recorded. ".repeat(12)}"}}"""
+        long("1"); long("2")
+        show()
+        words("Yes 1").performScrollTo()
+        still()
+        val before = bounds("Yes 1").top
+        rule.mainClock.autoAdvance = false
+        words("Yes 1").performClick()
+        val end = System.currentTimeMillis() + 5_000
+        while (bounds("Yes 1").top == before && System.currentTimeMillis() < end) { rule.mainClock.advanceTimeByFrame(); Thread.sleep(2) }
+        assertTrue("it slides", bounds("Yes 1").top < before)
+        SystemClock.sleep(600)   // so the press is not held for a change just before it
+        val sliding = bounds("Yes 1").top
+        words("Yes 1").performClick()
+        repeat(5) { rule.mainClock.advanceTimeByFrame() }
+        assertEquals("the finger stops the page", sliding, bounds("Yes 1").top)
+        rule.mainClock.autoAdvance = true
+        still()
+        assertEquals(1, presses.size)
+    }
+
         question("2", "Which evening suits the dinner?")
         for (id in listOf("1", "2")) app(id, "App $id")
         graph.store.createdAt[gate("1")] = "2026-12-22T13:40:00Z"
