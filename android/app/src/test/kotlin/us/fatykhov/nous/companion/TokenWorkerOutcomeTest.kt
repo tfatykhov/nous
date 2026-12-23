@@ -12,7 +12,7 @@ class TokenWorkerOutcomeTest {
     private val rejected = """{"error":{"code":"DEVICE_TOKEN_REJECTED","message":"m"}}"""
 
     @Test fun a_403_stops_the_worker_and_leaves_a_state_the_app_shows() {
-        assertEquals(Registration.STOP to "register: this phone is not paired (HTTP 403)", registrationOutcome(403, notPaired))
+        assertEquals(Registration.STOP to "register: this device is not paired (HTTP 403)", registrationOutcome(403, notPaired))
         assertEquals(Registration.STOP to "register: this device is no longer paired (HTTP 403)", registrationOutcome(403, rejected))
         assertEquals(Registration.STOP to "register: HTTP 403", registrationOutcome(403, """{"error":"forbidden"}"""))
     }

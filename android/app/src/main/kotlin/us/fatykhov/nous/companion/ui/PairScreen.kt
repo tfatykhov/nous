@@ -41,7 +41,7 @@ fun PairScreen(graph: AppGraph, onBack: () -> Unit, onPaired: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         TopBar("Nous", onBack = onBack)
         Page(gap = 20.dp) {
-            Opening("Pair this phone", "The phone reached Nous. Now it needs a code.", "In the dashboard, open Integrations, scroll to Devices and choose Show a code.")
+            Opening("Pair this device", "The device reached Nous. Now it needs a code.", "In the dashboard, open Integrations, scroll to Devices and choose Show a code.")
             LabelledField(
                 "Code from the dashboard", code, { code = it.take(20); graph.pairing.clearNote() },
                 hint = "8 letters and digits, with or without the dash. The code works once, and only for 5 minutes.",
@@ -49,9 +49,9 @@ fun PairScreen(graph: AppGraph, onBack: () -> Unit, onPaired: () -> Unit) {
                 keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
             )
             NousButton(onClick = { graph.pairing.pair(code) }, modifier = Modifier.fillMaxWidth(), enabled = code.isNotBlank(), kind = ButtonKind.Primary, busy = work.busy) {
-                Text(if (work.running == PairingActions.Op.PAIR) "Pairing…" else "Pair this phone")
+                Text(if (work.running == PairingActions.Op.PAIR) "Pairing…" else "Pair this device")
             }
-            Text("After that, this phone shows your cards and apps, and you can answer here. To chat as well, switch on Chat with Nous for this phone, also under Devices.", style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(top = 4.dp))
+            Text("After that, this device shows your cards and apps, and you can answer here. To chat as well, switch on Chat with Nous for this device, also under Devices.", style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }

@@ -225,7 +225,7 @@ fun AppFooterView(node: Node.Render) {
         if (pending != null && !pendingFresh) Text("\"${pending.label}\" got no update. Press it again to retry.", style = NousType.small, color = t.warn, modifier = Modifier.padding(top = 8.dp))
         SaidLine(actionErrorOf(host), t.crit)
         SaidLine(error, t.crit)
-        if (error.isNotEmpty() && refusal != null) NousButton(LocalOpenPairing.current, kind = ButtonKind.Borderless) { Text("Pair this phone") }
+        if (error.isNotEmpty() && refusal != null) NousButton(LocalOpenPairing.current, kind = ButtonKind.Borderless) { Text("Pair this device") }
     }
     if (asking && canClose) AskFirst(
         question = "Close $title for good?", text = "Nous would have to build it again.", confirm = CLOSE, keep = "Keep it",

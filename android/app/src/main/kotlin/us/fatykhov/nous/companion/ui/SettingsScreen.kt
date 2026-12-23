@@ -86,7 +86,7 @@ private fun ThisPhone(graph: AppGraph, onDisconnect: () -> Unit) {
     val work = graph.pairing.state
     var asking by remember { mutableStateOf(false) }
     val unsent = rememberShown(graph) { graph.chat.run { draft.isNotBlank() || entries.any { !it.accepted } } }
-    GroupHeading("This phone")
+    GroupHeading("This device")
     NousCard(padding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp), gap = 0.dp) {
         ValueRow("Name", rememberPaired(graph)?.name ?: graph.settings.deviceName)
         Hairline()
@@ -94,7 +94,7 @@ private fun ThisPhone(graph: AppGraph, onDisconnect: () -> Unit) {
         Hairline(Modifier.padding(bottom = 12.dp))
         if (graph.needsHttps()) Text(NEEDS_HTTPS, style = NousType.small, color = t.crit, modifier = Modifier.padding(bottom = 12.dp))
         NousButton(onClick = { asking = true }, modifier = if (largeText()) Modifier.fillMaxWidth() else Modifier, enabled = !work.busy, kind = ButtonKind.Danger, busy = work.running == PairingActions.Op.DISCONNECT) {
-            Text(if (work.running == PairingActions.Op.DISCONNECT) "Removing…" else "Remove this phone")
+            Text(if (work.running == PairingActions.Op.DISCONNECT) "Removing…" else "Remove this device")
         }
     }
     // The work is on the app's scope and after any pairing still running (PairingActions). The push
@@ -102,7 +102,7 @@ private fun ThisPhone(graph: AppGraph, onDisconnect: () -> Unit) {
     // clear() nothing could name the orphaned row, and the server would keep pushing to
     // a phone that shows the setup screen (codex P1).
     if (asking) AskFirst(
-        "Remove this phone from Nous?", "Cards and chat stop here, and the phone forgets the address." + (if (unsent) " What you have not sent is deleted." else "") + " To come back, you need the address and a new code from the dashboard.",
+        "Remove this device from Nous?", "Cards and chat stop here, and the device forgets the address." + (if (unsent) " What you have not sent is deleted." else "") + " To come back, you need the address and a new code from the dashboard.",
         confirm = "Remove", keep = "Keep it", onConfirm = { asking = false; graph.pairing.disconnect(onDisconnect) }, onDismiss = { asking = false },
     )
 }
@@ -115,7 +115,7 @@ private fun mayAnswer(graph: AppGraph) = rememberPaired(graph) != null && graph.
 private fun MayDo(graph: AppGraph) {
     val refused = graph.engine.refused
     val allowed = mayAnswer(graph)
-    GroupHeading("What this phone may do", Modifier.padding(top = 12.dp))
+    GroupHeading("What this device may do", Modifier.padding(top = 12.dp))
     NousCard(padding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = if (allowed) 4.dp else 16.dp), gap = 0.dp) {
         ValueRow("Answer cards") { Pill(if (allowed) "Allowed" else "Not allowed", if (allowed) PillTone.Ok else PillTone.Warn) }
         Hairline()
@@ -132,7 +132,7 @@ private fun MayDo(graph: AppGraph) {
         if (allowed) Text("You switch chat on or off in the dashboard: open Integrations, scroll to Devices.", style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(vertical = 12.dp))
         else {
             Text(if (refused == Refusal.TOKEN_REJECTED) PairingWords.TOKEN_REJECTED else PairingWords.NOT_PAIRED, style = NousType.small, color = LocalNousTheme.current.text, modifier = Modifier.padding(vertical = 12.dp))
-            NousButton(onClick = LocalOpenPairing.current, modifier = Modifier.fillMaxWidth(), kind = ButtonKind.Primary) { Text("Pair this phone") }
+            NousButton(onClick = LocalOpenPairing.current, modifier = Modifier.fillMaxWidth(), kind = ButtonKind.Primary) { Text("Pair this device") }
         }
     }
 }
@@ -159,7 +159,7 @@ private fun Notifications(graph: AppGraph) {
                 when (why) {
                     NoAlerts.BLOCKED ->
                         if (allowed) "Approvals are off or silent in Android's settings." else "Off, because Android blocks them. Allow notifications for Nous in Android's settings."
-                    NoAlerts.NOT_PAIRED -> "Off, because this phone is not paired."   // the way to pair stands right above
+                    NoAlerts.NOT_PAIRED -> "Off, because this device is not paired."   // the way to pair stands right above
                     NoAlerts.NOT_SENT -> "Off, because Nous cannot send them right now."
                     null -> "On when Nous needs you"
                 },
@@ -185,7 +185,7 @@ private suspend fun sendTest(graph: AppGraph): String {
     return when {
         r == null -> "Not sent: no connection to Nous."
         r.ok -> "Test sent ${Words.time(System.currentTimeMillis())}."
-        Refusal.of(r.status, r.body) != null -> "Not sent: this phone is not paired."
+        Refusal.of(r.status, r.body) != null -> "Not sent: this device is not paired."
         graph.push.noAlerts(rings = true) != null -> STILL_OFF
         else -> "Not sent: Nous could not send it. Try again later."
     }

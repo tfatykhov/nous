@@ -65,7 +65,7 @@ internal data class ChatRow(
     val entry: ChatEntry? = null,
     /** What Nous is doing, or how the reply ended; under a question or a New chat, what it waits for. */
     val status: String? = null,
-    /** Nous is at it: the time since the question goes on. */
+    /** Nous is at it, and [status] says so: the time since the question goes on. */
     val working: Boolean = false,
     /** What the reply has done. While Nous is at it, this stands in place of [status]. */
     val steps: Steps? = null,
@@ -127,9 +127,8 @@ internal fun statusOf(reply: ChatMessage, open: Boolean): String? = when (reply.
     "running" -> when {
         !open -> "Nous finishes this reply. You see it when chat is on again."
         reply.activity == "waiting" || reply.activity == "thinking" -> "Nous is thinking"
-        reply.activity != "writing" -> "Nous is working on it"
-        reply.parts.any { it is ChatPart.Text && it.text.isNotBlank() } -> null
-        else -> "Nous is writing"
+        reply.activity == "writing" -> "Nous is writing"
+        else -> "Nous is working on it"
     }
     "stopped" -> "Stopped"
     "failed" -> "Nous could not finish this reply"
@@ -212,40 +211,34 @@ private const val NEWER_APP = "This needs a newer app."
 private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () -> Chat, place: ChatPlace, toNewest: (String) -> Unit, openCard: (String) -> Unit) {
     val parts = message.parts.withIndex().filterNot { (_, part) -> part is ChatPart.Text && part.text.isBlank() }
     val firstText = parts.firstOrNull { it.value is ChatPart.Text }
-    val since = row.at.takeIf { row.working }
+    val ended = row.status.takeUnless { row.working }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         for (one in parts) key(one.index) {
             when (val part = one.value) {
-                is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = row.status.takeIf { one == parts.last() }, since)
+                is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = ended.takeIf { one == parts.last() })
                 is ChatPart.Surface -> CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
+                is ChatPart.Chart -> ReplyChart(part.chart)
                 is ChatPart.Unknown -> Quiet(NEWER_APP)
             }
         }
-        if (row.status != null && parts.lastOrNull()?.value !is ChatPart.Text) Status(row.status, since, Modifier.semantics(mergeDescendants = true) {})
-        if (row.steps != null) if (message.running) StepsNow(row.steps, canStop = row.canStop && rememberShown(chat) { chat().button == ChatButton.STOP })
-        else StepsDone(row.steps)
+        if (ended != null && parts.lastOrNull()?.value !is ChatPart.Text) Quiet(ended)
+        // One place from the first word to the last step, so that the sign stays the same one.
+        if (row.working || message.running && row.steps != null) Working(
+            row.status.orEmpty(), row.at, row.steps, writing = message.activity == "writing", canStop = row.canStop && rememberShown(chat) { chat().button == ChatButton.STOP },
+        ) else if (row.steps != null) StepsDone(row.steps)
     }
 }
 
 @Composable
-private fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, status: String?, since: Long?) {
+private fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, status: String?) {
     SelectionContainer {
         Box(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
             if (speaker) Box(Modifier.size(1.dp).semantics { contentDescription = "Nous:" })
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 MarkdownBlocks(part.blocks, LocalNousTheme.current.text, NousType.body) { UrlOpener.open(graph.appContext, it) }
-                if (status != null) DisableSelection { Status(status, since) }
+                if (status != null) DisableSelection { Quiet(status) }
             }
         }
-    }
-}
-
-/** What Nous is doing, with the time [since] the question; or, quieter, how the reply ended. */
-@Composable
-private fun Status(words: String, since: Long?, modifier: Modifier = Modifier) {
-    if (since == null) Quiet(words, modifier) else Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(words, style = NousType.body, color = LocalNousTheme.current.text)
-        SinceAsked(since)
     }
 }
 

@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -35,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layoutBounds
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -166,6 +168,13 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
         snapshotFlow { (list.firstVisibleItemIndex < 10) to list.isScrollInProgress }.collect { (near, _) -> if (near) chat().loadOlder() }
     }
     val scope = rememberCoroutineScope()
+    cards.opens = {
+        place.following = false
+        scope.launch {
+            repeat(2) { withFrameNanos {} }   // the second comes after the list has measured the row
+            place.following = !list.canScrollForward
+        }
+    }
     val toNewest: (String) -> Unit = { card ->
         scope.launch {
             place.following = false
@@ -179,7 +188,7 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
     Box(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         Spoken(cards.news)
         LazyColumn(
-            Modifier.fillMaxSize().nestedScroll(reader), list, PaddingValues(start = Dimens.edge, top = Dimens.edge, end = Dimens.edge),
+            Modifier.fillMaxSize().layoutBounds(cards.view).nestedScroll(reader), list, PaddingValues(start = Dimens.edge, top = Dimens.edge, end = Dimens.edge),
             verticalArrangement = Arrangement.spacedBy(messageGap), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             items(rows, key = { it.key }) { CompositionLocalProvider(LocalCardList provides cards) { ChatRowView(it, graph, chat, place, toNewest, openCard) } }
@@ -235,7 +244,7 @@ private data class Heard(val messages: List<ChatMessage>, val working: List<Long
     }.joinToString(". ")
 
     private fun answered(reply: ChatMessage): String {
-        val words = reply.parts.filterIsInstance<ChatPart.Text>().flatMap { it.blocks }.joinToString("\n") { it.plain() }
+        val words = reply.parts.flatMap { part -> when (part) { is ChatPart.Text -> part.blocks.map { it.plain() }; is ChatPart.Chart -> listOf(part.chart.sentence); else -> emptyList() } }.joinToString("\n")
         return if (words.length < 300) "Nous has answered. $words" else "Nous has answered."
     }
 }

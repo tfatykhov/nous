@@ -89,14 +89,14 @@ class PairingScreenTest {
     /** Types [code] on the Pair screen and sends it. */
     private fun typeCode(code: String) {
         rule.onNode(hasSetTextAction()).performTextInput(code)
-        rule.onNode(hasText("Pair this phone") and hasClickAction()).performClick()
+        rule.onNode(hasText("Pair this device") and hasClickAction()).performClick()
     }
 
     /** From Settings to the Pair screen, and back once the phone is paired. */
     private fun pairIn(g: AppGraph, code: String = "K7QM2XRD") {
         rule.setContent { CompanionApp(g, Route.Settings) { } }
         rule.onNode(hasText("Answer cards") and hasText("Not allowed")).assertExists()
-        rule.onNodeWithText("Pair this phone").performScrollTo().performClick()
+        rule.onNodeWithText("Pair this device").performScrollTo().performClick()
         typeCode(code)
     }
 
@@ -250,7 +250,7 @@ class PairingScreenTest {
         waitForText(PairingWords.INBOX_NOT_PAIRED_TITLE)
         rule.onNodeWithText("Not paired").assertExists()   // the pill
         val reads = seen.size
-        rule.onNodeWithText("Pair this phone").performClick()
+        rule.onNodeWithText("Pair this device").performClick()
         rule.onNode(hasSetTextAction()).assertExists()   // the code
         rule.waitForIdle()
         assertEquals("the loop stopped instead of retrying", reads, seen.size)
@@ -265,7 +265,7 @@ class PairingScreenTest {
         rule.runOnIdle { g.engine.connect() }
         waitForText(PairingWords.INBOX_NOT_PAIRED_TITLE)
         assertTrue(rule.onAllNodes(hasText("This card is no longer live")).fetchSemanticsNodes().isEmpty())
-        rule.onNodeWithText("Pair this phone").assertExists()
+        rule.onNodeWithText("Pair this device").assertExists()
         assertEquals(1, org.robolectric.Shadows.shadowOf(nm).size())
     }
 
@@ -367,7 +367,7 @@ class PairingScreenTest {
         }
         rule.onNodeWithText("Approve").performClick()
         waitForText(PairingWords.TAP_NOT_PAIRED)
-        rule.onNodeWithText("Pair this phone").performClick()
+        rule.onNodeWithText("Pair this device").performClick()
         assertEquals(1, openedPairing)
         assertEquals(Connection.LIVE, g.store.connection)
     }
@@ -381,7 +381,7 @@ class PairingScreenTest {
         rule.setContent { CompanionApp(g, Route.Inbox) { } }
         rule.onNodeWithText("it is not paired", substring = true).assertExists()
         rule.runOnIdle { g.engine.connect() }
-        waitForText("Pair this phone")
+        waitForText("Pair this device")
         rule.onNodeWithText("it is not paired", substring = true).assertDoesNotExist()
     }
 }

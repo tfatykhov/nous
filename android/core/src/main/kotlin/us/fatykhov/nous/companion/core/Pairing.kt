@@ -141,21 +141,21 @@ data class UnpairReport(val pushDeleted: Boolean, val revoked: Boolean)
 /** Every sentence the pairing flow shows. None contains a token or a code. */
 object PairingWords {
     const val PAIRED_PREFIX = "Paired as "
-    const val NOT_PAIRED = "This phone is not paired. Pair it with a code from the dashboard."
-    const val TAP_NOT_PAIRED = "Pair this phone to use this button."
-    const val TOKEN_REJECTED = "This phone is no longer paired. Pair it again with a new code from the dashboard."
-    const val NOT_CHECKED = "Nous could not check this phone. Try again."
-    const val UNCHECKED_TITLE = "Nous can't check this phone"
+    const val NOT_PAIRED = "This device is not paired. Pair it with a code from the dashboard."
+    const val TAP_NOT_PAIRED = "Pair this device to use this button."
+    const val TOKEN_REJECTED = "This device is no longer paired. Pair it again with a new code from the dashboard."
+    const val NOT_CHECKED = "Nous could not check this device. Try again."
+    const val UNCHECKED_TITLE = "Nous can't check this device"
     const val UNCHECKED = "The connection works, but cards may be switched off in Nous. The app tries again by itself."
-    const val INBOX_NOT_PAIRED_TITLE = "This phone is not paired"
-    const val INBOX_NOT_PAIRED = "Nous shows cards only to a paired phone. Pair it with a code from the dashboard."
-    const val INBOX_UNPAIRED_TITLE = "This phone is no longer paired"
+    const val INBOX_NOT_PAIRED_TITLE = "This device is not paired"
+    const val INBOX_NOT_PAIRED = "Nous shows cards only to a paired device. Pair it with a code from the dashboard."
+    const val INBOX_UNPAIRED_TITLE = "This device is no longer paired"
     const val INBOX_UNPAIRED = "Pair it again with a new code from the dashboard."
     const val UNPAIRED = "Unpaired."
     /** "If": a lost answer may also mean that Nous did revoke it. */
-    const val UNPAIRED_UNCONFIRMED = "This phone is removed, but Nous did not confirm it. In the dashboard, open Integrations, scroll to Devices, and revoke this phone if it is still listed as paired."
-    const val NOT_STORED = "This phone could not store its device key, so it is not paired. Revoke the new device in the dashboard, then try again."
-    const val NO_KEY = "This phone could not prepare a key to keep the device token, so pairing did not start. Nothing was sent to Nous."
+    const val UNPAIRED_UNCONFIRMED = "This device is removed, but Nous did not confirm it. In the dashboard, open Integrations, scroll to Devices, and revoke this device if it is still listed as paired."
+    const val NOT_STORED = "This device could not store its key, so it is not paired. Revoke the new device in the dashboard, then try again."
+    const val NO_KEY = "This device could not prepare a key to keep its token, so pairing did not start. Nothing was sent to Nous."
 
     fun paired(name: String) = "$PAIRED_PREFIX$name."
 
@@ -165,8 +165,8 @@ object PairingWords {
         is PairingError.TooManyTries -> "Too many tries. " + (error.retryAfterSeconds?.let { "Wait $it seconds, then try again." } ?: "Wait a minute, then try again.")
         PairingError.Unsupported -> "This server does not support pairing yet."
         PairingError.TooManyDevices -> "Ten devices are paired already. Revoke one in the dashboard, then show a new code there."
-        PairingError.NoHttps -> "Pairing needs the https address of Nous. Remove this phone, then connect again with the https address."
-        PairingError.BadAddress -> "This address cannot be used for pairing. Remove this phone, then connect again with the https address of Nous."
+        PairingError.NoHttps -> "Pairing needs the https address of Nous. Remove this device, then connect again with the https address."
+        PairingError.BadAddress -> "This address cannot be used for pairing. Remove this device, then connect again with the https address of Nous."
         PairingError.Unreachable -> "Couldn't reach Nous. Check Tailscale and try again."
         is PairingError.Failed -> "Pairing did not work. Try again in a moment."
     }

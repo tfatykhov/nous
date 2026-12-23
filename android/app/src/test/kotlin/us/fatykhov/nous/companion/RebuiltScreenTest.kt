@@ -47,7 +47,7 @@ class RebuiltScreenTest {
 
     @Test fun a_typed_pairing_code_stays() {
         show(Route.Settings)
-        rule.onNodeWithText("Pair this phone").performScrollTo().performClick()
+        rule.onNodeWithText("Pair this device").performScrollTo().performClick()
         rule.onNode(hasSetTextAction()).performTextInput("K7QM2XRD")
         screen.emulateSavedInstanceStateRestore()
         rule.onNodeWithText("K7QM2XRD").assertExists()
