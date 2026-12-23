@@ -90,4 +90,36 @@ class CardsStoreTest {
         s.apply(3, gone("a"))
         assertEquals(emptySet(), s.surfaces.keys, "nothing is awaited any more")
     }
+
+    /** Every card that Nous makes or replaces has a nonce of its own, also under an id that is there already. */
+    private fun asked(id: String, nonce: String) =
+        """{"createSurface":{"surfaceId":"$id","catalogId":"c","components":[],"dataModel":{},"metadata":{"extensions":{"com_nous_nonce":"$nonce"}}}}"""
+
+    @Test fun a_new_question_that_comes_before_the_reply_to_the_old_one_stays_and_can_be_seen() {
+        val s = store().apply { apply(null, j(asked("a", "old"))); awaitReply("a") }
+        s.apply(1, gone("a")); s.apply(2, j(asked("a", "new")))
+        s.replied("a", answer)
+        assertEquals("new", s.surfaces["a"]?.nonce)
+        assertEquals(emptyMap(), s.answered, "the kept answer would stand in its place")
+    }
+
+    @Test fun a_new_question_takes_the_place_of_the_answered_one() {
+        val s = store().apply { apply(null, j(asked("a", "old"))); awaitReply("a"); replied("a", answer) }
+        s.apply(null, j(asked("a", "old")))
+        assertEquals(answer, s.answered["a"], "a list that was read before the answer brings the old card once more")
+        s.apply(2, j(asked("a", "new")))
+        assertEquals(emptyMap(), s.answered)
+        assertEquals("new", s.surfaces["a"]?.nonce)
+    }
+
+    /** The phone was disconnected: nothing of that Nous stays, not even an answer whose reply comes later. */
+    @Test fun a_fresh_start_forgets_answers_and_times() = runTest {
+        val s = store()
+        s.read("""{"surface_id":"a","created_at":"2026-12-22T13:40:00+00:00","updated_at":"2026-12-22T13:50:00+00:00"},{"surface_id":"b"}""")
+        s.keepAnswered("b", answer); s.awaitReply("a")
+        s.reset()
+        s.replied("a", answer)
+        assertEquals(emptyMap(), s.answered)
+        assertEquals(emptyMap<String, String>(), s.createdAt + s.updatedAt)
+    }
 }

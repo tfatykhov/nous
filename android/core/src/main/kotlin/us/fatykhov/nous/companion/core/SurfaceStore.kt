@@ -52,18 +52,22 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     /** Cards answered here, by id, in memory only: the screens show them in place until the person leaves. */
     private val _answered = LinkedHashMap<String, Answered>()
     val answered: Map<String, Answered> get() = _answered
-    fun keepAnswered(surfaceId: String, a: Answered) { _answered[surfaceId] = a; changed() }
+    /** The nonce of the question that was answered. Another one under the same id is a new question. */
+    private val answeredNonce = HashMap<String, String?>()
+    fun keepAnswered(surfaceId: String, a: Answered) { _answered[surfaceId] = a; answeredNonce[surfaceId] = _surfaces[surfaceId]?.nonce; changed() }
     fun forgetAnswered() { if (_answered.isNotEmpty()) { _answered.clear(); changed() } }
 
-    /** Cards with an answer on its way; true once Nous has taken the card away, which is mostly before the reply is here. */
-    private val awaited = HashMap<String, Boolean>()
+    /** An answer on its way to the question with this [nonce]. [gone] once Nous has taken the card away, which is mostly before the reply is here. */
+    private class Awaited(val nonce: String?, var gone: Boolean = false)
+    private val awaited = HashMap<String, Awaited>()
     /** From here until [replied] the card stays in its place: only the reply says whether this answer counted. */
-    fun awaitReply(surfaceId: String) { awaited[surfaceId] = false }
-    /** [a] only if Nous took the answer. */
+    fun awaitReply(surfaceId: String) { awaited[surfaceId] = Awaited(_surfaces[surfaceId]?.nonce) }
+    /** [a] only if Nous took the answer. A new question that came under this id meanwhile stays, and no answer stands in its place. */
     fun replied(surfaceId: String, a: Answered? = null) {
-        val gone = awaited.remove(surfaceId) == true
-        if (a != null) _answered[surfaceId] = a
-        if (gone || a != null) { _surfaces.remove(surfaceId); activity.remove(surfaceId) }
+        val asked = awaited.remove(surfaceId) ?: return   // after a fresh start
+        val kept = a?.takeIf { _surfaces[surfaceId].let { it == null || it.nonce == asked.nonce } }
+        if (kept != null) { _answered[surfaceId] = kept; answeredNonce[surfaceId] = asked.nonce }
+        if (asked.gone || kept != null) { _surfaces.remove(surfaceId); activity.remove(surfaceId) }
         changed()
     }
 
@@ -127,7 +131,8 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
                 theme = ext["com_nous_theme"]?.let { jsToString(it) } ?: "",
                 title = ext["com_nous_title"]?.let { jsToString(it) } ?: "",
             )
-            if (id in awaited) awaited[id] = false
+            awaited[id]?.gone = false
+            if (id in _answered && answeredNonce[id] != _surfaces[id]?.nonce) _answered.remove(id)
             observe(id, seq)
             changed(); return
         }
@@ -155,7 +160,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
         }
         (envelope["deleteSurface"] as? JsonObject)?.let { ds ->
             val id = ds["surfaceId"]?.stringOrNull ?: return
-            if (id in awaited) { awaited[id] = true; return }
+            awaited[id]?.let { it.gone = true; return }
             _surfaces.remove(id)
             // Nothing in flight any more; tappedAt/doneAt stay for the replacement's create.
             activity.remove(id)
@@ -205,7 +210,8 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     /** Hydration-first reconnect: drop local surfaces the index no longer lists. */
     fun pruneAbsent(liveIds: Set<String>) {
         for (id in _surfaces.keys.toList()) if (id !in liveIds) {
-            if (id in awaited) { awaited[id] = true; continue }
+            val asked = awaited[id]
+            if (asked != null) { asked.gone = true; continue }
             _surfaces.remove(id); surfaceUpto.remove(id); activity.remove(id)
         }
         changed()
@@ -263,7 +269,8 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
 
     /** Everything, including transient activity — a fresh start. */
     fun reset() {
-        resync(); activity.clear(); doneAt.clear(); tappedAt.clear(); stampSeen.clear(); changed()
+        resync(); activity.clear(); doneAt.clear(); tappedAt.clear(); stampSeen.clear()
+        _answered.clear(); awaited.clear(); createdAt.clear(); updatedAt.clear(); changed()
     }
 
     /** control:resync / reconnect: surfaces and cursors restart; in-flight activity is KEPT (R5). */
