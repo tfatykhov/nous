@@ -62,7 +62,7 @@ class NousMessagingService : FirebaseMessagingService() {
         }
         val pi = PendingIntent.getActivity(ctx, surfaceId.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(ctx, PushManager.channelFor(priority))
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title).setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setContentIntent(pi).setAutoCancel(true)
