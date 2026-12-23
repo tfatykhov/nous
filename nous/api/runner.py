@@ -3690,6 +3690,8 @@ class AgentRunner:
         # awaited. The async generator keeps the lock until exhausted, so
         # the consumer driving the for-loop also extends the protection.
         async with self._get_session_lock(session_id):
+            if self._settings.companion_chat_enabled:
+                yield StreamEvent(type="work_start")  # after the queue, before pre-turn and the first model byte
             _turn_started = datetime.now(UTC) if self._tool_call_recorder else None  # F108: see run_turn
             conversation = await self._get_or_create_conversation(session_id)
 
@@ -4174,14 +4176,16 @@ class AgentRunner:
                         # before anything below reads it (the assistant message above keeps what the model emitted).
                         call_index = next(call_indexes)
                         call_started = datetime.now(UTC) if self._tool_call_recorder else None
+                        target = self._alias_target(tc["name"])
                         call_input, reason = tc.get("input", {}), None
                         if self._settings.tool_reason_enabled:
                             call_input, reason = split_reason(
-                                self._alias_target(tc["name"]),
+                                target,
                                 call_input,
                                 own_reasons,
                                 self._settings.tool_reason_max_chars,
                             )
+                        yield StreamEvent(type="tool_run", tool_name=target, reason=reason)
 
                         # F120 On: a loader call whose input could not be read is the window's to answer.
                         if tc.get("input_error") and window is not None and tc["name"] == tool_loading.LOADER_NAME:
@@ -4200,7 +4204,7 @@ class AgentRunner:
                                 unreadable=True,
                             )
                             tool_results_for_message.append(answer.result(tc["id"]))
-                            yield StreamEvent(type="tool_end", tool_name=tc["name"])
+                            yield StreamEvent(type="tool_end", tool_name=tc["name"], is_error=True)
                             continue
 
                         # Malformed tool-input JSON: never dispatch a blanked-args
@@ -4244,7 +4248,7 @@ class AgentRunner:
                                     session_id=session_id,
                                     started_at=call_started,
                                 )
-                            yield StreamEvent(type="tool_end", tool_name=tc["name"])
+                            yield StreamEvent(type="tool_end", tool_name=tc["name"], is_error=True)
                             continue
 
                         # An old tool name becomes the call to its target before any check (tc is left as
@@ -4280,7 +4284,7 @@ class AgentRunner:
                                     session_id=session_id,
                                     started_at=call_started,
                                 )
-                            yield StreamEvent(type="tool_end", tool_name=tool_name)
+                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True)
                             continue
 
                         received = self._receive(tool_name, tool_input)
@@ -4304,7 +4308,7 @@ class AgentRunner:
                             if answer is not None:
                                 tool_results_for_message.append(answer.result(tc["id"]))
                                 window_notes += [answer.note] if answer.note else []
-                                yield StreamEvent(type="tool_end", tool_name=tool_name)
+                                yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=answer.is_error)
                                 continue
 
                         if received.refusal is not None:
@@ -4346,7 +4350,7 @@ class AgentRunner:
                                     session_id=session_id,
                                     started_at=call_started,
                                 )
-                            yield StreamEvent(type="tool_end", tool_name=tool_name)
+                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True)
                             continue
 
                         # Harness: was this tool offered this turn, and may this context use it?
@@ -4404,7 +4408,7 @@ class AgentRunner:
                                 ledger.current_turn if ledger else None,
                                 refusal.code,
                             )
-                            yield StreamEvent(type="tool_end", tool_name=tool_name)
+                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True)
                             continue
 
                         # F022: Auto-inject source_episode_id into learn_fact.
@@ -4667,7 +4671,10 @@ class AgentRunner:
 
                         # Its input only when it worked: the owner's chat names the file of a send_file.
                         yield StreamEvent(
-                            type="tool_end", tool_name=tool_name, tool_input={} if is_error else dispatch_input
+                            type="tool_end",
+                            tool_name=tool_name,
+                            tool_input={} if is_error else dispatch_input,
+                            is_error=is_error,
                         )
 
                     # F120 On: the loads' words after the results, in a block of their own
@@ -6375,8 +6382,10 @@ class AgentRunner:
     _COMPANION_FORMAT_INSTRUCTIONS = """## Output Formatting (companion app)
 You are answering in the chat of the companion app. Format accordingly:
 
-- Shown: headings, **bold**, *italic*, `code`, code blocks, bullet and numbered lists, and links as [text](https://...).
-- Not shown: tables, lists inside lists, quotes, rules, strikethrough, images and HTML. Use a list instead.
+- Shown: headings, **bold**, *italic*, `code`, code blocks, bullet and numbered lists, tables and links as [text](https://...).
+- Not shown: lists inside lists, quotes, rules, strikethrough and HTML.
+- Answer a yes or no question in one sentence. Use a table for three or more items with two or more properties each.
+  Keep cells short and use at most four columns. Do not repeat in words what the table shows.
 - An app or card you make in this turn is shown inside your reply. Do not paste a link to it.
 - Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
   An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.

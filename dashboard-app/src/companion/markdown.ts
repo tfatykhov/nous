@@ -23,7 +23,15 @@ export type InlineNode =
   | { type: 'code'; value: string }
   | { type: 'link'; href: string; children: InlineNode[] };
 
+export interface TableBlock {
+  type: 'table';
+  header: string[];
+  alignment: ('left' | 'right' | 'center')[];
+  cells: string[][];
+}
+
 export type BlockNode =
+  | TableBlock
   | { type: 'heading'; level: number; children: InlineNode[] }
   | { type: 'paragraph'; children: InlineNode[] }
   | { type: 'list'; ordered: boolean; items: InlineNode[][] }
@@ -129,9 +137,59 @@ export function parseInline(src: string): InlineNode[] {
   return out;
 }
 
-export function parseMarkdown(src: string): BlockNode[] {
+// As in nous/tables_to_lists.py. An escaped pipe belongs to the cell, even at the end.
+function cellsOf(line: string): string[] {
+  const s = line.trim();
+  const cells: string[] = [];
+  let value = '';
+  for (let i = s.startsWith('|') ? 1 : 0; i < s.length; i++) {
+    if (s[i] === '\\' && s[i + 1] === '|') {
+      value += '|';
+      i++;
+    } else if (s[i] === '|') {
+      cells.push(value.trim());
+      value = '';
+    } else value += s[i];
+  }
+  if (value.trim() || !s.endsWith('|')) cells.push(value.trim());
+  return cells;
+}
+
+const NUMBER = /^[+-]?\p{Sc}?\s*\d[\d.,]*(?:\s*(?:[%\u2030]|\p{Sc}|[\p{L}\u00b0]+(?:\/\p{L}+)?))?$/u;
+
+function tableAt(lines: string[], index: number): { block: TableBlock; next: number } | null {
+  if (!lines[index].includes('|') || !lines[index + 1]?.includes('|')) return null;
+  const header = cellsOf(lines[index]);
+  const rule = cellsOf(lines[index + 1]);
+  if (!header.length || rule.length !== header.length || !rule.every((s) => s.includes('-') && /^[-:]+$/.test(s))) return null;
+  const cells: string[][] = [];
+  // Visit only actual cells. Padding every short row to a long header would cost width times height.
+  const numeric: boolean[] = [];
+  let next = index + 2;
+  while (lines[next]?.includes('|')) {
+    const row = cellsOf(lines[next++]);
+    if (!row.some(Boolean)) continue;
+    cells.push(row);
+    row.forEach((cell, col) => {
+      if (cell && numeric[col] !== false) numeric[col] = NUMBER.test(cell);
+    });
+  }
+  const alignment = rule.map((s, col) => {
+    if (numeric[col] || (s.endsWith(':') && !s.startsWith(':'))) return 'right';
+    return s.startsWith(':') && s.endsWith(':') ? 'center' : 'left';
+  });
+  return { block: { type: 'table', header, alignment, cells }, next };
+}
+
+export function parseMarkdown(src: string, { tables = false, streaming = false } = {}): BlockNode[] {
   const lines = src.split(/\r?\n/);
   const blocks: BlockNode[] = [];
+  // Locate the unfinished tail once. A real table or code block below still consumes its own lines.
+  let tail = lines.length;
+  if (tables && streaming) {
+    while (tail && !lines[tail - 1].trim()) tail--;
+    while (tail && lines[tail - 1].trimStart().startsWith('|')) tail--;
+  }
   let paragraph: string[] = [];
 
   const flushParagraph = () => {
@@ -146,12 +204,13 @@ export function parseMarkdown(src: string): BlockNode[] {
   while (i < lines.length) {
     const line = lines[i];
 
-    const fence = FENCE.exec(line);
+    const marker = tables && line.trimStart().startsWith('~~~') ? /^\s*~~~(.*)$/ : FENCE;
+    const fence = marker.exec(line);
     if (fence) {
       flushParagraph();
       const body: string[] = [];
       i += 1;
-      while (i < lines.length && !FENCE.test(lines[i])) {
+      while (i < lines.length && !marker.test(lines[i])) {
         body.push(lines[i]);
         i += 1;
       }
@@ -159,6 +218,17 @@ export function parseMarkdown(src: string): BlockNode[] {
       const lang = fence[1].trim();
       blocks.push({ type: 'codeblock', value: body.join('\n'), ...(lang ? { lang } : {}) });
       continue;
+    }
+
+    if (tables) {
+      const table = tableAt(lines, i);
+      if (table) {
+        flushParagraph();
+        blocks.push(table.block);
+        i = table.next;
+        continue;
+      }
+      if (i >= tail) break;
     }
 
     const heading = HEADING.exec(line);

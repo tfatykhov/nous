@@ -43,7 +43,8 @@ again. Nothing tells a client when that is: offer a button that reads again.
 | `client_id` | On a user message and a `new` marker, the `client_id` it was sent with; null when there was none. |
 | `session` | The id of the session it belongs to; null on a `new` marker. |
 | `at` | When the message was accepted (ISO 8601 with an offset). A reply has the time of its question, also when it had to wait. |
-| `activity` | While `status` is `running`: `{"state": "waiting" \| "thinking" \| "writing" \| "tool", "tool"?: name}` (`tool` only for state `tool`); else null. |
+| `activity` | While `status` is `running`: `{"state": "waiting" \| "thinking" \| "writing" \| "tool", "tool"?: name}` (`tool` only for state `tool`, with `other` for an unknown name); else null. |
+| `steps` | Reply progress as described below. Null while queued, on old messages and when no steps remain. |
 | `parts` | The message itself, in reading order. |
 
 Every field is always there; one without a value is null, and `parts` may be empty. A reply that breaks off (`stopped`,
@@ -52,9 +53,9 @@ card that was closed since:
 
 ```json
 {"id": 40, "role": "new", "origin": "telegram", "status": "done", "reply_to": null, "client_id": null,
- "session": null, "at": "2026-01-05T09:00:00+00:00", "activity": null, "parts": []}
+ "session": null, "at": "2026-01-05T09:00:00+00:00", "activity": null, "steps": null, "parts": []}
 {"id": 42, "role": "assistant", "origin": "companion", "status": "done", "reply_to": 41, "client_id": null,
- "session": "5f0c...", "at": "2026-01-05T09:00:04+00:00", "activity": null, "parts": [
+ "session": "5f0c...", "at": "2026-01-05T09:00:04+00:00", "activity": null, "steps": null, "parts": [
   {"type": "text", "text": "Here is the week:"},
   {"type": "surface", "surface_id": "nous:chat:micro_app:ab12cd", "title": "Week 2", "kind": "micro_app",
    "state": "closed", "message": "This was answered or closed."}]}
@@ -84,8 +85,12 @@ Rules for parts:
 - A card can be in several messages, once in each: `title` is as old as the message, the card shows what it is now.
 
 The text of a reply is Markdown: headings, bold, italic, code, code blocks, flat bullet and numbered lists, and links.
-Tables are turned into lists before a client gets them, with `–` for an empty cell; one in a code block, a quote or a
-list item can stay as written. A numbered list starts with the number of its first line. Other marks can still occur
+A client that draws tables sends `tables=1` on every read, including older pages. This preserves Markdown tables in
+assistant text. With any other value or no parameter, the server converts them to lists, with `–` for an empty cell.
+Tables inside code blocks stay as written. A table has a header followed by a matching row of dashes and optional
+alignment colons. Outside pipes are optional. A backslash before a pipe makes it part of the cell. Keep extra cells
+and empty positions. While streaming, hold back only a final group of pipe-led lines that has yet to form a table.
+Show all remaining text at the end. See [table examples](../../tests/fixtures/chat/tables.json). A numbered list starts with the number of its first line. Other marks can still occur
 (quotes, nested lists): show them as written, never drop them. The text of a `user` message is not Markdown: show it as
 it was typed.
 
@@ -106,6 +111,29 @@ them:
   Only `CHAT_OFF` means switched off. A client that has never had an answer of the chat may keep the way to it hidden
   (the server can be older than the chat), but asks again from time to time.
 
+## Reply progress
+
+The optional timeline sits beside `parts`. Continue to use `activity` when the timeline is absent. For example,
+
+```json
+{"seconds": 18.2, "items": [
+  {"kind":"memory","label":"Looked in memory","detail":null,"state":"done","seconds":3.2,"count":1},
+  {"kind":"search","label":"Searching the web","detail":"To check the opening times","state":"running","seconds":15,"count":1}
+]}
+```
+
+- `seconds` measures elapsed work, excluding the queue. Each item also has its own elapsed seconds. Count on from
+  the received values using a local monotonic clock while the reply and the relevant step are running. A change in
+  progress wakes a read. The clock alone does not. Only the last item can be running.
+- Show the server's `label` as text. The stable `kind` groups related tools. Adjacent successful calls of one kind
+  share a line, a total duration and a `count`. The optional `detail` is the latest redacted reason, up to 120
+  characters. Never infer a reason from a tool name or show an argument.
+- Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call
+  stands alone. A restart stops the last saved running step. The server drops thinking under ten seconds when it ends.
+  Writing is part of the total only. The list stops growing at 40 lines.
+- A finished summary counts lines. Subtract the displayed whole seconds from the whole total for thinking and writing.
+  [Example replies and display lines](../../tests/fixtures/chat/steps.json) are shared by clients.
+
 ## Reading
 
 `GET /conversation/messages` with `before`, `after` (a message id), `limit` and `seen`. `limit` of 0 or below counts
@@ -119,8 +147,8 @@ highest id you hold is a safe place to read on from.
 
 The loop, while the chat is on the screen:
 
-1. First read, with no parameters: the newest page (50 messages). Keep its `rev` as `seen`. `more` true: older messages
-   exist. If this read fails as in step 7, wait and do it again.
+1. Fetch the newest page (50 messages), sending only `tables=1` if supported. Keep its `rev` as `seen`. When `more`
+   is true, older messages exist. If this read fails as in step 7, wait and do it again.
 2. Next read: `seen`, and `after` = the highest `id` you hold (0 for an empty chat), or one below the lowest `id` of a
    message you hold as `running`, whichever is lower. Put each message in its place by `id`, replacing one you hold.
 3. When nothing has changed since `seen`, that read waits up to 20 seconds for a change and then answers with the same

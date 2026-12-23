@@ -38,6 +38,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from nous.api.chat_steps import Steps, activity_name, interrupted
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
 from nous.heart.result_inbox import derive_channel
 from nous.storage.models import A2uiSurface, ChatMessage
@@ -74,6 +75,7 @@ class Turn:
     session_id: str
     device_id: Any = None  # the paired phone that sent it: taking its permission back ends the reply
     parts: list[dict[str, Any]] = field(default_factory=list)
+    steps: Steps = field(default_factory=Steps)
     activity: str = "waiting"
     tool: str = ""
     new_paragraph: bool = False
@@ -371,24 +373,30 @@ class OwnerChat:
     async def _take(self, turn: Turn, event: Any) -> None:
         # A tool can run long, so the text before it is saved as it starts: once, not for each of several in a row.
         text_ends = event.type == "tool_start" and not turn.new_paragraph
+        reason = _clean(event.reason) if event.type == "tool_run" and event.reason else None
+        progress = turn.steps.take(event, reason)
         changed = True
         if event.type in ("text_delta", "text"):  # "text" is a censor's refusal
             turn.write(event.text)
             turn.activity = "writing"
         elif event.type == "tool_start":
-            turn.activity, turn.tool, turn.new_paragraph = "tool", event.tool_name, True
+            turn.activity, turn.tool, turn.new_paragraph = "tool", activity_name(event.tool_name), True
         elif event.type == "tool_end" and event.tool_name == "send_file" and event.tool_input.get("file_path"):
             turn.write(f"Sent to Telegram: {os.path.basename(str(event.tool_input['file_path']))}")
             turn.new_paragraph = True
             text_ends = True  # saved at once, as the text before a tool is
+        elif event.type in ("work_start", "tool_run"):
+            changed = False  # internal events leave the legacy activity alone
         elif event.type in ("thinking_start", "redacted_thinking") or turn.activity == "waiting":
             turn.activity = "thinking"
         else:
             changed = False
-        if changed:
+        if changed or progress:
             self._note_change()
         # On every event, also a keepalive: a long tool call must not leave the text before it unsaved.
-        if turn.parts and (text_ends or time.monotonic() - turn.saved_at > SAVE_SECONDS):
+        if (turn.parts or turn.steps.items) and (
+            text_ends or (event.type == "tool_run" and progress) or time.monotonic() - turn.saved_at > SAVE_SECONDS
+        ):
             turn.saved_at = time.monotonic()
             await self._save(turn, "running")
 
@@ -397,6 +405,7 @@ class OwnerChat:
         if turn.finished:
             return
         turn.finished = True
+        turn.steps.finish()
         turn.write(text)
         if status == "interrupted" and turn.stopped:
             status = "stopped"
@@ -418,7 +427,7 @@ class OwnerChat:
                 await s.execute(
                     update(ChatMessage)
                     .where(ChatMessage.id == turn.id)
-                    .values(parts=parts, status=status, updated_at=datetime.now(UTC))
+                    .values(parts=parts, steps=turn.steps.snapshot(), status=status, updated_at=datetime.now(UTC))
                 )
                 await s.commit()
             return True
@@ -560,6 +569,7 @@ class OwnerChat:
         after: int | None = None,
         seen: str | None = None,
         limit: int = 50,
+        tables: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -612,7 +622,7 @@ class OwnerChat:
             "reset": False,
             "more": more,
             "open_surfaces": sorted(surface_id for surface_id, status in states.items() if status == "live"),
-            "messages": [_message(row, running.get(row.id), parts[row.id], states) for row in rows],
+            "messages": [_message(row, running.get(row.id), parts[row.id], states, tables) for row in rows],
         }
 
 
@@ -625,21 +635,24 @@ def _surface(part: dict[str, Any], status: str | None) -> dict[str, Any]:
     return {**part, "state": "closed", "message": message}
 
 
-def _shown_part(role: str, part: dict[str, Any], states: dict[str, str]) -> dict[str, Any]:
+def _shown_part(role: str, part: dict[str, Any], states: dict[str, str], tables: bool) -> dict[str, Any]:
     if part["type"] == "surface":
         return _surface(part, states.get(part["surface_id"]))
     if part["type"] == "text" and role == "assistant":
-        return {**part, "text": tables_to_lists(_clean(part["text"]))}  # no client draws a table
+        text = _clean(part["text"])
+        return {**part, "text": text if tables else tables_to_lists(text)}
     return part
 
 
 def _message(
-    row: ChatMessage, turn: Turn | None, parts: list[dict[str, Any]], states: dict[str, str]
+    row: ChatMessage, turn: Turn | None, parts: list[dict[str, Any]], states: dict[str, str], tables: bool
 ) -> dict[str, Any]:
     status, activity = row.status, None
+    steps = turn.steps.snapshot() if turn else row.steps
     if status == "running":
         if turn is None:
             status = "interrupted"
+            steps = interrupted(steps)
         else:
             activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
     return {
@@ -651,8 +664,9 @@ def _message(
         "session": row.session_id,
         "at": row.created_at.isoformat(),
         "activity": activity,
+        "steps": steps,
         "client_id": row.client_key if row.role in ("user", "new") else None,
-        "parts": [_shown_part(row.role, part, states) for part in parts],
+        "parts": [_shown_part(row.role, part, states, tables) for part in parts],
     }
 
 
@@ -738,6 +752,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 after=after,
                 seen=request.query_params.get("seen"),
                 limit=limit,
+                tables=request.query_params.get("tables") == "1",
                 recheck=lambda: recheck(request, "/conversation/messages"),
             )
         except Refused:

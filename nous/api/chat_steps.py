@@ -1,0 +1,168 @@
+"""Owner chat progress. Only fixed words, durations and the runner's redacted reason leave here."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from nous.api.tool_classes import TOOL_CLASSES, mcp_tool_background
+from nous.api.tool_loading import LOADER_NAME
+from nous.tool_names import CHANGED_TOOLS
+
+# Tools without a plain description (including writes to memory) use the generic line.
+_WORDS = {
+    "think": ("Thinking", "Thought", ()),
+    "memory": (
+        "Looking in memory",
+        "Looked in memory",
+        ("recall_deep", "get_procedure", "list_decisions", "read_skill"),
+    ),
+    "search": ("Searching the web", "Searched the web", ("web_search",)),
+    "page": ("Reading a web page", "Read a web page", ("web_fetch",)),
+    "browser": ("Using the browser", "Used the browser", ("browser_task",)),
+    "command": ("Running a command", "Ran a command", ("bash", "run_python", "box_run", "db_query")),
+    "file": (
+        "Working with files",
+        "Worked with files",
+        ("read_file", "write_file", "read_goal_file", "box_keep", "ingest_document"),
+    ),
+    "card": ("Building a card", "Built a card", ("compose_surface", "push_surface")),
+    "send": ("Sending a file", "Sent a file", ("send_file",)),
+    "helper": ("Waiting for a helper task", "Waited for a helper task", ("spawn_sync", "spawn_task")),
+    "service": ("Using a connected service", "Used a connected service", ()),
+    "other": ("Using a tool", "Used a tool", ()),
+}
+_KINDS = {name: kind for kind, (_, _, names) in _WORDS.items() for name in names}
+_LIMIT = 40
+
+
+def activity_name(name: str) -> str:
+    """Keep known tool names for older clients, but never echo a name invented by the model."""
+    if name in TOOL_CLASSES or name in CHANGED_TOOLS or name == LOADER_NAME or mcp_tool_background(name) is not None:
+        return name
+    return "other"
+
+
+@dataclass
+class _Step:
+    kind: str
+    start: float
+    detail: str | None = None
+    state: str = "running"
+    seconds: float = 0
+    count: int = 1
+
+    def show(self, now: float) -> dict[str, Any]:
+        running = self.state == "running"
+        label = _WORDS[self.kind][0 if running else 1]
+        if self.count > 1:
+            label += f", {self.count} times"
+        return {
+            "kind": self.kind,
+            "label": label,
+            "detail": self.detail,
+            "state": self.state,
+            "seconds": round(now - self.start if running else self.seconds, 1),
+            "count": self.count,
+        }
+
+
+@dataclass
+class Steps:
+    """A turn's timeline. Only the last line can be running."""
+
+    items: list[_Step] = field(default_factory=list)
+    start: float | None = None
+    end: float | None = None
+
+    @property
+    def running(self) -> _Step | None:
+        return self.items[-1] if self.items and self.items[-1].state == "running" else None
+
+    def _open(self, kind: str, now: float) -> None:
+        if len(self.items) < _LIMIT:
+            self.items.append(_Step(kind, now))
+
+    def _close(self, now: float, state: str = "done") -> None:
+        step = self.running
+        if not step:
+            return
+        step.seconds = now - step.start
+        step.state = state
+        if step.kind == "think":
+            if step.seconds < 10:
+                self.items.pop()
+        elif len(self.items) > 1 and state == "done":
+            previous = self.items[-2]
+            if previous.kind == step.kind and previous.state == "done":
+                previous.seconds += step.seconds
+                previous.count += 1
+                previous.detail = step.detail
+                self.items.pop()
+
+    def take(self, event: Any, reason: str | None) -> bool:
+        """Consume one runner event. Elapsed time alone never wakes a waiting client."""
+        now = time.monotonic()
+        started = self.start is None
+        if started:
+            self.start = now
+            self._open("think", now)
+        active = self.running
+        thinking = active and active.kind == "think"
+        if event.type in ("text_delta", "text"):
+            if thinking:
+                self._close(now)
+            return bool(thinking)
+        if event.type in ("thinking_start", "redacted_thinking") and not active:
+            self._open("think", now)
+            return bool(self.running)
+        if event.type not in ("tool_start", "tool_run", "tool_end") or event.tool_name == LOADER_NAME:
+            return started
+        if event.type == "tool_end":
+            if not active or thinking:
+                return False
+            self._close(now, "failed" if event.is_error else "done")
+            self._open("think", now)
+            return True
+
+        name = event.tool_name
+        kind = "service" if name.startswith("mcp__") else _KINDS.get(name, "other")
+        if thinking:
+            self._close(now)
+        elif active:
+            # All starts of a model answer can precede its first execution. Keep just the first.
+            if event.type == "tool_start":
+                return False
+            if active.kind != kind:
+                self.items.pop()  # the resolved alias supersedes the provisional line
+        if not self.running:
+            self._open(kind, now)
+        if self.running and reason:
+            self.running.detail = reason if len(reason) <= 120 else reason[:121].rpartition(" ")[0] or None
+        return bool(self.running)
+
+    def finish(self) -> None:
+        """Freeze the timeline before saving, including a cancellation or a model error."""
+        self.end = time.monotonic()
+        self._close(self.end, "stopped")
+
+    def snapshot(self) -> dict[str, Any] | None:
+        """Return a detached copy for a read or a save."""
+        if not self.items or self.start is None:
+            return None
+        now = self.end if self.end is not None else time.monotonic()
+        return {"seconds": round(now - self.start, 1), "items": [step.show(now) for step in self.items]}
+
+
+def interrupted(steps: dict[str, Any] | None) -> dict[str, Any] | None:
+    """End the last saved line after a restart, keeping its last known duration."""
+    if steps and steps["items"] and steps["items"][-1]["state"] == "running":
+        last = steps["items"][-1]
+        if last["kind"] == "think" and last["seconds"] < 10:
+            steps["items"].pop()
+            if not steps["items"]:
+                return None
+        else:
+            last.update(state="stopped", label=_WORDS[last["kind"]][1])
+    return steps
