@@ -22,46 +22,102 @@ sealed interface Block {
 }
 
 object Markdown {
-    private val UNORDERED = JsRegex.compile("""^\s*[-*+]\s+(.*)$""")
-    private val ORDERED = JsRegex.compile("""^\s*(\d+)[.)]\s+(.*)$""")
-    private val HEADING = JsRegex.compile("""^(#{1,6})\s+(.*)$""")
+    // `(?!\s)`: the spaces are taken whole, so the time grows evenly with the length.
+    private val UNORDERED = JsRegex.compile("""^\s*[-*+]\s+(?!\s)(.*)$""")
+    // Ten digits or more are no number of a list: such a line is shown as it is.
+    private val ORDERED = JsRegex.compile("""^\s*(\d{1,9})[.)]\s+(?!\s)(.*)$""")
+    private val HEADING = JsRegex.compile("""^(#{1,6})\s+(?!\s)(.*)$""")
     private val FENCE = JsRegex.compile("""^\s*```(.*)$""")
-    private val LINK = JsRegex.compile("""^\[([^\]]*)\]\(([^)]*)\)""")
+    // In code, and between two digits ("30*20*10"), a star is a star. {1,99}: bounded, so that Android reads a row of any length.
+    private val PLAIN_STARS = JsRegex.compile("""`[^`]*`|(?<=\d)\*{1,99}(?=\d)""")
 
     fun isSafeUrl(url: String): Boolean = JsRegex.compile("""^(https?:|mailto:)""", RegexOption.IGNORE_CASE).containsMatchIn(url.trim())
 
-    fun parseInline(src: String): List<Inline> {
+    /** A further backtick makes the line text with code in it: "```npm i```". FENCE stays wider, the server escapes every line it matches (card_text). */
+    private fun fenceOf(line: String) = FENCE.find(line)?.takeIf { '`' !in it.groupValues[1].trimStart('`') }
+
+    private inline fun String.until(from: Int, stop: (Char) -> Boolean): Int { var at = from; while (at < length && !stop(this[at])) at += 1; return at }
+    private fun String.starsEnd(from: Int) = until(from) { it != '*' }
+    private fun String.spaceAt(at: Int) = at == length || this[at].isWhitespace()
+
+    /** Where the star [mark] at [at] closes, or -1. A star after a space closes nothing: it is plain, or it opens something itself. */
+    private fun String.closing(mark: String, at: Int): Int {
+        var end = indexOf(mark, at + mark.length)
+        while (end > 0 && spaceAt(end - 1)) {
+            var after = starsEnd(end)
+            if (!spaceAt(after)) {
+                // A longer mark, bold inside italic, is passed over as a whole. The same mark once more leaves this one open.
+                val inner = if (after - end in mark.length + 1..3) closing(substring(end, after), end) else -1
+                if (inner < 0) return -1
+                after += inner - end
+            }
+            end = indexOf(mark, after)
+        }
+        return end
+    }
+
+    /** Where the address at [from] ends. It may hold one pair of brackets: `Foo_(bar)`. */
+    private fun String.addressEnd(from: Int): Int {
+        fun part(at: Int) = until(at) { it.isWhitespace() || it in "()<>\"`" }
+        val open = part(from)
+        if (getOrNull(open) != '(') return open
+        val close = part(open + 1)
+        return if (getOrNull(close) == ')') part(close + 1) else open
+    }
+
+    /** [inLabel]: [src] is the label of a link; an address in it is no link of its own. */
+    fun parseInline(src: String, inLabel: Boolean = false): List<Inline> {
+        val marks = PLAIN_STARS.replace(src) { ".".repeat(it.value.length) }   // `src` without its code and its plain stars
         val out = mutableListOf<Inline>()
         val buffer = StringBuilder()
         fun flush() { if (buffer.isNotEmpty()) { out.add(Inline.Text(buffer.toString())); buffer.setLength(0) } }
+        fun next(c: Char, from: Int) = src.indexOf(c, from).let { if (it < 0) src.length else it }
+        // The next `]` and `)`, or the end of the text. Kept until passed, so the time grows evenly with the length.
+        var bracket = -1
+        var paren = -1
+        var stars = -1   // where the stars at `i` end, kept in the same way
         var i = 0
         while (i < src.length) {
-            val rest = src.substring(i)
-            if (rest[0] == '`') {
-                val end = rest.indexOf('`', 1)
-                if (end > 0) { flush(); out.add(Inline.Code(rest.substring(1, end))); i += end + 1; continue }
+            if (src[i] == '`') {
+                val end = src.indexOf('`', i + 1)
+                if (end > i) { flush(); out.add(Inline.Code(src.substring(i + 1, end))); i = end + 1; continue }
             }
-            if (rest[0] == '[') {
-                val m = LINK.find(rest)
-                if (m != null) {
+            if (src[i] == '[') {
+                if (bracket < i) bracket = next(']', i)
+                if (paren < bracket) paren = next(')', bracket)
+                if (paren < src.length && src[bracket + 1] == '(' && marks[paren] == ')') {   // a link does not end inside code
+                    if (buffer.endsWith('!')) buffer.setLength(buffer.length - 1)   // a picture, shown as a link
                     flush()
-                    val label = parseInline(m.groupValues[1])
-                    val href = m.groupValues[2].trim()
-                    if (isSafeUrl(href)) out.add(Inline.Link(href, label)) else out.addAll(label)
-                    i += m.value.length; continue
+                    val address = src.addressEnd(bracket + 2)
+                    val end = if (src.getOrNull(address) == ')') address else paren
+                    val text = src.substring(i + 1, bracket)
+                    val label = parseInline(text, inLabel = true)
+                    val href = src.substring(bracket + 2, end).trim()
+                    if (isSafeUrl(href)) out.add(Inline.Link(href, label.ifEmpty { listOf(Inline.Text(href)) }))
+                    else { out.addAll(label); if (href != "" && href != text.trim('`')) buffer.append(if (label.isEmpty()) "($href)" else " ($href)") }
+                    i = end + 1; continue
                 }
             }
-            if (rest.startsWith("***")) {
-                val end = rest.indexOf("***", 3)
-                if (end > 3) { flush(); out.add(Inline.Strong(listOf(Inline.Em(parseInline(rest.substring(3, end)))))); i += end + 3; continue }
+            if (src[i] == 'h' && !inLabel && (src.startsWith("http://", i) || src.startsWith("https://", i))) {
+                // A full stop, question mark or quotation mark behind the address belongs to the sentence.
+                val href = src.substring(i, src.addressEnd(i)).trimEnd { !it.isLetterOrDigit() && it !in "/)=&#+-_~" }
+                if (href.substringAfter("//") != "") { flush(); out.add(Inline.Link(href, listOf(Inline.Text(href)))); i += href.length; continue }
             }
-            if (rest.startsWith("**")) {
-                val end = rest.indexOf("**", 2)
-                if (end > 2) { flush(); out.add(Inline.Strong(parseInline(rest.substring(2, end)))); i += end + 2; continue }
+            if (src[i] == '*') {
+                if (stars <= i) stars = src.starsEnd(i)
+                if (src.spaceAt(stars) || marks[i] != '*') { buffer.append(src, i, stars); i = stars; continue }   // a star before a space opens nothing, nor does a plain one
             }
-            if (rest[0] == '*') {
-                val end = rest.indexOf('*', 1)
-                if (end > 1) { flush(); out.add(Inline.Em(parseInline(rest.substring(1, end)))); i += end + 1; continue }
+            if (src.startsWith("***", i)) {
+                val end = marks.closing("***", i)
+                if (end > i + 3) { flush(); out.add(Inline.Strong(listOf(Inline.Em(parseInline(src.substring(i + 3, end), inLabel))))); i = end + 3; continue }
+            }
+            if (src.startsWith("**", i)) {
+                val end = marks.closing("**", i)
+                if (end > i + 2) { flush(); out.add(Inline.Strong(parseInline(src.substring(i + 2, end), inLabel))); i = end + 2; continue }
+            }
+            if (src[i] == '*' && !buffer.endsWith('*')) {   // a star behind a plain star opens nothing
+                val end = marks.closing("*", i)
+                if (end > i + 1) { flush(); out.add(Inline.Em(parseInline(src.substring(i + 1, end), inLabel))); i = end + 1; continue }
             }
             buffer.append(src[i]); i += 1
         }
@@ -81,12 +137,14 @@ object Markdown {
         var i = 0
         while (i < lines.size) {
             val line = lines[i]
-            val fence = FENCE.find(line)
+            val fence = fenceOf(line)
             if (fence != null) {
                 flushParagraph()
                 val body = mutableListOf<String>()
+                val ticks = "```" + fence.groupValues[1].takeWhile { it == '`' }
                 i += 1
-                while (i < lines.size && !FENCE.containsMatchIn(lines[i])) { body.add(lines[i]); i += 1 }
+                // Only backticks end it, at least as many as began it: "```bash" in between is a line of the block.
+                while (i < lines.size && !lines[i].trim().let { it.startsWith(ticks) && it.all { c -> c == '`' } }) { body.add(lines[i]); i += 1 }
                 i += 1
                 val lang = fence.groupValues[1].trim()
                 blocks.add(Block.CodeBlock(body.joinToString("\n"), lang.ifEmpty { null }))
@@ -105,8 +163,12 @@ object Markdown {
                 var start = 1
                 while (i < lines.size) {
                     val m = (if (ordered) ORDERED else UNORDERED).find(lines[i]) ?: break
-                    // The first number counts. One with more than 9 digits is ignored: counting on from it could overflow.
-                    if (ordered && items.isEmpty()) start = m.groupValues[1].toIntOrNull()?.takeIf { it < 1_000_000_000 } ?: 1
+                    if (ordered) {
+                        val number = m.groupValues[1].toInt()
+                        if (items.isEmpty()) start = number
+                        // Numbers are shown as written: one that does not count on starts a list of its own. Only "1. 1. 1." counts by itself.
+                        else if (number != start + items.size && (number != start || !lines[i - 1].startsWith(lines[i].removeSuffix(m.groupValues[2])))) break
+                    }
                     items.add(parseInline(m.groupValues.last())); i += 1
                 }
                 blocks.add(Block.ListBlock(ordered, items, start))

@@ -169,7 +169,7 @@ fun LivePill(connection: Connection, refused: Refusal?) {
     Text(word, style = NousType.pill, color = if (lost) t.warn else t.bar, modifier = Modifier.background(if (lost) t.warnTint else t.barSoft, CircleShape).padding(horizontal = 10.dp, vertical = 3.dp).semantics { contentDescription = "Connection: ${word.lowercase()}" })
 }
 
-/** "Cards" and "Settings", on both screens. Chat becomes the first item when it exists. */
+/** "Chat", "Cards" and "Settings", on these three screens. */
 @Composable
 fun BottomBar(route: Route, needsYou: Int, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
@@ -179,6 +179,7 @@ fun BottomBar(route: Route, needsYou: Int, navigate: (Route) -> Unit) {
     Column(Modifier.fillMaxWidth().background(t.bg)) {
         Hairline()
         EvenRow(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Dimens.edge, vertical = 8.dp)) {
+            BarItem("Chat", route == Route.Chat, high, spoken = "Chat", onClick = { navigate(Route.Chat) })
             BarItem("Cards", route == Route.Inbox, high, spoken = "Cards" + (if (needsYou > 0) ", $needsYou ${if (needsYou == 1) "needs" else "need"} you" else ""), onClick = { navigate(Route.Inbox) }) {
                 if (needsYou > 0) Text(
                     "$needsYou", style = NousType.count, color = t.onAccent, textAlign = TextAlign.Center,
@@ -200,7 +201,7 @@ private fun BarItem(label: String, current: Boolean, high: Dp, spoken: String, o
             .then(if (current) Modifier.background(t.surface) else Modifier)
             .then(if (current && !t.light) Modifier.border(1.dp, t.border, CircleShape) else Modifier)
             .clickable(role = Role.Tab, onClick = onClick)
-            .heightIn(min = high).padding(10.dp)
+            .heightIn(min = high).padding(horizontal = 6.dp, vertical = 10.dp)   // 6, so that three fit side by side at 200% text
             .semantics(mergeDescendants = true) { selected = current; contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {

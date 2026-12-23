@@ -1,6 +1,7 @@
 package us.fatykhov.nous.companion.ui.catalog
 
 import android.os.SystemClock
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -21,7 +22,6 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
@@ -54,11 +55,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -119,41 +123,49 @@ fun TextView(node: Node.Render) {
     // Inside a button the words are the button's label and look like it.
     val ink = LocalButtonInk.current
     val style = when { ink != null -> LocalTextStyle.current.copy(color = ink); caption -> NousType.small.copy(color = t.muted); else -> NousType.body.copy(color = t.text) }
-    Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (b in Markdown.parse(raw)) when (b) {
+    val read = remember(raw) { Markdown.parse(raw) }
+    val blocks = if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) read.map { if (it is Block.CodeBlock) Block.Paragraph(listOf(Inline.Text(it.value))) else it } else read
+    MarkdownBlocks(blocks, style.color, style, Modifier.weightOf(node)) { UrlOpener.open(host.graph.appContext, it) }
+}
+
+/** The text of a card or of a reply, block by block. */
+@Composable
+internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, modifier: Modifier = Modifier, onLink: (String) -> Unit) {
+    val t = LocalNousTheme.current; val style = base.copy(color = color)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (b in blocks) when (b) {
             is Block.Heading -> {
                 val title = when (b.level) { 1 -> NousType.screenTitle; 2 -> NousType.cardTitle; 3 -> NousType.group; else -> NousType.section }
-                InlineText(b.children, title.copy(color = style.color), Modifier.semantics { heading() })
+                InlineText(b.children, title.copy(color = style.color), Modifier.semantics { heading() }, onLink)
             }
-            is Block.Paragraph -> InlineText(b.children, style)
+            is Block.Paragraph -> InlineText(b.children, style, onLink = onLink)
             is Block.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 b.items.forEachIndexed { i, item ->
-                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", style = style); InlineText(item, style) }
+                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", style = style); InlineText(item, style, onLink = onLink) }
                 }
             }
             is Block.CodeBlock ->
-                if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) Text(b.value, style = style)
-                else Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
+                Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
         }
     }
 }
 
 @Composable
-private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier = Modifier) {
-    val t = LocalNousTheme.current; val host = LocalSurfaceHost.current
-    val links = mutableListOf<Pair<IntRange, String>>()
+private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier = Modifier, onLink: (String) -> Unit) {
+    val t = LocalNousTheme.current
+    // In a button's label a link would take the tap from the button.
+    val inButton = LocalButtonInk.current != null
     val text = buildAnnotatedString {
         fun walk(ns: List<Inline>) { for (n in ns) when (n) {
             is Inline.Text -> append(n.value)
             is Inline.Strong -> withStyle(NousType.strong) { walk(n.children) }
             is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(n.children) }
             is Inline.Code -> withStyle(SpanStyle(fontFamily = t.mono, background = t.surfaceHover)) { append(n.value) }
-            is Inline.Link -> { val s = length; withStyle(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline)) { walk(n.children) }; links.add((s until length) to n.href) }
+            is Inline.Link -> if (inButton) walk(n.children) else withLink(LinkAnnotation.Clickable(n.href, TextLinkStyles(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline))) { onLink(n.href) }) { walk(n.children) }
         } }
         walk(nodes)
     }
-    if (links.isEmpty()) Text(text, modifier, style = style)
-    else ClickableText(text, modifier, style = style) { off -> links.firstOrNull { off in it.first }?.let { UrlOpener.open(host.graph.appContext, it.second) } }
+    Text(text, modifier, style = style)
 }
 
 // ------------------------------------------------------------ Layouts
@@ -363,9 +375,9 @@ internal fun wordsOn(host: SurfaceHost, id: JsonElement?, scope: Scope?): String
     return words.filter { it.isNotEmpty() }.joinToString(" ")
 }
 
-/** What the person answers with this press: the text they typed, if it goes along, else the words on the button. */
+/** What the person answers with this press: the text they typed, if it goes along and was not hidden, else the words on the button. */
 private fun answerOf(host: SurfaceHost, node: Node.Render, context: JsonObject): String {
-    val fields = host.surface?.components?.values.orEmpty().filter { it.str("component") == "TextField" }.map { it["value"] }
+    val fields = host.surface?.components?.values.orEmpty().filter { it.str("component") == "TextField" && it.str("variant") != "obscured" }.map { it["value"] }
     val typed = context.values.firstOrNull { it in fields }?.let { host.resolve(it, node.scope, pressed = false)?.stringOrNull }
     return typed?.trim()?.ifEmpty { null } ?: wordsOn(host, node.props["child"], node.scope).removeSuffix(" (recommended)").ifEmpty { "done" }
 }
@@ -384,8 +396,9 @@ private class Steady(private val list: CardList) {
     fun changed() { since = SystemClock.uptimeMillis() }
     val watch = Modifier.onGloballyPositioned {
         at = it
-        val now = Rect(it.positionInRoot() + Offset(0f, list.scroll.value.toFloat()), it.size.toSize())   // where it is in the list, however far that is scrolled
-        if (now != place) { place = now; changed() }
+        val page = list.scroll as? ScrollState   // the chat cannot tell how far it is scrolled: what moves there while it scrolls has not changed its place
+        val now = Rect(it.positionInRoot() + Offset(0f, page?.value?.toFloat() ?: 0f), it.size.toSize())   // where it is in the list, however far that is scrolled
+        if (now != place) { place = now; if (page != null || !list.scroll.isScrollInProgress) changed() }
     }.pointerInput(Unit) { awaitEachGesture { downAt = null; awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); downAt = SystemClock.uptimeMillis() } }
     val onScreen get() = at?.let { it.isAttached && !it.boundsInRoot().isEmpty } == true
     /** Counts from the moment the finger came down, not from when it is lifted. A key or a screen reader has no finger. */

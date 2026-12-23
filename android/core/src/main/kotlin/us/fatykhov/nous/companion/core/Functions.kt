@@ -77,7 +77,7 @@ fun interface UrlOpener { fun open(url: String) }
 class Functions(
     private val fmt: Formatter = JvmFormatter,
     private val opener: UrlOpener = UrlOpener { },
-    private val zone: ZoneId = ZoneId.of("UTC"),
+    private val zone: () -> ZoneId = { ZoneId.of("UTC") },   // asked at every date: a phone travels, and the app's process lives on
 ) {
     companion object {
         fun isFunctionCall(v: JsonElement?): Boolean = v is JsonObject && v["call"]?.stringOrNull != null
@@ -326,15 +326,15 @@ class Functions(
 
     /** Minimal CLDR pattern formatter. Date-only strings are CALENDAR dates (local, not UTC midnight). */
     fun formatDateCldr(value: JsonElement?, pattern: String): String {
-        val raw = toDisplayString(value)
+        val raw = toDisplayString(value); val here = zone()
         val d: ZonedDateTime = JsRegex.compile("""^(\d{4})-(\d{2})-(\d{2})$""").find(raw)?.let { m ->
             // A date that matches the shape but is not a calendar date (2025-02-30) is ""
             // — the web's `Number.isNaN(date.getTime())` check — never a throw that aborts a render.
-            try { LocalDate.of(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt()).atStartOfDay(zone) }
+            try { LocalDate.of(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt()).atStartOfDay(here) }
             catch (_: java.time.DateTimeException) { return "" }
         } ?: run {
-            try { OffsetDateTime.parse(raw).atZoneSameInstant(zone) } catch (_: Exception) {
-                try { LocalDateTime.parse(raw).atZone(zone) } catch (_: Exception) { return "" }
+            try { OffsetDateTime.parse(raw).atZoneSameInstant(here) } catch (_: Exception) {
+                try { LocalDateTime.parse(raw).atZone(here) } catch (_: Exception) { return "" }
             }
         }
         val h12 = ((d.hour + 11) % 12) + 1

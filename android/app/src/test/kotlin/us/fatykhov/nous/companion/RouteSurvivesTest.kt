@@ -2,12 +2,16 @@ package us.fatykhov.nous.companion
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Before
@@ -36,8 +40,40 @@ class RouteSurvivesTest {
         app.graph.store.connection = Connection.LIVE
     }
 
+    private val tapOnA = Intent(app, MainActivity::class.java).setData(Uri.parse("nouscompanion://s/a"))
+    private val inTheChat get() = rule.onNodeWithContentDescription("Message to Nous")
+
+    /** The app is open when the notification of the card "a" is tapped. */
+    private fun ActivityScenario<MainActivity>.tapNotification() {
+        onActivity { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it, tapOnA) }
+        rule.onNodeWithText("Words of a").assertExists()
+    }
+
+    @Test fun a_rebuilt_app_returns_to_the_chat() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            inTheChat.assertExists()
+            scenario.recreate()
+            inTheChat.assertExists()
+            scenario.tapNotification()   // over the chat, so Back leads there, also when Android builds the screen anew
+            scenario.recreate()
+            rule.onNodeWithText("Words of a").assertExists()
+            rule.onNodeWithText("Back").performClick()
+            inTheChat.assertExists()
+        }
+    }
+
+    @Test fun a_notification_over_the_cards_or_settings_leads_back_to_the_cards() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            for (screen in listOf("Cards", "Settings")) {
+                rule.onNode(hasText(screen) and hasClickAction()).performClick()
+                scenario.tapNotification()
+                rule.onNodeWithText("Back").performClick()
+                rule.onNodeWithText("Title b").assertExists()
+            }
+        }
+    }
+
     @Test fun a_rebuilt_screen_shows_the_card_that_was_open() {
-        val tapOnA = Intent(app, MainActivity::class.java).setData(Uri.parse("nouscompanion://s/a"))
         ActivityScenario.launch<MainActivity>(tapOnA).use { scenario ->
             rule.onNodeWithText("Words of a").assertExists()
             rule.onNodeWithText("Back").performClick()

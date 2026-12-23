@@ -1,0 +1,57 @@
+{
+  "rev": "k7-155",
+  "reset": false,
+  "more": false,
+  "open_surfaces": [],
+  "messages": [
+    {
+      "id": 219,
+      "role": "user",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": null,
+      "session": "s-4",
+      "at": "2026-12-22T18:10:00+00:00",
+      "activity": null,
+      "client_id": "7be1c0d2-5a48-4f6d-9a33-2d6f8c1e4b90",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Find a quiet hotel in Porto for the first weekend of March."
+        }
+      ]
+    },
+    {
+      "id": 220,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "running",
+      "reply_to": 219,
+      "session": "s-4",
+      "at": "2026-12-22T18:10:00+00:00",
+      "activity": {
+        "state": "tool",
+        "tool": "web_search"
+      },
+      "client_id": null,
+      "parts": [
+        {
+          "type": "text",
+          "text": "I am comparing four places."
+        }
+      ]
+    },
+    {
+      "id": 221,
+      "role": "new",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": null,
+      "session": null,
+      "at": "2026-12-22T18:11:30+00:00",
+      "activity": null,
+      "client_id": "0d9b6c38-41e7-4f2a-9c85-b7e3a1f4d620",
+      "parts": []
+    }
+  ]
+}

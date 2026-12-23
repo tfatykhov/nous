@@ -1,0 +1,70 @@
+{
+  "rev": "k7-158",
+  "reset": false,
+  "more": false,
+  "open_surfaces": [],
+  "messages": [
+    {
+      "id": 220,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "running",
+      "reply_to": 219,
+      "session": "s-4",
+      "at": "2026-12-22T18:10:00+00:00",
+      "activity": {
+        "state": "writing"
+      },
+      "client_id": null,
+      "parts": [
+        {
+          "type": "text",
+          "text": "I am comparing four places.\n\nThe quietest is a small"
+        }
+      ]
+    },
+    {
+      "id": 221,
+      "role": "new",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": null,
+      "session": null,
+      "at": "2026-12-22T18:11:30+00:00",
+      "activity": null,
+      "client_id": "0d9b6c38-41e7-4f2a-9c85-b7e3a1f4d620",
+      "parts": []
+    },
+    {
+      "id": 222,
+      "role": "user",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": null,
+      "session": "s-5",
+      "at": "2026-12-22T18:11:50+00:00",
+      "activity": null,
+      "client_id": "e2c7a915-0d4b-4c3e-8a6f-51b9d7f03c28",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Remind me tomorrow to buy stamps."
+        }
+      ]
+    },
+    {
+      "id": 223,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "running",
+      "reply_to": 222,
+      "session": "s-5",
+      "at": "2026-12-22T18:11:50+00:00",
+      "activity": {
+        "state": "thinking"
+      },
+      "client_id": null,
+      "parts": []
+    }
+  ]
+}

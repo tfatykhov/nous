@@ -1,0 +1,42 @@
+{
+  "rev": "m2-4",
+  "reset": false,
+  "more": false,
+  "open_surfaces": [],
+  "messages": [
+    {
+      "id": 228,
+      "role": "user",
+      "origin": "companion",
+      "status": "done",
+      "reply_to": null,
+      "session": "s-5",
+      "at": "2026-12-22T18:24:00+00:00",
+      "activity": null,
+      "client_id": "a86c0e5d-14f7-4b39-9e62-c5d80f7b3a14",
+      "parts": [
+        {
+          "type": "text",
+          "text": "What did the tram cost in all?"
+        }
+      ]
+    },
+    {
+      "id": 229,
+      "role": "assistant",
+      "origin": "companion",
+      "status": "failed",
+      "reply_to": 228,
+      "session": "s-5",
+      "at": "2026-12-22T18:24:00+00:00",
+      "activity": null,
+      "client_id": null,
+      "parts": [
+        {
+          "type": "text",
+          "text": "Six rides"
+        }
+      ]
+    }
+  ]
+}

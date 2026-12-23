@@ -398,6 +398,22 @@ class CardsScreenTest {
         assertEquals("Friday at seven.", presses.single().third["text"]!!.jsonPrimitive.content)
     }
 
+    /** The field showed dots, so its text may not stand on the screen or be spoken afterwards. */
+    @Test fun an_answer_typed_into_a_hidden_field_is_not_told() {
+        answering()
+        card(gate("1"), "Open the archive", 2, """{"answer":""}""",
+            """{"id":"root","component":"Column","children":["field","send"]}""",
+            """{"id":"field","component":"TextField","label":"Pass phrase","variant":"obscured","value":{"path":"/answer"}}""",
+            button("send", "Open it", "archive.open", """{"text":{"path":"/answer"}}"""))
+        show()
+        rule.onNode(hasSetTextAction()).performTextInput("tulip")
+        words("Open it").performClick()
+        awaitText("You answered:")
+        words("You answered: Open it.").assertExists()
+        rule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Nous has your answer: Open it"))).assertExists()
+        assertEquals("tulip", presses.single().third["text"]!!.jsonPrimitive.content)
+    }
+
     /** Nous refuses, or the card just stays open: nothing is kept as an answer, and the card still waits. */
     @Test fun only_an_answer_that_nous_took_is_kept() {
         answering()
@@ -559,6 +575,43 @@ class CardsScreenTest {
         awaitText("It is being built.")
     }
 
+    /** Nous made one of the apps anew while the question stood there: nobody has seen that one. */
+    @Test fun close_all_leaves_an_app_that_was_replaced_meanwhile() {
+        answering()
+        app("1", "Lisbon trip budget"); app("2", "Energy use")
+        show()
+        closeAll.performClick()
+        rule.runOnIdle { card("nous:refine:micro_app:2", "Energy use", 0, "{}", text("root", "Made anew"), nonce = "2") }
+        inDialog("Close all").performClick()
+        await { presses.isNotEmpty() && graph.sending.isEmpty() }
+        still()
+        assertEquals(listOf("nous:refine:micro_app:1"), presses.map { it.first })
+    }
+
+    @Test fun close_all_twice_sends_everything_once() {
+        app("1", "Lisbon trip budget"); app("2", "Energy use")
+        show()
+        repeat(2) {
+            closeAll.performClick()
+            inDialog("Close all").performClick()   // Nous does not answer yet
+            await { nous.requestCount >= 2 }
+            still()
+        }
+        rule.runOnIdle { assertEquals(2, graph.sending.size) }
+        repeat(4) { nous.enqueue(MockResponse.Builder().body("""{"ok":true,"message":"app closed","resolved":true}""").build()) }
+        await { graph.sending.isEmpty() }
+        assertEquals(2, nous.requestCount)
+    }
+
+    @Test fun close_all_tells_when_an_app_stays_open() {
+        answering()
+        for (id in listOf("1", "2")) { app(id, "App $id"); replies["nous:refine:micro_app:$id"] = 200 to """{"ok":true,"message":"","resolved":false}""" }
+        show()
+        closeAll.performClick()
+        inDialog("Close all").performClick()
+        awaitText("Nous did not close every app. Press again to retry.")
+    }
+
     // -------------------------------------------------------- a list that moves
 
     private val moved = "This card just moved or changed. Check it and press again."
@@ -639,6 +692,30 @@ class CardsScreenTest {
         words(moved).assertExists()
         assertEquals(before, bounds("Oui 1"))
         assertNothingSent()
+    }
+
+    /** The refusal comes below the edge, so the page slides up to it, and with it every button. Compose itself takes a touch then as one that stops the page. */
+    @Test fun while_the_page_slides_no_press_counts() {
+        answering()
+        replies[gate("1")] = 409 to """{"error":{"message":"It has expired. ${"Nothing was recorded. ".repeat(12)}"}}"""
+        long("1"); long("2")
+        show()
+        words("Yes 1").performScrollTo()
+        still()
+        val before = bounds("Yes 1").top
+        rule.mainClock.autoAdvance = false
+        words("Yes 1").performClick()
+        val end = System.currentTimeMillis() + 5_000
+        while (bounds("Yes 1").top == before && System.currentTimeMillis() < end) { rule.mainClock.advanceTimeByFrame(); Thread.sleep(2) }
+        assertTrue("it slides", bounds("Yes 1").top < before)
+        SystemClock.sleep(600)   // so the press is not held for a change just before it
+        val sliding = bounds("Yes 1").top
+        words("Yes 1").performClick()
+        repeat(5) { rule.mainClock.advanceTimeByFrame() }
+        assertEquals("the finger stops the page", sliding, bounds("Yes 1").top)
+        rule.mainClock.autoAdvance = true
+        still()
+        assertEquals(1, presses.size)
     }
 
     @Test fun a_button_with_new_words_takes_no_answer_at_first() {

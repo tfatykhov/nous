@@ -10,6 +10,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import us.fatykhov.nous.companion.core.Functions.Companion.toDisplayString
+import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -192,6 +193,15 @@ class FunctionsCodexRound1Test {
         assertEquals("123456789012345680000", Functions.jsNumber(123456789012345678901.0))   // JS: shortest digits, zero-padded
         assertEquals("9007199254740992", Functions.jsNumber(9007199254740992.0))
         assertEquals("0", Functions.jsNumber(-0.0))
+    }
+
+    @Test fun aDateIsWrittenInTheZoneThePhoneIsInNow() {
+        val at = JsonPrimitive("2026-12-22T02:05:00Z")
+        var zone = ZoneId.of("America/New_York")
+        val f = Functions(zone = { zone })
+        assertEquals("Dec 21 21:05", f.formatDateCldr(at, "MMM d HH:mm"))
+        zone = ZoneId.of("Asia/Tokyo")
+        assertEquals("Dec 22 11:05", f.formatDateCldr(at, "MMM d HH:mm"))
     }
 
     @Test fun invalidCalendarDateFormatsAsEmptyNotAThrow() {

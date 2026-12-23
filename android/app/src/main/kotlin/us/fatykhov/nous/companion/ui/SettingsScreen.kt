@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import us.fatykhov.nous.companion.appVersion
+import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.core.Words
@@ -84,6 +85,7 @@ private fun ThisPhone(graph: AppGraph, onDisconnect: () -> Unit) {
     val t = LocalNousTheme.current
     val work = graph.pairing.state
     var asking by remember { mutableStateOf(false) }
+    val unsent = rememberShown(graph) { graph.chat.run { draft.isNotBlank() || entries.any { !it.accepted } } }
     GroupHeading("This phone")
     NousCard(padding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp), gap = 0.dp) {
         ValueRow("Name", rememberPaired(graph)?.name ?: graph.settings.deviceName)
@@ -100,7 +102,7 @@ private fun ThisPhone(graph: AppGraph, onDisconnect: () -> Unit) {
     // clear() nothing could name the orphaned row, and the server would keep pushing to
     // a phone that shows the setup screen (codex P1).
     if (asking) AskFirst(
-        "Remove this phone from Nous?", "Cards stop here, and the phone forgets the address. To come back, you need the address and a new code from the dashboard.",
+        "Remove this phone from Nous?", "Cards and chat stop here, and the phone forgets the address." + (if (unsent) " What you have not sent is deleted." else "") + " To come back, you need the address and a new code from the dashboard.",
         confirm = "Remove", keep = "Keep it", onConfirm = { asking = false; graph.pairing.disconnect(onDisconnect) }, onDismiss = { asking = false },
     )
 }
@@ -116,8 +118,19 @@ private fun MayDo(graph: AppGraph) {
     GroupHeading("What this phone may do", Modifier.padding(top = 12.dp))
     NousCard(padding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = if (allowed) 4.dp else 16.dp), gap = 0.dp) {
         ValueRow("Answer cards") { Pill(if (allowed) "Allowed" else "Not allowed", if (allowed) PillTone.Ok else PillTone.Warn) }
-        if (!allowed) {
-            Hairline()
+        Hairline()
+        val chat = rememberShown(graph) { graph.chat.state }   // what its last answer said
+        ValueRow("Chat with Nous") {
+            when {
+                !allowed || chat == ChatState.NOT_ALLOWED -> Pill("Not allowed", PillTone.Warn)
+                chat == ChatState.LIVE -> Pill("Allowed", PillTone.Ok)
+                chat == ChatState.OFF || chat == ChatState.NO_CHAT -> Pill("Off")
+                else -> Pill("Not known yet")
+            }
+        }
+        Hairline()
+        if (allowed) Text("You switch chat on or off in the dashboard: open Integrations, scroll to Devices.", style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(vertical = 12.dp))
+        else {
             Text(if (refused == Refusal.TOKEN_REJECTED) PairingWords.TOKEN_REJECTED else PairingWords.NOT_PAIRED, style = NousType.small, color = LocalNousTheme.current.text, modifier = Modifier.padding(vertical = 12.dp))
             NousButton(onClick = LocalOpenPairing.current, modifier = Modifier.fillMaxWidth(), kind = ButtonKind.Primary) { Text("Pair this phone") }
         }

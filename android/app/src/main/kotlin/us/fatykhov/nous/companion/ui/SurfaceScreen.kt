@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -54,8 +55,11 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
             if (connection == Connection.LIVE) Notice(GONE, "It was answered or closed, or it has expired.")
             else Page { Text("Connecting…", color = t.muted) }
         } else {
-            CompositionLocalProvider(LocalSurfaceHost provides host) {
-                Page(gap = 12.dp) {
+            val scroll = rememberScrollState()
+            val list = rememberCardList(connection, scroll)
+            Spoken(list.news)
+            CompositionLocalProvider(LocalSurfaceHost provides host, LocalCardList provides list) {
+                Page(gap = 12.dp, scroll = scroll) {
                     // ERROR keeps the last snapshot visible (the web does too) but says
                     // so, and ButtonView pauses actions until the stream is back.
                     if (connection == Connection.ERROR) Text("Not connected. This card may be out of date. Its buttons work again when the connection is back.", style = NousType.small, color = t.warn)

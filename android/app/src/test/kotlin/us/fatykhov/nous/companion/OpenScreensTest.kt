@@ -2,14 +2,17 @@ package us.fatykhov.nous.companion
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -18,6 +21,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -203,6 +207,32 @@ class OpenScreensTest {
         rule.onNodeWithText("New card").assertExists()
     }
 
+    @Test fun a_link_in_a_button_leaves_the_tap_to_the_button() {
+        rule.runOnIdle {
+            receive("""{"updateComponents":{"surfaceId":"s","components":[
+                {"id":"go","component":"Button","child":"goText","action":{"functionCall":{"call":"openUrl","args":{"url":"https://example.com/button"}}}},
+                {"id":"goText","component":"Text","text":"[Go on](https://example.com/label)"}]}}""")
+        }
+        rule.waitForIdle(); SystemClock.sleep(600)   // a button rests for a moment after it has come
+        rule.onNodeWithText("Go on").performClick()
+        assertEquals("https://example.com/button", shadowOf(ApplicationProvider.getApplicationContext<TestApp>()).nextStartedActivity?.dataString)
+    }
+
+    @Test fun a_link_takes_only_the_taps_on_itself() {
+        rule.runOnIdle {
+            receive("""{"updateComponents":{"surfaceId":"s","components":[
+                {"id":"note","component":"Modal","trigger":"more","content":"inside"},
+                {"id":"more","component":"Text","text":"Details: https://example.com/a"},
+                {"id":"inside","component":"Text","text":"Inside"}]}}""")
+        }
+        val trigger = rule.onNodeWithTag("modal-trigger:note")
+        trigger.performTouchInput { click(centerRight - Offset(5f, 0f)) }
+        assertEquals("https://example.com/a", shadowOf(ApplicationProvider.getApplicationContext<TestApp>()).nextStartedActivity?.dataString)
+        rule.onNodeWithText("Inside").assertDoesNotExist()
+        trigger.performTouchInput { click(centerLeft + Offset(5f, 0f)) }
+        rule.onNodeWithText("Inside").assertExists()
+    }
+
     @Test fun only_a_press_opens_an_address() {
         val app = shadowOf(ApplicationProvider.getApplicationContext<TestApp>())
         rule.runOnIdle {
@@ -212,7 +242,7 @@ class OpenScreensTest {
                 {"id":"sum","component":"Button","child":"sendText","action":{"event":{"name":"send","context":{"link":{"call":"openUrl","args":{"url":"https://example.com/sent"}}}}}},
                 {"id":"sendText","component":"Text","text":"Send"}]}}""")
         }
-        rule.waitForIdle()
+        rule.waitForIdle(); SystemClock.sleep(600)   // a button rests for a moment after it has come
         assertNull(app.nextStartedActivity)
         for ((button, address) in listOf("Go" to "https://example.com/button", "Send" to "https://example.com/sent")) {
             rule.onNodeWithText(button).performClick()

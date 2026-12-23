@@ -1,0 +1,277 @@
+package us.fatykhov.nous.companion.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import us.fatykhov.nous.companion.core.ActivityRules
+import us.fatykhov.nous.companion.core.Chat
+import us.fatykhov.nous.companion.core.ChatEntry
+import us.fatykhov.nous.companion.core.ChatMessage
+import us.fatykhov.nous.companion.core.ChatPart
+import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.Words
+import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.UrlOpener
+import us.fatykhov.nous.companion.ui.catalog.*
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/** What one row of the list shows. Equal rows look the same, so only a row in which something changed is drawn again. */
+@Immutable
+internal data class ChatRow(
+    val key: Any,
+    val at: Long?,
+    val message: ChatMessage? = null,
+    /** In place of a message: tapped here, and not among the messages yet. */
+    val entry: ChatEntry? = null,
+    /** What Nous is doing, or how the reply ended; under a question or a New chat, what it waits for. */
+    val status: String? = null,
+    /** Nous is at it: the time since the question goes on. */
+    val working: Boolean = false,
+    /** The reply to this question broke off without a word. */
+    val again: Boolean = false,
+    /** The cards of this message that live on in a newer one. */
+    val moved: Set<String> = emptySet(),
+    val dayAbove: String? = null,
+    /** The day that begins with the next row. It hangs here, and above only on the very first row, so an older page changes no row that is there already. */
+    val dayBelow: String? = null,
+)
+
+/** The messages, then what was tapped here and is not among them yet. */
+internal fun chatRows(chat: Chat): List<ChatRow> {
+    val messages = chat.messages
+    val replies = messages.associateBy { it.replyTo }
+    val newest = buildMap { for (m in messages) for (p in m.parts) if (p is ChatPart.Surface) put(p.surfaceId, m.id) }
+    val rows = messages.filterNot(chat::waitsItsTurn).map { m ->
+        val reply = replies[m.id]
+        val status = when (m.role) {
+            "user" -> "Waits its turn".takeIf { reply != null && chat.waitsItsTurn(reply) }
+            "new" -> "Nous is still finishing its last answer.".takeIf { messages.takeWhile { it.id < m.id }.takeLastWhile { it.role != "new" }.any { it.running } }
+            else -> statusOf(m, chat.state.open)
+        }
+        ChatRow(
+            m.id, ActivityRules.parseIsoMs(m.at), m, status = status,
+            working = m.running && status != null && chat.state.open,
+            again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty(),
+            moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
+        )
+    } + chat.entries.map { ChatRow(it.clientId, it.at, entry = it) }
+    val zone = ZoneId.systemDefault()   // asked each time: a phone travels
+    val days = rows.map { row -> row.at?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } }
+    val thisYear = LocalDate.now(zone).year
+    fun LocalDate.words() = format(if (year == thisYear) DAY else DAY_AND_YEAR)
+    return rows.mapIndexed { i, row ->
+        val next = days.getOrNull(i + 1)
+        row.copy(
+            dayAbove = if (i == 0 && !chat.hasOlder) days[i]?.words() else null,
+            dayBelow = if (days[i] != null && next != days[i]) next?.words() else null,
+        )
+    }
+}
+
+private val DAY = DateTimeFormatter.ofPattern("d MMMM", Locale.US)
+private val DAY_AND_YEAR = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.US)
+
+/** The chat is read, or will be as soon as there is a connection. Otherwise it is off, or the phone may not see it. */
+internal val ChatState.open get() = this == ChatState.LIVE || this == ChatState.LOADING || this == ChatState.NOT_CONNECTED
+
+/** The words below a reply's text so far. */
+internal fun statusOf(reply: ChatMessage, open: Boolean): String? = when (reply.status) {
+    "running" -> when {
+        !open -> "Nous finishes this reply. You see it when chat is on again."
+        reply.activity == "waiting" || reply.activity == "thinking" -> "Nous is thinking"
+        reply.activity != "writing" -> "Nous is working on it"
+        reply.parts.any { it is ChatPart.Text && it.text.isNotBlank() } -> null
+        else -> "Nous is writing"
+    }
+    "stopped" -> "Stopped"
+    "failed" -> "Nous could not finish this reply"
+    "interrupted" -> "This reply was cut off"
+    else -> null
+}
+
+@Composable
+internal fun ChatRowView(row: ChatRow, graph: AppGraph, chat: () -> Chat, place: ChatPlace, toNewest: (String) -> Unit, openCard: (String) -> Unit) {
+    Column(Modifier.widthIn(max = Dimens.line).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Dimens.edge)) {
+        row.dayAbove?.let { Day(it) }
+        if (row.entry != null) EntryRow(chat, row.entry)
+        if (row.message != null) when (row.message.role) {
+            "user" -> Question(row, row.message, chat)
+            "new" -> NewChatLine(row.at) { row.status?.let { Quiet(it, align = TextAlign.Center) } }
+            else -> Reply(row, row.message, graph, place, toNewest, openCard)
+        }
+        row.dayBelow?.let { Day(it) }
+    }
+}
+
+@Composable
+private fun Day(day: String) = Quiet(day, Modifier.fillMaxWidth().semantics { heading() }, TextAlign.Center)
+
+@Composable
+private fun Quiet(text: String, modifier: Modifier = Modifier, align: TextAlign? = null) =
+    Text(text, modifier, style = NousType.small, color = LocalNousTheme.current.muted, textAlign = align)
+
+/** The owner's own words: at the right, exactly as typed. [below] is what is said about them. */
+@Composable
+internal fun YourWords(text: String, modifier: Modifier = Modifier, below: @Composable () -> Unit = {}) {
+    val t = LocalNousTheme.current
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Column(
+            Modifier.fillMaxWidth(0.84f).wrapContentWidth(Alignment.End).then(modifier).semantics(mergeDescendants = true) {},
+            horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (text.isNotEmpty()) Text(
+                text, style = NousType.body, color = t.text,
+                modifier = Modifier.background(t.mine, RoundedCornerShape(Dimens.card)).padding(horizontal = 16.dp, vertical = 10.dp).semantics { contentDescription = "You: $text" },
+            )
+            below()
+        }
+    }
+}
+
+/** Where a new conversation begins. The old one stays above it. */
+@Composable
+internal fun NewChatLine(atMs: Long?, modifier: Modifier = Modifier, below: @Composable () -> Unit = {}) {
+    Column(
+        modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Quiet("New chat" + (atMs?.let { ", ${Words.clock(it)}" } ?: ""), align = TextAlign.Center)
+        below()
+    }
+}
+
+@Composable
+private fun Question(row: ChatRow, message: ChatMessage, chat: () -> Chat) {
+    val words = message.parts.filterIsInstance<ChatPart.Text>().joinToString("\n\n") { it.text }
+    YourWords(words) {
+        if (message.parts.any { it !is ChatPart.Text }) Quiet(NEWER_APP)
+        row.status?.let { Quiet(it) }
+        // Its words end where the bubble ends, the button's own room lies beside it.
+        if (row.again) NousButton(
+            { chat().sendAgain(words) }, Modifier.offset(x = 12.dp), enabled = rememberShown(chat) { chat().state == ChatState.LIVE },
+            kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp),
+        ) { Text("Send again") }
+    }
+}
+
+private const val NEWER_APP = "This needs a newer app."
+
+/** Nous's reply. A text and what is said about it are one stop for the screen reader, a card has stops of its own. */
+@Composable
+private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, place: ChatPlace, toNewest: (String) -> Unit, openCard: (String) -> Unit) {
+    val parts = message.parts.withIndex().filterNot { (_, part) -> part is ChatPart.Text && part.text.isBlank() }
+    val firstText = parts.firstOrNull { it.value is ChatPart.Text }
+    val since = row.at.takeIf { row.working }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        for (one in parts) key(one.index) {
+            when (val part = one.value) {
+                is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = row.status.takeIf { one == parts.last() }, since)
+                is ChatPart.Surface -> CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
+                is ChatPart.Unknown -> Quiet(NEWER_APP)
+            }
+        }
+        if (row.status != null && parts.lastOrNull()?.value !is ChatPart.Text) Status(row.status, since, Modifier.semantics(mergeDescendants = true) {})
+    }
+}
+
+@Composable
+private fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, status: String?, since: Long?) {
+    SelectionContainer {
+        Box(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+            if (speaker) Box(Modifier.size(1.dp).semantics { contentDescription = "Nous:" })
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                MarkdownBlocks(part.blocks, LocalNousTheme.current.text, NousType.body) { UrlOpener.open(graph.appContext, it) }
+                if (status != null) DisableSelection { Status(status, since) }
+            }
+        }
+    }
+}
+
+/** What Nous is doing, with the time [since] the question; or, quieter, how the reply ended. */
+@Composable
+private fun Status(words: String, since: Long?, modifier: Modifier = Modifier) {
+    if (since == null) Quiet(words, modifier) else Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(words, style = NousType.body, color = LocalNousTheme.current.text)
+        SinceAsked(since)
+    }
+}
+
+/** A line of its own, so that nothing else is drawn again as the time goes on. */
+@Composable
+internal fun SinceAsked(at: Long, nowMs: () -> Long = System::currentTimeMillis) {
+    var seconds by remember(at) { mutableLongStateOf((nowMs() - at) / 1_000) }
+    LaunchedEffect(at) {
+        while (true) {
+            seconds = (nowMs() - at) / 1_000
+            delay(10_000 - (nowMs() - at).mod(10_000L))
+        }
+    }
+    val time = when {
+        seconds < 10 -> return
+        seconds < 60 -> "${seconds / 10}0 seconds"
+        seconds < 120 -> "1 minute"
+        else -> "${seconds / 60} minutes"
+    }
+    Quiet("$time since you asked")
+}
+
+/**
+ * A card in its reply. If it gets lower while the reader has scrolled up, because it is answered, closed, gone or lives on in a
+ * newer reply, its place stays as high as it was until the row has left the screen: nothing below jumps under the finger.
+ * shortcut: an app that grows in the top row moves the text below it, measure it before drawing if that is ever a nuisance
+ */
+@Composable
+private fun CardPlace(graph: AppGraph, part: ChatPart.Surface, messageId: Long, moved: Boolean, place: ChatPlace, toNewest: (String) -> Unit, open: (String) -> Unit) {
+    val here = rememberShown(graph, part.surfaceId) { part.surfaceId in graph.store.surfaces }
+    val answered = rememberShown(graph, part.surfaceId) { part.surfaceId in graph.store.answeredInChat }
+    val closed = rememberShown(graph, part) { part.state == "closed" && part.surfaceId !in graph.sending }
+    val height = remember { intArrayOf(0) }
+    // By all that [ChatCard] chooses by. Not with every change of height: a section that the reader folds has to get lower.
+    // Compose ends the app at a minimum of more than 262,142 pixels, and a card can be taller.
+    val least = remember(moved, here, answered, closed) { if (place.following) 0 else minOf(height[0], 200_000) }
+    val view = remember { BringIntoViewRequester() }; val cards = LocalCardList.current
+    val wanted = !moved && place.goTo == part.surfaceId   // a long text can stand above it in the same reply
+    LaunchedEffect(wanted) {
+        if (wanted) try { cards.scrollTo(view); place.following = !place.list.canScrollForward } finally { place.goTo = null }
+    }
+    Box(Modifier.bringIntoViewRequester(view).heightIn(min = with(LocalDensity.current) { least.toDp() }).onSizeChanged { height[0] = it.height }, propagateMinConstraints = true) {
+        ChatCard(graph, part, messageId, moved, { toNewest(part.surfaceId) }, open)
+    }
+}

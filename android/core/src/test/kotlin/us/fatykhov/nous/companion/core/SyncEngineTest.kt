@@ -5,8 +5,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -87,6 +89,58 @@ class SyncEngineTest {
         assertEquals(1, e.reconnects)
     }
 
+    @Test fun aRetryByItselfKeepsNotConnected() = runTest {
+        val store = SurfaceStore()
+        val during = mutableListOf<Connection>()   // what the screens show while a load runs
+        val self = arrayOfNulls<SyncEngine>(1)
+        val http = object : FakeHttp(emptyMap()) {
+            override suspend fun get(path: String): Http.Response {
+                during.add(store.connection)
+                if (during.size % 3 == 0) self[0]!!.stop()
+                throw IOException("offline")
+            }
+        }
+        self[0] = SyncEngine(store, http, unconfined, sleep = { })
+        self[0]!!.connect()
+        assertEquals(listOf(Connection.CONNECTING, Connection.ERROR, Connection.ERROR), during)
+        during.clear()
+        self[0]!!.connect()   // "Try again"
+        assertEquals(listOf(Connection.RESYNCING, Connection.ERROR, Connection.ERROR), during)
+    }
+
+    @Test fun theLoadAfterAResyncIsNotLive() = runTest {
+        val store = SurfaceStore()
+        val during = mutableListOf<Connection>()
+        val self = arrayOfNulls<SyncEngine>(1)
+        val http = object : FakeHttp(mapOf("/a2ui/surfaces" to ok("""{"latest_seq":1,"surfaces":[]}""")), frames = listOf(resyncFrame)) {
+            override suspend fun get(path: String): Http.Response {
+                during.add(store.connection)
+                if (during.size == 2) self[0]!!.stop()
+                return super.get(path)
+            }
+        }
+        self[0] = SyncEngine(store, http, unconfined, sleep = { })
+        self[0]!!.run()
+        assertEquals(listOf(Connection.CONNECTING, Connection.CONNECTING), during, "the store is empty by then: live would read as nothing to do")
+    }
+
+    @Test fun theEngineKnowsWhetherAnythingAnswered() = runTest {
+        val store = SurfaceStore()
+        var answer: () -> Http.Response = { throw IOException("offline") }
+        val http = object : FakeHttp(emptyMap()) { override suspend fun get(path: String) = answer() }
+        val e = SyncEngine(store, http, unconfined)
+        val shown = mutableListOf<Boolean>()   // read when the store tells the screens
+        store.onChange { if (store.connection == Connection.ERROR) shown.add(e.reached) }
+
+        e.cycle()
+        answer = { Http.Response(502, "", emptyMap()) }
+        e.cycle()
+        answer = { throw IOException("offline") }
+        e.cycle()
+
+        assertEquals(listOf(false, true, false), shown)
+    }
+
     @Test fun runLoopsWithoutRecursionAndStops() = runTest {
         // A stream that ends instantly on every cycle must not grow the stack
         // (the recursive scheduleNext did: StackOverflowError).
@@ -123,6 +177,29 @@ class SyncEngineTest {
         val words = "No answer from Nous. If nothing changes, try again."
         assertEquals(ActionResult(false, words), e.postAction("s1", "approval.choose", "btn", JsonObject(emptyMap())))
         assertEquals(CallResult(false, null, words), e.callAgentFunction("s1", "app.refresh", JsonObject(emptyMap())))
+    }
+
+    /** Loads the card, types into it, presses, loads it again, and says what the field has then. */
+    private suspend fun choiceAfterAPress(post: () -> Http.Response): String {
+        val store = SurfaceStore()
+        val http = object : FakeHttp(mapOf("/a2ui/surfaces" to ok("""{"latest_seq":1,"surfaces":[{"surface_id":"a"}]}"""), "/a2ui/surfaces/a" to ok(envelope("a")))) {
+            override suspend fun postJson(path: String, body: String) = post()
+        }
+        val e = SyncEngine(store, http, unconfined)
+        e.cycle()
+        assertTrue(Inputs.write(store, "a", Json.parseToJsonElement("""{"component":"TextField","value":{"path":"/formData/choice"}}""").jsonObject, null, JsonPrimitive("typed")))
+        e.postAction("a", "approval.choose", "btn", JsonObject(emptyMap()))
+        e.cycle()
+        return Pointer.get(store.surfaces["a"]!!.dataModel, "/formData/choice")!!.jsonPrimitive.content
+    }
+
+    @Test fun aRefusedOrUnansweredPressKeepsTypedText() = runTest {
+        assertEquals("typed", choiceAfterAPress { Http.Response(422, """{"error":{"message":"not now"}}""", emptyMap()) })
+        assertEquals("typed", choiceAfterAPress { throw IOException("offline") })
+    }
+
+    @Test fun anAcceptedPressForgetsTypedText() = runTest {
+        assertEquals("yes", choiceAfterAPress { ok("""{"ok":true,"message":"deferred","resolved":false}""") })
     }
 
     @Test fun surfaceIdIsEncodedLikeEncodeURIComponent() {

@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion
 
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -53,6 +54,7 @@ class TapOutlivesScreenTest {
         graph.store.connection = Connection.LIVE
         graph.store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","components":[$components]}}""").jsonObject)
         rule.setContent { CompanionApp(graph, route) { } }
+        rule.waitForIdle(); SystemClock.sleep(600)   // a button rests for a moment after it has come
     }
 
     /** Opens the card and taps "Go". Nobody has replied yet at the returned end of the call. */

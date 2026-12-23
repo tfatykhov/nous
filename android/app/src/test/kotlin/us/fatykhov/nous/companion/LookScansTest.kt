@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -31,6 +32,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
@@ -100,8 +104,8 @@ private fun SemanticsNode.words(): String {
  * Two rules of the look, held over the whole app: only `Theme.kt` says how large, how heavy and in which letters a text is, and
  * whatever a person can press gives the finger 48 x 48 dp, also in text at 200%.
  *
- * Not seen: a link inside a text and a point of the memory graph, which are no elements of their own, Android's own dialogs, and
- * what shows only after more presses than [everyScreen] makes. A new screen needs its own line there.
+ * Not counted: a link inside a text, which is as high as its line. Not seen: a point of the memory graph, which is no element of its own,
+ * Android's own dialogs, and what shows only after more presses than [everyScreen] makes. A new screen needs its own line there.
  * The window is a small phone where a pixel is a dp.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -147,6 +151,7 @@ class LookScansTest {
                 Box(Modifier.testTag("room above only").padding(top = 20.dp).size(48.dp, 32.dp).clickable { })
                 Box(Modifier.testTag("room on every side").padding(8.dp).size(32.dp).clickable { })
                 Checkbox(false, { })   // 24 dp, and Material keeps 12 dp free on every side
+                Text(buildAnnotatedString { withLink(LinkAnnotation.Clickable("link") { }) { append("a link") } })
             }
         }
         assertEquals(setOf("narrow \"\" is 40 x 48 dp", "room above only \"\" is 48 x 40 dp"), small.keys)
@@ -154,6 +159,7 @@ class LookScansTest {
 
     private fun everyScreen() {
         screen("connect", address = "") { Route.Inbox }
+        screen("chat") { chat.draft = "Als"; Route.Chat }
         screen("settings") { credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), settings.baseUrl); Route.Settings }
         shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(false)   // now the screens also offer to change that
         screen("settings, not paired") { Route.Settings }
@@ -210,7 +216,7 @@ class LookScansTest {
 
     /** Notes everything on the screen that is too small to press. */
     private fun look(where: String) {
-        val pressable = rule.onAllNodes(hasClickAction() or SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).fetchSemanticsNodes()   // a slider has only the second
+        val pressable = rule.onAllNodes((hasClickAction() or SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)) and SemanticsMatcher.keyNotDefined(SemanticsProperties.LinkTestMarker)).fetchSemanticsNodes()   // a slider has only the second
         assertTrue("$where: there is nothing to press", pressable.isNotEmpty())
         for (n in pressable) {
             val (width, height) = n.touch()

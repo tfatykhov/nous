@@ -51,7 +51,7 @@ fun PairScreen(graph: AppGraph, onBack: () -> Unit, onPaired: () -> Unit) {
             NousButton(onClick = { graph.pairing.pair(code) }, modifier = Modifier.fillMaxWidth(), enabled = code.isNotBlank(), kind = ButtonKind.Primary, busy = work.busy) {
                 Text(if (work.running == PairingActions.Op.PAIR) "Pairing…" else "Pair this phone")
             }
-            Text("After that, this phone shows your cards and apps, and you can answer here.", style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(top = 4.dp))
+            Text("After that, this phone shows your cards and apps, and you can answer here. To chat as well, switch on Chat with Nous for this phone, also under Devices.", style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }

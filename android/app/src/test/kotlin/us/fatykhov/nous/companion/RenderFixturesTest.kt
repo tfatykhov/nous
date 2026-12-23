@@ -100,7 +100,9 @@ class RenderFixturesTest {
     @Test fun no_internal_name_is_spoken() = forEachExample { f, _, _ ->
         assertEquals("${f.name}: internal names", emptyList<String>(), rule.internalNames())
         // With the names gone, everything that can be pressed still has something to say.
-        assertEquals("${f.name}: controls without a word", 0, rule.onAllNodes(hasClickAction() and !hasWords).fetchSemanticsNodes().size)
+        // A link in a text has no words of its own: TalkBack gets it with the text, not as a part.
+        val linkInText = SemanticsMatcher.keyIsDefined(SemanticsProperties.LinkTestMarker)
+        assertEquals("${f.name}: controls without a word", 0, rule.onAllNodes(hasClickAction() and !hasWords and !linkInText).fetchSemanticsNodes().size)
     }
 
     /** A part that speaks by itself has no words until something happens. A value, a row or a chart never speaks. */

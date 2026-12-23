@@ -1,0 +1,39 @@
+{
+  "rev": "k7-39",
+  "reset": false,
+  "more": false,
+  "open_surfaces": [],
+  "messages": [
+    {
+      "id": 107,
+      "role": "user",
+      "origin": "phone",
+      "status": "done",
+      "reply_to": null,
+      "session": "s-2",
+      "at": "2026-12-22T14:05:40+00:00",
+      "activity": null,
+      "client_id": "c4d1b7a8-2f60-4e19-a7c5-93e8f0b2d633",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Yes, please."
+        }
+      ]
+    },
+    {
+      "id": 108,
+      "role": "assistant",
+      "origin": "phone",
+      "status": "running",
+      "reply_to": 107,
+      "session": "s-2",
+      "at": "2026-12-22T14:05:40+00:00",
+      "activity": {
+        "state": "waiting"
+      },
+      "client_id": null,
+      "parts": []
+    }
+  ]
+}
