@@ -1,0 +1,41 @@
+package us.fatykhov.nous.companion
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NousThemed
+import us.fatykhov.nous.companion.ui.Render
+import us.fatykhov.nous.companion.ui.SurfaceHost
+import us.fatykhov.nous.companion.ui.Themes
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = TestApp::class, sdk = [34], qualifiers = "w390dp-h844dp-xhdpi")
+class BarUnitTest {
+    @get:Rule val rule = createComposeRule()
+
+    @Test fun bars_and_sparklines_show_the_unit_of_their_series() {
+        val graph = AppGraph(ApplicationProvider.getApplicationContext())
+        fun series(unit: String) = """{"kind":"series","unit":"$unit","points":[{"t":"Rent","v":920},{"t":"Left","v":-5}]}"""
+        graph.store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{"euro":${series("€")},"power":${series("kWh")}},"components":[
+            {"id":"root","component":"Column","children":["side","up","spark","power"]},
+            {"id":"side","component":"BarChart","path":"/euro","orientation":"horizontal"},
+            {"id":"up","component":"BarChart","path":"/euro"},
+            {"id":"spark","component":"Sparkline","path":"/euro"},
+            {"id":"power","component":"BarChart","path":"/power"}]}}""").jsonObject)
+        rule.setContent { NousThemed(Themes.day) { CompositionLocalProvider(LocalSurfaceHost provides SurfaceHost(graph, "s")) { Render("root", null, 0, emptyList()) } } }
+        rule.onAllNodesWithText("€920").assertCountEquals(2)
+        rule.onAllNodesWithText("-€5").assertCountEquals(3)
+        rule.onAllNodesWithText("920 kWh").assertCountEquals(1)
+    }
+}

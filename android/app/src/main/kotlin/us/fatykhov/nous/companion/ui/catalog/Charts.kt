@@ -38,6 +38,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import us.fatykhov.nous.companion.core.Chart
 import us.fatykhov.nous.companion.core.Degenerate
+import us.fatykhov.nous.companion.core.Figure
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.IV
 import us.fatykhov.nous.companion.core.Node
@@ -110,7 +111,7 @@ fun SparklineView(node: Node.Render) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(label, style = NousType.small, color = t.muted, modifier = Modifier.weight(1f))
-            values.lastOrNull()?.let { Text(Chart.formatTick(it) + series.unit, style = NousType.rowValue, color = t.text) }
+            values.lastOrNull()?.let { Text(Figure.withUnit(Chart.formatTick(it), series.unit), style = NousType.rowValue, color = t.text) }
         }
         if (!SeriesState(series, kind)) SparkCanvas(label, series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true")
         val dropped = Chart.countDropped(series.points, listOf("v"))
@@ -173,7 +174,7 @@ fun BarChartView(node: Node.Render) {
                 if (v < 0) m.background(t.tone(tone).copy(alpha = 0.25f), RoundedCornerShape(4.dp)).border(1.dp, t.tone(tone), RoundedCornerShape(4.dp))
                 else m.background(t.tone(tone), RoundedCornerShape(4.dp)),
             )
-            val numbers = bars.map { Chart.formatTick(it.second) }; val ends = bars.map { it.first.takeLast(5) }
+            val numbers = bars.map { Figure.withUnit(Chart.formatTick(it.second), series.unit) }; val ends = bars.map { it.first.takeLast(5) }
             // Upright only while every number and every name has its room at its bar.
             if (node.props.str("orientation") == "horizontal" || (widest(numbers + ends, NousType.small) + 4.dp) * bars.size > room) {
                 val names = maxOf(76.dp, widest(bars.map { it.first }, NousType.row)); val values = maxOf(52.dp, widest(numbers, NousType.rowValue))

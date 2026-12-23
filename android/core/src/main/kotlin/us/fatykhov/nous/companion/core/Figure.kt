@@ -61,6 +61,19 @@ object Figure {
 
     fun isTightUnit(unit: String): Boolean = ure("""^(?:$PERCENT|[°′″])""").containsMatchIn(unit)
 
+    private val MONEY = ure("^$SYMBOL$")
+    private val SIGNED = ure("""^($SIGN?)(\p{Nd}.*)$""")
+
+    /** A value with its unit: the sign of a currency before the number ("€920", "-€5"), every other unit behind it ("214 kWh", "920 EUR", "12%"). */
+    fun withUnit(value: String, unit: String): String {
+        val number = if (MONEY.matches(unit)) SIGNED.matchEntire(value) else null
+        return when {
+            number != null -> number.groupValues.let { (_, sign, digits) -> "$sign$unit$digits" }
+            unit.isEmpty() || isTightUnit(unit) -> "$value$unit"
+            else -> "$value $unit"
+        }
+    }
+
     fun isFigureValue(value: String): Boolean {
         val v = value.replace(BIDI, "").trim()
         return v == "" || v.length <= 200 && PATTERNS.any { it.matches(v) }
