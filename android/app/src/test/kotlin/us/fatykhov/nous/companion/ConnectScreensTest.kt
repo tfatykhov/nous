@@ -579,6 +579,20 @@ class ConnectScreensTest {
         }
     }
 
+    @Test fun a_nous_that_does_not_answer_right_now_does_not_send_one_to_tailscale() {
+        answer = { if (it == "/a2ui/surfaces") json(502, "") else null }
+        graph(base, paired = true); graph.settings.firebaseOptions = options; show()
+        rule.runOnIdle { graph.engine.connect() }
+        waitForText("Nous is not answering right now. The app tries again by itself.")
+        rule.onNodeWithText("Tailscale", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("still arrive", substring = true).assertDoesNotExist()   // nobody is there to send them
+
+        server.close()   // nothing listens there any more
+        rule.runOnIdle { graph.engine.connect() }
+        waitForText("Check that Tailscale is on, then try again. Notifications still arrive while you're away.")
+        rule.onNodeWithText("Nous is not answering", substring = true).assertDoesNotExist()
+    }
+
     /** On a phone held sideways, in large text, the button starts below the window: only a notice that scrolls lets one reach it. */
     @Config(qualifiers = "w640dp-h360dp-land")
     @Test fun a_notice_scrolls_until_its_button_can_be_pressed() {
