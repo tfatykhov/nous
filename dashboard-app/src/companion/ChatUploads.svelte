@@ -31,7 +31,8 @@
     item.error = '';
     item.percent = 0;
     try {
-      item.saved = await chat.upload(item.file, item.controller.signal, (percent) => item.percent = percent);
+      const draft = uploads.flatMap((u) => u.saved ? [u.saved.id] : []);
+      item.saved = await chat.upload(item.file, item.controller.signal, (percent) => item.percent = percent, draft);
     } catch (err) {
       item.error = (err as Error).message || 'The upload did not finish.';
     }
@@ -65,7 +66,8 @@
   }
 
   function paste(e: ClipboardEvent) {
-    if (!e.clipboardData?.files.length) return;
+    // Spreadsheets often include a picture alongside the copied cells.
+    if (!e.clipboardData?.files.length || e.clipboardData.types?.includes('text/plain')) return;
     e.preventDefault();
     add(e.clipboardData.files);
   }

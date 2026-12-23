@@ -1105,12 +1105,25 @@ describe('files in the message field', () => {
     });
     await show();
     expect(await fireEvent.paste(field(), { clipboardData: { files: [] } })).toBe(true);
+    const cells = { types: ['text/plain', 'image/png'], files: [photo] };
+    expect(await fireEvent.paste(field(), { clipboardData: cells })).toBe(true);
     expect(upload).not.toHaveBeenCalled();
     expect(await fireEvent.paste(field(), { clipboardData: { files: [photo] } })).toBe(false);
     expect((screen.getByRole('progressbar') as HTMLProgressElement).value).toBe(33);
     await fireEvent.click(button('Remove'));
     expect(upload.mock.calls[0][1].aborted).toBe(true);
     expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+
+  it('identifies the files already in the draft when adding another', async () => {
+    const upload = vi.spyOn(chat, 'upload').mockResolvedValueOnce(saved).mockResolvedValueOnce({ ...saved, id: 'two' });
+    await show();
+    const clipboardData = { files: [photo], types: ['image/png'] };
+    await fireEvent.paste(field(), { clipboardData });
+    await tick();
+    await fireEvent.paste(field(), { clipboardData });
+    expect(upload.mock.calls[0][3]).toEqual([]);
+    expect(upload.mock.calls[1][3]).toEqual(['one']);
   });
 
   it('takes at most five from a drop and sends files alone in order', async () => {

@@ -137,8 +137,10 @@ oldest first to 2 GiB, skipping running replies. It gives unmatched rows and fil
    164 lets the row wait without a message. The daily sweep removes unused uploads over a day old.
 3. Keep the other files and draft on failure. Empty files or missing headers return 400. The byte limits
    are 20 MiB per JPEG, PNG, GIF or WebP, 32 MiB per PDF and 1 MiB per UTF-8 text or code file.
-   Over the limit gives 413 `TOO_LONG`, unreadable types give 415 `UNSUPPORTED`, and 20 waiting uploads
-   for the agent give 429 `BUSY`. With `NOUS_ATTACHMENTS_ENABLED` off, uploading or sending attachments
+   Oversized files return 413 `TOO_LONG` and unsupported types return 415 `UNSUPPORTED`. Each agent can have
+   20 waiting uploads. At capacity a successful upload replaces the oldest waiting file. To protect other files
+   in the same draft, send their ids in `X-Nous-Draft-Files` (up to four ids, comma-separated without spaces).
+   Files already linked to messages are never replaced. With `NOUS_ATTACHMENTS_ENABLED` off, uploading or sending attachments
    returns 404 `ATTACHMENTS_OFF`.
 4. Only the model receives a reduced, upright picture when needed. The longest edge is at most 1,568 pixels.
    Baseline JPEG input is capped at 210 million pixels and decoded at reduced resolution. Progressive JPEG

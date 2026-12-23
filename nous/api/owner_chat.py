@@ -858,7 +858,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         finally:
             await recheck(request, "/conversation/files")
         try:
-            saved = await chat.files.upload(unquote(name), data)
+            saved = await chat.files.upload(unquote(name), data, request.headers.get("x-nous-draft-files", ""))
         except chat_files.UploadError:
             raise
         except Exception as exc:

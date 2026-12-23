@@ -228,12 +228,13 @@ export class Chat {
   }
 
   /** Native upload progress. Only this endpoint takes bytes, with a header a form cannot send. */
-  upload(file: File, signal: AbortSignal, progress: (percent: number) => void): Promise<FilePart> {
+  upload(file: File, signal: AbortSignal, progress: (percent: number) => void, draft: string[]): Promise<FilePart> {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/conversation/files');
       xhr.setRequestHeader('X-Nous-Filename', encodeURIComponent(file.name));
       xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      if (draft.length) xhr.setRequestHeader('X-Nous-Draft-Files', draft.join(','));
       xhr.timeout = 180000;
       xhr.responseType = 'json';
       xhr.upload.onprogress = (event) => {

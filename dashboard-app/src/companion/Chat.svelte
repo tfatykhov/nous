@@ -525,6 +525,10 @@
     width: 100%;
     min-width: 0;
   }
+  .attached :global(.picture) {
+    margin-left: auto;
+    justify-items: end;
+  }
   .mine:has(.attached) {
     width: min(85%, 24rem);
   }

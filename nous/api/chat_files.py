@@ -16,7 +16,7 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from PIL import Image
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.responses import FileResponse, Response
@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 ROOT = Path("/var/lib/nous/chat-files")
 MAX_BYTES = 2 * 1024**3
+MAX_PENDING = 20
 BINARY = "application/octet-stream"
 IMAGES = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}
 VIDEOS = {"video/mp4", "video/webm"}
@@ -81,7 +82,10 @@ async def read_upload(request: Request) -> bytearray:
     limit = None
     async for chunk in request.stream():
         if limit is None and len(data) + len(chunk) >= 12:
-            media = sniff_media(data + chunk[:12])
+            head = data + chunk[:12]
+            media = sniff_media(head)
+            if not media and (b"\0" in head or head.startswith(b"PK\x03\x04")):
+                raise _unsupported()
             limit = MAX_DOCUMENT_SIZE if media == "application/pdf" else MAX_IMAGE_SIZE if media else MAX_TEXT_FILE_SIZE
         if limit and len(data) + len(chunk) > limit:
             raise UploadError(413, "TOO_LONG", f"This file is too large. The limit is {limit // 1024**2} MB.")
@@ -193,25 +197,35 @@ class ChatFiles:
             temp.unlink(missing_ok=True)
         return row
 
-    async def upload(self, name: str, data: bytearray) -> dict[str, Any]:
+    async def upload(self, name: str, data: bytearray, draft: str = "") -> dict[str, Any]:
         # One chat per agent. Serialize only publication, never a slow client's body.
         async with self._uploads, self.db.session() as s:
-            pending = await s.scalar(
-                select(func.count())
-                .select_from(ChatFile)
-                .where(ChatFile.agent_id == self.agent_id, ChatFile.message_id.is_(None))
-            )
-            if pending >= 20:
-                raise UploadError(429, "BUSY", "20 files are waiting. Send some before adding more.")
             row = await asyncio.to_thread(self.prepare, None, sanitize_filename(name), data, None, inbound=True)
             result = part(row)
             result.pop("caption")
-            s.add(row)
+            victim = None
             try:
+                # Lock in the same order as claim and sweep. A file linked meanwhile is no longer pending.
+                waiting = list(
+                    await s.scalars(
+                        select(ChatFile)
+                        .where(ChatFile.agent_id == self.agent_id, ChatFile.message_id.is_(None))
+                        .order_by(ChatFile.created_at, ChatFile.id)
+                        .limit(MAX_PENDING)
+                        .with_for_update()
+                    )
+                )
+                if len(waiting) == MAX_PENDING:
+                    keep = draft.split(",", 4)[:4]  # the other files in this five-file draft
+                    victim = next(file for file in waiting if str(file.id) not in keep)
+                    await s.delete(victim)
+                s.add(row)
                 await s.commit()
             except Exception:
                 await self.discard(row)
                 raise
+            if victim is not None:
+                await self.discard(victim)
             return result
 
     def _attachment(self, row: ChatFile) -> Attachment:
@@ -236,6 +250,7 @@ class ChatFiles:
                 ChatFile.id.in_(ids),
                 ChatFile.created_at >= datetime.now(UTC) - timedelta(days=1),
             )
+            .order_by(ChatFile.created_at, ChatFile.id)
             .with_for_update()
         )
         files = {row.id: row for row in rows}
@@ -371,7 +386,7 @@ class ChatFiles:
         await asyncio.to_thread(self._remove, gone)
 
     async def discard(self, row: ChatFile) -> None:
-        """Remove a copy whose message could not be saved."""
+        """Remove an evicted upload or a copy that could not be committed."""
         await asyncio.to_thread(self._remove, {self.root / str(row.id)})
 
     @staticmethod

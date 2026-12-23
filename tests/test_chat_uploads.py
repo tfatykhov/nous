@@ -32,8 +32,10 @@ def w(db, tmp_path, monkeypatch):
     return world
 
 
-async def upload(w, data, name="test.png", media="image/png"):
+async def upload(w, data, name="test.png", media="image/png", *, draft=()):
     headers = {**HEADERS, "content-type": media, "X-Nous-Filename": name}
+    if draft:
+        headers["X-Nous-Draft-Files"] = ",".join(draft)
     return await _send(w.app, "POST", "/conversation/files", headers=headers, content=data)
 
 
@@ -128,11 +130,28 @@ async def test_foreign_expired_missing_and_aggregate_rejected_atomically(w):
 
 
 async def test_pending_quota_and_retention(w):
-    responses = await asyncio.gather(*(upload(w, b"ok") for _ in range(21)))
-    assert sorted(r.status_code for r in responses) == [201] * 20 + [429]
-    ids = [r.json()["id"] for r in responses if r.status_code == 201]
-    assert (await send(w, ids[:1], text="caption")).status_code == 202
+    linked = (await upload(w, b"sent")).json()["id"]
+    assert (await send(w, [linked], text="caption")).status_code == 202
     await w.settled()
+    draft = (await upload(w, b"draft")).json()["id"]
+    oldest = (await upload(w, b"oldest")).json()["id"]
+    responses = await asyncio.gather(*(upload(w, b"ok") for _ in range(18)))
+    assert all(r.status_code == 201 for r in responses)
+    assert (await upload(w, b"bad\0file")).status_code == 415
+    assert (await read(w, "files/" + oldest)).content == b"oldest"
+    replacement = await upload(w, b"new", draft=[draft])
+    assert replacement.status_code == 201
+    assert not (w.chat.files.root / oldest).exists()
+    async with w.db.session() as s:
+        assert await s.get(ChatFile, UUID(oldest)) is None
+    assert (await read(w, "files/" + draft)).content == b"draft"
+    assert (await read(w, "files/" + linked)).content == b"sent"
+    # Without a draft header the very oldest waiting file goes next.
+    assert (await upload(w, b"more")).status_code == 201
+    assert (await read(w, "files/" + draft)).status_code == 404
+    assert not (w.chat.files.root / draft).exists()
+    assert len(list(w.chat.files.root.iterdir())) == 21  # 20 waiting and one linked
+    ids = [linked, responses[0].json()["id"], replacement.json()["id"]]
     assert (await parts(w))[0] == {"type": "text", "text": "caption"}
     async with w.db.session() as s:
         for row in await s.scalars(select(ChatFile).where(ChatFile.id.in_(list(map(UUID, ids[:2]))))):
@@ -225,3 +244,9 @@ async def test_rollback_keeps_first_file_available_if_second_copy_disappears(w):
     assert await w.rows() == []
     assert (await send(w, [first], client_id="again")).status_code == 202
     assert (await w.settled())[-1]["status"] == "done"
+
+
+async def test_large_office_archive_is_an_unsupported_type(w):
+    r = await upload(w, b"PK\x03\x04" + b"x" * MAX_TEXT_FILE_SIZE, "notes.docx", "application/octet-stream")
+    assert r.status_code == 415
+    assert r.json()["error"]["message"] == "Nous reads pictures, PDFs and text files."
