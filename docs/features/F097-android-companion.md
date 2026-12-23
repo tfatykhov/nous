@@ -377,7 +377,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 - **The app opens on the chat,** and Back leads there from the cards and Settings; without a chat, Back leads to the cards. When the first answer says that the chat is off or that the server has none, the app goes to the cards once, unless a message or a draft is held or the person has gone somewhere else. A phone that is not paired, or may not chat, stays on the chat, where the notice says what helps. "Chat" is always in the bar at the bottom, so nothing appears by itself later.
 - **Removing the phone,** or a token that Nous rejects (§7.5), ends every request of the chat and deletes messages, draft and unsent messages. "Remove this phone" does this first, so nothing goes out while Nous is asked.
 
-**Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. A tablet shows the phone's one column. A micro-app appears when it is finished, not part by part.
+**Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. The app does not show the timed steps of a reply yet, and tables reach it as lists (it does not ask for `tables=1`). A tablet shows the phone's one column. A micro-app appears when it is finished, not part by part.
 
 ## 8. Rendering parity
 
