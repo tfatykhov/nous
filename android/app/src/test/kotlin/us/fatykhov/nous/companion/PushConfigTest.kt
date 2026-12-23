@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,6 +44,20 @@ class PushConfigTest {
         http.answer.complete(Http.Response(200, validConfig, emptyMap()))
         refresh.await()
         settings
+    }
+
+    private fun statusAfter(config: String): String = runBlocking {
+        val settings = Settings(ctx).apply { clear(); baseUrl = "https://nous.example" }
+        val http = HeldConfig().apply { answer.complete(Http.Response(200, config, emptyMap())) }
+        PushManager(ctx, settings, http).run { refreshConfig(); assertNull(config, settings.firebaseOptions); status }
+    }
+
+    @Test fun settings_of_the_wrong_type_are_reported_and_do_not_end_the_app() {
+        val unusable = "Nous sent settings that cannot be used"
+        for (bad in listOf("""{"enabled":{}}""", """{"enabled":[true]}""", "[]", validConfig.replace("\"p\"", "{}"), validConfig.replace("\"p\"", "null")))
+            assertEquals(bad, unusable, statusAfter(bad))
+        assertEquals("Switched off in Nous", statusAfter("""{"enabled":false,"reason":{}}"""))
+        assertEquals("Switched off in Nous: not configured", statusAfter("""{"enabled":false,"reason":"not configured"}"""))
     }
 
     @Test fun options_answered_after_a_disconnect_are_not_kept() {
