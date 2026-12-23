@@ -53,6 +53,7 @@ import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Inline
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.PairingActions
 import java.time.ZoneId
 
 /** Where the reader is in the conversation. Kept above the route, so the place survives a look at the cards. */
@@ -70,8 +71,10 @@ fun ChatScreen(graph: AppGraph, place: ChatPlace, openCard: (String) -> Unit, op
 /** The conversation, read while it is on screen. [chat] is asked anew for every value that is shown, or a change would not be seen. */
 @Composable
 internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, openCard: (String) -> Unit, openCards: () -> Unit, openSettings: () -> Unit) {
-    LifecycleResumeEffect(chat) {
-        chat().onScreen(true)
+    // While the phone is being removed its token may still work, and what was deleted must not come back.
+    val removing = graph.pairing.state.running.let { it == PairingActions.Op.UNPAIR || it == PairingActions.Op.DISCONNECT }
+    LifecycleResumeEffect(chat, removing) {
+        if (!removing) chat().onScreen(true)
         onPauseOrDispose { chat().onScreen(false) }
     }
     val state = rememberShown(chat) { chat().state }

@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.os.Looper
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -40,6 +41,8 @@ import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.Notifications
+import us.fatykhov.nous.companion.ui.ChatPlace
+import us.fatykhov.nous.companion.ui.ChatScreen
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.SurfaceScreen
 import us.fatykhov.nous.companion.ui.Themes
@@ -356,6 +359,22 @@ class ChatWiringTest {
             removal.countDown()
             idleMainUntil("$way is done") { !g.pairing.state.busy }
         }
+    }
+
+    @Test fun a_look_at_the_chat_while_the_phone_is_being_removed_brings_nothing_back() {
+        val removal = CountDownLatch(1)
+        reply = { if (it.startsWith("DELETE")) { removal.await(10, TimeUnit.SECONDS); answer(200, "{}") } else null }
+        val g = talking()
+        g.chat.onScreen(false)   // the person is in Settings
+        g.pairing.disconnect { }
+        idleMainUntil("the server is asked") { seen.any { it.method == "DELETE" } }
+        val before = asked
+        rule.setContent { NousThemed(Themes.day) { ChatScreen(g, remember { ChatPlace() }, {}, {}, {}) } }
+        idleMainForNow()
+        assertEquals("nothing is read", before, asked)
+        assertNoChat(g, "while it is removed")
+        removal.countDown()
+        idleMainUntil("it is removed") { !g.pairing.state.busy }
     }
 
     @Test fun a_new_pairing_does_not_keep_the_chat_of_the_one_before() {
