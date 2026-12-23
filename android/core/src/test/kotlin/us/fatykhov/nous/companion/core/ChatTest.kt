@@ -42,8 +42,8 @@ private class ChatServer(vararg answers: Pair<String, Http.Response?>) {
         next.second ?: throw IOException("connection lost")
     }
     val log: List<String> get() = http.log.map(::asked)
-    /** Every read asks for tables, so that is checked here once and left out. */
-    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(9).also { assertTrue(line == "$it?tables=1" || line == "$it&tables=1", line) }
+    /** Every read asks for tables and charts, so that is checked here once and left out. */
+    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(18).also { assertTrue(line == "$it?tables=1&charts=1" || line == "$it&tables=1&charts=1", line) }
     /** What was sent, each as its text (null for a New chat) and its client_id. */
     val sent get() = http.bodies.map { Json.parseToJsonElement(it).jsonObject }.map { it["text"]?.stringOrNull to it["client_id"]?.stringOrNull }
     fun answer(request: String, with: Http.Response?) { left.value += request to with }
@@ -184,10 +184,12 @@ class ChatTest {
         val server = ChatServer(LIST to res(200, """{"rev":"r 1&x","reset":false,"more":false,"later":1,"messages":[
             {"id":9,"role":"result","origin":"watch","status":"paused","reply_to":null,"client_id":null,"session":null,"later":{},
              "at":"2026-01-05T09:00:00+00:00","activity":{"state":"dreaming"},
-             "parts":[{"type":"clip","url":"u"},{"type":"text","text":"Found."},{"type":"surface","surface_id":"s","title":"","kind":"poll"}]}]}"""))
+             "parts":[{"type":"clip","url":"u"},{"type":"text","text":"Found."},{"type":"surface","surface_id":"s","title":"","kind":"poll"},
+                {"type":"chart","chart":{"kind":"figures","title":"Week","items":[{"label":"Fired","value":"42"}]}},{"type":"chart","chart":{"kind":"pie","title":"Week"}}]}]}"""))
         val chat = chat(server)
         chat.onScreen(true); runCurrent()
-        val parts = listOf(ChatPart.Unknown("clip"), ChatPart.Text("Found.", Markdown.parse("Found.")), ChatPart.Surface("s", "", "poll", "open", null))
+        val parts = listOf(ChatPart.Unknown("clip"), ChatPart.Text("Found.", Markdown.parse("Found.")), ChatPart.Surface("s", "", "poll", "open", null),
+            ChatPart.Chart(ChatChart.Figures("Week", listOf(ChatChart.Item("Fired", "42", "", "")))), ChatPart.Unknown("chart"))
         assertEquals(listOf(ChatMessage(9, "result", "watch", "paused", null, null, null, "2026-01-05T09:00:00+00:00", "dreaming", parts)), chat.messages)
         // An unknown status counts as finished, and `rev` is given back as it came.
         assertEquals("$LIST?after=9&seen=r%201%26x", server.log.last())

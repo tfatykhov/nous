@@ -79,7 +79,7 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
         // The phone was removed on another screen: as a pane this is said when it appears.
         val removed = graph.pairing.state.note
         if (removed == PairingWords.UNPAIRED_UNCONFIRMED) Text(removed, style = NousType.body, color = t.warn, modifier = Modifier.padding(top = 12.dp).semantics { paneTitle = removed })
-        Opening("Connect this phone", "The phone reaches Nous through Tailscale. Keep Tailscale on while you use the app.")
+        Opening("Connect this device", "The device reaches Nous through Tailscale. Keep Tailscale on while you use the app.")
         // Said while it is typed, as soon as the beginning cannot become right any more.
         val begun = "https://".startsWith(url, ignoreCase = true) || "http://".startsWith(url, ignoreCase = true)
         val wrong = when {
@@ -100,7 +100,7 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
             hint = "Tailscale shows it. It ends in ts.net.", error = wrong,
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), singleLine = false,
         ) }
-        LabelledField("Name of this phone", name, { name = it }, hint = "The dashboard shows this name, unless you type another one there.")
+        LabelledField("Name of this device", name, { name = it }, hint = "The dashboard shows this name, unless you type another one there.")
         val runProbe: () -> Unit = {
                 error = ""; reason = ""; busy = true
                 scope.launch {
@@ -139,7 +139,7 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
                 enabled = wrong.isEmpty() && Endpoints.of(url) != null, busy = busy, kind = ButtonKind.Primary, modifier = Modifier.fillMaxWidth(),
             ) { Text(if (busy) "Connecting…" else "Connect") }
         }
-        Text("Next, you pair the phone with a code from the dashboard. After that, you can answer cards on it.", style = NousType.small, color = t.muted, modifier = Modifier.padding(top = 4.dp))
+        Text("Next, you pair the device with a code from the dashboard. After that, you can answer cards on it.", style = NousType.small, color = t.muted, modifier = Modifier.padding(top = 4.dp))
     }
     }
 }

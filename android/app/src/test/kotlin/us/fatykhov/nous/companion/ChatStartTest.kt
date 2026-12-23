@@ -160,11 +160,11 @@ class ChatStartTest {
     }
 
     @Test fun a_phone_that_is_not_paired_reads_how_to_chat() {
-        chat = refusal(403, "OWNER_PROOF_REQUIRED", "Pair this phone in the app's settings to chat.")
+        chat = refusal(403, "OWNER_PROOF_REQUIRED", "Pair this device in the app's settings to chat.")
         graph(); graph.credential.clear(); show()
         waitForChat(ChatState.NOT_PAIRED)
         assertEquals(Route.Chat, route)
-        rule.onNodeWithText("Pair this phone in the app's settings to chat.").assertExists()
+        rule.onNodeWithText("Pair this device in the app's settings to chat.").assertExists()
     }
 
     // ------------------------------------------------------------------- Back
@@ -212,14 +212,14 @@ class ChatStartTest {
     @Test fun settings_and_the_pairing_screen_say_what_a_phone_needs_to_chat() {
         graph(); graph.credential.clear(); show(Route.Settings)
         rule.onNode(hasText("Chat with Nous") and hasText("Not allowed")).assertExists()
-        rule.onNodeWithText("Pair this phone").performClick()
-        rule.onNodeWithText("To chat as well, switch on Chat with Nous for this phone, also under Devices.", substring = true).assertExists()
+        rule.onNodeWithText("Pair this device").performClick()
+        rule.onNodeWithText("To chat as well, switch on Chat with Nous for this device, also under Devices.", substring = true).assertExists()
     }
 
     @Test fun removing_warns_about_what_is_not_sent_only_while_there_is_some() {
         graph(); show(Route.Settings)
         val warning = rule.onNodeWithText("What you have not sent is deleted.", substring = true)
-        rule.onNodeWithText("Remove this phone").performClick()
+        rule.onNodeWithText("Remove this device").performClick()
         rule.onNodeWithText("Cards and chat stop here", substring = true).assertExists()
         warning.assertDoesNotExist()
         rule.runOnIdle { graph.chat.draft = "  " }

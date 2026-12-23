@@ -44,6 +44,8 @@ data class NousTheme(
     val ok: Color, val okTint: Color, val warn: Color, val warnTint: Color, val crit: Color, val critTint: Color,
     val wait: Color, val waitTint: Color, val info: Color, val infoTint: Color,
     val series3: Color, val series4: Color,
+    /** The plate of the working sign. */
+    val sign: Color,
 ) {
     val soft get() = muted
     val accentDim get() = mark
@@ -82,6 +84,7 @@ object Themes {
         ok = c(0x23703d), okTint = c(0xe3f2e8), warn = c(0x8a5a0e), warnTint = c(0xf8efdc), crit = c(0xb02a22), critTint = c(0xfbe9e8),
         wait = c(0x7b3fa0), waitTint = c(0xefe3f6), info = c(0x1b6a9c), infoTint = c(0xe3ecf3),
         series3 = c(0xa8408f), series4 = c(0xd0620d),
+        sign = c(0x12304f),
     )
     val night = NousTheme(
         light = false,
@@ -92,6 +95,7 @@ object Themes {
         ok = c(0x86d3a0), okTint = c(0x153526), warn = c(0xe9bd72), warnTint = c(0x362a12), crit = c(0xffa49c), critTint = c(0x3d1d20),
         wait = c(0xc4b5fd), waitTint = c(0x2b2549), info = c(0x8fc4ec), infoTint = c(0x16324a),
         series3 = c(0xd479c0), series4 = c(0xd0620d),
+        sign = c(0x1d466f),
     )
     val nousDefault = day
 }

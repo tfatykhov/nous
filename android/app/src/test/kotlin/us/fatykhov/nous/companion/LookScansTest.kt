@@ -170,7 +170,7 @@ class LookScansTest {
             store.connection = Connection.ERROR
             Route.Inbox
         }
-        open(hasText("Open Settings") or hasText("Pair this phone"), "pairing")
+        open(hasText("Open Settings") or hasText("Pair this device"), "pairing")
 
         for (f in cards) screen(f.name) { Route.Surface(receive(f)) }
         screen("app with more buttons") {
@@ -186,7 +186,7 @@ class LookScansTest {
             if (rule.onAllNodes(opensDialog).fetchSemanticsNodes().isNotEmpty()) open(opensDialog, "${f.name}, dialog")
         }
 
-        show("a question before something is removed") { NousThemed(Themes.day) { AskFirst("Remove this phone?", "Cards stop here.", "Remove", "Keep it", { }, { }) } }
+        show("a question before something is removed") { NousThemed(Themes.day) { AskFirst("Remove this device?", "Cards stop here.", "Remove", "Keep it", { }, { }) } }
         show("a refused press") { NousThemed(Themes.day) { Column { ActionError("Not sent.", Refusal.NOT_PAIRED) } } }
 
         assertNone("things to press are under $LEAST x $LEAST dp", small.mapValues { (_, where) -> where.take(3).joinToString() + if (where.size > 3) " and ${where.size - 3} more" else "" })

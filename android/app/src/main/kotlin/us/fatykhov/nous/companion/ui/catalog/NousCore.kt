@@ -91,13 +91,21 @@ fun ActionReviewCardView(node: Node.Render) {
 
 @Composable
 fun StatTileView(node: Node.Render) {
-    val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
+    val host = LocalSurfaceHost.current
+    @Composable fun text(key: String) = host.text(node.props[key], node.scope)
+    StatTile(text("label"), text("value"), text("delta"), node.props.str("intent"))
+}
+
+/** A figure of a card and of a reply. */
+@Composable
+internal fun StatTile(label: String, value: String, delta: String, intent: String?) {
+    val t = LocalNousTheme.current
     // The colour is on the change. Without one it is on a word, as on the web: a colour alone does not reach everyone.
-    val (word, ink) = when (node.props.str("intent")) { "good" -> "good" to t.ok; "bad" -> "bad" to t.crit; "warn" -> "warning" to t.warn; else -> "" to t.muted }
+    val (word, ink) = when (intent) { "good" -> "good" to t.ok; "bad" -> "bad" to t.crit; "warn" -> "warning" to t.warn; else -> "" to t.muted }
     Tile(Modifier.semantics(mergeDescendants = true) {}, gap = 0.dp) {
-        Text(host.text(node.props["value"], node.scope), style = NousType.figure, color = t.text)
-        Text(host.text(node.props["label"], node.scope), style = NousType.pill, color = t.muted)
-        host.text(node.props["delta"], node.scope).ifEmpty { word }.takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.pill, color = ink) }
+        Text(value, style = NousType.figure, color = t.text)
+        Text(label, style = NousType.pill, color = t.muted)
+        delta.ifEmpty { word }.takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.pill, color = ink) }
     }
 }
 

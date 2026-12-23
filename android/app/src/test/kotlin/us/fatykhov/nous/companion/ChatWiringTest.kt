@@ -54,9 +54,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-private const val FIRST = "GET /conversation/messages?tables=1"
+private const val FIRST = "GET /conversation/messages?tables=1&charts=1"
 /** The read that Nous answers when there is news. */
-private const val WAITING = "GET /conversation/messages?after=7&seen=r1&tables=1"
+private const val WAITING = "GET /conversation/messages?after=7&seen=r1&tables=1&charts=1"
 
 private const val CARD_LIST = "GET /a2ui/surfaces"
 private const val CARD = """{"createSurface":{"surfaceId":"s1","catalogId":"c","components":[{"id":"root","component":"Text","text":"May I?"}]}}"""
@@ -177,7 +177,7 @@ class ChatWiringTest {
         reply = { line ->
             when (line) {
                 FIRST -> page("r1", 7, more = true)
-                WAITING, "GET /conversation/messages?before=7&tables=1" -> { Thread.sleep(22_000); page("r2", 8) }
+                WAITING, "GET /conversation/messages?before=7&tables=1&charts=1" -> { Thread.sleep(22_000); page("r2", 8) }
                 else -> null
             }
         }

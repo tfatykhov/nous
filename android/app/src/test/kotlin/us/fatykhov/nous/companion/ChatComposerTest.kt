@@ -420,11 +420,11 @@ class ChatComposerTest {
         show()
         server.read = { refused(403, "OWNER_PROOF_REQUIRED", "No.") }
         server.news(refused(403, "OWNER_PROOF_REQUIRED", "No."))
-        rule.onNodeWithText("Nous can't check this phone").assertIsDisplayed()
+        rule.onNodeWithText("Nous can't check this device").assertIsDisplayed()
         rule.onNodeWithText("Check that Tailscale is on", substring = true).assertDoesNotExist()
         button("Try again").performClick()
         pass(600)
-        rule.onNodeWithText("This phone still can't be checked. Checked 14:05.").assertIsDisplayed()
+        rule.onNodeWithText("This device still can't be checked. Checked 14:05.").assertIsDisplayed()
     }
 
     @Test fun not_connected_keeps_typing_and_try_again_always_answers() {
@@ -481,7 +481,7 @@ class ChatComposerTest {
         val sentence = "In the dashboard, open Integrations, scroll to Devices and switch on Chat with Nous for this device."
         server.read = { refused(403, "DEVICE_CHAT_NOT_ALLOWED", sentence) }
         show()
-        rule.onNodeWithText("Chat is off for this phone").assertIsDisplayed()
+        rule.onNodeWithText("Chat is off for this device").assertIsDisplayed()
         rule.onNodeWithText(sentence).assertIsDisplayed()
         rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         rule.onAllNodesWithText("New chat", substring = true).assertCountEquals(0)
@@ -503,12 +503,12 @@ class ChatComposerTest {
 
     @Test fun each_state_has_its_words_with_and_without_a_sentence() {
         val answers = listOf(
-            res(403, """{"error":"forbidden"}""") to listOf("Chat is off for this phone", "The chat is not available on this device.", "Check again", "Go to cards"),
+            res(403, """{"error":"forbidden"}""") to listOf("Chat is off for this device", "The chat is not available on this device.", "Check again", "Go to cards"),
             refused(404, "CHAT_OFF", "Chat in the companion app is switched off.") to listOf("Chat is off", "Chat in the companion app is switched off.", "Check again"),
             res(404, """{"error":{"code":"CHAT_OFF"}}""") to listOf("Chat is off", "The chat is not available on this device.", "Check again"),
             res(200, "<html>Sign in</html>") to listOf("Sign in again", "The server asks you to sign in again.", "Check again"),
-            res(404, "Not Found") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this phone.", "Check again", "Go to cards"),
-            refused(404, "NOT_FOUND", "No such page.") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this phone.", "Check again", "Go to cards"),
+            res(404, "Not Found") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this device.", "Check again", "Go to cards"),
+            refused(404, "NOT_FOUND", "No such page.") to listOf("Chat is off", "Nous has no chat right now. What you have not sent stays on this device.", "Check again", "Go to cards"),
         )
         server.read = { answers[0].first }   // no page first: a server that has given one has a chat
         show()
@@ -527,8 +527,8 @@ class ChatComposerTest {
         server.read = { refused(403, "OWNER_PROOF_REQUIRED", sentence) }
         show()
         for (after in listOf("the server's answer", "Remove in the settings")) {
-            rule.onNodeWithText("This phone is not paired").assertIsDisplayed()
-            rule.onNodeWithText("Pair this phone in the app's settings to chat.").assertIsDisplayed()
+            rule.onNodeWithText("This device is not paired").assertIsDisplayed()
+            rule.onNodeWithText("Pair this device in the app's settings to chat.").assertIsDisplayed()
             rule.onNodeWithText(sentence).assertDoesNotExist()
             rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
             held.forget()

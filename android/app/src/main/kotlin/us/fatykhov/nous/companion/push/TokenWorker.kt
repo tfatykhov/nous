@@ -60,7 +60,7 @@ fun registrationOutcome(status: Int, body: String): Pair<Registration, String?> 
     status in 200..299 || status == 404 -> Registration.DONE to null
     status == 408 || status == 429 || status >= 500 -> Registration.RETRY to "register: HTTP $status"
     else -> Registration.STOP to when (Refusal.of(status, body)) {
-        Refusal.NOT_PAIRED -> "register: this phone is not paired (HTTP 403)"
+        Refusal.NOT_PAIRED -> "register: this device is not paired (HTTP 403)"
         Refusal.TOKEN_REJECTED -> "register: this device is no longer paired (HTTP 403)"
         null -> "register: HTTP $status"
     }

@@ -126,19 +126,19 @@ class NotificationsTest {
 
     @Test fun theListWarnsWhenApprovalsAreOff() {
         openList(NotificationManager.IMPORTANCE_NONE)
-        rule.onNodeWithText("This phone won't alert you to approvals: notifications are off or silent.").assertExists()
+        rule.onNodeWithText("This device won't alert you to approvals: notifications are off or silent.").assertExists()
         wayToAndroid().assertExists()
     }
 
     @Test fun theListWarnsWhenNousCannotSend() {
         openList(NotificationManager.IMPORTANCE_HIGH) { it.settings.firebaseOptions = null }
-        rule.onNodeWithText("This phone won't alert you to approvals: Nous cannot send notifications to it.").assertExists()
+        rule.onNodeWithText("This device won't alert you to approvals: Nous cannot send notifications to it.").assertExists()
         wayToAndroid().assertDoesNotExist()   // nothing to change there
     }
 
     @Test fun theListWarnsWhenThePhoneIsNotPaired() {
         openList(NotificationManager.IMPORTANCE_HIGH) { it.push.answered(403, """{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}""") }
-        rule.onNodeWithText("This phone won't alert you to approvals: it is not paired.").assertExists()
+        rule.onNodeWithText("This device won't alert you to approvals: it is not paired.").assertExists()
         wayToAndroid().assertDoesNotExist()
     }
 

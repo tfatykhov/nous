@@ -27,8 +27,8 @@ import us.fatykhov.nous.companion.core.Step
 import us.fatykhov.nous.companion.core.Steps
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.StepsDone
-import us.fatykhov.nous.companion.ui.StepsNow
 import us.fatykhov.nous.companion.ui.Themes
+import us.fatykhov.nous.companion.ui.Working
 import java.time.Duration
 import org.robolectric.shadows.ShadowSystemClock
 
@@ -43,7 +43,7 @@ class ChatStepsTest {
     private fun step(label: String, seconds: Double, state: String = "done", detail: String? = null) = Step("k", label, detail, state, seconds, 1)
     private fun of(seconds: Double, vararg items: Step) = Steps(seconds, items.toList(), SystemClock.elapsedRealtime())
     private fun show(ended: Boolean = false) {
-        rule.setContent { NousThemed(Themes.day) { Column(Modifier.width(340.dp)) { if (ended) StepsDone(steps) else StepsNow(steps, canStop) } } }
+        rule.setContent { NousThemed(Themes.day) { Column(Modifier.width(340.dp)) { if (ended) StepsDone(steps) else Working("", null, steps, writing = false, canStop) } } }
         rule.waitForIdle()
     }
     private fun later(seconds: Long) { ShadowSystemClock.advanceBy(Duration.ofSeconds(seconds)); rule.mainClock.advanceTimeBy(1_100); rule.waitForIdle() }

@@ -92,6 +92,7 @@ tasks.withType<Test>().configureEach {
     val root = rootProject.layout.projectDirectory.dir("..")
     inputs.dir(root.dir("nous/a2ui/catalogs")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("catalogs")
     inputs.dir(root.dir("tests/fixtures/a2ui")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("fixtures")
+    inputs.dir(root.dir("tests/fixtures/chat")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("chatFixtures")
     inputs.file(root.file("android/catalog-coverage.json")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("manifest")
     maxHeapSize = "2g"
     testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }

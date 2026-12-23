@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.layout.LayoutBoundsHolder
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -67,6 +68,10 @@ internal class CardList(val scroll: ScrollableState) {
     var news by mutableStateOf("")
     /** When the screen last moved by itself, which moves every button. A finger that scrolls does not count. */
     var movedAt = 0L
+    /** Where rows can be seen. */
+    val view = LayoutBoundsHolder()
+    /** A row gets longer by the reader's own press: what they read stays where it is. */
+    var opens: () -> Unit = {}
     /** The card that has just been answered while the person was still there. */
     var follow: String? = null
 }
@@ -181,7 +186,7 @@ private fun WontRing(why: NoAlerts, modifier: Modifier = Modifier) = Column(modi
         NoAlerts.NOT_SENT -> "Nous cannot send notifications to it"
         NoAlerts.NOT_PAIRED -> "it is not paired"
     }
-    Text("This phone won't alert you to approvals: $reason.", style = NousType.small, color = LocalNousTheme.current.warn)
+    Text("This device won't alert you to approvals: $reason.", style = NousType.small, color = LocalNousTheme.current.warn)
     if (why == NoAlerts.BLOCKED) NousButton(
         onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) },
         kind = ButtonKind.Borderless, contentPadding = PaddingValues(0.dp),

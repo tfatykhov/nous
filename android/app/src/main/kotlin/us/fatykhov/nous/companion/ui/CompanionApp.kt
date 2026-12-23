@@ -25,7 +25,7 @@ import us.fatykhov.nous.companion.data.AppGraph
 import java.time.ZoneId
 
 /** Shown in the inbox and Settings when the address is plain http on a build that will not use clear text. */
-const val NEEDS_HTTPS = "This app needs the https address of Nous. Remove this phone, then connect again with the https address."
+const val NEEDS_HTTPS = "This app needs the https address of Nous. Remove this device, then connect again with the https address."
 
 /** Opens Settings from anywhere in the tree (a refused tap offers it); a no-op where no shell provides it. */
 val LocalOpenSettings = staticCompositionLocalOf<() -> Unit> { {} }
@@ -62,11 +62,14 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // Above the screens, so that a look at the cards changes nothing in the chat. A new connection begins at its end.
     val place = remember(configured) { ChatPlace() }
     val chatState = rememberShown(graph) { graph.chat.state }
+    // A lost answer says nothing about whether there is a chat: what the last one said still holds.
+    val said = remember(configured) { arrayOf(chatState) }
+    if (chatState != ChatState.NOT_CONNECTED) said[0] = chatState
     // A phone that is not paired or may not chat yet is not meant: the chat tells it what to do.
-    val noChat = chatState == ChatState.OFF || chatState == ChatState.NO_CHAT
+    val noChat = said[0] == ChatState.OFF || said[0] == ChatState.NO_CHAT
     val home = if (noChat) Route.Inbox else Route.Chat
     // Then the cards have the whole window: a pane that only says so would lead to the pane beside it.
-    val chat = !noChat && chatState != ChatState.NOT_ALLOWED
+    val chat = !noChat && said[0] != ChatState.NOT_ALLOWED
     // Without a chat the app opens on the cards: once, at the first answer, and only while the person has not gone anywhere yet.
     var opened by rememberSaveable(configured) { mutableStateOf(false) }
     LaunchedEffect(configured, route, chatState) {
@@ -103,7 +106,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
 fun ActionError(message: String, refusal: Refusal?) {
     val t = LocalNousTheme.current
     Text(message, style = NousType.small, color = t.crit)
-    if (refusal != null) NousButton(onClick = LocalOpenPairing.current) { Text("Pair this phone") }
+    if (refusal != null) NousButton(onClick = LocalOpenPairing.current) { Text("Pair this device") }
 }
 
 /** Material's default field colours are for ITS scheme; on the Nous ground the typed text was near-invisible. */
