@@ -390,8 +390,8 @@ class LookBaseTest {
     @Config(qualifiers = "w390dp-h4000dp-mdpi")
     @Test fun texts_of_charts_and_tables_have_their_room() {
         val graph = graph("""{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{
-            "p":[{"t":"Transport","v":310},{"t":"Hotel","v":1920.5},{"t":"Entertainment","v":-46}],
-            "l":[{"t":"1","december":10.5,"november":13},{"t":"2","december":1012,"november":14}],
+            "p":{"kind":"series","points":[{"t":"Transport","v":310},{"t":"Hotel","v":1920.5},{"t":"Entertainment","v":-46}]},
+            "l":{"kind":"series","points":[{"t":"1","december":10.5,"november":13},{"t":"2","december":1012,"november":14}]},
             "rows":[{"use":"Heating","kwh":96,"change":"9 less"},{"use":"Everything else","kwh":25,"change":"7 less"}]},"components":[
             {"id":"root","component":"Column","children":["side","up","lines","list","score","metric","chips","table"]},
             {"id":"side","component":"BarChart","label":"By category","path":"/p","orientation":"horizontal"},
@@ -403,9 +403,47 @@ class LookBaseTest {
             {"id":"chips","component":"ChipRow","items":[{"label":"Open pull requests","value":"12","detail":"3 new"}]},
             {"id":"table","component":"DataTable","columns":[{"key":"use","label":"Use"},{"key":"kwh","label":"kWh","align":"end"},{"key":"change","label":"Change","align":"end"}],"rows":{"path":"/rows"}}]}}""")
         show { Shown(graph) }
+        rule.onNodeWithText("Entertainment").assertExists()   // the charts are drawn, not a word about broken data
+        rule.onNodeWithText("250 to 310").assertExists()
         for (size in listOf(1f, 2f)) { resize(size); assertAllTextIsWhole("a report at $size") }
         resize(1f)
         val sideways = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)).fetchSemanticsNodes()
         assertTrue("what fits does not move sideways", sideways.all { it.config[SemanticsProperties.HorizontalScrollAxisRange].maxValue() == 0f })
+    }
+
+    @Test fun table_names_go_above_figures_at_200() {
+        val graph = graph("""{"createSurface":{"surfaceId":"s","catalogId":"c","dataModel":{"rows":[{"use":"Heating","kwh":96,"change":"9 less"},{"use":"Everything else","kwh":25,"change":"7 less"}]},"components":[
+            {"id":"root","component":"DataTable","columns":[{"key":"use","label":"Use"},{"key":"kwh","label":"kWh","align":"end"},{"key":"change","label":"Change","align":"end"}],"rows":{"path":"/rows"}}]}}""")
+        show { Shown(graph) }
+        assertEquals("one line", bounds("Heating").top, bounds("96").top)
+        resize(2f)
+        for ((name, figures) in listOf("Use" to listOf("kWh", "Change"), "Heating" to listOf("96", "9 less"), "Everything else" to listOf("25", "7 less"))) for (figure in figures)
+            assertTrue("$figure stands under $name", bounds(figure).top >= bounds(name).bottom)
+        assertEquals("the last figures end where the card's text ends", 390f - 32, bounds("9 less").right.value, 1f)
+        assertAllTextIsWhole("a table at 200%")
+    }
+
+    @Test fun a_figure_is_value_then_name_then_change() {
+        val graph = graph("""{"createSurface":{"surfaceId":"s","catalogId":"c","components":[{"id":"root","component":"MetricCard","label":"used","value":"214","unit":"kWh","delta":"18 less than Nov 1 to 20","tone":"ok"}]}}""")
+        show { Shown(graph) }
+        val (value, name, change) = listOf("214 kWh", "used", "18 less than Nov 1 to 20").map(::bounds)
+        assertTrue(value.bottom <= name.top && name.bottom <= change.top)
+        assertEquals("no pill around the change", name.left, change.left)
+        rule.onNodeWithText("214 kWh").assertTextContains("used").assertTextContains("18 less than Nov 1 to 20")   // one stop for a screen reader
+    }
+
+    /** The rows are 36 high, but the first name stands as far from what is above as any text does. */
+    @Test fun a_list_begins_with_its_first_name() {
+        val graph = graph("""{"createSurface":{"surfaceId":"s","catalogId":"c","components":[{"id":"root","component":"Column","children":["a","b","list","c"]},
+            {"id":"a","component":"Text","text":"one"},{"id":"b","component":"Text","text":"two"},{"id":"c","component":"Text","text":"three"},
+            {"id":"list","component":"DeltaList","rows":[{"label":"Food","delta":"140 more"},{"label":"Transport","delta":"60 more"}]}]}}""")
+        show { Shown(graph) }
+        fun gap(upper: String, lower: String) = (bounds(lower).top - bounds(upper).bottom).value
+        assertEquals(gap("one", "two"), gap("two", "Food"), 1f)
+        assertEquals(gap("one", "two"), gap("Transport", "three"), 1f)
+        assertEquals("rows of 36 and a line", 37f, (bounds("Transport").top - bounds("Food").top).value, 0.6f)
+        resize(2f)
+        assertAllTextIsWhole("a list at 200%")
+        assertTrue(bounds("Food").top >= bounds("two").bottom)
     }
 }

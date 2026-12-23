@@ -18,11 +18,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,17 +46,17 @@ import us.fatykhov.nous.companion.ui.PillTone
 import us.fatykhov.nous.companion.ui.ValueRow
 import us.fatykhov.nous.companion.ui.str
 
-/** F096: the VALUE is never coloured; tone lands on the judgement (pill / delta). */
+/** F096: the VALUE is never coloured; tone lands on the judgement (pill / change). */
 @Composable
 private fun TonePill(text: String, tone: Tone) =
     Pill(text, when (tone) { Tone.OK -> PillTone.Ok; Tone.WARN -> PillTone.Warn; Tone.CRIT -> PillTone.Crit; Tone.NEUTRAL -> PillTone.Plain })
 
 /** What a number is about and the judgement on it: beside each other or, when both do not fit on a line, one under the other. */
 @Composable
-private fun Head(title: String, style: TextStyle, ink: Color, judgement: String, tone: Tone) = FlowRow(
+private fun Head(title: String, judgement: String, tone: Tone) = FlowRow(
     Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
 ) {
-    Text(title, style = style, color = ink, modifier = Modifier.padding(end = 8.dp))
+    Text(title, style = NousType.section, color = LocalNousTheme.current.text, modifier = Modifier.padding(end = 8.dp))
     if (judgement.isNotEmpty()) TonePill(judgement, tone)
 }
 
@@ -89,8 +89,11 @@ fun MetricCardView(node: Node.Render) {
     val series = trendPath?.let { host.resolve(JsonObject(mapOf("path" to JsonPrimitive(it))), node.scope) }?.let { Chart.readSeries(it) }
     val label = host.text(node.props["label"], node.scope)
     Tile {
-        Head(label, NousType.small, t.muted, host.text(node.props["delta"], node.scope), tone)
-        Text(unitJoin(host.text(node.props["value"], node.scope), host.text(node.props["unit"], node.scope)), style = NousType.figure, color = t.text)
+        Column(Modifier.semantics(mergeDescendants = true) { }) {   // one stop for a screen reader
+            Text(unitJoin(host.text(node.props["value"], node.scope), host.text(node.props["unit"], node.scope)), style = NousType.figure, color = t.text)
+            Text(label, style = NousType.pill, color = t.muted)
+            host.text(node.props["delta"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.pill, color = t.toneInk(tone)) }
+        }
         host.text(node.props["caption"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted) }
         if (series != null) { if (series.ok && Chart.classify(Chart.seriesValues(series.points).map { it.v }) != us.fatykhov.nous.companion.core.Degenerate.EMPTY) SparkCanvas(label, series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true", height = 32) else Text(series.reason ?: "no trend data", style = NousType.small, color = t.muted) }
         host.text(node.props["footnote"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted) }
@@ -105,7 +108,7 @@ fun ScoreCardView(node: Node.Render) {
     val cardFormat = node.props.str("format")
     val prose = when (cardFormat) { "figure" -> false; "prose" -> true; else -> items.any { r -> val f = r.str("format"); f == "prose" || (f != "figure" && !Figure.isFigureValue(Functions.toDisplayString(r["value"]))) } }
     Tile {
-        Head(host.text(node.props["title"], node.scope), NousType.section, t.text, host.text(node.props["status"], node.scope), tone)
+        Head(host.text(node.props["title"], node.scope), host.text(node.props["status"], node.scope), tone)
         host.text(node.props["value"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(unitJoin(it, host.text(node.props["unit"], node.scope)), style = NousType.figure, color = t.text) }
         host.text(node.props["caption"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted) }
         if (items.isNotEmpty()) Hairline()
@@ -119,24 +122,31 @@ fun ScoreCardView(node: Node.Render) {
     }
 }
 
+/** For rows at least [least] high: the free room above the first text and below the last does not count, as drawn. Large text leaves none. */
+private fun Modifier.fromTextToText(least: Dp) = layout { rows, room ->
+    val all = rows.measure(room)
+    val free = ((least.roundToPx() - NousType.row.lineHeight.roundToPx()) / 2).coerceAtLeast(0)
+    layout(all.width, all.height - 2 * free) { all.place(0, -free) }
+}
+
 @Composable
 fun DeltaListView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val (items, omitted) = rows(host, node, "rows")
     val empty = node.props.str("emptyText")?.trim()?.takeIf { it.isNotEmpty() } ?: "nothing to report"
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (items.isEmpty()) Text(empty, style = NousType.small, color = t.muted)   // an empty list is a STATE
-        for ((i, r) in items.withIndex()) {
+        else Column(Modifier.fromTextToText(36.dp)) { for ((i, r) in items.withIndex()) {
             if (i > 0) Hairline()
             val from = Functions.toDisplayString(r["from"]); val to = Functions.toDisplayString(r["to"])
-            val range = if (from.isNotEmpty() && to.isNotEmpty()) "$from → $to" else from.ifEmpty { to }
+            val range = if (from.isNotEmpty() && to.isNotEmpty()) "$from to $to" else from.ifEmpty { to }
             ValueRow(Functions.toDisplayString(r["label"]), least = 36.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(Functions.toDisplayString(r["delta"]), style = NousType.rowValue, color = t.toneInk(Chart.normalizeTone(r["tone"])))
                     if (range.isNotEmpty()) Text(range, style = NousType.small, color = t.muted)
                 }
             }
-        }
+        } }
         Omitted(omitted)
     }
 }
@@ -165,7 +175,8 @@ fun DataTableView(node: Node.Render) {
     // misread as two values (Bitsgap app on the emulator). A prose cell caps at
     // PROSE_MAX and wraps at spaces. If the columns fit they stretch to fill, like
     // `width: 100%`; if not, the table scrolls inside its own box, like `.scroll`.
-    val widths: List<Dp> = remember(items, columns, available, density) {
+    // In large text the name goes above its figures first, and only the rest has to fit.
+    val (above, widths) = remember(items, columns, available, density) {
         val raw = columns.map { c ->
             val key = c.str("key")!!; val end = c.str("align") == "end"
             var w = measurer.measure(AnnotatedString(c.str("label") ?: key), NousType.pill, softWrap = false).size.width
@@ -177,24 +188,29 @@ fun DataTableView(node: Node.Render) {
             }
             with(density) { minOf(w.toDp(), CELL_MAX) } + CELL_PAD * 2
         }
-        val total = raw.fold(0.dp) { a, b -> a + b }
-        if (total.value > 0f && total < available) raw.map { it * (available / total) } else raw
+        fun List<Dp>.total() = fold(0.dp) { a, b -> a + b }
+        val above = if (density.fontScale >= 1.5f && columns.size > 1 && raw.total() > available) 1 else 0
+        val beside = raw.drop(above); val total = beside.total()
+        above to List(above) { available } + if (total.value > 0f && total < available) beside.map { it * (available / total) } else beside
     }
-    val tableWidth = widths.fold(0.dp) { a, b -> a + b }
-    fun cell(i: Int) = Modifier.width(widths[i]).padding(start = if (i == 0) 0.dp else CELL_PAD, end = if (i == columns.lastIndex) 0.dp else CELL_PAD)
+    val tableWidth = widths.drop(above).fold(0.dp) { a, b -> a + b }
+    fun cell(i: Int) = Modifier.width(widths[i]).padding(start = if (i <= above) 0.dp else CELL_PAD, end = if (i < above || i == columns.lastIndex) 0.dp else CELL_PAD)
+    @Composable fun Cells(modifier: Modifier, cell: @Composable (Int) -> Unit) = Column(modifier) {
+        for (i in 0 until above) cell(i)
+        Row { for (i in above until columns.size) cell(i) }
+    }
     Column(modifier = Modifier.widthIn(max = available).horizontalScroll(rememberScrollState())) {
         Column(modifier = Modifier.width(tableWidth)) {
-            Row { for ((i, c) in columns.withIndex()) Text(c.str("label") ?: c.str("key")!!, style = NousType.pill, color = t.muted, softWrap = false, textAlign = if (c.str("align") == "end") TextAlign.End else TextAlign.Start, modifier = cell(i).padding(vertical = 3.dp)) }
+            Cells(Modifier) { i -> val c = columns[i]; Text(c.str("label") ?: c.str("key")!!, style = NousType.pill, color = t.muted, softWrap = i < above, textAlign = if (i >= above && c.str("align") == "end") TextAlign.End else TextAlign.Start, modifier = cell(i).padding(vertical = 3.dp)) }
             Hairline()
             if (items.isEmpty()) Text(empty, style = NousType.small, color = t.muted)
             for ((ri, r) in items.withIndex()) {
-                Row(Modifier.padding(vertical = 8.dp)) {
-                    for ((i, c) in columns.withIndex()) {
-                        val end = c.str("align") == "end"; val sec = (c["secondary"] as? JsonPrimitive)?.content == "true"
-                        val s = Functions.toDisplayString(r[c.str("key")!!])
-                        val capped = (end || isToken(s)) && widths[i] >= CELL_MAX + CELL_PAD * 2   // prose is never cut, however far its column is stretched
-                        Text(s, style = NousType.row, color = if (sec) t.muted else t.text, softWrap = !(end || isToken(s)) || capped, maxLines = if (capped) 20 else Int.MAX_VALUE, overflow = if (capped) TextOverflow.Ellipsis else TextOverflow.Clip, textAlign = if (end) TextAlign.End else TextAlign.Start, modifier = cell(i))
-                    }
+                Cells(Modifier.padding(vertical = 8.dp)) { i ->
+                    val c = columns[i]; val end = i >= above && c.str("align") == "end"; val sec = (c["secondary"] as? JsonPrimitive)?.content == "true"
+                    val s = Functions.toDisplayString(r[c.str("key")!!])
+                    val single = i >= above && (end || isToken(s))
+                    val capped = single && widths[i] >= CELL_MAX + CELL_PAD * 2   // prose is never cut, however far its column is stretched
+                    Text(s, style = NousType.row, color = if (sec) t.muted else t.text, softWrap = !single || capped, maxLines = if (capped) 20 else Int.MAX_VALUE, overflow = if (capped) TextOverflow.Ellipsis else TextOverflow.Clip, textAlign = if (end) TextAlign.End else TextAlign.Start, modifier = cell(i))
                 }
                 if (ri < items.lastIndex) Hairline()   // web: border-bottom on every row but the last
             }
