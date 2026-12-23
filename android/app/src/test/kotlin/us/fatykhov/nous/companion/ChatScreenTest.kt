@@ -343,6 +343,24 @@ class ChatScreenTest {
         }
     }
 
+    @Test fun new_chat_is_paused_where_one_has_just_begun() {
+        open()
+        hold(emptyList())
+        rule.onNodeWithText("New chat").assertIsNotEnabled()
+        hold(talk(1L..2L) + newChat(3))
+        rule.onNodeWithText("New chat").assertIsNotEnabled()
+        hold(talk(1L..2L) + newChat(3) + yours(4, "next"))
+        rule.onNodeWithText("New chat").assertIsEnabled().performClick()
+        assertEquals(listOf(null), held.entries.map { it.text })
+        rule.onNodeWithText("New chat").assertIsNotEnabled()
+
+        val refused = File(graph.appContext.cacheDir, "refused.json")
+        refused.writeText("""{"draft":"","entries":[{"client_id":"c","text":null,"at":0,"refusal":"No."}]}""")
+        held = Chat(silent, refused, graph.mainScope, hasDeviceToken = { true })
+        hold(talk(1L..2L))
+        rule.onNodeWithText("New chat").assertIsEnabled()
+    }
+
     // ------------------------------------------------------------------ what is drawn again
 
     /** Counts how often the blocks of a text are asked for, which only drawing it does. */

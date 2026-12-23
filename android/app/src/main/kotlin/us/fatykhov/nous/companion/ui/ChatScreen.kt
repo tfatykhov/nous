@@ -73,6 +73,10 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     }
     val state = rememberShown(chat) { chat().state }
     val empty = rememberShown(chat) { chat().messages.isEmpty() && chat().entries.isEmpty() }
+    // The chat takes no New chat where one has just begun, and a tap that does nothing would look broken.
+    val fresh = rememberShown(chat) {
+        chat().run { entries.lastOrNull { it.waits || it.accepted }?.let { it.text == null } ?: messages.lastOrNull()?.let { it.role == "new" } ?: true }
+    }
     Box {
         Column(Modifier.fillMaxSize()) {
             TopBar(
@@ -83,7 +87,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
                     else -> Connection.LIVE   // the server answers, also that there is no chat
                 },
                 Refusal.NOT_PAIRED.takeIf { state == ChatState.NOT_PAIRED },
-                action = { if (state.open) BarButton("New chat", enabled = state == ChatState.LIVE) { chat().newChat() } },
+                action = { if (state.open) BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { chat().newChat() } },
             )
             if (state.open || !empty) Conversation(graph, chat, place, openCard, Modifier.weight(1f))
             if (state.open) Composer(chat) else ChatClosed(chat, openCards, openSettings)
