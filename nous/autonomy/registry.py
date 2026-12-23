@@ -3326,6 +3326,12 @@ SETTINGS: tuple[Setting, ...] = (
             advanced=False,
         ),
         Setting(
+            "companion_updates_telegram",
+            "Send updates to Telegram too",
+            depends_on=("companion_chat_enabled",),
+            advanced=False,
+        ),
+        Setting(
             "a2ui_compose_timeout_seconds",
             "Time to compose one app screen",
             "seconds",

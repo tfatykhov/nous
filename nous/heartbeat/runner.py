@@ -26,6 +26,7 @@ from nous.cancellation import cancel_requested as _cancel_requested
 from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.heart import Heart
+from nous.heart.owner_updates import OwnerUpdates, check_key, mute_telegram
 from nous.heartbeat.commitment_watcher import CommitmentWatcher
 from nous.heartbeat.dynamic import (
     CALLBACK_RETRY_DELAY_SECONDS,
@@ -115,7 +116,9 @@ class HeartbeatRunner:
         api_client: AnthropicClient | None = None,
         dynamic_loader: DynamicCheckLoader | None = None,
         commitment_watcher: CommitmentWatcher | None = None,
+        updates: OwnerUpdates | None = None,
     ) -> None:
+        self._updates = updates
         self._settings = settings
         self._registry = registry
         self._runner = runner
@@ -1404,7 +1407,7 @@ class HeartbeatRunner:
             if len(check_items) > 5:
                 lines.append(f"  ... and {len(check_items) - 5} more")
 
-        await self._send_telegram("\n".join(lines))
+        await self._send_telegram("\n".join(lines), kind="report")
         logger.info("F034.1: Sent daily digest with %d findings", len(items))
 
     async def _maybe_prune_and_sweep(self) -> None:
@@ -1426,13 +1429,19 @@ class HeartbeatRunner:
     # Telegram notifications
     # ------------------------------------------------------------------
 
-    async def _send_telegram(self, text: str) -> SendResult:
+    async def _send_telegram(self, text: str, *, kind: str = "warning", source_key: str | None = None) -> SendResult:
         """Send Telegram notification if configured (direct httpx POST). Returns what is known about the send
         (F111 PR B1, ``SendResult``): the overdue watcher needs it; other callers ignore it."""
+        stored = False
+        if getattr(self, "_updates", None):
+            source = "Promise" if source_key and source_key.startswith("promise:") else "Check"
+            stored = await self._updates.record(source_key or check_key(text), source, "", text, kind=kind)
+            if stored and mute_telegram(self._settings, kind):
+                return SendResult.SENT
         token = self._settings.telegram_bot_token
         chat_id = self._settings.telegram_chat_id
         if not token or not chat_id:
-            return SendResult.NOT_SENT
+            return SendResult.SENT if stored else SendResult.NOT_SENT
 
         url = f"https://api.telegram.org/bot{token}/sendMessage"
         try:

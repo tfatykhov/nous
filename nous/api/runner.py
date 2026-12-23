@@ -122,6 +122,7 @@ from nous.observability.tool_calls import (
     work_kind_for,
 )
 from nous.runtime_config import RuntimeConfig
+from nous.storage.models import OwnerUpdate
 from nous.tool_names import CHANGED_TOOLS, canonical_tool_names
 from nous.worker_options import FINAL_REPORT
 
@@ -3669,6 +3670,7 @@ class AgentRunner:
         channel: str | None = None,  # F098: where the conversation lives
         extra_tools: dict[str, tuple[dict, Any]] | None = None,
         chat_delivery: ChatDelivery | None = None,
+        about: OwnerUpdate | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Full chat turn with streaming, including tool loops.
 
@@ -3719,6 +3721,7 @@ class AgentRunner:
                 user_display_name=user_display_name,
                 turn_number=(len(conversation.messages) + 2) // 2,  # F091, see run_turn
                 **({"channel": _ctx.channel} if _ctx.channel else {}),  # F098
+                **({"about": about} if about is not None else {}),
                 **_referent,  # F110, see run_turn
                 **self._entity_profile_kwargs(_ctx, session_id),  # F119 PR 3, see run_turn
             )

@@ -23,7 +23,7 @@ refusal is `{"error": {"code", "message"}}`:
 Except for raw uploads, a POST with only the proxy's secret also needs `Content-Type: application/json`, even with no body (Stop, New chat):
 else 415 with a text in `error` (the one refusal that is not coded; a phone never gets it).
 
-After these checks, with the switch off, every `/conversation` route answers 404 `CHAT_OFF` and keeps no new message. On,
+After these checks, with the switch off, every `/conversation` and `/updates` route answers 404 `CHAT_OFF` and keeps no new message. On,
 messages are kept for a year; what is older is deleted by a daily sweep (at start, then every 24 hours), which also runs while the switch is off. What the
 owner writes in Telegram while it is off is another conversation and never shows up here. Other errors have the shape
 `{"error": {"code", "message"}}`; a 5xx can have any body.
@@ -36,12 +36,12 @@ again. Nothing tells a client when that is: offer a button that reads again.
 | Field | Meaning |
 |---|---|
 | `id` | Whole number (up to 64 bits). Messages are ordered by it. |
-| `role` | `user`, `assistant` or `new` (a "new chat" marker with no parts). `result` (the result of background work, with parts like any other message) is reserved; the server does not send it yet. |
-| `origin` | `telegram`, `companion` (the web page) or `phone` (a paired phone): where it was written. A reply has the origin of the message it answers. |
+| `role` | `user`, `assistant` or `new` (a "new chat" marker with no parts). With `updates=1`, also `result` (a link to a background result). |
+| `origin` | `telegram`, `companion` (the web page) or `phone` (a paired phone): where it was written. A reply has the origin of the message it answers. A result has origin `background`. |
 | `status` | `done`, `running`, `stopped`, `failed` or `interrupted` (a reply that was cut off, for example by a restart, or because the owner switched the chat off for the phone that asked, or revoked it; `stopped` is only for Stop). |
 | `reply_to` | On a reply, the `id` of the message it answers; else null. |
 | `client_id` | On a user message and a `new` marker, the `client_id` it was sent with; null when there was none. |
-| `session` | The id of the session it belongs to; null on a `new` marker. |
+| `session` | The id of the session it belongs to; null on a `new` marker or a `result` link. |
 | `at` | When the message was accepted (ISO 8601 with an offset). A reply has the time of its question, also when it had to wait. |
 | `activity` | While `status` is `running`: `{"state": "waiting" \| "thinking" \| "writing" \| "tool", "tool"?: name}` (`tool` only for state `tool`, with `other` for an unknown name); else null. |
 | `steps` | Reply progress as described below. Null while queued, on old messages and when no steps remain. |
@@ -266,9 +266,64 @@ Older messages: `GET` with `before` = the lowest `id` you hold; `more` true mean
 a page brings a message that is `running`, end the read under way and leave `seen` out until a read succeeds (`after` as
 in step 2). If a `reset` emptied your list after you asked for the page, throw the page away.
 
+## Updates
+
+[Wire examples](../../tests/fixtures/chat/updates.json) cover the list, detail, result link, question, read
+requests and alert. Use the chat proof on every request. The same device permission, switch and refusal rules
+apply. Keep this content private and clear it with the chat when permission ends. The cards stream carries
+neither the count nor the reports.
+
+- `GET /updates?limit=30&before=19` returns `updates` in descending id order, `more` and the agent's total
+  `unread` count. Omit `before` for the newest page. Use the last id as the exclusive cursor for older rows.
+  The limit defaults to 30 and is clamped to 1 through 100. Each row has a positive integer `id`, a `kind`
+  of `report`, `warning` or `result`, plain `source`, `title` and `preview` (up to 200 characters), and
+  offset timestamps `created_at` and `read_at`. A null `read_at` means unread.
+- `GET /updates/{id}` returns the same fields plus the complete `body` string and ordered `parts`.
+  Render the text, tables, code and charts with the reply renderer. Treat every string as data, never HTML.
+  A fenced block labelled `chart` containing valid chart JSON uses the same validation and table fallback
+  as a chat chart. Unrecognised blocks remain text. The web link is `/companion#/updates/<id>`.
+  Unknown, expired and other agents' ids return 404. A read here alone leaves read state unchanged.
+- On opening the report, `POST /updates/read` with `{"ids":[18]}` (1 to 100 positive ids). For Mark all
+  as read use `{"up_to":18}` with the newest id shown, so a newer delivery stays unread. Use one form only.
+  Both return `{"unread":0}` with the remaining count. Missing and foreign rows are ignored. Repeats
+  preserve the first read time. Read state is shared by all the owner's devices.
+
+### Updates in the conversation
+
+Add `updates=1` to **every** read of `/conversation/messages`. This includes `unread` and `updates_rev`
+in the page. Refresh an open list when that opaque revision changes. Continue long reads using the ordinary
+`rev` for `seen`. No separate timer is needed. Without this option, result links and about labels are
+omitted. Older servers may omit the new fields.
+
+A task started from the owner's chat can append one `result` with status `done` and null session,
+reply, activity, steps and client id. Its one text part says `Finished: Garden plan` or
+`Did not finish: Garden plan` and carries the numeric `update` to open. Keep showing any running
+assistant reply as running. This link starts no turn. The `result:` client id prefix is reserved.
+
+For Ask about this, show the selected title above the field with a Remove action. Send the id in
+`update` with the owner's question and preserve it on retry. The model gets one labelled background
+data block with up to 8,000 body characters and a truncation notice if needed. The thread keeps an
+`about` part (text and update id) followed by the owner's words. An unavailable or foreign id, an
+invalid id, missing question or `/new` with an update returns 400 `BAD_REQUEST`.
+
+### Mobile delivery
+
+The FCM data object contains exactly three strings, for example
+`{"type":"update","id":"18","kind":"result"}`. Handle this type before the existing version check
+for cards. Only actively paired installations allowed to chat receive it. Fetch the detail with chat
+proof on opening. Keep reports silent. Use an audible alert for warnings and results. The server holds
+report alerts through quiet hours and checks unread status before delivery and retry. A restart can
+drop a deferred alert. Open the list on reconnect to catch up.
+
+Migration 165 creates `heart.owner_updates`. The server records updates only while chat is on and
+sweeps them after 365 days. Reading an update has no effect on the model's result inbox. The live
+setting **Send updates to Telegram too** defaults on. Turning it off suppresses saved reports and results
+while chat is on. Until the app handles alerts, warnings still go to Telegram. Questions and approvals
+stay in Cards and Telegram.
+
 ## Sending
 
-`POST /conversation/messages` with `{"text"?: string, "files"?: [id, ...], "client_id"?: string}`.
+`POST /conversation/messages` with `{"text"?: string, "files"?: [id, ...], "client_id"?: string, "update"?: id}`.
 Send up to five different upload ids, respecting any lower configured limit. Text files together may occupy
 up to 2 MiB. A file must belong to this agent, be less than a day old and still be waiting. A 400 for a bad
 list or unavailable file consumes none of them. A successful send claims all files together. Preserve the ids

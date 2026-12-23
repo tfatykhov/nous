@@ -52,7 +52,7 @@ beforeEach(async () => {
   localStorage.clear();
   store.reset();
   store.connection = 'live';
-  Object.assign(chat, { messages: [], pending: [], status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
+  Object.assign(chat, { messages: [], pending: [], unread: 0, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
   location.hash = '#/chat';
   await new Promise((r) => setTimeout(r, 0));
   clock = 10_000;
@@ -1163,4 +1163,55 @@ it('lets the owner correct an aggregate text limit before sending', async () => 
   await fireEvent.click(screen.getAllByText('Remove')[0]);
   expect(button('Send').getAttribute('aria-disabled')).toBe('false');
   expect(field().value).toBe('Compare');
+});
+
+describe('updates', () => {
+  const sample = fixture('updates.json');
+
+  it('keeps the current reply running when a result arrives and links to the report', async () => {
+    chat.unread = 156;
+    await show([running(), ...sample.chat.messages]);
+    expect(screen.getByRole('link', { name: /Updates.*99\+/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Finished: Garden plan' }).getAttribute('href')).toBe('#/updates/18');
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+  });
+
+  it('marks up to the newest shown id and refreshes when another device reads', async () => {
+    location.hash = '#/updates';
+    const mark = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue(structuredClone(sample.page));
+    await show();
+    expect(await screen.findByText('Unread')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }));
+    expect(mark).toHaveBeenCalledWith(sample.read_all);
+    list.mockResolvedValue({ updates: [], more: false, unread: 0 });
+    chat.updatesRev = 'now-read';
+    expect(await screen.findByText(/Nothing yet. Reports/)).toBeTruthy();
+  });
+
+  it('shows the report on a deep link, marks it read and opens a removable question', async () => {
+    location.hash = '#/updates/18';
+    vi.spyOn(chat, 'report').mockResolvedValue(sample.detail);
+    const read = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    await show();
+    expect(await screen.findByText('Plant mint in a pot.')).toBeTruthy();
+    expect(read).toHaveBeenCalledWith(sample.read);
+    await fireEvent.click(screen.getByRole('button', { name: 'Ask about this' }));
+    expect(await screen.findByText('About: Garden plan')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('textbox'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(chat.about).toBeNull();
+  });
+
+  it('can recover a failed page and load older updates', async () => {
+    location.hash = '#/updates';
+    const list = vi.spyOn(chat, 'updates').mockRejectedValueOnce(new Error())
+      .mockResolvedValueOnce({ ...sample.page, more: true })
+      .mockResolvedValueOnce({ ...sample.page, updates: [{ ...sample.detail, title: 'A second plan', id: 16 }] });
+    await show();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Try again.' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Load older updates' }));
+    expect(await screen.findByText('A second plan')).toBeTruthy();
+    expect(list.mock.calls.at(-1)?.[0]).toBe(18);
+  });
 });

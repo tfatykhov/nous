@@ -1,0 +1,53 @@
+{
+  "page": {
+    "updates": [
+      {
+        "id": 18,
+        "kind": "result",
+        "source": "Background task",
+        "title": "Garden plan",
+        "preview": "Next steps Plant mint in a pot.",
+        "created_at": "2026-12-23T12:00:00+00:00",
+        "read_at": null
+      }
+    ],
+    "more": false,
+    "unread": 1
+  },
+  "detail": {
+    "id": 18,
+    "kind": "result",
+    "source": "Background task",
+    "title": "Garden plan",
+    "preview": "Next steps Plant mint in a pot.",
+    "created_at": "2026-12-23T12:00:00+00:00",
+    "read_at": null,
+    "body": "## Next steps\nPlant mint in a pot.",
+    "parts": [{"type": "text", "text": "## Next steps\nPlant mint in a pot."}]
+  },
+  "chat": {
+    "rev": "example-2",
+    "updates_rev": "example-1",
+    "unread": 1,
+    "reset": false,
+    "more": false,
+    "open_surfaces": [],
+    "messages": [
+      {
+        "id": 72, "role": "result", "origin": "background", "status": "done",
+        "reply_to": null, "session": null, "at": "2026-12-23T12:00:01+00:00",
+        "activity": null, "steps": null, "client_id": null,
+        "parts": [{"type": "text", "text": "Finished: Garden plan", "update": 18}]
+      }
+    ]
+  },
+  "ask": {"text": "Which pot?", "client_id": "garden-1", "update": 18},
+  "asked_parts": [
+    {"type": "about", "text": "About: Garden plan", "update": 18},
+    {"type": "text", "text": "Which pot?"}
+  ],
+  "read": {"ids": [18]},
+  "read_all": {"up_to": 18},
+  "after_read": {"unread": 0},
+  "alert": {"type": "update", "id": "18", "kind": "result"}
+}
