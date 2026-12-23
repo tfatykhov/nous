@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -422,12 +423,34 @@ async def test_what_a_reply_has_is_saved_while_its_tool_runs(env, gate, monkeypa
         await gate.wait()
         yield ev("done")
 
-    env.runner.script, committed = script, noting_saves(env, monkeypatch)
+    env.runner.script = script
     reply = await env.chat.send("go", None)
-    await asyncio.wait_for(committed.wait(), 3)
-    assert [p["type"] for p in (await row(env, reply)).parts] == ["text", "surface"]
+
+    async def saved() -> bool:
+        return [p["type"] for p in (await row(env, reply)).parts] == ["text", "surface"]
+
+    await until(saved)
     gate.set()
     await settled(env)
+
+
+async def test_the_text_before_a_tool_is_saved_when_it_starts_and_once_for_several_tools(env, monkeypatch):
+    seen = []
+
+    async def script(sid, text):
+        for word in ("a", "b"):
+            yield ev("text_delta", word)
+            for n in range(20):
+                yield ev("tool_start", tool=f"tool_{n}")
+            seen.append(((await rows(env))[-1].parts, saves.await_count))
+        yield ev("done")
+
+    saves = AsyncMock(side_effect=env.chat._save)
+    monkeypatch.setattr(env.chat, "_save", saves)
+    env.runner.script = script
+    await env.chat.send("go", None)
+    await settled(env)
+    assert seen == [([{"type": "text", "text": "a"}], 1), ([{"type": "text", "text": "a\n\nb"}], 2)]
 
 
 async def test_a_running_reply_is_saved_while_it_runs(env, gate, monkeypatch):
@@ -1166,7 +1189,7 @@ async def test_the_sweep_deletes_rows_older_than_a_year_of_this_agent_with_the_s
     old = await put(env, "user", age=year)
     hidden = await put(env, "user", age=year, status="deleted")
     stranger = await put(env, "user", age=year, agent=other)
-    recent = await put(env, "user", age=3600)
+    recent = await put(env, "user", age=364 * 86400)
     assert await env.chat.sweep() == 2
     assert {r.id for r in await rows(env)} >= {recent} and not {old, hidden} & {r.id for r in await rows(env)}
     async with env.db.inner.session() as s:

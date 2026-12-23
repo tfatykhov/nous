@@ -37,27 +37,13 @@ CHAT = "chat"  # OwnerGuard.chat_route: the owner's or the proxy's secret, or th
 ENTRY = "entry"  # EntryGate.route: the entry gate, under NOUS_OWNER_ENTRY_MODE
 OWNER_SECRET = "owner secret"  # the route's own check of the owner's secret
 PROXY_SECRET = "proxy secret"  # the route's own check of the proxy's secret
-PER_VERB = (
-    "per verb: a verb registered with owner_proof needs the owner's or the proxy's secret or a paired device's token"
-)
-PER_FUNCTION = "per function, against the surface's nonce"
-INSTALLATION = "keyed by the installation id in the request"
+# CompanionProof.needed, under companion_proof_required: the owner's or the proxy's secret, or a paired phone's token
+COMPANION_PROOF = "companion proof"
 PAIRING_CODE = "a pairing code, valid once, under the redeem limiter"  # nous/api/companion_devices.py
 DEVICE_TOKEN = "the calling device's own token"  # nous/api/companion_devices.py
-RULES = {
-    OWNER,
-    CHAT,
-    ENTRY,
-    OWNER_SECRET,
-    PROXY_SECRET,
-    PER_VERB,
-    PER_FUNCTION,
-    INSTALLATION,
-    PAIRING_CODE,
-    DEVICE_TOKEN,
-}
+RULES = {OWNER, CHAT, ENTRY, OWNER_SECRET, PROXY_SECRET, COMPANION_PROOF, PAIRING_CODE, DEVICE_TOKEN}
 # The rules the behavioural test checks by sending a call that carries neither secret and expecting 403.
-RULES_CHECKED_BY_A_403 = {OWNER, CHAT, ENTRY, OWNER_SECRET, PROXY_SECRET, DEVICE_TOKEN}
+RULES_CHECKED_BY_A_403 = {OWNER, CHAT, ENTRY, OWNER_SECRET, PROXY_SECRET, DEVICE_TOKEN, COMPANION_PROOF}
 
 # Every route not listed in READS, by (method, path), mapped to the name of the check it applies.
 ROUTE_RULE: dict[tuple[str, str], str] = {
@@ -88,12 +74,15 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("DELETE", "/schedules/{id}"): OWNER,
     ("POST", "/schedules/{id}/run"): OWNER,
     # Companion
-    ("POST", "/a2ui/action"): PER_VERB,
-    ("POST", "/a2ui/call"): PER_FUNCTION,
+    ("GET", "/a2ui/stream"): COMPANION_PROOF,
+    ("GET", "/a2ui/surfaces/{surface_id}"): COMPANION_PROOF,
+    ("GET", "/a2ui/surfaces"): COMPANION_PROOF,
+    ("POST", "/a2ui/action"): COMPANION_PROOF,
+    ("POST", "/a2ui/call"): COMPANION_PROOF,
     ("GET", "/a2ui/push/installations"): OWNER,
-    ("POST", "/a2ui/push/test"): INSTALLATION,
-    ("DELETE", "/a2ui/push/tokens/{installation_id}"): INSTALLATION,
-    ("PUT", "/a2ui/push/tokens"): INSTALLATION,
+    ("POST", "/a2ui/push/test"): COMPANION_PROOF,
+    ("DELETE", "/a2ui/push/tokens/{installation_id}"): COMPANION_PROOF,
+    ("PUT", "/a2ui/push/tokens"): COMPANION_PROOF,
     ("POST", "/a2ui/devices/pairings"): OWNER,
     ("GET", "/a2ui/devices"): OWNER,
     ("DELETE", "/a2ui/devices/{id}"): OWNER,
@@ -259,9 +248,6 @@ READS: set[str] = {
     "/subtasks/{id}",
     "/schedules",
     "/health",
-    "/a2ui/stream",
-    "/a2ui/surfaces/{surface_id}",
-    "/a2ui/surfaces",
     "/a2ui/push/config",
     "/a2ui/catalog/{name}",
     "/events/stats",
@@ -361,6 +347,7 @@ def _app(tmp_path, *, digests: bool = True) -> Starlette:
         mcp_enabled=True,
         mcp_client_enabled=True,
         a2ui_enabled=True,
+        companion_proof_required=True,
     )
     return M.build_app(settings)
 
@@ -387,6 +374,8 @@ def _declaration(method: str, path: str, route: Route) -> str:
         return f'declare ("{method}", "{path}"): CHAT, in ROUTE_RULE (the route is built with OwnerGuard.chat_route)'
     if getattr(route.endpoint, "entry_gated", False):
         return f'declare ("{method}", "{path}"): ENTRY, in ROUTE_RULE (the route is built with EntryGate.route)'
+    if getattr(route.endpoint, "companion_proof", False):
+        return f'declare ("{method}", "{path}"): COMPANION_PROOF, in ROUTE_RULE (built with CompanionProof.needed)'
     if method == "GET":
         return f'declare "{path}" in READS (a read with no check), or ("GET", "{path}"): <its check>, in ROUTE_RULE'
     return (
@@ -518,13 +507,14 @@ def test_each_declared_rule_is_the_marker_the_route_carries(tmp_path, stand_ins)
         guarded = getattr(route.endpoint, "owner_guarded", False)
         gated = getattr(route.endpoint, "entry_gated", False)
         chat = getattr(route.endpoint, "chat_guarded", False)
-        marks = {OWNER: guarded, ENTRY: gated, CHAT: chat}
+        proven = getattr(route.endpoint, "companion_proof", False)
+        marks = {OWNER: guarded, ENTRY: gated, CHAT: chat, COMPANION_PROOF: proven}
         if any(mark is not (rule == name) for name, mark in marks.items()):
             found = (
                 f"{method} {path}: declared {rule!r}, owner_guarded is {guarded}, entry_gated is {gated}, "
-                f"chat_guarded is {chat}"
+                f"chat_guarded is {chat}, companion_proof is {proven}"
             )
-            if guarded or gated or chat:
+            if guarded or gated or chat or proven:
                 in_reads = method == "GET" and path in READS
                 fix = _declaration(method, path, route) + (", and take it out of READS" if in_reads else "")
             else:
@@ -538,7 +528,7 @@ async def test_each_route_whose_rule_is_checked_by_a_403_answers_403_to_a_call_c
     tmp_path, stand_ins
 ) -> None:
     """Behavioural: the call carries neither secret and a body that is not JSON. A marker set by hand cannot pass
-    this; the per-verb, per-function and installation-id rules are tested where those checks live."""
+    this; the per-verb and per-function checks of the card calls are tested where they live."""
     app = _app(tmp_path)
     statuses = {}
     for method, path, _route in _rows(app):

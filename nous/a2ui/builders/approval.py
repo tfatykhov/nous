@@ -16,10 +16,10 @@ push_surface tool description says the same to the model.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
-from ..dsl import ApprovalPanel, Button, Column, Surface, Text, event
+from ..dsl import ApprovalPanel, Button, Column, Surface, Text, event, local_time
 from ._shared import _validated_trace_id
 
 
@@ -33,6 +33,9 @@ def approval_gate(params: dict[str, Any]) -> Any:
     # so; agent-pushed cards keep the options[0] fallback.
     recommend_first = params.get("recommend_first", True)
     recommendation = params.get("recommendation") or (options[0]["id"] if recommend_first else "")
+    deadline = params.get("deadline")
+    if not isinstance(deadline, datetime):  # only a DAG card has one: an agent's params are JSON
+        deadline = None
 
     s = Surface(
         kind="approval_gate",
@@ -47,6 +50,7 @@ def approval_gate(params: dict[str, Any]) -> Any:
         {
             "summary": params.get("summary", ""),
             "risk": params.get("risk", ""),
+            **({"deadline": deadline.isoformat(timespec="seconds")} if deadline else {}),
             "recommendation": recommendation,
             # Authoritative record of what was offered — the approval.choose
             # handler validates the submitted optionId against THIS (the
@@ -85,8 +89,13 @@ def approval_gate(params: dict[str, Any]) -> Any:
         components.append(Text(label_id, label))
         option_ids.append(btn_id)
 
+    until: list[dict] = []
+    if deadline:
+        words = local_time({"path": "/deadline"}, "'You can answer until 'MMM d HH:mm'.'")
+        until.append(Text("deadline", words, variant="caption"))
+
     s.add(
-        Column("root", children=["panel", *option_ids, "defer"], align="stretch"),
+        Column("root", children=["panel", *(c["id"] for c in until), *option_ids, "defer"], align="stretch"),
         ApprovalPanel(
             "panel",
             title=title,
@@ -94,6 +103,7 @@ def approval_gate(params: dict[str, Any]) -> Any:
             risk={"path": "/risk"},
             recommendation={"path": "/recommendation"},
         ),
+        *until,
         *components,
         Button(
             "defer",

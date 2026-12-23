@@ -15,7 +15,7 @@ from nous.a2ui.actions import ActionContext, ActionRouter
 from nous.config import Settings
 from nous.dag.approval import AnswerResult, approval_dedup_key
 
-RISK = "If nobody answers by 2026-09-26 12:00 UTC, 'Hold' applies."
+RISK = "If nobody answers in time, 'Hold' applies."
 
 
 def _router(orchestrator):

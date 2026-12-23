@@ -4955,6 +4955,13 @@ class Settings(BaseSettings):
             "and the tool is not registered."
         ),
     )
+    companion_proof_required: bool = Field(
+        False,
+        description=(
+            "On: cards and phone alerts need a paired phone or your sign-in, and other calls are refused. "
+            "Off: such calls are answered and noted in the server log."
+        ),
+    )
     companion_chat_enabled: bool = Field(
         False,
         description=(
@@ -5177,8 +5184,8 @@ class Settings(BaseSettings):
             "nothing, so there is nothing to land dark. Push carries a "
             "pointer to a surface that is already durable, so the failure "
             "mode of the whole leg is a missed notification, never lost "
-            "state. Telegram keeps firing either way; duplicate alerts are "
-            "the accepted cost of the beta."
+            "state. Whether a pushed card also sends its Telegram message at "
+            "once is NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED."
         ),
     )
     a2ui_telegram_notify_enabled: bool = Field(
@@ -5188,7 +5195,8 @@ class Settings(BaseSettings):
             "for notifying cards. Set false once the Android push leg is "
             "proven, to stop duplicate alerts. Telegram is still used as a "
             "FALLBACK for any card that would not be pushed (push disabled "
-            "or unconfigured), so turning this off never silences a card. "
+            "or unconfigured) and for one whose push no phone accepted, so "
+            "turning this off never silences a card that is still open. "
             "Scope: only the card ping — chat replies, files, heartbeat and "
             "DAG deliveries are unaffected."
         ),
@@ -5310,8 +5318,9 @@ class Settings(BaseSettings):
         ge=1,
         description=(
             "F097: registered installations per agent. A bound on accidental "
-            "growth, not access control — the tailnet is the access control. "
-            "A new installation_id beyond the cap gets 409."
+            "growth, not access control — that is `companion_proof_required`. "
+            "An installation without a token (new, or its token was cleared) "
+            "gets 409 beyond the cap."
         ),
     )
 

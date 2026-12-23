@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import mimetypes
@@ -32,6 +33,7 @@ from nous.brain.commitments import format_short_id, parse_short_id
 from nous import telegram_intake
 from nous.log_redaction import configure_logging
 from nous.owner_actions import ANSWER_REFUSALS, CANCEL_REFUSALS, DECISION_REFUSALS, parse_callback
+from nous.tables_to_lists import table_cells
 
 logger = logging.getLogger(__name__)
 
@@ -63,8 +65,8 @@ _HR_RE = re.compile(r"^-{3,}$", re.MULTILINE)  # ---
 # Additional patterns for HTML conversion
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")  # **bold**
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")  # `inline code`
-_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")  # [text](url)
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_LINK_RE = re.compile(r"\[([^\]]+)(?:\]\(([^)]*)(\)?))?")  # [text](url)
+_HTML_TAG_RE = re.compile(r"<[^>]+(>?)")
 
 # ---- F099 Phase 2d: the owner's actions ------------------------------------------------------------------------
 # Deterministic: parsed in code, sent to the REST routes, never to a model (what the bot does not consume goes on to
@@ -98,20 +100,25 @@ def _hex_id(arg: str) -> str | None:
 def describe_decision(status: int, body: dict, approve: bool, short_id: str) -> tuple[str, bool]:
     """``(text, final)`` for the answer of the decide route. ``final`` says the buttons come off: the proposal can
     no longer be decided. Fixed vocabulary only (the state and refusal are looked up, never echoed)."""
+    state = body.get("state")
+    known = {
+        "executed": f"Approved and executed ({short_id}).",
+        "failed": f"Approved, but the call failed ({short_id}). Nothing was retried.",
+        "rejected": f"Rejected ({short_id}).",
+        "approved": f"Approved ({short_id}).",
+        "executing": f"Already running ({short_id}).",
+    }
+    decided = known.get(state) if isinstance(state, str) else None
+    earlier = "That proposal was already decided: "  # in the app, or here before
     if status == 200:
-        state = body.get("state")
-        known = {
-            "executed": f"Approved and executed ({short_id}).",
-            "failed": f"Approved, but the call failed ({short_id}). Nothing was retried.",
-            "rejected": f"Rejected ({short_id}).",
-            "approved": f"Approved ({short_id}).",
-            "executing": f"Already running ({short_id}).",
-        }
-        return (known.get(state, f"Done ({short_id}).") if isinstance(state, str) else f"Done ({short_id})."), True
+        text = decided or f"Done ({short_id})."
+        return (earlier + text if body.get("changed") is False else text), True
     if status == 404:
         return "That proposal is no longer available.", True
     if status == 409:
         refusal = body.get("refusal")
+        if refusal == "not_pending" and decided:
+            return earlier + decided, True
         text = DECISION_REFUSALS.get(refusal) if isinstance(refusal, str) else None
         return text or "That proposal can no longer be decided.", True
     if status == 400:
@@ -152,6 +159,8 @@ INTENTIONS_NOT_SHOWN = "This list could not be shown."  # what a list Telegram r
 # What a /debug or /identity chunk Telegram refuses falls back to: a fixed line, never the stripped text.
 DEBUG_NOT_SHOWN = "This part of the debug output could not be shown."
 IDENTITY_NOT_SHOWN = "This part of the identity could not be shown."
+# The owner's message waits behind one written in the companion app; without a word it looks lost and is sent again.
+BEHIND_THE_APP = "Nous is still answering a message from the companion app. Yours has arrived and waits its turn."
 # What a chat the API refused (403) is answered with; the server's text is never shown.
 CHAT_REFUSED = (
     "Nous refused this message: the bot's owner secret is missing or does not match the API. "
@@ -179,6 +188,7 @@ CHAT_NOT_ANSWERED = (
     "\u274c Nous could not answer this message. It may have done part of the work already, "
     "so check before you send it again."
 )
+CHAT_NOT_ACCEPTED = "\u274c Nous did not accept this message, so nothing was done with it."
 # Fixed vocabulary for a root's state: the state names of the server are looked up, never echoed.
 ROOT_STATE_WORDS = {
     "pending": "running",
@@ -333,7 +343,7 @@ def sanitize_telegram(text: str) -> str:
 
     def _stash_block(match: re.Match) -> str:
         stash.append(match.group(0))
-        return f"\x00CODEBLOCK{len(stash) - 1}\x00"
+        return f"\x00CODEBLOCK{len(stash) - 1}\x01"
 
     text = _FENCED_BLOCK_RE.sub(_stash_block, text)
 
@@ -353,21 +363,21 @@ def sanitize_telegram(text: str) -> str:
     text = re.sub(r"\n{3,}", "\n\n", text)
 
     # Restore fenced code blocks
-    for i, block in enumerate(stash):
-        text = text.replace(f"\x00CODEBLOCK{i}\x00", block)
+    text = _restore(text, "CODEBLOCK", stash)
 
     return text.strip()
 
 
+def _restore(text: str, kind: str, stash: list[str]) -> str:
+    """Put stashed pieces back in place of their markers (start and end differ, so none begins at another's end)."""
+    pieces = {f"\x00{kind}{i}\x01": piece for i, piece in enumerate(stash)}
+    return re.sub(rf"\x00{kind}\d+\x01", lambda m: pieces.get(m[0], m[0]), text)
+
+
 def _table_row_to_bullet(match: re.Match) -> str:
-    """Convert a markdown table row to a bullet point."""
-    cells = [c.strip() for c in match.group(1).split("|") if c.strip()]
-    if len(cells) == 1:
-        return f"• {cells[0]}"
-    elif len(cells) == 2:
-        return f"• {cells[0]} — {cells[1]}"
-    else:
-        return "• " + " — ".join(cells)
+    """Convert a markdown table row to a bullet point: an empty cell is written "–", an empty row is left out."""
+    cells = table_cells(match[0])
+    return "• " + " — ".join(c or "–" for c in cells) if any(cells) else ""
 
 
 def format_telegram_html(text: str) -> str:
@@ -388,7 +398,7 @@ def format_telegram_html(text: str) -> str:
 
     def _stash_code(match: re.Match) -> str:
         code_stash.append(match.group(0))
-        return f"\x00CODEBLOCK{len(code_stash) - 1}\x00"
+        return f"\x00CODEBLOCK{len(code_stash) - 1}\x01"
 
     text = _FENCED_BLOCK_RE.sub(_stash_code, text)
 
@@ -397,7 +407,7 @@ def format_telegram_html(text: str) -> str:
 
     def _stash_inline(match: re.Match) -> str:
         inline_stash.append(match.group(1))
-        return f"\x00INLINE{len(inline_stash) - 1}\x00"
+        return f"\x00INLINE{len(inline_stash) - 1}\x01"
 
     text = _INLINE_CODE_RE.sub(_stash_inline, text)
 
@@ -417,7 +427,7 @@ def format_telegram_html(text: str) -> str:
     text = _BOLD_RE.sub(r"<b>\1</b>", text)
 
     # 7. Convert [text](url) → <a href="url">text</a>
-    text = _LINK_RE.sub(r'<a href="\2">\1</a>', text)
+    text = _LINK_RE.sub(lambda m: f'<a href="{m[2]}">{m[1]}</a>' if m[2] and m[3] else m[0], text)
 
     # 8. Remove horizontal rules
     text = _HR_RE.sub("", text)
@@ -428,7 +438,8 @@ def format_telegram_html(text: str) -> str:
     # 10. Restore inline code as <code> (with HTML escaping)
     for i, code in enumerate(inline_stash):
         escaped = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        text = text.replace(f"\x00INLINE{i}\x00", f"<code>{escaped}</code>")
+        inline_stash[i] = f"<code>{escaped}</code>"
+    text = _restore(text, "INLINE", inline_stash)
 
     # 11. Restore code blocks as <pre> (with HTML escaping)
     for i, block in enumerate(code_stash):
@@ -438,21 +449,17 @@ def format_telegram_html(text: str) -> str:
             code = block_match.group(2).rstrip()
             code = code.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             if lang:
-                text = text.replace(
-                    f"\x00CODEBLOCK{i}\x00",
-                    f'<pre><code class="language-{lang}">{code}</code></pre>',
-                )
+                code_stash[i] = f'<pre><code class="language-{lang}">{code}</code></pre>'
             else:
-                text = text.replace(f"\x00CODEBLOCK{i}\x00", f"<pre>{code}</pre>")
-        else:
-            text = text.replace(f"\x00CODEBLOCK{i}\x00", block)
+                code_stash[i] = f"<pre>{code}</pre>"
+    text = _restore(text, "CODEBLOCK", code_stash)
 
     return text.strip()
 
 
 def _strip_html_tags(text: str) -> str:
     """Strip HTML tags and unescape entities for plain text fallback."""
-    text = _HTML_TAG_RE.sub("", text)
+    text = _HTML_TAG_RE.sub(lambda m: "" if m[1] else m[0], text)
     text = text.replace("&lt;", "<")
     text = text.replace("&gt;", ">")
     text = text.replace("&amp;", "&")
@@ -740,7 +747,6 @@ class NousTelegramBot:
         nous_url: str = "http://localhost:8000",
         allowed_users: set[int] | None = None,
         attachments_enabled: bool = False,
-        attachments_default_prompt: str = "What can you tell me about this?",
         owner_chat_id: int | None = None,
         owner_route_secret: str | None = None,
     ):
@@ -752,7 +758,6 @@ class NousTelegramBot:
         self.nous_url = nous_url.rstrip("/")
         self.allowed_users = allowed_users
         self.attachments_enabled = attachments_enabled
-        self.attachments_default_prompt = attachments_default_prompt
         self.owner_chat_id = owner_chat_id
         self._offset = 0
         # Map telegram chat_id -> nous session_id for continuity
@@ -950,11 +955,8 @@ class NousTelegramBot:
         if not text and not attachments:
             return
 
-        # If the user sent only an attachment (no caption), give the agent a prompt.
-        if not text and attachments:
-            text = self.attachments_default_prompt
-
-        # Forward to Nous (streaming) — 007.4: pass user identity
+        # Forward to Nous (streaming) — 007.4: pass user identity. An attachment without a caption goes with no
+        # text: the API asks the default question itself, and the chat does not show it as the owner's words.
         user_display_name = message.get("from", {}).get("first_name")
         await self._chat_streaming(
             chat_id, text, user_id=str(user_id) if user_id else None,
@@ -1057,7 +1059,8 @@ class NousTelegramBot:
     def _asked_nous(self, exc: httpx.RequestError) -> bool:
         """Whether the request that failed went to Nous. The calls to Telegram use the same client."""
         try:
-            return str(exc.request.url).startswith(self.nous_url)
+            asked, nous = exc.request.url, httpx.URL(self.nous_url)
+            return (asked.scheme, asked.host, asked.port) == (nous.scheme, nous.host, nous.port)
         except RuntimeError:  # it carries no request
             return True
 
@@ -1303,12 +1306,11 @@ class NousTelegramBot:
             if response.status_code == 403:
                 await self._chat_refused(chat_id)
                 return
-            data = response.json()
-
             if response.status_code != 200:
                 logger.error("chat refused with status %s", response.status_code)
-                await self._send(chat_id, CHAT_NOT_ANSWERED)
+                await self._send(chat_id, CHAT_NOT_ACCEPTED if response.is_client_error else CHAT_NOT_ANSWERED)
                 return
+            data = response.json()
 
             # Store session for continuity
             if "session_id" in data:
@@ -1449,7 +1451,7 @@ class NousTelegramBot:
                     return
                 if response.status_code != 200:
                     logger.error("chat stream refused with status %s", response.status_code)
-                    await self._send(chat_id, CHAT_NOT_ANSWERED)
+                    await self._send(chat_id, CHAT_NOT_ACCEPTED if response.is_client_error else CHAT_NOT_ANSWERED)
                     return
 
                 async for line in response.aiter_lines():
@@ -1467,6 +1469,9 @@ class NousTelegramBot:
                         await streamer.start_thinking()
                     elif event.get("type") == "keepalive":
                         pass  # typing_loop handles indicators
+                    elif event.get("type") == "waiting":
+                        with contextlib.suppress(Exception):  # only a notice: its failure must not cost the answer
+                            await self._send(chat_id, BEHIND_THE_APP)
                     elif event.get("type") == "tool_start":
                         await streamer.append_tool_indicator(event.get("tool_name", ""))
                     elif event.get("type") == "error":
@@ -1604,7 +1609,6 @@ async def main() -> None:
     bot = NousTelegramBot(
         bot_token, nous_url, allowed_users,
         attachments_enabled=_settings.attachments_enabled,
-        attachments_default_prompt=_settings.attachments_default_prompt,
         owner_chat_id=parse_chat_id(_settings.telegram_chat_id),
         owner_route_secret=os.environ.get("NOUS_OWNER_ROUTE_SECRET"),
     )

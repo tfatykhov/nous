@@ -81,9 +81,13 @@ def test_each_root_binds_its_status_and_model_text_to_its_own_paths():
     built = build(
         [root], {root["id"]: {"id": "r1", "body": "Snow is deep.", "created_at": "2026-10-12T10:00:00+00:00"}}
     )
-    bound = {
-        c["id"]: c["text"]["path"] for c in built.components if c["component"] == "Text" and isinstance(c["text"], dict)
+    dynamic = {c["id"]: c["text"] for c in built.components if c["component"] == "Text" and isinstance(c["text"], dict)}
+    assert "Latest report" in literal_texts(built)  # a text of its own: it stays when the time cannot be read
+    assert dynamic.pop("r0_report_at") == {  # the client writes the time in its reader's own zone
+        "call": "formatDate",
+        "args": {"value": "2026-10-12T10:00:00+00:00", "format": "MMM d HH:mm"},
     }
+    bound = {cid: text["path"] for cid, text in dynamic.items()}
     prefix = f"/roots/{root['id']}"
     assert bound == {
         "r0_intent": f"{prefix}/intent_text", "r0_report": f"{prefix}/report_text", "r0_status": f"{prefix}/status",

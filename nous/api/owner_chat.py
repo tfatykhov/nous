@@ -2,7 +2,7 @@
 
 While ``companion_chat_enabled`` is on, the owner's private Telegram chat and the companion app are one conversation:
 the server picks the session both use, and every message is kept in ``heart.chat_messages`` (migration 160). Off, the
-chat routes behave as without it, no message is kept, and the ``/conversation`` routes answer 404.
+chat routes behave as without it, no new message is kept, and the ``/conversation`` routes answer 404.
 
 The session is not stored apart: it is that of the newest message since the last "new chat" whose reply is still
 running or that changed within the idle timeout. Turns of one session run one at a time, in the order they came, on
@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -193,6 +194,13 @@ class OwnerChat:
                 return Entry(turn.session_id, channel, turn)
         return Entry(session_id, channel, None)
 
+    def behind_the_app(self, turn: Turn) -> bool:
+        """Whether a reply for the app is still ahead of ``turn`` in its session."""
+        return any(
+            t.id < turn.id and t.session_id == turn.session_id and t.origin != "telegram" and not t.finished
+            for t in self._turns.values()
+        )
+
     async def guest_session(self, session_id: Any) -> Any:
         """``session_id`` for a caller that did not prove the owner: a fresh one if it is one of the owner's chat."""
         return str(uuid4()) if self.enabled and await self._is_ours(session_id) else session_id
@@ -361,12 +369,18 @@ class OwnerChat:
                 await asyncio.shield(self.finish(turn, status))
 
     async def _take(self, turn: Turn, event: Any) -> None:
+        # A tool can run long, so the text before it is saved as it starts: once, not for each of several in a row.
+        text_ends = event.type == "tool_start" and not turn.new_paragraph
         changed = True
         if event.type in ("text_delta", "text"):  # "text" is a censor's refusal
             turn.write(event.text)
             turn.activity = "writing"
         elif event.type == "tool_start":
             turn.activity, turn.tool, turn.new_paragraph = "tool", event.tool_name, True
+        elif event.type == "tool_end" and event.tool_name == "send_file" and event.tool_input.get("file_path"):
+            turn.write(f"Sent to Telegram: {os.path.basename(str(event.tool_input['file_path']))}")
+            turn.new_paragraph = True
+            text_ends = True  # saved at once, as the text before a tool is
         elif event.type in ("thinking_start", "redacted_thinking") or turn.activity == "waiting":
             turn.activity = "thinking"
         else:
@@ -374,7 +388,7 @@ class OwnerChat:
         if changed:
             self._note_change()
         # On every event, also a keepalive: a long tool call must not leave the text before it unsaved.
-        if turn.parts and time.monotonic() - turn.saved_at > SAVE_SECONDS:
+        if turn.parts and (text_ends or time.monotonic() - turn.saved_at > SAVE_SECONDS):
             turn.saved_at = time.monotonic()
             await self._save(turn, "running")
 

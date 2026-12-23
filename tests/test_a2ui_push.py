@@ -1190,6 +1190,66 @@ async def test_the_installation_cap_counts_only_rows_with_a_token(push_service, 
     assert (await push_service.register("d", fcm_token="tok-d"))[0] == 409
 
 
+@pytest.mark.postgres_only
+async def test_an_installation_that_lost_its_token_registers_again_only_below_the_cap(
+    db, push_service, push_settings
+) -> None:
+    push_service._settings = push_settings.model_copy(update={"a2ui_push_max_installations": 2})
+    await _register(push_service, "a")
+    await _register(push_service, "b")
+    await push_service._clear_token("a", "UNREGISTERED")
+    await _register(push_service, "c")
+
+    assert (await push_service.register("a", fcm_token="tok-a2"))[0] == 409
+    assert await push_service.register("b", fcm_token="tok-b2") == (200, {"ok": True, "created": False})
+    assert await _stored(db, push_settings.agent_id) == {"a": None, "b": "tok-b2", "c": "tok-c"}
+
+    await push_service.deregister("c")
+    assert await push_service.register("a", fcm_token="tok-a2") == (200, {"ok": True, "created": False})
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("second_id", ["d", "a"])
+async def test_an_installation_that_lost_its_token_registers_in_turn_with_others(
+    db, push_service, push_settings, second_id: str
+) -> None:
+    """One place is free and the installation without a token takes it. A new one that waited is refused; the same
+    one that waited only changes its token."""
+    settings = push_settings.model_copy(update={"a2ui_push_max_installations": 1})
+    push_service._settings = settings
+    await _register(push_service, "a")
+    await push_service._clear_token("a", "UNREGISTERED")
+
+    (first, second), waited, _ = await _two_registrations_at_once(db, settings, "a", second_id)
+
+    assert first == (200, {"ok": True, "created": False})
+    assert second[0] == (409 if second_id == "d" else 200)
+    assert waited, "the second registration never waited for the first"
+    assert await _stored(db, settings.agent_id) == {"a": "tok-first" if second_id == "d" else "tok-second"}
+
+
+@pytest.mark.parametrize("fails", ["send", "sign-in"])
+@pytest.mark.parametrize("is_open", [True, False])
+async def test_the_second_try_is_only_for_a_card_that_is_still_open(
+    push_settings, monkeypatch, fails: str, is_open: bool
+) -> None:
+    svc = _counting(push_settings, monkeypatch, *([503, 200] if fails == "send" else [200]))
+    tokens: list[str | Exception] = [OSError("no route to google"), "tok"] if fails == "sign-in" else ["tok"]
+
+    async def token() -> str:
+        answer = tokens.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def still_open() -> bool:
+        return is_open
+
+    monkeypatch.setattr(svc, "_access_token", token)
+    assert await svc.notify_surface("nous:x:y:z", title="hi", still_open=still_open) == int(is_open)
+    assert svc._http.posts == int(fails == "send") + int(is_open)
+
+
 class _Phones:
     """The push leg of a SurfaceService, answering with a count (or raising)."""
 
@@ -1221,3 +1281,82 @@ async def test_the_telegram_message_follows_a_push_that_accepted_nothing(
     built = _approval()
     await svc._push_card("s1", built, None, None, telegram_if_none=follow_up)
     assert len(pings) == sent
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("closed", [True, False])
+async def test_the_telegram_message_is_only_for_a_card_that_is_still_open(pushy_service, closed: bool) -> None:
+    svc = pushy_service
+    svc._settings = svc._settings.model_copy(update={"a2ui_telegram_notify_enabled": False})
+    asked: list[bool] = []
+    pings: list[str] = []
+
+    async def notify_surface(surface_id: str, *, still_open, **kwargs: Any) -> int:
+        asked.append(await still_open())
+        if closed:
+            await svc.resolve(surface_id)
+        asked.append(await still_open())
+        return 0
+
+    async def record(title, surface_id, text=None):
+        pings.append(surface_id)
+
+    svc.recorder.notify_surface = notify_surface
+    svc._notify_telegram = record
+    surface_id = await svc.push_built(_approval())
+    await svc.drain()
+    assert asked == [True, not closed]
+    assert pings == ([] if closed else [surface_id])
+
+
+async def test_a_push_that_does_not_end_is_followed_by_the_telegram_message(settings, monkeypatch) -> None:
+    svc = SurfaceService(None, settings.model_copy(update={"a2ui_push_timeout_seconds": 10}), push=_Phones(1))
+    limits: list[float] = []
+    pings: list[str] = []
+    real_timeout = asyncio.timeout
+
+    async def hang(*args: Any, **kwargs: Any) -> int:
+        await asyncio.Event().wait()
+        return 1
+
+    async def record(title, surface_id, text=None):
+        pings.append(surface_id)
+
+    def timeout(seconds: float):
+        limits.append(seconds)
+        return real_timeout(0)
+
+    svc._push.notify_surface = hang
+    svc._notify_telegram = record
+    monkeypatch.setattr("nous.a2ui.service.asyncio.timeout", timeout)
+    await asyncio.wait_for(svc._push_card("s1", _approval(), None, None, telegram_if_none=True), 5)
+    assert limits == [45] and pings == ["s1"]
+
+
+async def test_shutdown_waits_for_the_alerts_and_ends_the_late_ones_before_the_database_closes(settings) -> None:
+    from nous import main
+
+    svc = SurfaceService(None, settings)
+    told: list[str] = []
+
+    async def alert() -> None:
+        await asyncio.sleep(0.05)
+        told.append("sent")
+
+    async def late() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            told.append("ended")
+
+    class Database:
+        async def disconnect(self) -> None:
+            told.append("closed")
+
+    svc._schedule_bg(alert())
+    await main.shutdown_components({"surface_service": svc, "database": Database()})
+    assert told == ["sent", "closed"]
+
+    svc._schedule_bg(late())
+    await svc.drain(0.05)
+    assert told[-1] == "ended"

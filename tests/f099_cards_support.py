@@ -177,7 +177,7 @@ async def live_cards(env):
         )
 
 
-async def tap(env, surface_id, name, context, *, model=None, actor="alice", owner_verified=True):
+async def tap(env, surface_id, name, context, *, model=None, actor="alice", owner_verified=True, timestamp=None):
     """A tap through the REAL ActionRouter gate (live surface, allowed_actions, shape, nonce, the owner's proof,
     handler, audit): ``(http status, body)``. ``owner_verified`` is what the route would pass: by default the
     request proved the owner."""
@@ -191,6 +191,8 @@ async def tap(env, surface_id, name, context, *, model=None, actor="alice", owne
             "metadata": {"extensions": {"com_nous_nonce": nonce}},
         }
     }
+    if timestamp is not None:
+        body["action"]["timestamp"] = timestamp
     if model is not None:  # the renderer ships its local data model with the action (transport.ts)
         body["a2uiRendererDataModel"] = {"surfaces": {surface_id: model}}
     return await env.router.handle(body, content_type="application/json", actor=actor, owner_verified=owner_verified)

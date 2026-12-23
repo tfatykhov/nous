@@ -358,7 +358,7 @@ A cool, low-chroma paper and ink, one deep navy for structure and action, and sm
 
 **The Sentence Case Rule.** Labels, headers and headings are sentence case. Labels carry no letter-spacing, and there are no tracked capitals.
 
-**The One Timestamp Rule.** A timestamp reads "Nov 10 09:31 UTC": absolute, UTC, no seconds. Its day form is "Nov 10", a chart's hour is "Nov 10 15:00", and a heading's day is "10 November". Browser-locale dates and hand-cut date strings are refused by `timeFormat.test.ts`, which holds the `handMadeDates` check. A relative age ("2h ago") may follow the absolute time, and a turn in the trace shows its clock time alone ("09:31:07", UTC). A row under a heading that names its day shows its clock time ("09:31 UTC", `fmtClockUtc`).
+**The One Timestamp Rule.** A timestamp reads "Nov 10 09:31 UTC": absolute, UTC, no seconds. Its day form is "Nov 10", a chart's hour is "Nov 10 15:00", and a heading's day is "10 November". Browser-locale dates and hand-cut date strings are refused by `timeFormat.test.ts`, which holds the `handMadeDates` check. A relative age ("2h ago") may follow the absolute time, and a turn in the trace shows its clock time alone ("09:31:07", UTC). A row under a heading that names its day shows its clock time ("09:31 UTC", `fmtClockUtc`). The exception: a sentence on a companion card shows the reader's own local time, with no zone name and the month in the language of the device ("You can answer until Nov 10 04:31."). The card sends the time as a value (`local_time` in `nous/a2ui/dsl.py`), and the web page or the phone app writes it.
 
 ## Layout
 

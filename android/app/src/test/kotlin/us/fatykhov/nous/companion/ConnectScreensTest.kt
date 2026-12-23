@@ -657,6 +657,7 @@ class ConnectScreensTest {
         button("Pair this phone").performClick()
         waitForText("Settings")
         button("Settings").performClick()
+        rule.runOnIdle { graph.engine.stop() }   // Connect started it; a change between picture and texts would compare two states
         assertReadable("Settings")
         rule.runOnIdle { graph.credential.clear() }
         assertReadable("Settings, not paired")
@@ -665,6 +666,7 @@ class ConnectScreensTest {
         answer = { if (it == "/a2ui/surfaces") json(503, "") else null }
         rule.runOnIdle { route = Route.Inbox; graph.engine.connect() }
         waitForText("Can't reach Nous")
+        rule.runOnIdle { graph.engine.stop() }   // no retry under the picture
         assertReadable("Not connected")
     }
 }

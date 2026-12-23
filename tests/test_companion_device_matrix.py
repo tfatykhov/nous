@@ -52,6 +52,7 @@ def owned(settings, agent_id: str):
             "a2ui_enabled": True,
             "telegram_bot_token": None,
             "telegram_chat_id": None,
+            "companion_proof_required": False,
             "owner_route_secret_sha256": hashlib.sha256(OWNER_VALUE.encode()).hexdigest(),
             "mcp_client_ui_secret_sha256": hashlib.sha256(PROXY_VALUE.encode()).hexdigest(),
         }
@@ -542,6 +543,67 @@ async def test_a_store_error_is_a_plain_refusal_not_a_rejected_token(
     assert "RuntimeError" in caplog.text
     for record in caplog.records:
         assert device["token"] not in record.getMessage() + repr(record.args)
+
+
+# ---- companion_proof_required on: the card reads, the card calls and the push registration ----------------------
+
+PROOF_ROUTES = [
+    ("GET", "/a2ui/surfaces", None),
+    ("GET", "/a2ui/surfaces/{sid}", None),
+    ("PUT", "/a2ui/push/tokens", {"installation_id": "inst-1", "fcm_token": "fcm-1"}),
+    ("DELETE", "/a2ui/push/tokens/inst-1", None),
+    ("POST", "/a2ui/push/test", {"installation_id": "inst-1"}),
+    ("POST", "/a2ui/action", {"action": {}}),
+    ("POST", "/a2ui/call", {"callAgentFunction": {}}),
+]
+PROOF_REFUSALS = {"OWNER_PROOF_REQUIRED", "DEVICE_TOKEN_REJECTED", "PROOF_NOT_CHECKED"}
+
+
+async def _proof_answers(app: Any, headers: dict[str, str], sid: str) -> list[tuple[int, str | None]]:
+    """``(status, code)`` of each route, the code only when it is one of the proof refusals."""
+    answers = []
+    for method, path, body in PROOF_ROUTES:
+        response = await _call(app, method, path.format(sid=sid), headers=headers, **({"json": body} if body else {}))
+        payload = response.json()
+        if isinstance(payload, dict) and "agentFunctionResponse" in payload:  # the call route's envelope
+            payload = payload["agentFunctionResponse"]
+        error = payload.get("error") if isinstance(payload, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        answers.append((response.status_code, code if code in PROOF_REFUSALS else None))
+    return answers
+
+
+async def test_with_proof_required_each_route_answers_the_proof_a_real_device_holds(
+    db, owned, service: SurfaceService, push: PushService, agent_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on = owned.model_copy(update={"companion_proof_required": True})
+    app = _app(db, on, service, push, ActionRouter(db, on, service))
+    device = await _pair(app, "inst-1")
+    sid, _nonce = await _card(db, service, ["approval.choose"])
+    token = {"X-Nous-Device-Token": device["token"]}
+    refused = [(403, "OWNER_PROOF_REQUIRED")] * len(PROOF_ROUTES)
+
+    assert await _proof_answers(app, {}, sid) == refused
+    assert {code for _, code in await _proof_answers(app, token, sid)} == {None}
+    assert {code for _, code in await _proof_answers(app, OWNER, sid)} == {None}
+    assert {code for _, code in await _proof_answers(app, PROXY, sid)} == {None}
+    # A device names only its own installation; the owner may name any.
+    for method, path, body in PROOF_ROUTES[2:5]:
+        other = {"installation_id": "inst-2", "fcm_token": "fcm-2"} if body else None
+        response = await _call(app, method, path.replace("inst-1", "inst-2"), headers=token, json=other)
+        assert (response.status_code, response.json()["error"]["code"]) == (403, "OWNER_PROOF_REQUIRED")
+    assert await _installations(db, agent_id) == set()
+
+    # The database fails while the token is looked up: a 503 the phone retries, never a 403.
+    async def broken(self: DeviceStore, value: object) -> None:
+        raise RuntimeError("the database is down")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(DeviceStore, "verify", broken)
+        assert await _proof_answers(app, token, sid) == [(503, "PROOF_NOT_CHECKED")] * len(PROOF_ROUTES)
+
+    assert (await _call(app, "DELETE", f"/a2ui/devices/{device['device_id']}", headers=OWNER)).status_code == 200
+    assert await _proof_answers(app, token, sid) == [(403, "DEVICE_TOKEN_REJECTED")] * len(PROOF_ROUTES)
 
 
 class _Bus:

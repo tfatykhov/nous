@@ -19,7 +19,16 @@ def test_alignment_colons():
 
 
 def test_empty_cells():
-    assert tables_to_lists("| a | b | c |\n|-|-|-|\n| 1 |  | 3 |\n|  |  |  |") == "**a — b — c**\n- 1 — 3"
+    assert tables_to_lists("| a | b | c |\n|-|-|-|\n| 1 |  | 3 |\n|  |  |  |") == "**a — b — c**\n- 1 — – — 3"
+    assert tables_to_lists("| | A | B |\n|-|-|-|\n| x | 1 | |") == "**– — A — B**\n- x — 1 — –"
+
+
+def test_a_row_shorter_or_longer_than_the_header():
+    assert tables_to_lists("| a | b |\n|-|-|\n| 1 |\n|  | 2 | 3 |") == "**a — b**\n- 1\n- – — 2 — 3"
+
+
+def test_an_empty_header_leaves_no_line():
+    assert tables_to_lists("Costs:\n| | |\n|---|---|\n| Rent | 900 |") == "Costs:\n- Rent — 900"
 
 
 def test_escaped_pipe():
@@ -43,6 +52,12 @@ def test_two_tables():
 def test_table_in_code_block_unchanged():
     s = "```\n" + T + "\n```\n" + T
     assert tables_to_lists(s) == "```\n" + T + "\n```\n**Name — Age**\n- Ann — 30\n- Bob — 25"
+
+
+def test_a_fence_line_with_a_further_backtick_is_text():
+    assert tables_to_lists("```npm i```\n" + T) == "```npm i```\n**Name — Age**\n- Ann — 30\n- Bob — 25"
+    s = "````md\n" + T + "\n````"  # four backticks are one fence
+    assert tables_to_lists(s) == s
 
 
 def test_unclosed_code_block_unchanged():

@@ -61,7 +61,7 @@ from nous.api.about_dashboard import build_about
 from nous.api.autonomy_routes import build_autonomy_routes
 from nous.api.commitment_routes import build_commitment_routes
 from nous.api.companion_assets import OverlayStaticFiles
-from nous.api.companion_devices import Device, DeviceStore, PairingDesk, build_device_routes
+from nous.api.companion_devices import CompanionProof, Device, DeviceStore, PairingDesk, build_device_routes
 from nous.api.entry_gate import EntryGate
 from nous.api.execution_context import ExecutionContext
 from nous.api.goal_routes import build_goal_routes
@@ -69,7 +69,7 @@ from nous.api.intention_routes import build_intention_routes
 from nous.api.judge_second_routes import build_judge_second_routes
 from nous.api.models import Attachment
 from nous.api.owner_chat import OwnerChat, build_owner_chat_routes
-from nous.api.owner_guard import CARD_DECISION, OwnerGuard, device_caller_key
+from nous.api.owner_guard import Caller, OwnerGuard, device_caller_key
 from nous.api.runner import AgentRunner
 from nous.api.tool_loading_routes import build_tool_loading_routes
 from nous.brain import Brain, continuation, intentions
@@ -154,6 +154,8 @@ def create_app(
     # (nous/api/entry_gate.py). main.py wraps the /mcp mount with the same gate, from app.state.
     entry_gate = EntryGate(settings, owner_guard)
     entry_gate.startup_report()
+    # The card reads and the push registration need the owner, the login proxy or a paired phone.
+    companion = CompanionProof(settings, owner_guard)
     # F127: the owner's one chat. The components are lazy proxies here, so nothing of them is read while building.
     owner_chat = OwnerChat(
         database=database, settings=settings, runner=runner, guard=owner_guard, surfaces=surface_service
@@ -191,10 +193,9 @@ def create_app(
         return bool(clen and clen.isdigit() and int(clen) > max_body)
 
     def _kept_text(message: Any, attachments: list[Attachment]) -> str:
-        """What the owner's chat keeps of a message: their text, and the names of what they attached."""
+        """What the owner's chat keeps of a message: their text, and a line for each thing they attached."""
         lines = [str(message)] if message else []
-        if attachments:
-            lines.append("Attached: " + ", ".join(a.filename for a in attachments))
+        lines += ["Picture" if a.content_type == "image" else f"File: {a.filename}" for a in attachments]
         return "\n".join(lines)
 
     async def chat(request: Request) -> JSONResponse:
@@ -258,8 +259,13 @@ def create_app(
                     "recalled_procedure_ids": list(turn_context.recalled_procedure_ids),
                 }
             if turn is not None:
-                await owner_chat.finish(turn, "done", response_text)
+                await asyncio.shield(owner_chat.finish(turn, "done", response_text))  # a stop must not cut off the save
             return JSONResponse(result)
+        except asyncio.CancelledError:
+            # A stopping server ends the call: how far the work got is not known, so the reply is not "failed".
+            if turn is not None:
+                await owner_chat.finish(turn, "interrupted")  # does nothing once the reply is done
+            raise
         except Exception as e:
             logger.error("Chat error: %s", e)
             return JSONResponse({"error": str(e)}, status_code=500)
@@ -305,6 +311,9 @@ def create_app(
             ping_interval = settings.sse_ping_interval
             pending: asyncio.Task | None = None
             try:
+                if turn is not None and owner_chat.behind_the_app(turn):
+                    pending = asyncio.create_task(aiter.__anext__())  # started first, so it keeps its place
+                    yield 'data: {"type": "waiting"}\n\n'
                 while True:
                     if pending is None:
                         pending = asyncio.create_task(aiter.__anext__())
@@ -4265,7 +4274,8 @@ def create_app(
         except (RuntimeError, AttributeError):
             return None
 
-    async def a2ui_stream(request: Request) -> Response:
+    @companion.needed("/a2ui/stream")
+    async def a2ui_stream(request: Request, caller: Caller) -> Response:
         """GET /a2ui/stream — SSE surface envelopes, resumable by seq."""
         resolved = _a2ui_services()
         if resolved is None:
@@ -4284,10 +4294,14 @@ def create_app(
         from nous.a2ui.transport import stream_events
 
         async def generate():
-            async for frame in stream_events(
-                service, since=since, ping_interval=settings.sse_ping_interval
-            ):
-                yield frame
+            async with contextlib.aclosing(
+                stream_events(service, since=since, ping_interval=settings.sse_ping_interval)
+            ) as frames:
+                async for frame in frames:
+                    # Before each frame (a keep-alive at the latest): the phone was revoked, or proof is required now.
+                    if not companion.holds(caller):
+                        return
+                    yield frame
 
         return StreamingResponse(
             generate(),
@@ -4295,7 +4309,8 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    async def a2ui_surfaces_index(request: Request) -> JSONResponse:
+    @companion.needed("/a2ui/surfaces")
+    async def a2ui_surfaces_index(request: Request, caller: Caller) -> JSONResponse:
         """GET /a2ui/surfaces — live-surface index for hydration (no nonces)."""
         resolved = _a2ui_services()
         if resolved is None:
@@ -4303,7 +4318,8 @@ def create_app(
         service, _ = resolved
         return JSONResponse(await service.live_index())
 
-    async def a2ui_surface_snapshot(request: Request) -> JSONResponse:
+    @companion.needed("/a2ui/surfaces/{surface_id}")
+    async def a2ui_surface_snapshot(request: Request, caller: Caller) -> JSONResponse:
         """GET /a2ui/surfaces/{surface_id} — full createSurface snapshot."""
         resolved = _a2ui_services()
         if resolved is None:
@@ -4317,7 +4333,8 @@ def create_app(
         # reflected in the returned state (read in the same statement).
         return JSONResponse(envelope, headers={"X-A2UI-Upto-Seq": str(upto_seq)})
 
-    async def a2ui_action(request: Request) -> JSONResponse:
+    @companion.needed("/a2ui/action")
+    async def a2ui_action(request: Request, caller: Caller) -> Response:
         """POST /a2ui/action — renderer->agent user action."""
         resolved = _a2ui_services()
         if resolved is None:
@@ -4341,7 +4358,11 @@ def create_app(
         # Every call reaches the router; a verb registered with owner_proof=True needs the owner's or the proxy's
         # secret (a proxy-only call also needs the media type exactly application/json) or a paired device's token.
         # The router takes the call's one slot of the action limiter, in the caller's window; the route takes none.
-        caller = await owner_guard.resolve(request, CARD_DECISION)
+        # GRANTS gives COMPANION and CARD_DECISION to the same three proofs, so this caller is the one. It is looked up
+        # again once the body is there, also while companion_proof_required is off: the verbs ask for the proof always.
+        caller, refused = await companion.admit(request, "/a2ui/action")
+        if refused is not None:
+            return refused
         status_code, payload = await router.handle(
             body,
             content_type=request.headers.get("content-type", ""),
@@ -4352,7 +4373,8 @@ def create_app(
         )
         return JSONResponse(payload, status_code=status_code)
 
-    async def a2ui_call(request: Request) -> JSONResponse:
+    @companion.needed("/a2ui/call")
+    async def a2ui_call(request: Request, caller: Caller) -> Response:
         """POST /a2ui/call — renderer->agent callAgentFunction (synchronous RPC).
 
         Same trust pipeline as /a2ui/action (Content-Type, agent-scoped
@@ -4375,6 +4397,9 @@ def create_app(
                 or request.headers.get("x-forwarded-email")
                 or "unattributed"
             )
+        caller, refused = await companion.admit(request, "/a2ui/call")  # again: the body took its time
+        if refused is not None:
+            return refused
         status_code, payload = await router.handle_call(
             body, content_type=request.headers.get("content-type", ""), actor=actor
         )
@@ -4401,7 +4426,8 @@ def create_app(
             return JSONResponse({"enabled": False, "reason": "A2UI not available"})
         return JSONResponse(push.client_config_payload())
 
-    async def a2ui_push_register(request: Request) -> JSONResponse:
+    @companion.needed("/a2ui/push/tokens")
+    async def a2ui_push_register(request: Request, caller: Caller) -> Response:
         """PUT /a2ui/push/tokens — upsert this install's FCM token."""
         push = _a2ui_push()
         if push is None:
@@ -4419,8 +4445,11 @@ def create_app(
             return JSONResponse({"error": "invalid JSON body"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "body must be an object"}, status_code=400)
+        installation_id = str(body.get("installation_id") or "")
+        if (refused := companion.not_own(request, "/a2ui/push/tokens", caller, installation_id)) is not None:
+            return refused
         status_code, payload = await push.register(
-            str(body.get("installation_id") or ""),
+            installation_id,
             fcm_token=str(body.get("fcm_token") or ""),
             name=body.get("name") or "",
             app_version=body.get("app_version") or "",
@@ -4428,14 +4457,17 @@ def create_app(
         )
         return JSONResponse(payload, status_code=status_code)
 
-    async def a2ui_push_deregister(request: Request) -> JSONResponse:
+    @companion.needed("/a2ui/push/tokens/{installation_id}")
+    async def a2ui_push_deregister(request: Request, caller: Caller) -> Response:
         """DELETE /a2ui/push/tokens/{installation_id} — the only way to unregister."""
         push = _a2ui_push()
         if push is None:
             return JSONResponse({"error": "A2UI not available"}, status_code=503)
-        status_code, payload = await push.deregister(
-            request.path_params["installation_id"]
-        )
+        installation_id = request.path_params["installation_id"]
+        path = "/a2ui/push/tokens/{installation_id}"
+        if (refused := companion.not_own(request, path, caller, installation_id)) is not None:
+            return refused
+        status_code, payload = await push.deregister(installation_id)
         return JSONResponse(payload, status_code=status_code)
 
     async def a2ui_push_installations(request: Request) -> JSONResponse:
@@ -4445,7 +4477,8 @@ def create_app(
             return JSONResponse({"error": "A2UI not available"}, status_code=503)
         return JSONResponse(await push.list_installations())
 
-    async def a2ui_push_test(request: Request) -> JSONResponse:
+    @companion.needed("/a2ui/push/test")
+    async def a2ui_push_test(request: Request, caller: Caller) -> Response:
         """POST /a2ui/push/test — send one test push and REPORT the failure.
 
         The ordinary send path swallows everything (a lost push loses only a
@@ -4465,9 +4498,10 @@ def create_app(
             return JSONResponse({"error": "invalid JSON body"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "body must be an object"}, status_code=400)
-        status_code, payload = await push.send_test(
-            str(body.get("installation_id") or "")
-        )
+        installation_id = str(body.get("installation_id") or "")
+        if (refused := companion.not_own(request, "/a2ui/push/test", caller, installation_id)) is not None:
+            return refused
+        status_code, payload = await push.send_test(installation_id)
         return JSONResponse(payload, status_code=status_code)
 
     async def a2ui_catalog(request: Request) -> JSONResponse:
@@ -4764,9 +4798,12 @@ def create_app(
                     lambda session: push.deregister(device.installation_id, session=session),
                 )
 
-        # First: a revoked phone's waiting chat reads and running replies end, before the hooks that wait for
-        # the database. The same when the owner switches its chat permission off (on_chat_denied).
-        devices.revoke_hooks.extend([owner_chat.device_denied, drop_device_window, drop_device_push])
+        # First: a revoked phone's waiting chat reads, running replies and open card streams end, before the hooks that
+        # wait for the database. When the owner only switches its chat permission off (on_chat_denied), its card
+        # streams stay.
+        devices.revoke_hooks.extend(
+            [owner_chat.device_denied, companion.end_streams, drop_device_window, drop_device_push]
+        )
         routes.extend(
             build_device_routes(
                 store=devices,

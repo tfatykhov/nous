@@ -7,6 +7,8 @@ Tests cover:
 - Platform param flows through to system prompt
 """
 
+import timeit
+
 import pytest
 
 from nous.telegram_bot import format_telegram_html, sanitize_telegram, _strip_html_tags, StreamingMessage
@@ -44,6 +46,11 @@ class TestSanitizeTelegram:
         assert "A" in result
         assert "B" in result
         assert "C" in result
+
+    @pytest.mark.parametrize("convert", [sanitize_telegram, format_telegram_html])
+    def test_an_empty_cell_and_an_escaped_pipe_keep_the_columns(self, convert):
+        text = "| | a | b |\n|---|---|---|\n| 1 |  | 3 |\n| x \\| y | 2 | |\n| | | |"
+        assert convert(text) == "• – — a — b\n\n• 1 — – — 3\n• x | y — 2 — –"
 
     def test_header_to_bold(self):
         """## headers converted to **bold**."""
@@ -323,6 +330,42 @@ class TestStripHtmlTags:
     def test_plain_text_unchanged(self):
         text = "Hello, world!"
         assert _strip_html_tags(text) == "Hello, world!"
+
+
+class TestReply:
+    """Every link, tag and code piece of a long reply is converted and stays in its place."""
+
+    def test_links_and_code(self):
+        text = "\n".join(f"[page {i}](https://example.com/{i}) has `code {i}`:\n```\ntext {i}\n```" for i in range(300))
+        assert format_telegram_html(text) == "\n".join(
+            f'<a href="https://example.com/{i}">page {i}</a> has <code>code {i}</code>:\n<pre>text {i}</pre>'
+            for i in range(300)
+        )
+        assert sanitize_telegram(text) == text
+
+    def test_tags(self):
+        assert _strip_html_tags("".join(f"<b>{i}</b> " for i in range(300))) == "".join(f"{i} " for i in range(300))
+
+    def test_words_between_code_pieces(self):
+        assert format_telegram_html("```\na\n```INLINE1`b`") == "<pre>a</pre>INLINE1<code>b</code>"
+        assert sanitize_telegram("```a```CODEBLOCK0```b```") == "```a```CODEBLOCK0```b```"
+
+    def test_the_start_of_a_link_or_tag_stays_as_it_is(self):
+        assert format_telegram_html("[a [b] [c]() [d](e) [f](g") == '[a [b] [c]() <a href="e">d</a> [f](g'
+        assert _strip_html_tags("<b>a</b> <> <c") == "a <> <c"
+
+    @pytest.mark.parametrize("convert", [sanitize_telegram, format_telegram_html, _strip_html_tags])
+    @pytest.mark.parametrize("mark", ["**a**", "`a`", "```a```", "[a](b)", "<a>", "| a |\n", "|-|\n", "# a\n", "---\n"])
+    def test_time_grows_with_the_length(self, convert, mark):
+        """A text takes about as long as its eighths one after the other, for every beginning of every mark."""
+
+        def best(text: str, times: int) -> float:
+            return min(timeit.repeat(lambda: convert(text), number=times, repeat=5))
+
+        # Not a limit in seconds: it holds on a slow computer too. A busy one gets three tries.
+        for end in range(1, len(mark) + 1):
+            eighth = mark[:end] * (2_500 // end)
+            assert any(best(eighth * 8, 1) < 2 * best(eighth, 8) + 0.002 for _ in range(3)), mark[:end]
 
 
 class TestDebugSystemPromptEncoding:

@@ -9,6 +9,7 @@ written in parallel.
 import contextlib
 import importlib
 import logging
+import timeit
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -645,6 +646,35 @@ class TestExtractReadable:
         """HTML with no tags returns the text content."""
         result = self._extract("Just plain text here")
         assert "Just plain text here" in result
+
+    def test_page(self):
+        """The text of a large page comes out complete and in order."""
+        part = (
+            "<nav><a href='/{0}'>Menu {0}</a></nav><!-- part {0} -->"
+            "<script>show({0})</script><style>p {{ margin: 0 }}</style>"
+            "<h2>Part {0}</h2>\n<p>Some <b>bold</b> text &amp; a <a href='/{0}'>link</a></p>\n"
+        )
+        parts = "".join(part.format(i) for i in range(2_000))
+        html = f"<html><body><header>Top</header>{parts}<footer>End</footer></body></html>"
+        assert self._extract(html) == " ".join(f"Part {i} Some bold text & a link" for i in range(2_000))
+
+    def test_only_whole_elements_comments_and_tags_are_removed(self):
+        """The start of one stays as it is and does not hide a whole one after it."""
+        assert self._extract("<script>a<style>b</style>c<NAV>d<nav>e</Nav>f</nav>g") == "acf g"
+        assert self._extract("<b>a</b> <!--c-->d <> <!--e <f") == "a d <> <!--e <f"
+
+    @pytest.mark.parametrize("mark", ["<script>a</script>", "<header>a</header>", "<!--a-->", "<a>", "&lt;"])
+    def test_time_grows_with_the_length(self, mark):
+        """A page takes about as long as its eighths one after the other, for every beginning of every mark."""
+        read = _import_web_tools()._extract_readable
+
+        def best(html: str, times: int) -> float:
+            return min(timeit.repeat(lambda: read(html), number=times, repeat=5))
+
+        # Not a limit in seconds: it holds on a slow computer too. A busy one gets three tries.
+        for end in range(1, len(mark) + 1):
+            eighth = mark[:end] * (2_500 // end)
+            assert any(best(eighth * 8, 1) < 2 * best(eighth, 8) + 0.002 for _ in range(3)), mark[:end]
 
 
 # ---------------------------------------------------------------------------
