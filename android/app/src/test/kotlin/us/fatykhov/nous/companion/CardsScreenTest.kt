@@ -195,6 +195,16 @@ class CardsScreenTest {
         rule.onNodeWithContentDescription("Cards, 1 needs you").assertExists()
     }
 
+    /** An app with a deadline has priority 1. Its title and its time stand in the bar of the open app, so whole in the list it would have neither. */
+    @Test fun an_app_with_priority_1_stays_a_row_under_apps() {
+        card("nous:refine:micro_app:1", "Lisbon trip budget", 1, "{}", text("root", "Inside of the app."))
+        show()
+        val down = listOf("Apps", "Lisbon trip budget")
+        assertEquals(down, down.sortedBy { bounds(it).top })
+        listOf("Needs you", "Inside of the app.").forEach { words(it).assertDoesNotExist() }
+        rule.onNodeWithContentDescription("Cards, 1 needs you").assertDoesNotExist()
+    }
+
     @Test fun what_needs_you_stands_whole_and_the_rest_are_rows() {
         val intentions = "nous:continuation:intention_active:1"
         app("1", "Lisbon trip budget")

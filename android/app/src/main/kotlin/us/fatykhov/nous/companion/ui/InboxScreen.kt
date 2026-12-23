@@ -79,8 +79,9 @@ internal val LocalCardList = staticCompositionLocalOf<CardList?> { null }
 @Composable
 internal fun Spoken(words: String) = Box(Modifier.size(1.dp).clearAndSetSemantics { liveRegion = LiveRegionMode.Polite; if (words.isNotEmpty()) contentDescription = words })
 
-/** A card that asks for an answer: it stands whole under "Needs you" and counts in the bar. A notification alerts only from 2 on. */
-internal fun needsYou(card: SurfaceState) = card.priority >= 1
+/** A card that asks for an answer: it stands whole under "Needs you" and counts in the bar. A notification alerts only from 2 on.
+ * An app with a deadline has 1 too, but its title and its time stand in the bar of the open app: it stays a row under "Apps". */
+internal fun needsYou(card: SurfaceState) = card.priority >= 2 || card.priority == 1 && Shell.kindOf(card.surfaceId) != "micro_app"
 
 @Composable
 fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
