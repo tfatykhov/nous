@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import us.fatykhov.nous.companion.core.ChatFile
+import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.FileSource
 import us.fatykhov.nous.companion.data.Room
@@ -50,17 +51,17 @@ import us.fatykhov.nous.companion.data.Viewing
 
 internal fun ChatFile.saveable() = Saveable(FileSource.of(this), name, openAs ?: mediaType.ifEmpty { "application/octet-stream" }, openAs)
 
-/** What Nous attached to a reply, or, when it is [mine], the owner to a message: then a picture stands at the right. */
+/** What Nous attached to a reply, or, when it is [mine], the owner to a message: then a picture stands at the right. [below]: it follows the row of another file, whose line is enough for both. */
 @Composable
-internal fun ReplyFile(file: ChatFile, graph: AppGraph, mine: Boolean = false) {
+internal fun ReplyFile(file: ChatFile, graph: AppGraph, mine: Boolean = false, below: Boolean = false) {
     val saveable = remember(file) { file.saveable() }
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), if (mine) Alignment.End else Alignment.Start) {
         when (file.kind) {
             ChatFile.Kind.IMAGE -> ReplyPicture(file, saveable, graph, mine)
-            ChatFile.Kind.VIDEO -> FileRow(saveable, file.info, graph, mine) {
+            ChatFile.Kind.VIDEO -> FileRow(saveable, file.info, graph, mine, below) {
                 PlayButton("Play video: ${file.description}") { graph.view(Viewing(saveable, file.description, VideoPlayer(graph.appContext))) }
             }
-            ChatFile.Kind.FILE -> FileRow(saveable, file.info, graph, mine)
+            ChatFile.Kind.FILE -> FileRow(saveable, file.info, graph, mine, below)
         }
         if (!file.caption.isNullOrEmpty()) Text(file.caption!!, style = NousType.small, color = LocalNousTheme.current.muted)
     }
@@ -90,14 +91,17 @@ private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph, mi
     ) { if (picture != null) PictureView(picture, null, Modifier.fillMaxSize()) }
 }
 
+/** Whether part [i] is a file that ends with a line. */
+internal fun List<ChatPart>.rowAt(i: Int) = (getOrNull(i) as? ChatPart.File)?.file?.let { it.kind != ChatFile.Kind.IMAGE && it.caption.isNullOrEmpty() } == true
+
 /** The name with its end always in view, what it is, and the way to Downloads. */
 @Composable
-private fun FileRow(file: Saveable, info: String, graph: AppGraph, mine: Boolean, first: @Composable () -> Unit = {}) {
+private fun FileRow(file: Saveable, info: String, graph: AppGraph, mine: Boolean, below: Boolean, first: @Composable () -> Unit = {}) {
     val t = LocalNousTheme.current
     val save = graph.downloads[file.source]
     val gone = (save as? Save.Failed)?.trouble == Trouble.GONE
     Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
-        Hairline()
+        if (!below) Hairline()
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!gone) first()
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {

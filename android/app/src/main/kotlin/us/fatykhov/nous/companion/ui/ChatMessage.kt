@@ -202,7 +202,7 @@ private fun Question(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: 
     val files = message.parts.filterIsInstance<ChatPart.File>()
     val odd = message.parts.any { it !is ChatPart.Text && it !is ChatPart.File }
     if (files.isNotEmpty()) Column(Modifier.fillMaxWidth().wrapContentWidth(Alignment.End).fillMaxWidth(0.84f), Arrangement.spacedBy(12.dp)) {
-        for (one in files) ReplyFile(one.file, graph, mine = true)
+        files.forEachIndexed { i, one -> ReplyFile(one.file, graph, mine = true, below = files.rowAt(i - 1)) }
     }
     if (words.isNotEmpty() || odd || row.status != null || row.again) YourWords(words) {
         if (odd) Quiet(NEWER_APP)
@@ -231,7 +231,7 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
                 is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = ended.takeIf { one == parts.last() }, alone, growing = message.running && one == parts.last())
                 is ChatPart.Surface -> CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
                 is ChatPart.Chart -> ReplyChart(part.chart)
-                is ChatPart.File -> ReplyFile(part.file, graph)
+                is ChatPart.File -> ReplyFile(part.file, graph, below = message.parts.rowAt(one.index - 1))
                 is ChatPart.Unknown -> Quiet(NEWER_APP)
             }
         }
