@@ -31,6 +31,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowNetwork
 import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.DeviceToken
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
@@ -187,6 +188,22 @@ class ChatWiringTest {
         idleMainUntil("it is asked again at once") { asked == listOf(FIRST, WAITING, WAITING) }
         networkChanges { onAvailable(ShadowNetwork.newInstance(2)) }
         idleMainUntil("and again") { asked == listOf(FIRST, WAITING, WAITING, WAITING) }
+    }
+
+    @Test fun a_chat_without_an_answer_is_read_at_once_when_the_cards_are_back() {
+        reply = { if ("/conversation/" in it) answer(502, "") else null }
+        val g = graph()
+        g.lifecycle.install()
+        g.chat.onScreen(true)
+        idleMainUntil("the chat has no answer") { g.chat.state == ChatState.NOT_CONNECTED }
+        reply = { null }
+        g.store.connection = Connection.LIVE
+        idleMainUntil("its pause does not run to the end") { asked == listOf(FIRST, FIRST, WAITING) }   // the main looper's clock stands still
+
+        g.store.connection = Connection.RESYNCING
+        g.store.connection = Connection.LIVE
+        idleMainForNow()
+        assertEquals("a read that waits for news goes on", listOf(FIRST, FIRST, WAITING), asked)
     }
 
     @Test fun what_shows_the_chat_is_drawn_again_and_what_shows_the_cards_is_not() {

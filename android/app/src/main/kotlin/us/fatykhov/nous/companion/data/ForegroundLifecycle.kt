@@ -7,6 +7,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.launch
+import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.ReconcileFlag
@@ -53,6 +54,7 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
             val becameLive = now == Connection.LIVE && lastConnection != Connection.LIVE
             if (now != Connection.LIVE && now != lastConnection) reloadStarted = System.currentTimeMillis()
             lastConnection = now
+            if (becameLive && graph.chat.state == ChatState.NOT_CONNECTED) graph.chat.restart()   // Nous is back: the chat need not wait for the end of its pause
             if (now == Connection.LIVE && (becameLive || ReconcileFlag.pending)) {
                 Notifications.reconcile(graph.appContext, graph.store.surfaces.keys.toSet(), reloadStarted)
                 ReconcileFlag.pending = false
