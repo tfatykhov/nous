@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion.core
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -46,6 +47,25 @@ class SyncEngineRefusalTest {
         val e = SyncEngine(SurfaceStore(), ScriptedHttp { _, _ -> rejected }, unconfined, sleep = { error("no backoff") })
         e.run()
         assertEquals(Refusal.TOKEN_REJECTED, e.refused)
+        assertEquals("device token rejected (HTTP 403)", e.lastError)
+    }
+
+    @Test fun a_token_rejected_on_another_call_ends_a_loop_that_runs() = runTest {
+        val store = SurfaceStore()
+        val held = CompletableDeferred<Http.Response>()
+        val http = ScriptedHttp { _, path -> if (path == "/a2ui/surfaces") index else held.await() }
+        val e = SyncEngine(store, http, unconfined, sleep = { error("no backoff") })
+        e.tokenRejected()
+        assertNull(e.refused, "no loop runs yet")
+
+        e.connect()
+        e.tokenRejected()
+        held.complete(snapshot)   // the answer that was on its way
+
+        assertTrue(store.surfaces.isEmpty(), "it is not taken any more")
+        assertEquals(listOf("GET /a2ui/surfaces", "GET /a2ui/surfaces/s1"), http.log)
+        assertEquals(Refusal.TOKEN_REJECTED, e.refused)
+        assertEquals(Connection.ERROR, store.connection)
         assertEquals("device token rejected (HTTP 403)", e.lastError)
     }
 

@@ -11,7 +11,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -34,8 +36,13 @@ import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.DeviceToken
 import us.fatykhov.nous.companion.core.Paired
+import us.fatykhov.nous.companion.core.PairingWords
+import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.Notifications
+import us.fatykhov.nous.companion.ui.NousThemed
+import us.fatykhov.nous.companion.ui.SurfaceScreen
+import us.fatykhov.nous.companion.ui.Themes
 import java.io.File
 import java.net.InetAddress
 import java.time.Duration
@@ -48,6 +55,16 @@ private const val FIRST = "GET /conversation/messages"
 /** The read that Nous answers when there is news. */
 private const val WAITING = "GET /conversation/messages?after=7&seen=r1"
 
+private const val CARD_LIST = "GET /a2ui/surfaces"
+private const val CARD = """{"createSurface":{"surfaceId":"s1","catalogId":"c","components":[{"id":"root","component":"Text","text":"May I?"}]}}"""
+
+/** A server with one open card, whose stream stays open for a minute. */
+private fun cards(line: String) = when {
+    line == CARD_LIST -> answer(200, """{"latest_seq":1,"surfaces":[{"surface_id":"s1"}]}""")
+    line == "$CARD_LIST/s1" -> answer(200, CARD)
+    line.startsWith("GET /a2ui/stream") -> MockResponse.Builder().body(":\n".repeat(300)).throttleBody(1, 100, TimeUnit.MILLISECONDS).build()
+    else -> null
+}
 private fun answer(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
 private fun refusal(code: String, status: Int = 403) = answer(status, """{"error":{"code":"$code","message":"Words for $code."}}""")
 private fun page(rev: String, id: Long, more: Boolean = false) = answer(200, """{"rev":"$rev","reset":false,"more":$more,"messages":[
@@ -124,7 +141,7 @@ class ChatWiringTest {
 
     /** ... that shows a card and its notification, and keeps the record of a crash. */
     private fun AppGraph.withCard() = also {
-        store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"s1","catalogId":"c","components":[{"id":"root","component":"Text","text":"May I?"}]}}""").jsonObject)
+        store.apply(null, Json.parseToJsonElement(CARD).jsonObject)
         Notifications.post(ctx, "s1", "May I?", "Two filters", priority = 2, expiresAt = null)
         lastCrash.writeText("java.lang.IllegalStateException")
         assertCards("before", 1)
@@ -274,6 +291,48 @@ class ChatWiringTest {
         g.assertCards("the chat", 0)
     }
 
+    @Test fun a_token_rejected_on_the_chats_read_ends_the_reading_of_the_cards() {
+        reply = { if (it == FIRST) refusal("DEVICE_TOKEN_REJECTED") else if (it == "$CARD_LIST/s1") held(answer(200, CARD)) else cards(it) }
+        val g = graph().withCard()
+        g.engine.connect()
+        idleMainUntil("a card is on its way") { seen.any { it.line == "$CARD_LIST/s1" } }
+        g.chat.onScreen(true)
+        idleMainUntil("the pairing ends") { g.credential.pairedFor(base) == null }
+        gate.countDown()
+        idleMainForLong()
+        g.assertCards("the late answer", 0)
+        assertEquals(Refusal.TOKEN_REJECTED, g.engine.refused)
+        assertEquals("the cards are not read again", 1, seen.count { it.line == CARD_LIST })
+    }
+
+    @Test fun an_open_card_says_that_the_phone_is_no_longer_paired() {
+        reply = { if (it == "POST /a2ui/action") refusal("DEVICE_TOKEN_REJECTED") else cards(it) }
+        val g = graph()
+        rule.setContent { NousThemed(Themes.nousDefault) { SurfaceScreen(g, "s1") { } } }
+        g.engine.connect()
+        idleMainUntil("the card is live") { g.store.connection == Connection.LIVE }
+        rule.onNodeWithText("May I?").assertExists()
+        g.mainScope.launch { g.engine.postAction("s1", "approval.choose", "root", JsonObject(emptyMap())) }
+        idleMainUntil("the pairing ends") { g.credential.pairedFor(base) == null }
+        idleMainForNow()
+        rule.onNodeWithText(PairingWords.INBOX_UNPAIRED_TITLE).assertExists()
+        assertEquals(0, g.store.surfaces.size)
+        assertEquals("the cards are not read again", 1, seen.count { it.line == CARD_LIST })
+    }
+
+    @Test fun after_unpair_the_cards_are_read_again_without_the_token() {
+        reply = ::cards
+        val g = graph()
+        g.lifecycle.inForeground = true
+        g.engine.connect()
+        idleMainUntil("the cards are live") { g.store.connection == Connection.LIVE }
+        g.pairing.unpair()
+        idleMainUntil("they are live again") { !g.pairing.state.busy && seen.count { it.line == CARD_LIST } == 2 && g.store.connection == Connection.LIVE }
+        assertNull(seen.last { it.line == CARD_LIST }.headers[DeviceToken.HEADER])
+        assertNull(g.engine.refused)
+        assertEquals(1, g.store.surfaces.size)
+    }
+
     @Test fun nothing_is_sent_while_the_server_is_asked_to_remove_the_phone() {
         for ((way, remove) in mapOf<String, (AppGraph) -> Unit>("Unpair" to { it.pairing.unpair() }, "Disconnect" to { it.pairing.disconnect { } })) {
             val removal = CountDownLatch(1)
@@ -303,10 +362,13 @@ class ChatWiringTest {
         val g = talking()
         val changedOn = CopyOnWriteArrayList<Thread>()
         g.chat.onChange { changedOn += Thread.currentThread() }
+        reply = ::cards
         thread { g.credential.clear(onlyIf = SAMPLE_TOKEN) }.join()   // a refused token is dropped off the main thread
         assertTrue(g.credential.save(Paired(SAMPLE_TOKEN, "d-2", "Pixel", null), base))
+        g.engine.connect()   // as Pair does
         idleMainForNow()
         assertNoChat(g, "paired again at once")
+        assertEquals("the cards of the new one are read and stay", listOf(null, Connection.LIVE, 1), listOf(g.engine.refused, g.store.connection, g.store.surfaces.size))
         assertEquals("the chat belongs to the main thread", setOf(Looper.getMainLooper().thread), changedOn.toSet())
     }
 

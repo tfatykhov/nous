@@ -2,6 +2,7 @@ package us.fatykhov.nous.companion.data
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.os.Looper
 import android.security.NetworkSecurityPolicy
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -52,18 +53,27 @@ class AppGraph(
         get() = field.also { chatChanges.intValue }
 
     init {
-        // What Nous showed on this phone goes with the pairing. A refused token is dropped on a network thread, the rest belongs to the
-        // main one; whether a pairing is left is asked here, so that one made before the main thread gets to it does not keep the old chat.
+        // A refused token is dropped on a network thread, what goes with it belongs to the main one; whether a pairing is left is asked
+        // here, so that one made before the main thread gets to it does not keep the old chat. On the main thread it is done at once,
+        // because Unpair starts the card loop again right after.
         credential.onChange {
-            if (credential.pairedFor(settings.baseUrl) == null) mainScope.launch {
-                chat.forget()
-                store.reset()   // its place in the events too: the next server counts them from its own start
-                Notifications.cancelAll(appContext)
-                File(appContext.filesDir, "last-crash.txt").delete()   // the record of the last crash can quote what was shown
+            if (credential.pairedFor(settings.baseUrl) == null) {
+                if (Looper.getMainLooper().isCurrentThread) pairingEnded() else mainScope.launch { pairingEnded() }
             }
         }
         // The app may have ended in between. A pairing that is there but cannot be read has not been removed.
         if (!pairingFile.exists()) chat.forget()
+    }
+
+    /** What Nous showed on this phone goes with the pairing. */
+    private fun pairingEnded() {
+        chat.forget()
+        if (credential.pairedFor(settings.baseUrl) != null) return   // paired again by now: the loop and the cards are the new one's
+        engine.tokenRejected()   // whichever call learned of it; before the store, or the loop fills that again
+        http.cancelStream()
+        store.reset()   // its place in the events too: the next server counts them from its own start
+        Notifications.cancelAll(appContext)
+        File(appContext.filesDir, "last-crash.txt").delete()   // the record of the last crash can quote what was shown
     }
 
     /**

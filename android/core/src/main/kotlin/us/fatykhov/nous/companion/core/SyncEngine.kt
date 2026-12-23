@@ -75,6 +75,13 @@ class SyncEngine(
     fun connect() { stopped = false; refused = null; job?.cancel(); job = scope.launch { run() } }
     fun stop() { stopped = true; job?.cancel(); job = null }
 
+    /** The device token was refused on another call. A loop that runs ends as after a refused read of its own. */
+    fun tokenRejected() {
+        if (job == null || stopped) return
+        job?.cancel(); job = null   // a read on its way must not fill the store again
+        refuse(Refusal.TOKEN_REJECTED)
+    }
+
     /**
      * The connection loop: a cycle, then either an immediate rerun (server
      * resync) or a backoff sleep. A LOOP, not recursion — a stream that ends
@@ -163,11 +170,15 @@ class SyncEngine(
             store.connection = Connection.ERROR; attempt += 1
             return false
         }
+        refuse(r)
+        return false
+    }
+
+    private fun refuse(r: Refusal) {
         refused = r; stopped = true
         // Short, for Diagnostics: the screens say it in full from [refused].
         lastError = if (r == Refusal.TOKEN_REJECTED) "device token rejected (HTTP 403)" else "not paired (HTTP 403)"
         store.connection = Connection.ERROR
-        return false
     }
 
     /** The sentence for a refused tap or call, and the refusal when pairing is the remedy. */
