@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -11,8 +12,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -62,16 +65,24 @@ sealed interface ChatPart {
 
 /** A message or a New chat that was tapped here and that the list does not show yet. */
 data class ChatEntry(
+    /** Sent with every try, so the server counts them as one. */
     val clientId: String,
     /** As typed; null for a New chat. */
     val text: String?,
     /** When it was tapped, in ms since 1970. */
     val at: Long,
-    /** The id of the reply, once the message is accepted. */
+    /** The server has it. */
+    val accepted: Boolean = false,
+    /** The id of the reply to an accepted message. */
     val replyId: Long? = null,
-    /** The server's sentence, once it has refused the message for good. */
+    /** The server's sentence, once it has refused the message for good: a tap takes the text back ([Chat.takeBack]). */
     val refusal: String? = null,
-)
+    /** It waited when the chat was switched off. The talk may have moved on since, so only a tap on it sends it ([Chat.retry]). */
+    val setAside: Boolean = false,
+) {
+    /** The next tap sends it, if it is not being sent already: [Chat.sending] and [Chat.busy] say how it goes on. */
+    val waits: Boolean get() = !accepted && refusal == null && !setAside
+}
 
 /** What the last answer said. All but the first three end the reading until the chat next comes on screen, or [Chat.retry]. */
 enum class ChatState {
@@ -98,7 +109,7 @@ enum class ChatState {
  *
  * Not thread-safe: the app confines it, and [scope], to the main dispatcher; only the answers are taken apart
  * on [parsing]. The reading loop keeps its place in the fields alone, so a wait is ended by cancelling the
- * loop and starting it again.
+ * loop and starting it again. Sending goes on off screen.
  */
 class Chat(
     private val http: Http,
@@ -126,6 +137,10 @@ class Chat(
         set(v) { kept = kept.copy(draft = v) }
     /** In the order of the taps, to be shown below [messages]. */
     val entries: List<ChatEntry> get() = kept.entries
+    /** What waits is sent by itself; else only the next tap sends it. */
+    var sending = false; private set
+    /** The last answer since the last tap was that Nous is busy. */
+    var busy = false; private set
 
     /** Every change of it is one write, so a new entry and the emptied draft never part. */
     private var kept = try { Kept(Json.parseToJsonElement(file.readText()).jsonObject) } catch (_: Exception) { Kept() }
@@ -134,6 +149,12 @@ class Chat(
     private var visible = false
     private var loop: Job? = null
     private var older: Job? = null
+    private var sender: Job? = null
+    /** The wait before the next try of a send. */
+    private var sendPause: Job? = null
+    private var sendPauseMs = 0L
+    /** When sending by itself ends: a minute after the last tap. */
+    private var sendUntil = 0L
     /** The `rev` up to which [messages] has every change above [seenAfter]. */
     private var seen: String? = null
     private var seenAfter = 0L
@@ -152,10 +173,11 @@ class Chat(
     /** After a change of network: ends the waiting read, or the pause after a lost one, and reads at once. */
     fun restart() { if (loop?.isActive == true) onScreen(true) }
 
-    /** "Try again": reads at once, and without `seen`, so the answer does not wait for news. */
+    /** "Try again": sends what waits, and reads at once and without `seen`, so the answer does not wait for news. */
     fun retry() {
         seen = null
         if (visible) onScreen(true)
+        sendWaiting()
     }
 
     /** Loads the page below the first message held, one at a time. A lost one is not asked for again by itself. */
@@ -175,18 +197,116 @@ class Chat(
         }
     }
 
-    /** Makes an entry of the draft. */
+    /** Sends the draft; `/new` is a New chat. */
     fun send() {
-        if (draft.isBlank()) return
-        kept = Kept("", entries + ChatEntry(UUID.randomUUID().toString(), draft, nowMs()))
+        if (draft.isNotBlank()) tap(draft.takeUnless { it.trim().equals("/new", ignoreCase = true) }, draft = "")
+    }
+
+    fun newChat() = tap(null, draft)
+
+    /** The text of a message whose reply broke off without a word, sent as a new message. A second tap makes no second one. */
+    fun sendAgain(text: String) = if (underWay()?.text == text) sendWaiting() else tap(text, draft)
+
+    /** A tap on an entry that was not sent: like the other [retry], and this one goes along even if it was set aside. */
+    fun retry(clientId: String) {
+        replace(clientId) { it.copy(setAside = false) }
+        retry()
+    }
+
+    /** A tap on a refused message: moves its text into the field, unless something is typed there. */
+    fun takeBack(clientId: String) {
+        val entry = entries.firstOrNull { it.clientId == clientId } ?: return
+        if (entry.refusal != null && draft.isBlank()) kept = Kept(entry.text.orEmpty(), entries - entry)
+    }
+
+    private fun underWay() = entries.lastOrNull { it.waits || it.accepted }
+
+    /** A new entry, unless it is a New chat directly after one. */
+    private fun tap(text: String?, draft: String) {
+        val last = underWay()
+        val newAlready = if (last == null) messages.lastOrNull()?.role == "new" else last.text == null
+        val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs()).takeUnless { text == null && newAlready }
+        kept = Kept(draft, entries + listOfNotNull(entry))
+        sendWaiting()
+    }
+
+    /** Every tap sends all that waits, in order and one at a time, also what was given up before. */
+    private fun sendWaiting() {
+        sendUntil = nowMs() + SEND_FOR_MS
+        busy = false
+        endSendPause()
+        if (!sending) {
+            sending = true
+            sender = scope.launch { sendLoop() }
+        }
+        changed()
+    }
+
+    private fun endSendPause() { sendPauseMs = FIRST_PAUSE_MS; sendPause?.cancel() }
+
+    private suspend fun sendLoop() {
+        while (nowMs() < sendUntil) {
+            val entry = entries.firstOrNull { it.waits } ?: break
+            if (post(entry)) { sendPauseMs = FIRST_PAUSE_MS; continue }
+            changed()
+            val wait = if (busy) BUSY_PAUSE_MS else sendPauseMs.also { sendPauseMs *= 2 }
+            coroutineScope { sendPause = launch { delay(minOf(wait, sendUntil - nowMs())) } }
+        }
+        sending = false
+        changed()
+    }
+
+    /** One try. False when it has to be made again. */
+    private suspend fun post(entry: ChatEntry): Boolean {
+        val path = if (entry.text == null) "/conversation/new" else "/conversation/messages"
+        val body = buildJsonObject { entry.text?.let { put("text", it) }; put("client_id", entry.clientId) }.toString()
+        val answer = ask { http.postJson(path, body) }
+        busy = answer?.status == 429
+        val taken = answer?.body?.takeIf { answer.status == 202 }
+        val reply = (taken?.get("id") as? JsonPrimitive)?.longOrNull
+        when {
+            taken != null && entry.text == null -> {
+                replace(entry.clientId) { it.copy(accepted = true) }
+                restart()   // the next complete answer has the marker, or there is none to come
+            }
+            // It was read as a new chat, so the list will never show it.
+            (taken?.get("new") as? JsonPrimitive)?.booleanOrNull == true -> replace(entry.clientId) { null }
+            reply != null -> replace(entry.clientId) { it.copy(accepted = true, replyId = reply) }
+            answer == null || busy || answer.status < 400 -> return false
+            entry.text == null -> sendUntil = 0   // a New chat is never refused for good: it waits for a tap
+            else -> replace(entry.clientId) { it.copy(refusal = answer.message ?: "HTTP ${answer.status}") }
+        }
+        return true
+    }
+
+    private fun replace(clientId: String, by: (ChatEntry) -> ChatEntry?) {
+        kept = kept.copy(entries = entries.mapNotNull { if (it.clientId == clientId) by(it) else it })
+    }
+
+    /** Drops the entries that the list shows or has passed; after a [complete] answer also each New chat the server has. */
+    private fun settle(complete: Boolean) {
+        val shown = messages.mapNotNull { it.clientId }.toSet()
+        val top = messages.lastOrNull()?.id ?: 0
+        val (done, left) = entries.partition {
+            it.clientId in shown || it.replyId != null && it.replyId <= top || complete && it.accepted && it.text == null
+        }
+        if (done.isEmpty()) return
+        kept = kept.copy(entries = left)
+        if (done.any { it.waits }) endSendPause()   // the server has it, so what comes after it can go
     }
 
     /** The phone is no longer paired: ends every request and deletes messages, entries and draft. */
     fun forget() {
-        loop?.cancel()
+        end()
         clear()
         kept = Kept()
         say(ChatState.NOT_PAIRED)
+    }
+
+    private fun end() {
+        loop?.cancel()
+        sender?.cancel()
+        sending = false
     }
 
     // shortcut: each typed character writes this small file on the caller's thread, hand it to a writer if typing ever stutters
@@ -205,7 +325,6 @@ class Chat(
         var pause = FIRST_PAUSE_MS
         while (true) {
             if (round()) { pause = FIRST_PAUSE_MS; continue }
-            currentCoroutineContext().ensureActive()   // an answer that ends the reading has set its own state
             say(ChatState.NOT_CONNECTED)
             delay(pause)
             pause = minOf(pause * 2, LAST_PAUSE_MS)
@@ -221,7 +340,7 @@ class Chat(
         var page = fetch("?after=$after$since") ?: return false
         val rev = page.rev
         while (!page.reset) {
-            hold(page.messages)
+            hold(page.messages, complete = !page.more)
             say(ChatState.LIVE)
             if (!page.more) { seen = rev; seenAfter = after; return true }
             page = fetch("?after=${page.messages.last().id}") ?: return false
@@ -230,8 +349,9 @@ class Chat(
         return true
     }
 
-    private fun hold(new: List<ChatMessage>) {
+    private fun hold(new: List<ChatMessage>, complete: Boolean = false) {
         messages = (messages + new).associateBy { it.id }.values.sortedBy { it.id }
+        settle(complete)
     }
 
     /** Drops the conversation: the next read is a first one, and an older page still on its way is thrown away. */
@@ -247,7 +367,7 @@ class Chat(
     private fun newest(page: Page) {
         clear()
         hasOlder = page.more
-        messages = page.messages
+        hold(page.messages, complete = true)
         seen = page.rev
         seenAfter = (messages.firstOrNull()?.id ?: 1) - 1
         say(ChatState.LIVE)
@@ -259,57 +379,76 @@ class Chat(
     }
 
     private suspend fun fetch(query: String): Page? {
-        val body = ask { http.get("/conversation/messages$query") } ?: return null
+        val body = ask { http.get("/conversation/messages$query") }?.body ?: return null
         val held = messages
         return withContext(parsing) { try { Page(body, held.associateBy { it.id }) } catch (_: Exception) { null } }
     }
 
     /**
-     * Sorts every answer, by its status first. Returns the JSON of a good one, else null: the request may go out
-     * again, unless the answer said why there is no chat, which sets [state] and ends the loop.
+     * Sorts every answer, by its status first. Returns a good one and a refusal of this one request, or null when
+     * the request may go out again. An answer that says why there is no chat sets [state] and ends the reading
+     * and the sending, the one that asked included.
      */
-    private suspend fun ask(request: suspend () -> Http.Response): JsonObject? {
+    private suspend fun ask(request: suspend () -> Http.Response): Answer? {
+        currentCoroutineContext().ensureActive()   // a listener may have ended what asks here
         val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); return null }
         if (res.status >= 500) return null
-        val body = withContext(parsing) { try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null } }
-        if (res.ok && body != null) return body
-        val error = body?.get("error") as? JsonObject
+        val answer = withContext(parsing) { Answer(res) }
         val end = when (res.status) {
-            401, in 200..399 -> ChatState.SIGN_IN
+            in 200..299 -> if (answer.body != null) return answer else ChatState.SIGN_IN
+            401, in 300..399 -> ChatState.SIGN_IN
             403 -> when {
                 Refusal.of(res.status, res.body) != null -> ChatState.NOT_PAIRED
                 hasDeviceToken() -> ChatState.NOT_ALLOWED
                 else -> ChatState.SIGN_IN
             }
-            404 -> if (error?.get("code")?.stringOrNull == "CHAT_OFF") ChatState.OFF else ChatState.NO_CHAT
+            404 -> if (answer.code == "CHAT_OFF") ChatState.OFF else ChatState.NO_CHAT
             405 -> ChatState.NO_CHAT
-            else -> return null
+            else -> return answer
         }
-        loop?.cancel()
+        end()
         seen = null   // so the next read is answered at once, not when there is news
         if (end == ChatState.NOT_ALLOWED) {
             clear()
-            kept = kept.copy(entries = entries.filter { it.replyId == null })
+            kept = kept.copy(entries = entries.filter { !it.accepted })
         }
-        say(end, error?.get("message")?.stringOrNull)
+        if (end == ChatState.NOT_ALLOWED || end == ChatState.OFF) {
+            kept = kept.copy(entries = entries.map { if (it.waits) it.copy(setAside = true) else it })
+        }
+        say(end, answer.message)
+        currentCoroutineContext().ensureActive()
         return null
     }
 }
 
 private const val FIRST_PAUSE_MS = 1_000L
 private const val LAST_PAUSE_MS = 30_000L
+private const val BUSY_PAUSE_MS = 5_000L
+private const val SEND_FOR_MS = 60_000L
 
-/** What the file holds. */
+private class Answer(res: Http.Response) {
+    val status = res.status
+    val body = try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null }
+    private val error = body?.get("error") as? JsonObject
+    val code = error?.get("code")?.stringOrNull
+    /** The server's sentence. */
+    val message = error?.get("message")?.stringOrNull
+}
+
+/** What the file holds. An accepted New chat is held in memory only: a new start of the app finds its marker in the list. */
 private data class Kept(val draft: String = "", val entries: List<ChatEntry> = emptyList()) {
     constructor(o: JsonObject) : this(o.text("draft"), o.getValue("entries").jsonArray.map { it.jsonObject }.map { e ->
-        ChatEntry(e.text("client_id"), e["text"]?.stringOrNull, e.getValue("at").jsonPrimitive.long, e["reply_id"]?.jsonPrimitive?.longOrNull, e["refusal"]?.stringOrNull)
+        val replyId = e["reply_id"]?.jsonPrimitive?.longOrNull
+        ChatEntry(e.text("client_id"), e["text"]?.stringOrNull, e.getValue("at").jsonPrimitive.long, replyId != null, replyId,
+            e["refusal"]?.stringOrNull, e["set_aside"]?.jsonPrimitive?.booleanOrNull == true)
     })
 
     fun toJson(): String = buildJsonObject {
         put("draft", draft)
         putJsonArray("entries") {
-            for (e in entries) addJsonObject {
-                put("client_id", e.clientId); put("text", e.text); put("at", e.at); put("reply_id", e.replyId); put("refusal", e.refusal)
+            for (e in entries) if (e.text != null || !e.accepted) addJsonObject {
+                put("client_id", e.clientId); put("text", e.text); put("at", e.at); put("reply_id", e.replyId)
+                put("refusal", e.refusal); put("set_aside", e.setAside)
             }
         }
     }.toString()
