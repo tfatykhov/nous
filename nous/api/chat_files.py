@@ -55,6 +55,26 @@ def _unsupported() -> UploadError:
     return UploadError(415, "UNSUPPORTED", "Nous reads pictures, PDFs and text files.")
 
 
+def upload_ids(body: dict[str, Any], settings: Any) -> list[UUID]:
+    keys = body.get("files", [])
+    if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+        raise UploadError(400, "BAD_REQUEST", "Send a list of file ids.")
+    files = []
+    if keys:
+        if not settings.attachments_enabled:
+            raise UploadError(404, "ATTACHMENTS_OFF", "Attachments are switched off.")
+        limit = min(5, settings.attachments_max_per_message)
+        if len(keys) > limit:
+            raise UploadError(400, "BAD_REQUEST", f"Attach up to {limit} files per message.")
+        try:
+            files = [UUID(key) for key in keys]
+        except ValueError:
+            raise UploadError(400, "BAD_REQUEST", "Invalid file id.") from None
+        if len(set(files)) != len(keys):
+            raise UploadError(400, "BAD_REQUEST", "Each file needs its own id.")
+    return files
+
+
 async def read_upload(request: Request) -> bytearray:
     """Bound the body from its signature, even if split across chunks. Ignore the claimed length and type."""
     data = bytearray()
@@ -236,7 +256,19 @@ class ChatFiles:
         message.parts = message.parts + [part(files[key]) for key in ids]
         return result
 
-    def telegram_copy(self, message_id: int, att: Attachment) -> ChatFile | None:
+    async def keep_telegram(self, s: AsyncSession, message: ChatMessage, attachments: list[Attachment]) -> None:
+        parts = list(message.parts)
+        for att in attachments:
+            copy = await asyncio.to_thread(self._telegram_copy, message.id, att)
+            if copy is None:
+                label = "Picture" if att.content_type == "image" else f"File: {att.filename}"
+                parts.append({"type": "text", "text": label})
+            else:
+                s.add(copy)
+                parts.append(part(copy))
+        message.parts = parts
+
+    def _telegram_copy(self, message_id: int, att: Attachment) -> ChatFile | None:
         """A copy for chat is optional. A failure must never interrupt Telegram delivery."""
         try:
             if not validate_attachment(att):

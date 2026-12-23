@@ -301,15 +301,8 @@ class OwnerChat:
                     s.add(asked)
                     await s.flush()
                     attachments = await self.files.claim(s, asked, files) if files else []
-                    for att in telegram or []:
-                        copy = await asyncio.to_thread(self.files.telegram_copy, asked.id, att)
-                        if copy is None:
-                            asked.parts = asked.parts + _text(
-                                "Picture" if att.content_type == "image" else f"File: {att.filename}"
-                            )
-                        else:
-                            s.add(copy)
-                            asked.parts = asked.parts + [chat_files.part(copy)]
+                    if telegram:
+                        await self.files.keep_telegram(s, asked, telegram)
                     reply = ChatMessage(role="assistant", status="running", reply_to=asked.id, **row)
                     s.add(reply)
                     await s.flush()
@@ -907,22 +900,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         """POST /conversation/messages"""
         body = await _body(request)
         await recheck(request, "/conversation/messages")  # the body can arrive long after the check of the call
-        keys = body.get("files", [])
-        if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
-            raise BadId("Send a list of file ids.")
-        files = []
-        if keys:
-            if not chat._settings.attachments_enabled:
-                return _refuse(404, "ATTACHMENTS_OFF", "Attachments are switched off.")
-            limit = min(5, chat._settings.attachments_max_per_message)
-            if len(keys) > limit:
-                raise BadId(f"Attach up to {limit} files per message.")
-            try:
-                files = [UUID(key) for key in keys]
-            except ValueError:
-                raise BadId("Invalid file id.") from None
-            if len(set(files)) != len(keys):
-                raise BadId("Each file needs its own id.")
+        files = chat_files.upload_ids(body, chat._settings)
         text = body.get("text", "")
         if not isinstance(text, str) or not (text.strip() or files):
             return _refuse(400, "BAD_REQUEST", "Write a message first.")
