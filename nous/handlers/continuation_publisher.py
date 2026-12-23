@@ -37,7 +37,7 @@ from nous.a2ui.builders.intention_cards import CardNotBuilt, intention_proposal,
 from nous.a2ui.intention_keys import proposal_key, question_key
 from nous.brain import continuation
 from nous.config import auto_approval_on
-from nous.heart.owner_updates import mute_telegram
+from nous.heart.owner_updates import WRITE_TIMEOUT, mute_telegram
 from nous.owner_actions import ACTION_APPROVE, ACTION_REJECT, callback_data
 from nous.storage.models import Intention, IntentionArrival, IntentionProposal, OwnerUpdate, ResultInbox
 
@@ -152,7 +152,7 @@ class OwnerPublisher:
 
     async def _in_updates(self, row: ResultInbox) -> bool:
         try:
-            async with self._db.session() as session:
+            async with asyncio.timeout(WRITE_TIMEOUT), self._db.session() as session:
                 return (
                     await session.scalar(
                         select(OwnerUpdate.id).where(

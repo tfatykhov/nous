@@ -303,8 +303,11 @@ assistant reply as running. This link starts no turn. The `result:` client id pr
 For Ask about this, show the selected title above the field with a Remove action. Send the id in
 `update` with the owner's question and preserve it on retry. The model gets one labelled background
 data block with up to 8,000 body characters and a truncation notice if needed. The thread keeps an
-`about` part (text and update id) followed by the owner's words. An unavailable or foreign id, an
-invalid id, missing question or `/new` with an update returns 400 `BAD_REQUEST`.
+`about` part (text and update id) followed by the owner's words or attachments. Files alone use the
+usual attachment prompt. The server also supplies the report to the next three owner messages in this
+session, including Telegram. Only the original choice shows the label. A new choice replaces it, and
+a new session clears it. Send the id only when choosing a report. An unavailable or foreign id, an
+invalid id, a message with neither text nor files or `/new` with an update returns 400 `BAD_REQUEST`.
 
 ### Mobile delivery
 

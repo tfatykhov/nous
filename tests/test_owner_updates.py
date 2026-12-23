@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from test_entry_gate_routes import _send
 from test_owner_chat_whole import HEADERS, World
 
@@ -119,14 +119,17 @@ async def test_senders_store_once_even_when_telegram_unavailable(feed, delivery)
         await w.pool._notify_telegram(t, result=body)
         await w.pool._notify_telegram(t, error="Frozen")
         await w.dags._leg_telegram(d, body)
-        await w.hb._send_telegram("Alert")
-        await w.hb._send_telegram("Digest", kind="report")
+        await w.hb._send_telegram("[Heartbeat] Urgent findings:", title="Urgent findings")
+        await w.hb._send_telegram("[Heartbeat] Daily digest", kind="report", title="Daily digest")
         await w.hb._send_telegram("Overdue", source_key="promise:one,two")
         await report(w, source=source)
         await w.publisher.push_due()
     items = await rows(w)
     assert [r.kind for r in items] == ["report", "warning", "report", "warning", "report", "warning", "report"]
     assert items[0].title == "Review garden"
+    assert [r.title for r in items[3:6]] == ["Urgent findings", "Daily digest", "Overdue promises"]
+    if delivery != "missing":
+        assert w.http.post.await_args_list[3].kwargs["json"]["text"] == "[Heartbeat] Urgent findings:"
     assert items[0].body == items[2].body == body
     assert items[5].source == "Promise" and items[6].source == "Goal"
     assert w.http.post.await_count == {"missing": 0, "normal": 13, "failed": 14}[delivery]
@@ -352,3 +355,67 @@ async def test_alerts_are_private_and_recheck_read_state_after_quiet_hours(feed,
     monkeypatch.setattr("nous.a2ui.push.asyncio", SimpleNamespace(sleep=read_before_morning))
     await push.notify_update(row.id, "report")
     assert push._round.await_count == 1
+
+
+async def test_slow_write_times_out_and_telegram_still_gets_the_message(feed, monkeypatch):
+    async def stuck(*args):
+        await asyncio.Event().wait()
+
+    feed.settings.companion_updates_telegram = False
+    feed.settings.telegram_bot_token = "test"
+    monkeypatch.setattr("nous.heart.owner_updates.WRITE_TIMEOUT", 0.05)
+    monkeypatch.setattr(feed.updates, "_insert", stuck)
+    async with asyncio.timeout(2):
+        await feed.pool._notify_telegram(task(), result="Delayed")
+    assert "Delayed" in feed.http.post.await_args.kwargs["json"]["text"]
+    assert not await rows(feed)
+
+
+async def test_a_blocked_mirror_does_not_cancel_the_publishers_inbox_row(feed, monkeypatch):
+    feed.settings.companion_updates_telegram = False
+    feed.settings.telegram_bot_token = "test"
+    monkeypatch.setattr("nous.heart.owner_updates.WRITE_TIMEOUT", 0.1)
+    async with feed.db.session() as lock:
+        await lock.execute(text("LOCK TABLE heart.owner_updates IN SHARE MODE"))
+        async with asyncio.timeout(2):
+            key = await report(feed)
+    assert key and not await rows(feed)
+    assert await feed.publisher.push_due() == 1
+    feed.http.post.assert_awaited_once()
+
+
+async def test_only_an_explicit_choice_sets_the_next_three_owner_messages_in_one_session(feed):
+    w = feed
+    for title in ("First", "Second"):
+        await w.updates.record(title, "Goal", title, f"{title} report")
+    first, second = await rows(w)
+
+    async def ask(item):
+        await api(w, "/conversation/messages", {"text": "When?", "update": item.id}, 202)
+        await w.settled()
+
+    await ask(first)
+    await w.telegram("And Tuesday?", "other-session")
+    await w.settled()
+    await w.say("And Wednesday?")
+    await w.settled()
+    await w.say("And Thursday?")
+    await w.settled()
+    await w.say("No context now")
+    await w.settled()
+    calls = w.cognitive.pre_turn.await_args_list
+    assert [c.kwargs["about"].id for c in calls[:4]] == [first.id] * 4
+    assert "about" not in calls[4].kwargs
+    page = await api(w, "/conversation/messages?updates=1")
+    assert [p["update"] for m in page["messages"] for p in m["parts"] if p["type"] == "about"] == [first.id]
+
+    await ask(first)
+    await ask(second)
+    await w.say("Latest choice")
+    await w.settled()
+    assert calls[-1].kwargs["about"].id == second.id
+    await w.post("/conversation/new")
+    await w.say("New chat")
+    await w.settled()
+    assert "about" not in calls[-1].kwargs
+    assert w.sessions()[-1] != w.sessions()[-2]

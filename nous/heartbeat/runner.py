@@ -593,7 +593,7 @@ class HeartbeatRunner:
         # sender returns at once when Telegram is not configured, and it only
         # logs a send that fails or that Telegram rejects; the line above has
         # the text in full.
-        await self._send_telegram(f"[Heartbeat] {reason}"[:_TELEGRAM_MAX_CHARS])
+        await self._send_telegram(f"[Heartbeat] {reason}"[:_TELEGRAM_MAX_CHARS], title="Workflow stalled")
         if self.dag_stall_action is not None:
             self.dag_stall_action(reason)
 
@@ -1098,7 +1098,7 @@ class HeartbeatRunner:
                         lines = [f"[Heartbeat] Accumulation alert: {check_name} ({len(ack_items)} findings)"]
                         for item in ack_items[:10]:  # cap at 10 in message
                             lines.append(f"- {item.finding.summary[:80]}")
-                        await self._send_telegram("\n".join(lines))
+                        await self._send_telegram("\n".join(lines), title=f"Too many open findings: {check_name}")
 
             findings = routed_findings
 
@@ -1117,7 +1117,7 @@ class HeartbeatRunner:
             lines = ["[Heartbeat] Urgent findings:"]
             for f in high_findings:
                 lines.append(f"- [{f.source}] {f.summary}")
-            await self._send_telegram("\n".join(lines))
+            await self._send_telegram("\n".join(lines), title="Urgent findings")
 
         # Normal+ findings: cognitive triage if budget allows
         actionable = [f for f in findings if f.needs_action]
@@ -1335,7 +1335,10 @@ class HeartbeatRunner:
                 session_id = f"dynamic-callback-{check.name}-{uuid4().hex[:8]}"
 
         # Layer 2: Both attempts failed — send Telegram notification
-        await self._send_telegram(f"[Heartbeat] Callback failed for check '{check.name}' — manual follow-up needed")
+        await self._send_telegram(
+            f"[Heartbeat] Callback failed for check '{check.name}' — manual follow-up needed",
+            title=f"Check failed: {check.name}",
+        )
 
         # Layer 3: Create warning Finding
         failure_finding = Finding(
@@ -1407,7 +1410,7 @@ class HeartbeatRunner:
             if len(check_items) > 5:
                 lines.append(f"  ... and {len(check_items) - 5} more")
 
-        await self._send_telegram("\n".join(lines), kind="report")
+        await self._send_telegram("\n".join(lines), title="Daily digest", kind="report")
         logger.info("F034.1: Sent daily digest with %d findings", len(items))
 
     async def _maybe_prune_and_sweep(self) -> None:
@@ -1429,13 +1432,17 @@ class HeartbeatRunner:
     # Telegram notifications
     # ------------------------------------------------------------------
 
-    async def _send_telegram(self, text: str, *, kind: str = "warning", source_key: str | None = None) -> SendResult:
+    async def _send_telegram(
+        self, text: str, *, title: str = "Check", kind: str = "warning", source_key: str | None = None
+    ) -> SendResult:
         """Send Telegram notification if configured (direct httpx POST). Returns what is known about the send
         (F111 PR B1, ``SendResult``): the overdue watcher needs it; other callers ignore it."""
         stored = False
         if getattr(self, "_updates", None):
             source = "Promise" if source_key and source_key.startswith("promise:") else "Check"
-            stored = await self._updates.record(source_key or check_key(text), source, "", text, kind=kind)
+            if source == "Promise":
+                title = "Overdue promises"
+            stored = await self._updates.record(source_key or check_key(text), source, title, text, kind=kind)
             if stored and mute_telegram(self._settings, kind):
                 return SendResult.SENT
         token = self._settings.telegram_bot_token

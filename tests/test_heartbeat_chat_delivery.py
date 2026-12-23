@@ -102,6 +102,7 @@ async def test_the_control_high_finding_is_sent():
     await runner._tick()
 
     assert "Urgent findings" in _sent_text(runner)
+    assert runner._send_telegram.await_args.kwargs["title"] == "Urgent findings"
 
 
 async def test_quiet_hours_tick_runs_the_check_and_still_sends_nothing(monkeypatch):
@@ -160,6 +161,7 @@ async def test_the_daily_digest_leaves_write_health_findings_out(monkeypatch):
     await runner._daily_digest()
 
     sent = _sent_text(runner)
+    assert runner._send_telegram.await_args.kwargs["title"] == "Daily digest"
     assert "disk almost full" in sent  # the control is in the digest
     assert "vanished" not in sent and "memory_write_health" not in sent
 
@@ -213,6 +215,7 @@ async def test_the_control_accumulation_alert_is_sent():
     await runner._triage([findings[0]])
 
     assert "Accumulation alert" in _sent_text(runner)
+    assert runner._send_telegram.await_args.kwargs["title"] == "Too many open findings: disk_check"
 
 
 # ---------------------------------------------------------------------------------------------------------------------

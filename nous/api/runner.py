@@ -2465,6 +2465,7 @@ class AgentRunner:
         # A team task's images (``team_task.image_block``): before the user message's text, counted in IMAGES_PER_TURN.
         # Not attachments: nothing of them is kept, ingested or remembered.
         first_images: list[dict] | None = None,
+        about: OwnerUpdate | None = None,
     ) -> tuple[str, TurnContext, dict[str, int]]:
         """Execute a single conversational turn.
 
@@ -2534,6 +2535,7 @@ class AgentRunner:
                 user_display_name=user_display_name,
                 skip_episode=skip_episode,
                 is_subtask=is_subtask,
+                **({"about": about} if about is not None else {}),
                 # F110: only passed when set, so test doubles of pre_turn see the call unchanged.
                 **_referent,
                 # F098: only passed when known, so callers without a channel

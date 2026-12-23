@@ -322,16 +322,12 @@ class OwnerChat:
                         and sum(t.origin != "telegram" for t in self._turns.values()) >= WAITING_MAX
                     ):
                         raise Busy
-                    session_id = await self._current_session(s) or str(uuid4())
+                    current = await self._current_session(s)
+                    session_id = current or str(uuid4())
                     row = {"agent_id": self._settings.agent_id, "origin": origin, "session_id": session_id}
                     asked = ChatMessage(role="user", parts=_text(text) if text else [], client_key=client_id, **row)
-                    about = None
+                    about = await self._about(s, current, update_id)
                     if update_id is not None:
-                        about = await s.scalar(
-                            select(OwnerUpdate).where(
-                                OwnerUpdate.agent_id == self._settings.agent_id, OwnerUpdate.id == update_id
-                            )
-                        )
                         if about is None:
                             raise BadId("This update is unavailable.")
                         asked.parts.insert(0, {"type": "about", "text": f"About: {about.title}", "update": about.id})
@@ -361,6 +357,25 @@ class OwnerChat:
             self._turns[turn.id] = turn
         self._note_change()
         return turn
+
+    async def _about(self, s: AsyncSession, session_id: str | None, update_id: int | None) -> OwnerUpdate | None:
+        """Only an explicit choice starts a three-message window. A follow-up never extends it."""
+        if update_id is None and session_id:
+            recent = await s.scalars(
+                select(ChatMessage.parts)
+                .where(self._mine, ChatMessage.session_id == session_id, ChatMessage.role == "user")
+                .order_by(ChatMessage.id.desc())
+                .limit(3)
+            )
+            for parts in recent:
+                if parts and parts[0]["type"] == "about":
+                    update_id = parts[0]["update"]
+                    break
+        if update_id is None:
+            return None
+        return await s.scalar(
+            select(OwnerUpdate).where(OwnerUpdate.agent_id == self._settings.agent_id, OwnerUpdate.id == update_id)
+        )
 
     async def _known(self, s: AsyncSession, client_id: str | None, role: str) -> int | None:
         """The id of the row that an earlier call with ``client_id`` made. ``BadId`` when that row has another role."""
@@ -1062,7 +1077,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         if not isinstance(text, str) or not (text.strip() or files):
             return _refuse(400, "BAD_REQUEST", "Write a message first.")
         update_id = body.get("update")
-        if "update" in body and (not valid_id(update_id) or not text.strip() or text.strip().lower() == "/new"):
+        if "update" in body and (not valid_id(update_id) or text.strip().lower() == "/new"):
             raise BadId("Ask a question about an update using its id.")
         client_id = _client_id(body)
         if len(text) > TEXT_MAX_CHARS:

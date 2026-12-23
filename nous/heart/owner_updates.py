@@ -9,12 +9,14 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from nous.storage.models import ChatMessage, Intention, OwnerUpdate
 
 logger = logging.getLogger(__name__)
+
+WRITE_TIMEOUT = 3.0
 
 
 def plain(text: str) -> str:
@@ -89,7 +91,7 @@ class OwnerUpdates:
         if not self.settings.companion_chat_enabled:
             return False
         try:
-            async with self.db.session() as s:
+            async with asyncio.timeout(WRITE_TIMEOUT), self.db.session() as s:
                 update_id, from_chat = await self._insert(s, key, source, title, body, kind, session_id)
                 await s.commit()
         except Exception as exc:
@@ -107,6 +109,10 @@ class OwnerUpdates:
             return
         try:
             async with s.begin_nested():
+                # Cancelling Python during a query can invalidate the shared inbox connection.
+                # Let Postgres cancel just the blocked statement and roll back this savepoint.
+                previous = await s.scalar(select(func.current_setting("statement_timeout")))
+                await s.scalar(select(func.set_config("statement_timeout", str(int(1000 * WRITE_TIMEOUT)), True)))
                 session_id = None
                 source = "Goal"
                 if intention_id is not None:
@@ -126,6 +132,7 @@ class OwnerUpdates:
                 update_id, from_chat = await self._insert(
                     s, f"inbox:{row_id}", source, title, body, "report", session_id
                 )
+                await s.scalar(select(func.set_config("statement_timeout", previous, True)))
             if update_id is not None:
                 # Releasing a SAVEPOINT also fires after_commit. Only the outer commit makes the row visible.
                 outer = s.sync_session.get_transaction()
