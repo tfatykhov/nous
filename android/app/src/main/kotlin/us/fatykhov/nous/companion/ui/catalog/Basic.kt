@@ -21,7 +21,6 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -54,11 +53,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -143,19 +145,17 @@ private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier
     val t = LocalNousTheme.current; val host = LocalSurfaceHost.current
     // In a button's label a link would take the tap from the button.
     val inButton = LocalButtonInk.current != null
-    val links = mutableListOf<Pair<IntRange, String>>()
     val text = buildAnnotatedString {
         fun walk(ns: List<Inline>) { for (n in ns) when (n) {
             is Inline.Text -> append(n.value)
             is Inline.Strong -> withStyle(NousType.strong) { walk(n.children) }
             is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(n.children) }
             is Inline.Code -> withStyle(SpanStyle(fontFamily = t.mono, background = t.surfaceHover)) { append(n.value) }
-            is Inline.Link -> if (inButton) walk(n.children) else { val s = length; withStyle(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline)) { walk(n.children) }; links.add((s until length) to n.href) }
+            is Inline.Link -> if (inButton) walk(n.children) else withLink(LinkAnnotation.Clickable(n.href, TextLinkStyles(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline))) { UrlOpener.open(host.graph.appContext, n.href) }) { walk(n.children) }
         } }
         walk(nodes)
     }
-    if (links.isEmpty()) Text(text, modifier, style = style)
-    else ClickableText(text, modifier, style = style) { off -> links.firstOrNull { off in it.first }?.let { UrlOpener.open(host.graph.appContext, it.second) } }
+    Text(text, modifier, style = style)
 }
 
 // ------------------------------------------------------------ Layouts
