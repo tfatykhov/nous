@@ -364,6 +364,22 @@ class OpenCardTest {
         assertEquals("Updated", said())
     }
 
+    @Test fun an_update_keeps_the_same_node() {
+        openApp()
+        fun ids(sum: String) = listOf(rule.onNodeWithText(sum), rule.onNodeWithText(TIP), button("Show by day")).map { it.fetchSemanticsNode().id }
+        val before = ids("€1,840")
+        change("/sum", "\"€1,900\"")
+        assertEquals("a new value", before, ids("€1,900"))
+        rule.runOnIdle {
+            receive("""{"updateComponents":{"surfaceId":"$APP","components":[
+                {"id":"root","component":"Column","children":["header","news","money","help","footer"]},
+                {"id":"news","component":"Section","title":"Since Sunday","child":"more"},
+                {"id":"more","component":"Text","text":"€140 more"}]}}""")
+        }
+        assertTrue(box("Since Sunday").top < box("By category").top)
+        assertEquals("a new part above them", before, ids("€1,900"))
+    }
+
     /** The words of every part that speaks by itself, by the id of the part. */
     private fun speaking() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).fetchSemanticsNodes().associate {
         assertEquals(LiveRegionMode.Polite, it.config[SemanticsProperties.LiveRegion])
