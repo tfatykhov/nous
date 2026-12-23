@@ -101,6 +101,7 @@ class ClaimKind:
 
 
 CLAIM_KINDS: dict[str, ClaimKind] = {
+    "chat_file": ClaimKind("send_file", frozenset({"send_file"})),
     "file_write": ClaimKind("write_file", frozenset({
         "write_file", "bash", "run_python",
         "compose_surface", "push_surface", "learn_fact", "ingest_document"})),
@@ -223,6 +224,8 @@ _MESSAGE = r"\b(?:e-?mail|message|report|note|reminder|summary|heads-up|invite|n
 # under the first-person rule in _extract_claims; the targeted file pattern
 # runs first so its target wins over the untargeted one on the same span.
 _CLAIM_PATTERNS: list[tuple[str, str]] = [
+    (rf"{_FIRST}put (?:the|a|your) (?:file|picture|document|image|video) "
+     r"in (?:the|this) (?:chat|reply)\b", "chat_file"),
     (rf"{_SUBJECT}(?:saved|wrote|written|exported|stored)\b{_NOT_ELSEWHERE}{_OBJ}"
      rf"\s+(?:to|at|in|into)\s+{_PATH}", "file_write"),
     (rf"{_SUBJECT}(?:saved|wrote|written|created|generated)\b{_NOT_ELSEWHERE}{_OBJECT}"
@@ -1825,17 +1828,20 @@ def evidence_level(claim: Claim, ev: Evidence) -> str:
     kind = CLAIM_KINDS[claim.kind]
     if ev.tool_name not in kind.capable_tools:
         return "none"
-    # a rule that reads no arguments is judged by the claim alone (its target;
-    # for a Telegram send its clause too), whether the arguments were kept ({}
-    # from the runner: a producer or a Telegram send carries none the verifier
-    # uses) or never given
     if ev.tool_name in _PRODUCERS:  # writes to memory or the companion: no destination
         return "none" if claim.target else "plausible"
-    if ev.tool_name == "send_file":  # a Telegram send: no named address, and no e-mail
+    if ev.tool_name == "send_file":
+        if claim.kind == "chat_file":
+            return "exact" if ev.args.get("destination") == "reply" else "none"
+        attached = ev.args.get("destination") == "reply"
         if claim.target:
             return "none"
         # the whole sentence from the claim's clause on: "to the user — Bob", "to the user: Bob"
         sentence = claim.sentence or claim.clause or claim.text
+        # Both deliveries reach the owner. Only Telegram may have reached a different chat.
+        if attached and re.search(r"\b(?:telegram|send_telegram)\b", sentence, re.I):
+            return "none"
+        elsewhere = "none" if attached else "plausible"
         clause = claim.clause or ""
         if (clause and sentence.startswith(clause) and not _MAIN_RECIPIENT.search(sentence)
                 and not _NEW_SELF_HEAD.search(sentence)):
@@ -1845,15 +1851,15 @@ def evidence_level(claim: Claim, ev: Evidence) -> str:
             sentence = clause + _NOT_DONE.sub("", sentence[len(clause):])
         sentence = _STYLED.sub(r"\2", sentence)
         if _ELSEWHERE.search(sentence):
-            return "plausible"
+            return elsewhere
         # main's verdict, on main's input: each place it found must start a new self head
         read = claim.clause or claim.text
         if any(not _NEW_SELF_HEAD.match(read, m.start()) for m in _MAIN_ELSEWHERE.finditer(read)):
-            return "plausible"
+            return elsewhere
         head = _NEW_SELF_HEAD.search(sentence)
         if head and not (_OWNER_ONLY_REST.fullmatch(sentence, head.end())
                          and _BEFORE_HEAD.fullmatch(claim.opening + sentence[:head.start()])):
-            return "plausible"
+            return elsewhere
         return "exact"
     if not ev.args:  # names-only evidence from a legacy caller
         return "plausible"

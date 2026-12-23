@@ -350,6 +350,8 @@ def _segments_match(write: str, route: str) -> bool:
 
 def _rules_reached(method: str, path: str) -> dict[str, str]:
     """The rule of every route a write can reach, by its path. Every non-GET route has a rule (test_route_policy)."""
+    if method == "HEAD":  # Starlette serves HEAD through the same guarded GET endpoint.
+        method = "GET"
     return {
         route: rule
         for (route_method, route), rule in ROUTE_RULE.items()

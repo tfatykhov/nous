@@ -232,7 +232,10 @@ def create_app(
                 session_id, message, platform=platform,
                 user_id=user_id, user_display_name=user_display_name,
                 attachments=attachments or None,
-                context=ExecutionContext(kind="interactive", session_id=session_id, channel=channel),
+                context=ExecutionContext(
+                    kind="interactive", session_id=session_id, channel=channel,
+                    chat_delivery=owner_chat.delivery(turn, streaming=False) if turn is not None else None,
+                ),
                 **({"extra_tools": owner_chat.telegram_tools(turn, streaming=False)} if turn is not None else {}),
             )
             result: dict[str, Any] = {
@@ -305,7 +308,8 @@ def create_app(
                 user_id=user_id, user_display_name=user_display_name,
                 attachments=attachments or None,
                 **({"channel": channel} if channel else {}),
-                **({"extra_tools": owner_chat.telegram_tools(turn, streaming=True)} if turn is not None else {}),
+                **({"extra_tools": owner_chat.telegram_tools(turn, streaming=True),
+                    "chat_delivery": owner_chat.delivery(turn)} if turn is not None else {}),
             )
             if turn is not None:
                 stream = owner_chat.follow(turn, stream)

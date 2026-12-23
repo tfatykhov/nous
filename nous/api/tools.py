@@ -498,6 +498,7 @@ class ToolDispatcher:
         arg_salvage_enabled: bool = True,
     ) -> None:
         self._handlers: dict[str, Callable[..., Any]] = {}
+        self.chat_file_only = False
         self._schemas: dict[str, dict[str, Any]] = {}  # P0-7 fix
         self._tool_schema_cache: dict[str, list[dict[str, Any]]] = {}  # F036
         self._tool_schema_cache_enabled = tool_schema_cache_enabled  # F036
@@ -518,8 +519,10 @@ class ToolDispatcher:
         # that answers with its message. Never offered, never registered (see nous/tool_names.py).
         self._aliases: dict[str, ToolAlias] = {}
 
-    def is_registered(self, name: str) -> bool:
-        """True when ``name`` has a handler -- the only way a call can run."""
+    def is_registered(self, name: str, *, owner_chat: bool = False) -> bool:
+        """A tokenless send_file exists only for admitted owner replies."""
+        if name == "send_file" and self.chat_file_only and not owner_chat:
+            return False
         return name in self._handlers
 
     def register_alias(
@@ -760,9 +763,9 @@ class ToolDispatcher:
         """
         ctx = resolve_context(context, is_background=is_background, session_id=session_id)
         is_background = ctx.is_background
-        handler = self._handlers.get(name)
-        if not handler:
+        if not self.is_registered(name, owner_chat=ctx.chat_delivery is not None):
             return f"Unknown tool: {name}", True
+        handler = self._handlers[name]
         try:
             # Guard the **args unpacking below: validate schema-required keys
             # up front and, when one is missing, try to salvage a value the
@@ -801,6 +804,8 @@ class ToolDispatcher:
             # tool schema declares a "_" property; _schema_type_errors and the
             # missing-argument error already treat these keys as not the model's.
             args = {k: v for k, v in args.items() if not k.startswith("_")}
+            if name == "send_file" and ctx.chat_delivery is not None:
+                args["_chat_delivery"] = ctx.chat_delivery
             if name in self._BACKGROUND_AWARE_TOOLS:
                 # compose_surface derives origin from it: a heartbeat or
                 # scheduled turn composes origin="agent" apps (F092.1 push
@@ -998,7 +1003,13 @@ class ToolDispatcher:
             for name, schema in self._schemas.items()
         ]
 
-    def available_tools(self, frame_id: str) -> list[dict[str, Any]]:
+    def available_tools(self, frame_id: str, *, owner_chat: bool = False) -> list[dict[str, Any]]:
+        tools = self._frame_tools(frame_id)
+        if self.chat_file_only and not owner_chat:
+            return [t for t in tools if t["name"] != "send_file"]
+        return tools
+
+    def _frame_tools(self, frame_id: str) -> list[dict[str, Any]]:
         """Return tool definitions filtered by frame (D5).
 
         Uses FRAME_TOOLS map from runner module to determine which

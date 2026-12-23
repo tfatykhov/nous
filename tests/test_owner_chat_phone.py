@@ -1,4 +1,4 @@
-"""F127: a paired phone and the owner's chat. A phone may use the four /conversation routes only when the owner has
+"""F127: a paired phone and the owner's chat. A phone may use the five /conversation routes only when the owner has
 allowed it (``chat_allowed``): off by default, set only by the owner's or the proxy's secret, ended at once when taken
 back. Real ``OwnerChat`` and routes over the shared test database; the device store is a stand-in, except in the last
 tests, which use the real one."""
@@ -99,6 +99,7 @@ def phone(token: str = TOKEN) -> dict[str, str]:
 
 
 ROUTES = [
+    ("GET", "/conversation/files/00000000-0000-4000-8000-000000000001", None),
     ("GET", "/conversation/messages", None),
     ("POST", "/conversation/messages", {"text": "hello"}),
     ("POST", "/conversation/messages/5/stop", {}),

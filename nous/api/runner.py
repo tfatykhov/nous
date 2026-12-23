@@ -44,7 +44,7 @@ from nous.api.builtin_tools import ABSENT, bash_waits, drop_write_fence, registe
 from nous.api.cache_optimizer import CacheBreakDetector
 from nous.api.cache_optimizer import _hash as cache_hash
 from nous.api.call_outcome import ArtifactAccess, CallOutcome, ReceivedCall, TelegramDelivery
-from nous.api.execution_context import DeliveryRefused
+from nous.api.execution_context import ChatDelivery, DeliveryRefused
 from nous.api.compaction import ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext, is_background_session, resolve_context
@@ -942,7 +942,7 @@ class AgentRunner:
         (``ctx.coordinator``) is offered only what ``tool_policy.coordinator_allows`` passes as well, and a grant of
         its goal lifts the two sends for it and no other tool (``_lifted``).
         """
-        tools = self._dispatcher.available_tools(frame_id)
+        tools = self._dispatcher.available_tools(frame_id, **({"owner_chat": True} if ctx.chat_delivery else {}))
         if ctx.box is None:  # F125: for no other turn do the tools of the separate box exist
             tools = [
                 t for t in tools if t["name"] not in BOX_TOOLS and not t["name"].startswith(SANDBOX_SERVICE_PREFIX)
@@ -2027,6 +2027,11 @@ class AgentRunner:
             logger.warning("Harness Phase 2.8: snapshot capture failed for %s", tool_name, exc_info=True)
             return _unrevertible(f"its snapshot could not be stored ({type(exc).__name__})")
 
+    def _registered_for_turn(self, ctx: ExecutionContext, name: str) -> bool:
+        if name == "send_file" and ctx.chat_delivery is not None:
+            return self._dispatcher.is_registered(name, owner_chat=True)
+        return self._dispatcher.is_registered(name)
+
     async def _ledger_open(
         self,
         ctx: ExecutionContext,
@@ -2043,7 +2048,7 @@ class AgentRunner:
         """
         if self._ledger_store is None:
             return None
-        if not self._dispatcher.is_registered(tool_name):
+        if not self._registered_for_turn(ctx, tool_name):
             # A name nothing registered cannot have run, and it is model-chosen
             # text: no durable row, so it never reaches the tool_name column.
             return None
@@ -2123,7 +2128,7 @@ class AgentRunner:
         """A side-effecting call the harness refused. ``refused_by`` is a code
         (``offered_set`` / ``action_gate`` / ``context_policy`` / ``duplicate`` /
         ``internal_only`` -- see ``ledger_store.REFUSAL_CODES``), never the refusal's prose."""
-        if self._ledger_store is None or not self._dispatcher.is_registered(tool_name):
+        if self._ledger_store is None or not self._registered_for_turn(ctx, tool_name):
             return  # an unregistered name could not have run (see _ledger_open)
         try:
             await self._ledger_store.record_blocked(
@@ -2153,7 +2158,7 @@ class AgentRunner:
         fail closed, since a duplicate could not be ruled out.
         ``keys_this_turn`` holds the keys this loop invocation dispatched.
         """
-        if self._ledger_store is None or not self._dispatcher.is_registered(tool_name):
+        if self._ledger_store is None or not self._registered_for_turn(ctx, tool_name):
             return None, None, None
         key = idempotency_key(
             ctx,
@@ -3663,6 +3668,7 @@ class AgentRunner:
         system_prompt_prefix: str | None = None,
         channel: str | None = None,  # F098: where the conversation lives
         extra_tools: dict[str, tuple[dict, Any]] | None = None,
+        chat_delivery: ChatDelivery | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Full chat turn with streaming, including tool loops.
 
@@ -3674,7 +3680,7 @@ class AgentRunner:
 
         _agent_id = agent_id or self._settings.agent_id
         # stream_chat serves REST /chat/stream only — a person is in the loop.
-        _ctx = ExecutionContext(kind="interactive", session_id=session_id, channel=channel)
+        _ctx = ExecutionContext(kind="interactive", session_id=session_id, channel=channel, chat_delivery=chat_delivery)
 
         # Sync activity refresh before any long-running work. See run_turn
         # for rationale — the bus is queued, so message_received emission
@@ -6395,6 +6401,7 @@ You are answering in the chat of the companion app. Format accordingly:
   Keep cells short and use at most four columns. Do not repeat in words what the table shows.
 - Use show_chart for numbers over time, a comparison of up to 12 values, or up to four key figures.
   State the result in one sentence without repeating the numbers in the text.
+- Use send_file for pictures, videos or files in this reply (no card or app needed, a path is not a link).
 - An app or card you make in this turn is shown inside your reply. Do not paste a link to it.
 - Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
   An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.
@@ -7041,7 +7048,7 @@ Rules:
             turn_evidence = [
                 Evidence(
                     tool_name=tr.tool_name,
-                    args=evidence_args(tr.tool_name, tr.arguments or {}, limit=None),
+                    args=evidence_args(tr.tool_name, tr.arguments or {}, limit=None, result=tr.result),
                     exit_code=bash_exit_code(tr.result) if is_shell_call(tr.tool_name) else None,
                     side_effect=classify_side_effect(tr.tool_name, tr.arguments or {}),
                 )
