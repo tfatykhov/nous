@@ -16,6 +16,8 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -25,8 +27,11 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowNetwork
+import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.DeviceToken
 import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
+import java.io.File
 import java.net.InetAddress
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
@@ -39,13 +44,14 @@ private const val FIRST = "GET /conversation/messages"
 private const val WAITING = "GET /conversation/messages?after=7&seen=r1"
 
 private fun answer(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
+private fun refusal(code: String) = answer(403, """{"error":{"code":"$code","message":"Words for $code."}}""")
 private fun page(rev: String, id: Long, more: Boolean = false) = answer(200, """{"rev":"$rev","reset":false,"more":$more,"messages":[
     {"id":$id,"role":"user","origin":"companion","status":"done","reply_to":null,"client_id":null,"session":"s","at":"2026-01-05T09:00:00+00:00",
      "activity":null,"parts":[{"type":"text","text":"What is open?"}]}]}""")
 
 /**
- * The chat inside the app, against a server that can hold its answers: how long a read may wait, and when it is
- * asked again.
+ * The chat inside the app, against a server that can hold its answers: how long a read may wait, when it is asked
+ * again, and that nothing of the chat outlives the pairing.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = TestApp::class, sdk = [34])
@@ -53,6 +59,8 @@ private fun page(rev: String, id: Long, more: Boolean = false) = answer(200, """
 class ChatWiringTest {
     @get:Rule val rule = createComposeRule()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private val pairingFile = File(ctx.noBackupFilesDir, "device.properties")
+    private val chatFiles get() = ctx.noBackupFilesDir.list().orEmpty().filter { it.startsWith("chat") }
 
     private val seen = CopyOnWriteArrayList<RecordedRequest>()
     private val RecordedRequest.line get() = "$method $target"
@@ -61,7 +69,7 @@ class ChatWiringTest {
     /** Replaced by a test that needs other answers. */
     @Volatile private var reply: (String) -> MockResponse? = { null }
     /** What is held gets its answer when this opens. */
-    private val gate = CountDownLatch(1)
+    @Volatile private var gate = CountDownLatch(1)
     private fun held(answer: MockResponse): MockResponse { gate.await(30, TimeUnit.SECONDS); return answer }
 
     private val server = MockWebServer().apply {
@@ -72,6 +80,7 @@ class ChatWiringTest {
                 return reply(line) ?: when {
                     line == FIRST -> page("r1", 7)
                     line.startsWith("GET /conversation/") -> held(page("r2", 8))
+                    line.startsWith("POST /conversation/") -> held(answer(202, """{"id":9}"""))
                     line == "GET /a2ui/surfaces" -> answer(200, """{"latest_seq":0,"surfaces":[]}""")
                     else -> answer(200, "{}")
                 }
@@ -96,6 +105,17 @@ class ChatWiringTest {
         }
     }
 
+    /** ... in the middle of a talk: one message read, a read that waits for news, two messages tapped and a third half typed. */
+    private fun talking(): AppGraph = graph().also {
+        gate = CountDownLatch(1); seen.clear()
+        it.chat.onScreen(true)
+        idleMainUntil("a read waits for news") { WAITING in asked }
+        for (text in listOf("Yes", "And this")) { it.chat.draft = text; it.chat.send() }
+        it.chat.draft = "Als"
+        idleMainForNow()   // what goes out at once is on its way
+        assertEquals(1, it.chat.messages.size); assertEquals(2, it.chat.entries.size); assertEquals(listOf("chat.json"), chatFiles)
+    }
+
     /** Runs the main looper, where the app's own scope resumes, until [done]. */
     private fun idleMainUntil(what: String, seconds: Int = 5, done: () -> Boolean) {
         val end = System.nanoTime() + seconds * 1_000_000_000L
@@ -103,8 +123,16 @@ class ChatWiringTest {
         assertTrue(what, done())
     }
 
+    /** Time for what is on its way, and no pause of the app ends. */
+    private fun idleMainForNow() = repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) }
+
     /** Every pause of the app is over after this: two minutes for the main looper, half a second for an answer on its way. */
     private fun idleMainForLong() = repeat(24) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5)); Thread.sleep(20) }
+
+    private fun assertNoChat(g: AppGraph, way: String) {
+        assertEquals(way, listOf<Any>(emptyList<Any>(), emptyList<Any>(), ""), listOf(g.chat.messages, g.chat.entries, g.chat.draft))
+        assertEquals(way, emptyList<String>(), chatFiles)
+    }
 
     // ------------------------------------------------------------------- reading
 
@@ -152,6 +180,75 @@ class ChatWiringTest {
         rule.runOnIdle { cardsDrawn = 0; g.chat.draft = "Yes" }
         rule.onNodeWithText("Draft: Yes").assertExists()
         assertEquals(0, cardsDrawn)
+    }
+
+    // -------------------------------------------------- what stays on the phone
+
+    @Test fun a_plain_403_or_login_page_keeps_the_pairing() {
+        val login = "<html><body>Sign in</body></html>"
+        val answers = listOf(
+            answer(403, """{"error":"forbidden"}""") to ChatState.NOT_ALLOWED,
+            refusal("DEVICE_CHAT_NOT_ALLOWED") to ChatState.NOT_ALLOWED,
+            answer(403, login) to ChatState.NOT_ALLOWED,
+            answer(401, login) to ChatState.SIGN_IN,
+            answer(302, "") to ChatState.SIGN_IN,
+            answer(200, login) to ChatState.SIGN_IN,
+        )
+        for ((answer, state) in answers) {
+            reply = { answer }
+            val g = graph()
+            g.chat.draft = "Yes"
+            g.chat.onScreen(true)
+            idleMainUntil("$state after ${answer.status}") { g.chat.state == state }
+            assertEquals("the pairing was on the request", SAMPLE_TOKEN, seen.last().headers[DeviceToken.HEADER])
+            assertNotNull("${answer.status}", g.credential.pairedFor(base))
+            assertEquals("Yes", g.chat.draft)
+        }
+    }
+
+    @Test fun removing_the_phone_or_a_rejected_token_leaves_no_chat() {
+        val ways = mapOf<String, (AppGraph) -> Unit>(
+            "Unpair" to { it.pairing.unpair() },
+            "Disconnect" to { it.pairing.disconnect { } },
+            "a rejected token" to { g ->
+                reply = { if (it == "GET /a2ui/surfaces") refusal("DEVICE_TOKEN_REJECTED") else null }
+                g.engine.connect()   // the cards ask, not the chat
+            },
+        )
+        for ((way, remove) in ways) {
+            val g = talking()
+            val before = asked
+            remove(g)
+            idleMainUntil("$way ends the pairing") { g.credential.pairedFor(base) == null }
+            gate.countDown()   // now the answers come in that were on their way
+            idleMainForLong()
+            assertNoChat(g, way)
+            assertEquals("$way, nothing more is asked or sent", before, asked)
+            assertEquals(way, ChatState.NOT_PAIRED, g.chat.state)
+            g.engine.stop()
+        }
+    }
+
+    @Test fun a_new_pairing_does_not_keep_the_chat_of_the_one_before() {
+        val g = talking()
+        val changedOn = CopyOnWriteArrayList<Thread>()
+        g.chat.onChange { changedOn += Thread.currentThread() }
+        thread { g.credential.clear(onlyIf = SAMPLE_TOKEN) }.join()   // a refused token is dropped off the main thread
+        assertTrue(g.credential.save(Paired(SAMPLE_TOKEN, "d-2", "Pixel", null), base))
+        idleMainForNow()
+        assertNoChat(g, "paired again at once")
+        assertEquals("the chat belongs to the main thread", setOf(Looper.getMainLooper().thread), changedOn.toSet())
+    }
+
+    /** Android can end the app between the end of a pairing and what follows from it. */
+    @Test fun a_start_without_a_pairing_finds_no_chat() {
+        talking().chat.onScreen(false)
+        val unreadable = AppGraph(ctx, FakeBox(failOpen = true))   // the key fails this time, but nobody has ended the pairing
+        assertNull(unreadable.credential.pairedFor(base))
+        assertEquals("Als", unreadable.chat.draft)
+
+        assertTrue(pairingFile.delete())
+        assertNoChat(AppGraph(ctx, FakeBox()), "the next start")
     }
 }
 

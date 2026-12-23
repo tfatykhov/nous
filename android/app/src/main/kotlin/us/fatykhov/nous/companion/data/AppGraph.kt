@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.Functions
@@ -30,7 +31,8 @@ class AppGraph(
     val settings = Settings(appContext)
     /** Read at run time: the project generates no BuildConfig. A release build is not debuggable. */
     val debuggable = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    val credential = DeviceCredential(File(appContext.noBackupFilesDir, "device.properties"), box)
+    private val pairingFile = File(appContext.noBackupFilesDir, "device.properties")
+    val credential = DeviceCredential(pairingFile, box)
     private val storeChanges = mutableIntStateOf(0)
     /** Compose cannot watch the store. Reading it here also reads a count of its changes, so whatever shows it is drawn again. */
     val store: SurfaceStore = SurfaceStore().apply { onChange { storeChanges.intValue++ } }
@@ -47,6 +49,14 @@ class AppGraph(
     val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent)
         .apply { onChange { chatChanges.intValue++ } }
         get() = field.also { chatChanges.intValue }
+
+    init {
+        // The chat goes with the pairing. A refused token is dropped on a network thread, the chat belongs to the main one;
+        // whether a pairing is left is asked here, so that one made before the main thread gets to it does not keep the old chat.
+        credential.onChange { if (credential.pairedFor(settings.baseUrl) == null) mainScope.launch { chat.forget() } }
+        // The app may have ended in between. A pairing that is there but cannot be read has not been removed.
+        if (!pairingFile.exists()) chat.forget()
+    }
 
     /**
      * Whether [address] (the configured one, or one that is being typed) is plain http on a build that will
