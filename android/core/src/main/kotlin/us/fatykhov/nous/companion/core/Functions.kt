@@ -96,8 +96,9 @@ class Functions(
 
         fun omittedNote(omitted: Int?): String = when {
             omitted == null -> ""
-            omitted > 0 -> "…and $omitted more not shown (source over budget)"
-            else -> "…more not shown (source over budget)"
+            omitted == 1 -> "1 more is not shown."
+            omitted > 0 -> "$omitted more are not shown."
+            else -> "More are not shown."
         }
 
         fun isSafeUrl(url: String) = Markdown.isSafeUrl(url)

@@ -165,8 +165,8 @@ class FunctionsTest {
     @Test fun truncation() {
         val (rows, omitted) = Functions.splitTruncation((j("""[{"a":1},{"_truncated":true,"omitted":3},{"a":2}]""") as JsonArray).toList())
         assertEquals(2, rows.size); assertEquals(3, omitted)
-        assertEquals("…and 3 more not shown (source over budget)", Functions.omittedNote(3))
-        assertEquals("…more not shown (source over budget)", Functions.omittedNote(0))
+        assertEquals("3 more are not shown.", Functions.omittedNote(3)); assertEquals("1 more is not shown.", Functions.omittedNote(1))
+        assertEquals("More are not shown.", Functions.omittedNote(0))
         assertEquals("", Functions.omittedNote(null))
     }
 
