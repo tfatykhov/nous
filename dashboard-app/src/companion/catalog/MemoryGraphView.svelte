@@ -42,6 +42,7 @@
   let error = $state('');
   let selected = $state('');
   const expanded = new Set<string>();
+  let listSeen: unknown;
 
   const ctx = $derived({ dataModel: store.surfaces[surfaceId]?.dataModel ?? {}, scope });
   const nodes = $derived.by(() => {
@@ -109,11 +110,17 @@
 
   async function expand(node: GNode) {
     if (busy) return;
+    // A reconnect replaces the card's nodes list; the neighbours opened
+    // before are gone with it, so those points must open again.
+    const list = resolveDynamic(comp.nodes, ctx);
+    if (list !== listSeen) expanded.clear();
+    listSeen = list;
     selected = node.id;
     if (expanded.has(node.id)) return;
+    const id = surfaceId; // the prop moves on if another card opens during the wait
     busy = true;
     error = '';
-    const res = await transport.callAgentFunction(surfaceId, 'expandGraphNode', {
+    const res = await transport.callAgentFunction(id, 'expandGraphNode', {
       nodeId: node.id,
       nodeType: node.type ?? 'fact',
     });
@@ -124,7 +131,7 @@
     }
     expanded.add(node.id);
     const value = res.value as { nodes?: GNode[]; edges?: GEdge[] } | undefined;
-    const dm = store.surfaces[surfaceId]?.dataModel as
+    const dm = store.surfaces[id]?.dataModel as
       | { nodes?: GNode[]; edges?: GEdge[] }
       | undefined;
     if (!dm || !value) return;

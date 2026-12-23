@@ -505,3 +505,191 @@ describe('Transport — callAgentFunction', () => {
     expect(result).toEqual({ ok: false, message: 'offline' });
   });
 });
+
+describe('Transport — the server refuses the page (401/403, a login page)', () => {
+  const refusal = { error: { code: 'OWNER_PROOF_REQUIRED', message: 'no' } };
+  const html = (): FakeResponse => response({}, 200, { 'content-type': 'text/html; charset=utf-8' });
+  const redirected = (): FakeResponse => ({ ...response({}), redirected: true }) as FakeResponse;
+
+  it.each([
+    ['a 403 from the index', 403, () => response(refusal, 403)],
+    ['a 401 from the index', 401, () => response(refusal, 401)],
+    ['a redirect to a login page', 200, redirected],
+    ['HTML with status 200', 200, html],
+  ])('says refused, not error, on %s, and drops the old cards', async (_n, _s, answer) => {
+    store.apply(null, createEnvelope('old') as never);
+    const stream = fakeStream();
+    const { impl } = fakeFetch(() => answer());
+    active = new Transport({ streamFactory: stream.factory, fetchImpl: impl, backoffMs: 60000 });
+    await active.connect();
+    expect(store.connection).toBe('refused');
+    expect(store.surfaces.old).toBeUndefined();
+    expect(stream.opened).toEqual([]);
+  });
+
+  it('says refused when a single card is refused', async () => {
+    const { impl } = fakeFetch((url) =>
+      url === '/a2ui/surfaces'
+        ? response({ latest_seq: 1, surfaces: [{ surface_id: 'a' }] })
+        : response(refusal, 403),
+    );
+    active = new Transport({ streamFactory: fakeStream().factory, fetchImpl: impl, backoffMs: 60000 });
+    await active.connect();
+    expect(store.connection).toBe('refused');
+  });
+
+  it('keeps saying refused through the retries and clears when a try is answered', async () => {
+    vi.useFakeTimers();
+    const stream = fakeStream();
+    let refused = true;
+    const { impl, calls } = fakeFetch((url) =>
+      refused
+        ? response(refusal, 403)
+        : url === '/a2ui/surfaces'
+          ? response({ latest_seq: 0, surfaces: [] })
+          : response({}),
+    );
+    active = new Transport({ streamFactory: stream.factory, fetchImpl: impl, backoffMs: 1000 });
+    await active.connect();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(store.connection).toBe('refused');
+    // one index read per try, no stream, and the wait grows
+    expect(calls.map((c) => c.url)).toEqual(['/a2ui/surfaces', '/a2ui/surfaces']);
+    refused = false;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(store.connection).toBe('resyncing');
+    stream.state.handlers!.onOpen();
+    expect(store.connection).toBe('live');
+  });
+
+  it('stays refused while the next try is on its way', async () => {
+    vi.useFakeTimers();
+    let answer: (r: FakeResponse) => void = () => {};
+    let first = true;
+    const { impl } = fakeFetch(() => {
+      if (!first) return new Promise<FakeResponse>((resolve) => (answer = resolve)) as never;
+      first = false;
+      return response(refusal, 403);
+    });
+    active = new Transport({ streamFactory: fakeStream().factory, fetchImpl: impl, backoffMs: 1000 });
+    await active.connect();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(store.connection).toBe('refused');
+    answer(response(refusal, 403));
+  });
+
+  it.each([404, 500])('a card that leads to a login page is a refusal, also with a %i at its end', async (status) => {
+    const { impl } = fakeFetch((url) =>
+      url === '/a2ui/surfaces'
+        ? response({ latest_seq: 1, surfaces: [{ surface_id: 'a' }] })
+        : ({ ...response({}, status), redirected: true } as FakeResponse),
+    );
+    active = new Transport({ streamFactory: fakeStream().factory, fetchImpl: impl, backoffMs: 60000 });
+    await active.connect();
+    expect([store.connection, store.skipped]).toEqual(['refused', 0]);
+  });
+
+  it('a redirect to another address is a refusal', async () => {
+    const { impl } = fakeFetch(() => ({ ...response({}, 0), type: 'opaqueredirect' }) as FakeResponse);
+    active = new Transport({ streamFactory: fakeStream().factory, fetchImpl: impl, backoffMs: 60000 });
+    await active.connect();
+    expect(store.connection).toBe('refused');
+  });
+
+  it('a plain 500 is still an error, not a refusal', async () => {
+    const { impl } = fakeFetch(() => response({}, 500));
+    active = new Transport({ streamFactory: fakeStream().factory, fetchImpl: impl, backoffMs: 60000 });
+    await active.connect();
+    expect(store.connection).toBe('error');
+  });
+});
+
+describe('Transport — what a person typed survives a reload of the cards', () => {
+  // A broken stream loads every card again and replaces the page's copy. The
+  // card is the same card while its nonce is the same.
+  async function reload(model: unknown, nonce: string) {
+    const stream = fakeStream();
+    const { impl } = fakeFetch((url) =>
+      url === '/a2ui/surfaces'
+        ? response({ latest_seq: 1, surfaces: [{ surface_id: 's1' }] })
+        : response({ ...createEnvelope('s1', nonce), createSurface: { ...createEnvelope('s1', nonce).createSurface, dataModel: model } }),
+    );
+    active = new Transport({ streamFactory: stream.factory, fetchImpl: impl });
+    await active.connect();
+  }
+
+  beforeEach(() => {
+    store.apply(null, createEnvelope('s1', 'n1'));
+    store.edit('s1', '/formData/answer', 'half a sentence');
+    store.edit('s1', '/formData/choice', 'no');
+  });
+
+  it('puts the typed text back when the same card is loaded again', async () => {
+    await reload({ formData: { choice: 'yes' } }, 'n1');
+    expect(store.surfaces.s1.dataModel.formData).toEqual({ choice: 'no', answer: 'half a sentence' });
+  });
+
+  it('puts it back after a server resync, which empties the page first', async () => {
+    store.resync();
+    await reload({ formData: { choice: 'yes' } }, 'n1');
+    expect(store.surfaces.s1.dataModel.formData).toEqual({ choice: 'no', answer: 'half a sentence' });
+  });
+
+  it('starts a replaced card (new nonce) empty', async () => {
+    await reload({ formData: { choice: 'yes' } }, 'n2');
+    expect(store.surfaces.s1.dataModel.formData).toEqual({ choice: 'yes' });
+  });
+
+  it('keeps what the server changed meanwhile and restores the rest', async () => {
+    await reload({ formData: { choice: 'maybe' } }, 'n1');
+    expect(store.surfaces.s1.dataModel.formData).toEqual({ choice: 'maybe', answer: 'half a sentence' });
+  });
+
+  it('does not bring back text that was sent', async () => {
+    const { impl } = fakeFetch(() => response({ ok: true }));
+    await new Transport({ fetchImpl: impl }).postAction('s1', 'send', 'btn', {});
+    await reload({ formData: { choice: 'yes' } }, 'n1');
+    expect(store.surfaces.s1.dataModel.formData).toEqual({ choice: 'yes' });
+  });
+});
+
+describe('Transport — a card that cannot be loaded does not stop the start', () => {
+  function start(bad: number | 'network') {
+    const stream = fakeStream();
+    const { impl } = fakeFetch((url) => {
+      if (url === '/a2ui/surfaces')
+        return response({ latest_seq: 3, surfaces: [{ surface_id: 'a' }, { surface_id: 'bad' }, { surface_id: 'c' }] });
+      if (url === '/a2ui/surfaces/bad') {
+        if (bad === 'network') throw new Error('offline');
+        return response({}, bad);
+      }
+      return response(createEnvelope(url.slice(-1)));
+    });
+    active = new Transport({ streamFactory: stream.factory, fetchImpl: impl, backoffMs: 60000 });
+    return { stream, connected: active.connect() };
+  }
+
+  it('skips a gone card (404) without a word and opens the stream', async () => {
+    const { stream, connected } = start(404);
+    await connected;
+    expect(Object.keys(store.surfaces).sort()).toEqual(['a', 'c']);
+    expect(stream.opened).toEqual(['/a2ui/stream?since=3']);
+    expect(store.skipped).toBe(0);
+    expect(store.connection).not.toBe('error');
+  });
+
+  it('skips any other bad answer, counts it and opens the stream', async () => {
+    const { stream, connected } = start(500);
+    await connected;
+    expect(Object.keys(store.surfaces).sort()).toEqual(['a', 'c']);
+    expect(stream.opened).toEqual(['/a2ui/stream?since=3']);
+    expect(store.skipped).toBe(1);
+  });
+
+  it('still repeats the whole round on a network error', async () => {
+    const { stream, connected } = start('network');
+    await connected;
+    expect(stream.opened).toEqual([]);
+    expect(store.connection).toBe('error');
+  });
+});

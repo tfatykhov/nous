@@ -105,6 +105,8 @@
   );
 </script>
 
+<svelte:document onvisibilitychange={() => (nowMs = Date.now())} />
+
 {#if activity}
   <div class="rail" aria-hidden="true"><div class="fill"></div></div>
 {/if}

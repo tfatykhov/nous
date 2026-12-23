@@ -13,7 +13,7 @@
     toDisplayString,
     type CheckRule,
   } from '../functions';
-  import { absolute, getPointer, setPointer, type Scope } from '../pointer';
+  import { absolute, getPointer, type Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
 
   let {
@@ -41,8 +41,7 @@
   }
 
   function write(v: boolean) {
-    const surface = store.surfaces[surfaceId];
-    if (surface && boundPath) setPointer(surface.dataModel, boundPath, Boolean(v));
+    if (boundPath) store.edit(surfaceId, boundPath, Boolean(v));
   }
 </script>
 
