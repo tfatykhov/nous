@@ -13,10 +13,3 @@ fun appChildren(app: SurfaceState): List<String>? {
     val ids = (root["children"] as? JsonArray)?.map { it.stringOrNull ?: return null } ?: return null
     return ids.takeIf { it.size >= 2 && app.kindOfPart(it.first()) == "AppHeader" && app.kindOfPart(it.last()) == "AppFooter" }
 }
-
-/** Whether Nous wrote the figures of every section itself, so that one line can say it for the whole app. */
-fun figuresFromNous(app: SurfaceState): Boolean {
-    // Through the root: a rebuilt app keeps the sections it no longer shows.
-    val sections = appChildren(app).orEmpty().filter { app.kindOfPart(it) == "Section" }
-    return sections.isNotEmpty() && sections.all { app.components[it]?.get("provenance")?.stringOrNull == "model" }
-}

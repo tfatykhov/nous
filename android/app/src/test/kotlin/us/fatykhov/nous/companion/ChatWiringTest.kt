@@ -83,7 +83,7 @@ class ChatWiringTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val pairingFile = File(ctx.noBackupFilesDir, "device.properties")
     private val chatFiles get() = ctx.noBackupFilesDir.list().orEmpty().filter { it.startsWith("chat") }
-    private val lastCrash = File(ctx.filesDir, "last-crash.txt")
+    private val lastCrash: File = lastCrash(ctx)
 
     private val seen = CopyOnWriteArrayList<RecordedRequest>()
     private val RecordedRequest.line get() = "$method $target"

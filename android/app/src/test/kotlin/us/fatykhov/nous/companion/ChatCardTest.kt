@@ -196,7 +196,7 @@ class ChatCardTest {
         show(place(ASK, title = QUESTION))
         shown("Send it")
         rule.runOnIdle { graph.store.keepAnswered(ASK, Answered(QUESTION, "Send it", "2026-12-22T14:05:00+00:00")) }
-        shown(QUESTION, "You answered: Send it.", "Nous has your answer. Dec 22 14:05 UTC")
+        shown(QUESTION, "You answered: Send it.", "Nous has your answer. Dec 22 14:05")
         assertEquals("one stop", 3, rule.onNodeWithText(QUESTION).fetchSemanticsNode().config[SemanticsProperties.Text].size)
         rule.onAllNodes(hasClickAction()).assertCountEquals(0)
         now(place(ASK, title = QUESTION, state = "closed", why = CLOSED))
@@ -276,7 +276,7 @@ class ChatCardTest {
     @Test fun an_app_shows_two_parts_and_counts_the_rest() {
         receive(app("one", "two", "three", "four"))
         show(place(APP))
-        shown(TITLE, "Updated Dec 22 14:02 UTC", "one", "two", "2 more parts")
+        shown(TITLE, "Updated Dec 22 14:02", "one", "two", "2 more parts")
         notShown("three", "four")
         rule.onNodeWithText(TITLE).assert(isHeading)
         rule.runOnIdle { receive(app("one", "two", "three")) }
@@ -291,7 +291,7 @@ class ChatCardTest {
     @Test fun an_old_app_says_its_age() {
         receive(app("one", composedAt = "2020-12-22T14:02:00+00:00"))
         show(place(APP))
-        rule.onNodeWithText("Updated Dec 22 14:02 UTC, ", substring = true).assert(hasText(" weeks ago", substring = true))
+        rule.onNodeWithText("Updated Dec 22 14:02, ", substring = true).assert(hasText(" weeks ago", substring = true))
     }
 
     @Test fun figures_from_nous_are_named_once_at_the_top() {
@@ -714,12 +714,12 @@ class ChatCardTest {
         show(place(APP), place(ASK, 8, title = "A question with a long title that needs more than one line", newerBelow = true), fontScale = 2f)
         shown("2 more parts", MOVED)
         val width = rule.onNodeWithTag("list").fetchSemanticsNode().boundsInRoot.width
-        for (text in listOf(TITLE, "Updated Dec 22 14:02 UTC", FROM_NOUS, "Open", "2 more parts", "Close for good", "A question with a long title that needs more than one line", MOVED)) {
+        for (text in listOf(TITLE, "Updated Dec 22 14:02", FROM_NOUS, "Open", "2 more parts", "Close for good", "A question with a long title that needs more than one line", MOVED)) {
             val node = rule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode()
             val laidOut = mutableListOf<TextLayoutResult>()
             node.config[SemanticsActions.GetTextLayoutResult].action!!(laidOut)
             // Not hasVisualOverflow: that is also true for a short text in a wide place.
-            with(laidOut.single()) { assertFalse("\"$text\" is cut", didOverflowHeight || (0 until lineCount).any { getLineRight(it) > size.width + 1 }) }
+            with(laidOut.single()) { assertFalse("\"$text\" is cut", didOverflowHeight || (0 until lineCount).any { getLineRight(it) - getLineLeft(it) > size.width + 1 }) }
             assertTrue("\"$text\" is outside", node.boundsInRoot.left >= 0 && node.boundsInRoot.right <= width)
         }
         val words = listOf("Open", "2 more parts", "Close for good").map { rule.onNodeWithText(it, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot }

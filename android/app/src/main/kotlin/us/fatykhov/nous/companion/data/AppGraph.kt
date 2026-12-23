@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import us.fatykhov.nous.companion.lastCrash
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.core.Chat
@@ -73,7 +74,7 @@ class AppGraph(
         http.cancelStream()
         store.reset()   // its place in the events too: the next server counts them from its own start
         Notifications.cancelAll(appContext)
-        File(appContext.filesDir, "last-crash.txt").delete()   // the record of the last crash can quote what was shown
+        lastCrash(appContext).delete()   // the record of the last crash can quote what was shown
     }
 
     /**

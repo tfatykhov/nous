@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
@@ -121,28 +122,36 @@ fun TextView(node: Node.Render) {
     // Inside a button the words are the button's label and look like it.
     val ink = LocalButtonInk.current
     val style = when { ink != null -> LocalTextStyle.current.copy(color = ink); caption -> NousType.small.copy(color = t.muted); else -> NousType.body.copy(color = t.text) }
-    Column(modifier = Modifier.weightOf(node), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (b in remember(raw) { Markdown.parse(raw) }) when (b) {
+    val read = remember(raw) { Markdown.parse(raw) }
+    val blocks = if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) read.map { if (it is Block.CodeBlock) Block.Paragraph(listOf(Inline.Text(it.value))) else it } else read
+    MarkdownBlocks(blocks, style.color, style, Modifier.weightOf(node)) { UrlOpener.open(host.graph.appContext, it) }
+}
+
+/** The text of a card or of a reply, block by block. */
+@Composable
+internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, modifier: Modifier = Modifier, onLink: (String) -> Unit) {
+    val t = LocalNousTheme.current; val style = base.copy(color = color)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (b in blocks) when (b) {
             is Block.Heading -> {
                 val title = when (b.level) { 1 -> NousType.screenTitle; 2 -> NousType.cardTitle; 3 -> NousType.group; else -> NousType.section }
-                InlineText(b.children, title.copy(color = style.color), Modifier.semantics { heading() })
+                InlineText(b.children, title.copy(color = style.color), Modifier.semantics { heading() }, onLink)
             }
-            is Block.Paragraph -> InlineText(b.children, style)
+            is Block.Paragraph -> InlineText(b.children, style, onLink = onLink)
             is Block.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 b.items.forEachIndexed { i, item ->
-                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", style = style); InlineText(item, style) }
+                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", style = style); InlineText(item, style, onLink = onLink) }
                 }
             }
             is Block.CodeBlock ->
-                if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) Text(b.value, style = style)
-                else Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
+                Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
         }
     }
 }
 
 @Composable
-private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier = Modifier) {
-    val t = LocalNousTheme.current; val host = LocalSurfaceHost.current
+private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier = Modifier, onLink: (String) -> Unit) {
+    val t = LocalNousTheme.current
     // In a button's label a link would take the tap from the button.
     val inButton = LocalButtonInk.current != null
     val text = buildAnnotatedString {
@@ -151,7 +160,7 @@ private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier
             is Inline.Strong -> withStyle(NousType.strong) { walk(n.children) }
             is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(n.children) }
             is Inline.Code -> withStyle(SpanStyle(fontFamily = t.mono, background = t.surfaceHover)) { append(n.value) }
-            is Inline.Link -> if (inButton) walk(n.children) else withLink(LinkAnnotation.Clickable(n.href, TextLinkStyles(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline))) { UrlOpener.open(host.graph.appContext, n.href) }) { walk(n.children) }
+            is Inline.Link -> if (inButton) walk(n.children) else withLink(LinkAnnotation.Clickable(n.href, TextLinkStyles(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline))) { onLink(n.href) }) { walk(n.children) }
         } }
         walk(nodes)
     }

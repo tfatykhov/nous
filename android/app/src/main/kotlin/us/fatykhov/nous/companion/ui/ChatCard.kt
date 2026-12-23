@@ -48,8 +48,10 @@ import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.appChildren
 import us.fatykhov.nous.companion.core.encodeURIComponent
-import us.fatykhov.nous.companion.core.figuresFromNous
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.ui.catalog.FIGURES
+import us.fatykhov.nous.companion.ui.catalog.figuresFromNous
+import us.fatykhov.nous.companion.ui.catalog.startsCard
 
 /**
  * A card or an app at its place in the reply [messageId]: answered on this phone, closed, live in a newer reply
@@ -164,13 +166,13 @@ private fun ShortApp(title: String, open: (String) -> Unit) {
         Text(name, style = NousType.cardTitle, color = t.text, modifier = Modifier.semantics { heading() })
         if (ids != null) {
             Text(rememberShown(host, ids) { updated(host, ids.first()) }, style = NousType.small, color = t.muted)
-            if (rememberShown(host) { host.surface?.let(::figuresFromNous) == true }) Text("Figures from Nous, not from a data source", style = NousType.small, color = t.warn)
+            if (rememberShown(host) { figuresFromNous(host) }) Text(FIGURES, style = NousType.small, color = t.warn)
         }
     }
     val parts = ids.orEmpty().drop(1).dropLast(1)
     for (part in parts.take(2)) key(part) {
-        // A section has a line of its own.
-        if (rememberShown(host, part) { host.surface?.components?.get(part)?.str("component") } != "Section") Hairline()
+        // A section has a line of its own, except the first when the app's header says nothing. Here the title stands above it.
+        if (rememberShown(host, part) { host.surface?.components?.get(part)?.str("component") != "Section" || startsCard(host, part) }) Hairline()
         Render(part, null, 1, listOf("root"))
     }
     var failed by remember { mutableStateOf<ActionResult?>(null) }

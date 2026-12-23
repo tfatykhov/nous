@@ -47,11 +47,11 @@ class ShortAppTest {
     @Test fun the_figures_are_from_nous_when_every_section_says_so() {
         val own = ""","provenance":"model""""
         val whole = column("header", "figures", "one", "two", "footer")
-        assertTrue(figuresFromNous(app(whole, figures, section("one", own), section("two", own))))
-        assertFalse(figuresFromNous(app(whole, figures, section("one", own), section("two"))))
-        assertFalse(figuresFromNous(app(whole, figures, section("one", own), section("two", ""","provenance":"tool""""))))
-        assertFalse(figuresFromNous(app(column("header", "figures", "footer"), figures)), "no section, nothing said")
+        assertTrue(Shell.onlyModelFigures(app(whole, figures, section("one", own), section("two", own))))
+        assertFalse(Shell.onlyModelFigures(app(whole, figures, section("one", own), section("two"))))
+        assertFalse(Shell.onlyModelFigures(app(whole, figures, section("one", own), section("two", ""","provenance":"tool""""))))
+        assertFalse(Shell.onlyModelFigures(app(column("header", "figures", "footer"), figures)), "no section, nothing said")
         // An app that was rebuilt keeps the sections it no longer shows.
-        assertTrue(figuresFromNous(app(column("header", "one", "footer"), section("one", own), section("old"))))
+        assertTrue(Shell.onlyModelFigures(app(column("header", "one", "footer"), section("one", own), section("old"))))
     }
 }
