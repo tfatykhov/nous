@@ -488,7 +488,7 @@ existing A2UI tests unchanged.
 | Duplicate alerts (Telegram + push) | accepted for the beta; §6.5 names the ack-based path |
 | Out-of-order or lost FCM messages | tombstones, reconcile on hydration and after `onDeletedMessages`, `setTimeoutAfter`, TTL clamp |
 | Anyone who can reach `/a2ui/*` can register an FCM token and receive every future notification's title and body | the same audience can already read full surfaces, so what is exposed doesn't grow; what changes is persistence and channel. Bounded by the installation cap, the Telegram tripwire on each new installation, the list + delete endpoints, `/push/test` rate limiting and field escaping |
-| Push payload passes through Google | the same strings the Telegram leg already sends to a third party |
+| Push payload passes through Google | an alert carries fixed words ("Nous needs an answer") and no title or text of the card |
 | Malformed Firebase options crash on every start | validated on both server and app before caching; auto-init disabled |
 | Backup or device transfer clones `installation_id` | `noBackupFilesDir` plus `dataExtractionRules` |
 | JS vs JVM formatting differences | formatting rules in §3.2; golden vectors; the device checklist for Intl |
