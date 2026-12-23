@@ -19,6 +19,9 @@ sealed interface Block {
     data class Paragraph(val children: List<Inline>) : Block
     data class ListBlock(val ordered: Boolean, val items: List<List<Inline>>, val start: Int = 1) : Block
     data class CodeBlock(val value: String, val lang: String? = null) : Block
+    /** A row has as many cells as it was written with, fewer or more than [header]. */
+    data class Table(val header: List<List<Inline>>, val alignment: List<Align>, val cells: List<List<List<Inline>>>) : Block
+    enum class Align { LEFT, CENTER, RIGHT }
 }
 
 object Markdown {
@@ -30,6 +33,11 @@ object Markdown {
     private val FENCE = JsRegex.compile("""^\s*```(.*)$""")
     // In code, and between two digits ("30*20*10"), a star is a star. {1,99}: bounded, so that Android reads a row of any length.
     private val PLAIN_STARS = JsRegex.compile("""`[^`]*`|(?<=\d)\*{1,99}(?=\d)""")
+
+    private val TILDES = JsRegex.compile("""^\s*~~~(.*)$""")
+    private val RULE = JsRegex.compile("""^[-:]+$""")
+    /** A figure: with a sign, a currency, a per cent sign or one unit. */
+    private val NUMBER = JsRegex.compile("""^[+-]?\p{Sc}?\s*\d[\d.,]*(?:\s*(?:[%\u2030]|\p{Sc}|[\p{L}\u00b0]+(?:/\p{L}+)?))?$""")
 
     fun isSafeUrl(url: String): Boolean = JsRegex.compile("""^(https?:|mailto:)""", RegexOption.IGNORE_CASE).containsMatchIn(url.trim())
 
@@ -125,8 +133,47 @@ object Markdown {
         return out
     }
 
-    fun parse(src: String): List<Block> {
+    /** The cells of a table's line, as in nous/tables_to_lists.py. A pipe behind a backslash belongs to its cell. */
+    private fun cellsOf(line: String): List<String> {
+        val s = line.trim()
+        val cells = mutableListOf<String>()
+        val value = StringBuilder()
+        var i = if (s.startsWith('|')) 1 else 0
+        while (i < s.length) {
+            if (s.startsWith("\\|", i)) { value.append('|'); i += 1 }
+            else if (s[i] == '|') { cells.add(value.trim().toString()); value.setLength(0) }
+            else value.append(s[i])
+            i += 1
+        }
+        if (value.isNotBlank() || !s.endsWith('|')) cells.add(value.trim().toString())
+        return cells
+    }
+
+    /** The table that begins at [at], and the line after it. */
+    private fun tableAt(lines: List<String>, at: Int): Pair<Block.Table, Int>? {
+        if ('|' !in lines[at] || '|' !in lines.getOrElse(at + 1) { "" }) return null
+        val header = cellsOf(lines[at]); val rule = cellsOf(lines[at + 1])
+        if (header.isEmpty() || rule.size != header.size || !rule.all { '-' in it && RULE.matches(it) }) return null
+        var next = at + 2
+        val cells = mutableListOf<List<String>>()
+        while (next < lines.size && '|' in lines[next]) { cellsOf(lines[next]).takeIf { row -> row.any { it != "" } }?.let(cells::add); next += 1 }
+        // A column of figures stands at the right. Goes over the cells there are: short rows filled up to a long header would cost width times height.
+        val figures = arrayOfNulls<Boolean>(header.size)
+        for (row in cells) row.forEachIndexed { i, cell -> if (i < figures.size && cell != "" && figures[i] != false) figures[i] = NUMBER.matches(cell) }
+        val alignment = rule.mapIndexed { i, s ->
+            if (figures[i] == true || s.endsWith(':') && !s.startsWith(':')) Block.Align.RIGHT else if (s.startsWith(':') && s.endsWith(':')) Block.Align.CENTER else Block.Align.LEFT
+        }
+        return Block.Table(header.map { parseInline(it) }, alignment, cells.map { row -> row.map { parseInline(it) } }) to next
+    }
+
+    /** [tables]: this text can have tables. [growing]: more of it is to come, so lines at its end that may become a table wait until they are one. */
+    fun parse(src: String, tables: Boolean = false, growing: Boolean = false): List<Block> {
         val lines = src.split(JsRegex.compile("\r?\n"))
+        var tail = lines.size
+        if (tables && growing) {
+            while (tail > 0 && lines[tail - 1].isBlank()) tail -= 1
+            while (tail > 0 && lines[tail - 1].trimStart().startsWith('|')) tail -= 1
+        }
         val blocks = mutableListOf<Block>()
         val paragraph = mutableListOf<String>()
         fun flushParagraph() {
@@ -137,18 +184,24 @@ object Markdown {
         var i = 0
         while (i < lines.size) {
             val line = lines[i]
-            val fence = fenceOf(line)
+            val fence = (if (tables) TILDES.find(line) else null) ?: fenceOf(line)   // where there are tables, the server reads ~~~ as a fence too
             if (fence != null) {
                 flushParagraph()
                 val body = mutableListOf<String>()
-                val ticks = "```" + fence.groupValues[1].takeWhile { it == '`' }
+                val mark = line.trimStart()[0]
+                val ticks = line.trimStart().takeWhile { it == mark }
                 i += 1
-                // Only backticks end it, at least as many as began it: "```bash" in between is a line of the block.
-                while (i < lines.size && !lines[i].trim().let { it.startsWith(ticks) && it.all { c -> c == '`' } }) { body.add(lines[i]); i += 1 }
+                // Only the same marks end it, at least as many as began it: "```bash" in between is a line of the block.
+                while (i < lines.size && !lines[i].trim().let { it.startsWith(ticks) && it.all { c -> c == mark } }) { body.add(lines[i]); i += 1 }
                 i += 1
                 val lang = fence.groupValues[1].trim()
                 blocks.add(Block.CodeBlock(body.joinToString("\n"), lang.ifEmpty { null }))
                 continue
+            }
+            if (tables) {
+                val table = tableAt(lines, i)
+                if (table != null) { flushParagraph(); blocks.add(table.first); i = table.second; continue }
+                if (i >= tail) break
             }
             val heading = HEADING.find(line)
             if (heading != null) {

@@ -12,6 +12,7 @@ on:
       - "android/**"
       - "nous/a2ui/catalogs/**"
       - "tests/fixtures/a2ui/**"
+      - "tests/fixtures/chat/**"
       - "dashboard-app/src/companion/**"
       - ".github/workflows/android.yml"
   pull_request:
@@ -20,6 +21,7 @@ on:
       - "android/**"
       - "nous/a2ui/catalogs/**"
       - "tests/fixtures/a2ui/**"
+      - "tests/fixtures/chat/**"
       - "dashboard-app/src/companion/**"
       - ".github/workflows/android.yml"
 

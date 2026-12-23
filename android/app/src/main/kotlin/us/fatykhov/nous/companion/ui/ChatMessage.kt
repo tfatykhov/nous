@@ -38,10 +38,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.Chat
+import us.fatykhov.nous.companion.core.ChatButton
 import us.fatykhov.nous.companion.core.ChatEntry
 import us.fatykhov.nous.companion.core.ChatMessage
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.Steps
 import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.UrlOpener
@@ -64,6 +66,10 @@ internal data class ChatRow(
     val status: String? = null,
     /** Nous is at it: the time since the question goes on. */
     val working: Boolean = false,
+    /** What the reply has done. While Nous is at it, this stands in place of [status]. */
+    val steps: Steps? = null,
+    /** This is the reply that Stop ends, while the button is Stop and not Send. */
+    val canStop: Boolean = false,
     /** The reply to this question broke off without a word. */
     val again: Boolean = false,
     /** The cards of this message that live on in a newer one. */
@@ -78,16 +84,20 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
     val messages = chat.messages
     val replies = messages.associateBy { it.replyTo }
     val newest = buildMap { for (m in messages) for (p in m.parts) if (p is ChatPart.Surface) put(p.surfaceId, m.id) }
+    val written = chat.beingWritten()
     val rows = messages.filterNot(chat::waitsItsTurn).map { m ->
         val reply = replies[m.id]
+        // Without a chat there is no news of a reply that still runs, so its times would go on for nothing.
+        val steps = m.steps.takeIf { !m.running || chat.state.open }
         val status = when (m.role) {
             "user" -> "Waits its turn".takeIf { reply != null && chat.waitsItsTurn(reply) }
             "new" -> "Nous is still finishing its last answer.".takeIf { messages.takeWhile { it.id < m.id }.takeLastWhile { it.role != "new" }.any { it.running } }
-            else -> statusOf(m, chat.state.open)
+            else -> if (m.running && steps != null) null else statusOf(m, chat.state.open)
         }
         ChatRow(
             m.id, ActivityRules.parseIsoMs(m.at), m, status = status,
             working = m.running && status != null && chat.state.open,
+            steps = steps, canStop = m === written,
             again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty(),
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
         )
@@ -134,7 +144,7 @@ internal fun ChatRowView(row: ChatRow, graph: AppGraph, chat: () -> Chat, place:
         if (row.message != null) when (row.message.role) {
             "user" -> Question(row, row.message, chat)
             "new" -> NewChatLine(row.at) { row.status?.let { Quiet(it, align = TextAlign.Center) } }
-            else -> Reply(row, row.message, graph, place, toNewest, openCard)
+            else -> Reply(row, row.message, graph, chat, place, toNewest, openCard)
         }
         row.dayBelow?.let { Day(it) }
     }
@@ -195,7 +205,7 @@ private const val NEWER_APP = "This needs a newer app."
 
 /** Nous's reply. A text and what is said about it are one stop for the screen reader, a card has stops of its own. */
 @Composable
-private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, place: ChatPlace, toNewest: (String) -> Unit, openCard: (String) -> Unit) {
+private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () -> Chat, place: ChatPlace, toNewest: (String) -> Unit, openCard: (String) -> Unit) {
     val parts = message.parts.withIndex().filterNot { (_, part) -> part is ChatPart.Text && part.text.isBlank() }
     val firstText = parts.firstOrNull { it.value is ChatPart.Text }
     val since = row.at.takeIf { row.working }
@@ -208,6 +218,8 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, place: Ch
             }
         }
         if (row.status != null && parts.lastOrNull()?.value !is ChatPart.Text) Status(row.status, since, Modifier.semantics(mergeDescendants = true) {})
+        if (row.steps != null) if (message.running) StepsNow(row.steps, canStop = row.canStop && rememberShown(chat) { chat().button == ChatButton.STOP })
+        else StepsDone(row.steps)
     }
 }
 

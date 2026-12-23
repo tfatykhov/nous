@@ -1,7 +1,6 @@
 package us.fatykhov.nous.companion.ui.catalog
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -10,8 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,12 +23,9 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -163,71 +157,20 @@ fun DeltaListView(node: Node.Render) {
     }
 }
 
-/** The web's `td`/`th` horizontal cell padding (`0.5rem`), which a Compose `Row` has no equivalent of. */
-private val CELL_PAD = 6.dp
-/** A prose column wraps past this; a figure/date/id column wraps only past [CELL_MAX]. */
-private val PROSE_MAX = 220.dp
-/** The most a column asks for. Compose has a widest size that it can lay out, and throws past it. */
-private val CELL_MAX = 600.dp
-
 @Composable
 fun DataTableView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val columns = ((node.props["columns"] as? JsonArray) ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }.filter { !it.str("key").isNullOrEmpty() }.take(6)
     val (items, omitted) = rows(host, node, "rows")
     val empty = node.props.str("emptyText")?.trim()?.takeIf { it.isNotEmpty() } ?: "no rows"
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val available = roomInCard()
-    fun isToken(s: String) = !s.any { it.isWhitespace() }
-    // Column widths the way `table-layout: auto` sizes them: each column is as wide
-    // as its widest cell, where an end-aligned or single-token cell (a figure, a
-    // date, an id) is measured UNWRAPPED and not broken up to CELL_MAX — equal-weight columns
-    // split "0.018581" into "0.0185 / 81" and "(−0.0%)" into "(−0.0% / )", which
-    // misread as two values (Bitsgap app on the emulator). A prose cell caps at
-    // PROSE_MAX and wraps at spaces. If the columns fit they stretch to fill, like
-    // `width: 100%`; if not, the table scrolls inside its own box, like `.scroll`.
-    // In large text the name goes above its figures first, and only the rest has to fit.
-    val (above, widths) = remember(items, columns, available, density) {
-        val raw = columns.map { c ->
-            val key = c.str("key")!!; val end = c.str("align") == "end"
-            var w = measurer.measure(AnnotatedString(c.str("label") ?: key), NousType.pill, softWrap = false).size.width
-            for (r in items) {
-                val s = Functions.toDisplayString(r[key])
-                val px = measurer.measure(AnnotatedString(s), NousType.row, softWrap = false).size.width
-                val capped = if (end || isToken(s)) px else minOf(px, with(density) { PROSE_MAX.roundToPx() })
-                if (capped > w) w = capped
-            }
-            with(density) { minOf(w.toDp(), CELL_MAX) } + CELL_PAD * 2
-        }
-        fun List<Dp>.total() = fold(0.dp) { a, b -> a + b }
-        val above = if (density.fontScale >= 1.5f && columns.size > 1 && raw.total() > available) 1 else 0
-        val beside = raw.drop(above); val total = beside.total()
-        above to List(above) { available } + if (total.value > 0f && total < available) beside.map { it * (available / total) } else beside
-    }
-    val tableWidth = widths.drop(above).fold(0.dp) { a, b -> a + b }
-    fun cell(i: Int) = Modifier.width(widths[i]).padding(start = if (i <= above) 0.dp else CELL_PAD, end = if (i < above || i == columns.lastIndex) 0.dp else CELL_PAD)
-    @Composable fun Cells(modifier: Modifier, cell: @Composable (Int) -> Unit) = Column(modifier) {
-        for (i in 0 until above) cell(i)
-        Row { for (i in above until columns.size) cell(i) }
-    }
-    Column(modifier = Modifier.widthIn(max = available).horizontalScroll(rememberScrollState())) {
-        Column(modifier = Modifier.width(tableWidth)) {
-            Cells(Modifier) { i -> val c = columns[i]; Text(c.str("label") ?: c.str("key")!!, style = NousType.pill, color = t.muted, softWrap = i < above, textAlign = if (i >= above && c.str("align") == "end") TextAlign.End else TextAlign.Start, modifier = cell(i).padding(vertical = 3.dp)) }
-            Hairline()
-            if (items.isEmpty()) Text(empty, style = NousType.small, color = t.muted)
-            for ((ri, r) in items.withIndex()) {
-                Cells(Modifier.padding(vertical = 8.dp)) { i ->
-                    val c = columns[i]; val end = i >= above && c.str("align") == "end"; val sec = (c["secondary"] as? JsonPrimitive)?.content == "true"
-                    val s = Functions.toDisplayString(r[c.str("key")!!])
-                    val single = i >= above && (end || isToken(s))
-                    val capped = single && widths[i] >= CELL_MAX + CELL_PAD * 2   // prose is never cut, however far its column is stretched
-                    Text(s, style = NousType.row, color = if (sec) t.muted else t.text, softWrap = !single || capped, maxLines = if (capped) 20 else Int.MAX_VALUE, overflow = if (capped) TextOverflow.Ellipsis else TextOverflow.Clip, textAlign = if (end) TextAlign.End else TextAlign.Start, modifier = cell(i))
-                }
-                if (ri < items.lastIndex) Hairline()   // web: border-bottom on every row but the last
-            }
-            Omitted(omitted)
-        }
+    val header = remember(columns, t) { columns.map { Cell(AnnotatedString(it.str("label") ?: it.str("key")!!), single = true, t.muted) } }
+    val cells = remember(items, columns, t) { items.map { r -> columns.map { c ->
+        val s = Functions.toDisplayString(r[c.str("key")!!])
+        Cell(AnnotatedString(s), single = c.str("align") == "end" || isToken(s), if ((c["secondary"] as? JsonPrimitive)?.content == "true") t.muted else t.text)
+    } } }
+    TableLayout(header, columns.map { if (it.str("align") == "end") TextAlign.End else TextAlign.Start }, cells, roomInCard()) {
+        if (items.isEmpty()) Text(empty, style = NousType.small, color = t.muted)
+        Omitted(omitted)
     }
 }
 

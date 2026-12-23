@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion.data
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Looper
+import android.os.SystemClock
 import android.security.NetworkSecurityPolicy
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -49,7 +50,7 @@ class AppGraph(
         get() = field.also { storeChanges.intValue }
     private val chatChanges = mutableIntStateOf(0)
     /** Read like the store, with a count of its own: a typed character draws no card again. */
-    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent)
+    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime)
         .apply { onChange { chatChanges.intValue++ } }
         get() = field.also { chatChanges.intValue }
 
