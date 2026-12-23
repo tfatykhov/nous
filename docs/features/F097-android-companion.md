@@ -340,14 +340,14 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 
 - **First stored, then sent.** A tap on Send stores the message with an id of its own and empties the field, both in one write. Only then does the request go out. Every try carries the same id (`client_id`), so the server counts them as one message.
 - **One at a time, in the order of the taps.** The next one goes when the server has accepted or refused the one before, not when its reply is there. Otherwise two messages could change places, or one could land on the wrong side of a New chat.
-- **By itself only for a minute after the last tap.** Without an answer, or after an error of the server, the app tries again after 1, 2, 4 … s; while Nous is busy (429), every 5 s. Then the message reads "Not sent. Tap to try again". An old "yes, do it" must not go into a conversation that has moved on. For the same reason a new start of the app sends nothing by itself.
-- A new tap on Send, New chat or "Try again" sends all that waits. What waited when the chat was off, missing or not for this phone goes only when it is tapped itself.
+- **By itself only for a minute after its tap.** Without an answer, or after an error of the server, the app tries again after 1, 2, 4 … s; while Nous is busy (429), every 5 s. Then the message reads "Not sent. Tap to try again". An old "yes, do it" must not go into a conversation that has moved on. For the same reason a new start of the app sends nothing by itself.
+- **Then only by a tap on that very message:** after its minute, after a new start of the app, and when the chat was off, missing or not for this phone. Neither Send nor "Try again" nor "Check again" takes it along. What waited behind it stays with it, each for its own tap.
 - **A refusal of the message itself is final,** for example when it is too long. The server's sentence stands below it, and a tap puts the text back into the empty field.
 - Under a question whose reply failed or was cut off without a word stands "Send again". It sends the same text as a new message.
 
 **New chat and Stop**
 
-- **New chat** (the button, or a typed `/new`) starts a new conversation, for Telegram too. It waits in the same queue as a message and is repeated like one, with an id of its own. The old messages stay above the line "New chat", and a reply that is still being written goes on there. The draft stays as well, so the app does not ask first. Directly after another one, or in an empty chat, it does nothing.
+- **New chat** (the button, or a typed `/new`) starts a new conversation, for Telegram too. It waits in the same queue as a message and is repeated like one, with an id of its own. One that never reached Nous, or that Nous refused, is dropped, and a notice says so: later it would cut the conversation in the wrong place. The old messages stay above the line "New chat", and a reply that is still being written goes on there. The draft stays as well, so the app does not ask first. Directly after another one, or in an empty chat, it does nothing.
 - **One button beside the field:** Send with text in it, also while Nous writes; Stop with an empty field, while a reply is being written that was not asked for in Telegram.
 - **Stop means the reply that is being written at the moment of the tap,** never one that waits its turn. Without an answer it goes to the same reply again while the chat is on screen. The button pauses until the list shows the end, so a second tap does not stop the next reply. For half a second after Send a tap on Stop does nothing, so a double tap on Send does not stop the reply.
 
@@ -364,7 +364,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 **Without a connection, without a chat**
 
 - **No connection:** the messages stay and typing goes on; the button is off. A notice at the end of the list says so and has "Try again".
-- **The chat is switched off, or the server has none:** the messages stay, and a notice with "Check again" takes the place of the field. When the server has none, it reads "Nous has no chat right now. What you have not sent stays on this phone."
+- **The chat is switched off, or the server has none:** the messages stay, and a notice with "Check again" takes the place of the field. When the server has none, it reads "Nous has no chat right now. What you have not sent stays on this phone." Only the first read after a start can find that. Once the app has read messages, the same answer counts as no connection.
 - **The server decides whether this phone may chat.** If not, the notice says so, in the server's words if there are any, and shows the way to the cards. The messages go from the screen and from memory; the draft and what has not been sent stay. The pairing stays too, and the cards go on working.
 - **Pair this phone, or sign in again:** the notice says which.
 - While such a notice stands in place of the field, the app does not read the chat. It starts again when the chat is opened anew, "Check again" is tapped or the network changes.
