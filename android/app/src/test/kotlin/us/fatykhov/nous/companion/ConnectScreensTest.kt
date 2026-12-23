@@ -157,11 +157,133 @@ class ConnectScreensTest {
 
     // ------------------------------------------------------------- the way in
 
+    @Test fun pair_screen_after_connect_and_when_refused() {
+        graph(); show()
+        heading("Connect this phone").assertExists()
+        connect()
+        heading("Pair this phone").assertExists()
+        rule.onNodeWithText("Settings").assertDoesNotExist()   // no bar below: there is no way past this screen
+        button("Back").performClick()
+        field("Address of Nous").assertTextContains(base)
+        connect()
+        pair()
+        heading("Cards").assertExists()
+
+        // Later Nous no longer accepts the phone. The list says so and offers the same screen.
+        answer = { if (it == "/a2ui/surfaces") json(403, notPaired) else null }
+        rule.runOnIdle { graph.credential.clear(); graph.engine.connect() }
+        waitForText(PairingWords.INBOX_NOT_PAIRED_TITLE)
+        button("Pair this phone").performClick()
+        rule.onNodeWithText("Settings").assertDoesNotExist()
+        button("Back").performClick()
+        heading(PairingWords.INBOX_NOT_PAIRED_TITLE).assertExists()
+        button("Pair this phone").performClick()
+        answer = { null }
+        pair()
+        heading("Cards").assertExists()
+        waitFor { graph.engine.refused == null }
+        rule.onNodeWithText(PairingWords.INBOX_NOT_PAIRED_TITLE).assertDoesNotExist()
+    }
+
+    @Test fun a_rebuilt_screen_does_not_skip_the_pairing() {
+        graph()
+        val screen = StateRestorationTester(rule)
+        screen.setContent { CompanionApp(graph, route) { route = it } }
+        connect()
+        screen.emulateSavedInstanceStateRestore()
+        rule.onNodeWithText("Code from the dashboard").assertExists()
+        button("Back").performClick()
+        screen.emulateSavedInstanceStateRestore()
+        heading("Connect this phone").assertExists()
+    }
+
+    @Test fun a_pairing_that_ends_after_back_is_not_asked_for_again() {
+        val release = CountDownLatch(1)
+        answer = { if (it == "/a2ui/devices/redeem") release.await(5, TimeUnit.SECONDS); null }
+        graph(); show()
+        connect()
+        field("Code from the dashboard").performTextInput("K7QM-2XRD")
+        button("Pair this phone").performClick()
+        button("Back").performClick()
+        release.countDown()
+        waitFor { graph.credential.pairedFor(base) != null && !graph.pairing.state.busy }
+        heading("Connect this phone").assertExists()
+        button("Connect").performClick()
+        waitForText("Settings")
+        heading("Cards").assertExists()
+    }
+
+    @Test fun an_address_that_does_not_answer_stays_and_is_named_in_plain_words() {
+        answer = { if (it == "/health") json(502, "Bad Gateway") else null }
+        graph(); show()
+        val before = speaking()
+        assertEquals("", before.words())
+        field("Address of Nous").performTextReplacement(base)
+        button("Connect").performClick()
+        val sentence = "Nous did not answer at this address. Check that Tailscale is on and that the address is right, then try again."
+        waitForText(sentence)
+        assertEquals("the part that was there says it", before.id to sentence, speaking().run { id to words() })
+        rule.onNodeWithText("HTTP 502").assertExists()
+        field("Address of Nous").assertTextContains(base)
+        assertTrue(!graph.settings.configured)
+
+        server.close()   // nobody there at all
+        button("Connect").performClick()
+        waitFor { speaking().words() == sentence && rule.onAllNodes(hasText("HTTP 502")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("Exception", substring = true).assertDoesNotExist()
+        field("Address of Nous").performTextReplacement("$base/")
+        assertEquals("an address that was not tried yet", "", speaking().words())
+    }
+
+    @Test fun only_https_is_taken_and_the_field_says_so_while_one_types() {
+        graph(); show()
+        fun typed(text: String, wrong: Boolean, connect: Boolean) {
+            field("Address of Nous").performTextReplacement(text)
+            val error = rule.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config.getOrNull(SemanticsProperties.Error)
+            assertEquals(text, if (wrong) "The address has to start with https://." else null, error)
+            button("Connect").run { if (connect) assertIsEnabled() else assertIsNotEnabled() }
+        }
+        for (begun in listOf("", "h", "http", "http://", "https:/", "https://")) typed(begun, wrong = false, connect = false)
+        for (text in listOf("http://n", "http://nous.example.ts.net", "HTTP://192.0.2.10:8000", "n", "nous.example.ts.net", "https//nous")) {
+            typed(text, wrong = true, connect = false)
+            field("Address of Nous").performTextReplacement("")
+        }
+        for (good in listOf("https://nous.example.ts.net", "HTTPS://nous.example.ts.net:8443")) typed(good, wrong = false, connect = true)
+        // Pasted behind the "https://" that the field begins with.
+        typed("https://https://nous.example.ts.net", wrong = false, connect = true)
+        field("Address of Nous").assertTextContains("https://nous.example.ts.net")
+        typed("https://http://nous.example.ts.net", wrong = true, connect = false)
+        assertTrue("nothing is sent", seen.isEmpty())
+    }
+
+    @Test fun a_refused_code_is_named_at_its_field() {
+        answer = { if (it == "/a2ui/devices/redeem") json(409, """{"error":"revoke a device first"}""") else null }
+        graph(); show()
+        connect()
+        field("Code from the dashboard").performTextInput("K7QM-2XRD")
+        button("Pair this phone").performClick()
+        val sentence = "Ten devices are paired already. Revoke one in the dashboard, then try again."
+        waitForText(sentence)
+        assertEquals(sentence, speaking().words())
+        assertEquals(sentence, rule.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.Error])
+        rule.onNode(hasSetTextAction()).performTextReplacement("B4XW")
+        rule.onNodeWithText(sentence).assertDoesNotExist()   // a new code is not refused yet
+    }
+
     // --------------------------------------------------------------- Settings
 
     private val options = mapOf("project_id" to "p", "application_id" to "1:2:android:3", "api_key" to "A" + "x".repeat(38), "sender_id" to "2")
 
     // ------------------------------------------- large text, sideways, in the dark
+
+    @Config(qualifiers = "w360dp-h640dp")
+    @Test fun connect_reachable_at_200() {
+        graph(); show(DeviceConfigurationOverride.FontScale(2f))
+        field("Address of Nous").performTextReplacement("https://nous.example-tailnet.ts.net")
+        val shown = mutableListOf<TextLayoutResult>().also { rule.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
+        assertEquals("the whole address can be read", 2, shown.lineCount)
+        button("Connect").performScrollTo().assertIsDisplayed().assertIsEnabled()
+    }
 
     /** On a phone held sideways, in large text, the button starts below the window: only a notice that scrolls lets one reach it. */
     @Config(qualifiers = "w640dp-h360dp-land")

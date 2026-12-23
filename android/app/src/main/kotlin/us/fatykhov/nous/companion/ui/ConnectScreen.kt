@@ -5,11 +5,11 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,12 +19,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import us.fatykhov.nous.companion.core.Net
+import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Endpoints
+
+/** An address that was pasted behind the "https://" that is there already. */
+private val PASTED_BEHIND = Regex("^https?://(?=https?://)")
 
 /** Android 16+ runtime permission for private / link-local / CGNAT addresses; a string so older compile targets need no constant. */
 private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -35,6 +42,7 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
     var url by rememberSaveable { mutableStateOf(graph.settings.baseUrl.ifEmpty { "https://" }) }
     var name by rememberSaveable { mutableStateOf(graph.settings.deviceName) }
     var error by remember { mutableStateOf("") }
+    var reason by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // Granting notifications after the token Worker already ran would leave the
@@ -53,15 +61,23 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
             androidx.core.content.ContextCompat.checkSelfPermission(graph.appContext, LOCAL_NETWORK_PERMISSION) != android.content.pm.PackageManager.PERMISSION_GRANTED
     Column(Modifier.fillMaxSize()) {
     TopBar("Nous")
-    Page(gap = 18.dp) {
-        Text("Android beta", color = t.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Text("Connect to your Nous", color = t.text, fontSize = 30.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
-        Text("The app reaches Nous over your tailnet. Keep Tailscale on while you use it.", color = t.soft, fontSize = 15.sp)
-        OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Nous address") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = fieldColors())
-        Text("The HTTPS address from `tailscale serve` on the Nous host.", color = t.muted, fontSize = 13.sp)
-        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Device name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = fieldColors())
+    Page(gap = 24.dp) {
+        // The phone was removed on another screen: as a pane this is said when it appears.
+        val removed = graph.pairing.state.note
+        if (removed == PairingWords.UNPAIRED_UNCONFIRMED) Text(removed, style = NousType.body, color = t.warn, modifier = Modifier.padding(top = 12.dp).semantics { paneTitle = removed })
+        Opening("Connect this phone", "The phone reaches Nous through Tailscale. Keep Tailscale on while you use the app.")
+        // Said while it is typed, as soon as the beginning cannot become right any more.
+        val begun = "https://".startsWith(url, ignoreCase = true) || "http://".startsWith(url, ignoreCase = true)
+        val wrong = !begun && (graph.needsHttps(url) || Endpoints.of(url) == null && !url.startsWith("https://", ignoreCase = true))
+        // Several lines, so that all of a long address can be read, also in large text.
+        LabelledField(
+            "Address of Nous", url, { url = it.filterNot(Char::isWhitespace).replace(PASTED_BEHIND, ""); error = ""; reason = "" },
+            hint = "Tailscale shows it. It ends in ts.net.", error = if (wrong) "The address has to start with https://." else "",
+            keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), singleLine = false,
+        )
+        LabelledField("Name of this phone", name, { name = it }, hint = "The dashboard shows this name, unless you type another one there.")
         val runProbe: () -> Unit = {
-                error = ""; busy = true
+                error = ""; reason = ""; busy = true
                 scope.launch {
                     try {
                         val base = url.trim().trimEnd('/')
@@ -69,9 +85,9 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
                         val probe = runCatching { graph.http.get("/health") }
                         val res = probe.getOrNull()
                         if (res == null || !res.ok) {
-                            val localHint = if (Build.VERSION.SDK_INT >= 36 && Net.isLocalNetworkHost(Net.hostOf(base))) "\nThis address is on your local network or tailnet, which also needs Android's local-network permission." else ""
-                            error = "Couldn't reach Nous at $base" + (res?.let { " (HTTP ${it.status})" } ?: "") + " — check Tailscale and the address." +
-                                (probe.exceptionOrNull()?.let { "\n${it.javaClass.simpleName}: ${it.message}" } ?: "") + localHint
+                            error = "Nous did not answer at this address. Check that Tailscale is on and that the address is right, then try again." +
+                                (if (needsLocalNetworkPermission(base)) " Android also does not let the app use your local network yet: allow it in Android's settings for Nous." else "")
+                            reason = res?.let { "HTTP ${it.status}" } ?: probe.exceptionOrNull()?.message.orEmpty()
                             graph.settings.baseUrl = ""
                         } else {
                             graph.settings.deviceName = name.trim().ifEmpty { "Android" }
@@ -82,19 +98,23 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
                             onConnected()
                         }
                     } catch (e: Exception) {
-                        error = "Connect failed: ${e.javaClass.simpleName}: ${e.message}"
+                        error = "Connecting did not work. Try again."
+                        reason = e.message.orEmpty()
                     } finally { busy = false }
                 }
         }
-        NousButton(
-            onClick = {
-                val base = url.trim().trimEnd('/')
-                if (needsLocalNetworkPermission(base)) { afterLocalNet = runProbe; askLocalNet.launch(LOCAL_NETWORK_PERMISSION) } else runProbe()
-            },
-            enabled = url.startsWith("http"), busy = busy, kind = ButtonKind.Primary, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(14.dp),
-        ) { Text(if (busy) "Connecting…" else "Connect", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
-        if (error.isNotEmpty()) Text(error, color = t.crit, fontSize = 14.sp)
-        Text("Nothing is exposed publicly. The web companion keeps working as before.", color = t.muted, fontSize = 13.sp)
+        Column {
+            Outcome(error, t.crit, PaddingValues(bottom = if (reason.isEmpty()) 12.dp else 4.dp))
+            if (reason.isNotEmpty()) Text(reason, style = NousType.small, color = t.muted, modifier = Modifier.padding(bottom = 12.dp))
+            NousButton(
+                onClick = {
+                    val base = url.trim().trimEnd('/')
+                    if (needsLocalNetworkPermission(base)) { afterLocalNet = runProbe; askLocalNet.launch(LOCAL_NETWORK_PERMISSION) } else runProbe()
+                },
+                enabled = !wrong && Endpoints.of(url) != null, busy = busy, kind = ButtonKind.Primary, modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (busy) "Connecting…" else "Connect") }
+        }
+        Text("Next, you pair the phone with a code from the dashboard. After that, you can answer cards on it.", style = NousType.small, color = t.muted)
     }
     }
 }
