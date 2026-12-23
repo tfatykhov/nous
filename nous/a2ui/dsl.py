@@ -113,6 +113,13 @@ def event(name: str, context: dict | None = None) -> dict:
     return {"event": _clean({"name": name, "context": context or {}})}
 
 
+def local_time(value: Any, pattern: str) -> dict:
+    """A text with a time, which each client writes in its reader's own zone (the catalog's ``formatDate``). ``value``
+    is an ISO time or a binding to one; the words of ``pattern`` stand in single quotes, so they cannot hold one.
+    A client shows nothing for a value it cannot read: put words that must stay in a Text of their own."""
+    return {"call": "formatDate", "args": {"value": value, "format": pattern}}
+
+
 def Text(id: str, text: Any, *, variant: str | None = None) -> dict:
     return _clean({"id": id, "component": "Text", "text": text, "variant": variant})
 
