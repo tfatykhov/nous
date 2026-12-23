@@ -111,8 +111,15 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     var closing by remember(conn) { mutableStateOf(emptyList<SurfaceState>()) }
     var notClosed by remember { mutableStateOf<ActionResult?>(null) }
     // One launch per app, on the app's scope: every request is made in this tap, and leaving the list stops none of them.
-    fun close(ids: List<String>) = ids.filter { it in graph.store.surfaces }.forEach { id ->
-        graph.mainScope.launch { val r = graph.engine.postAction(id, "app.close", "footer", JsonObject(emptyMap())); if (!r.ok) { notClosed = r; list.news = r.message } }
+    // Not an app that Nous has made anew since the question, nor one that has a request on its way.
+    fun close(asked: List<SurfaceState>) = asked.filter { graph.store.surfaces[it.surfaceId]?.nonce == it.nonce && it.surfaceId !in graph.sending }.forEach { app ->
+        graph.sending[app.surfaceId] = Unit
+        graph.mainScope.launch {
+            try {
+                val r = graph.engine.postAction(app.surfaceId, "app.close", "footer", JsonObject(emptyMap()))
+                if (!r.ok || r.resolved != true) notClosed = r.copy(message = r.message.ifEmpty { "Nous did not close every app. Press again to retry." }).also { list.news = it.message }
+            } finally { graph.sending.remove(app.surfaceId) }
+        }
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("Cards", conn, graph.engine.refused)
@@ -155,7 +162,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     }
     if (closing.isNotEmpty()) AskFirst(
         "Close all ${closing.size} apps for good?", closing.joinToString { nameOf(graph, it) } + ". Nous would have to build them again.", confirm = "Close all", keep = "Keep them",
-        onConfirm = { val ids = closing.map { it.surfaceId }; closing = emptyList(); close(ids) }, onDismiss = { closing = emptyList() },
+        onConfirm = { val asked = closing; closing = emptyList(); close(asked) }, onDismiss = { closing = emptyList() },
     )
 }
 
