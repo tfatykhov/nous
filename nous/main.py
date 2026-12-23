@@ -2815,10 +2815,10 @@ async def shutdown_components(components: dict) -> None:
     RuntimeConfig.get().store = None  # as the shared Settings: a later start in this process decides again
 
     # F097: the phone alerts and dismissals still being sent.
-    surface_service = components.get("surface_service")
-    if surface_service is not None:
+    companion_cards = components.get("surface_service")
+    if companion_cards is not None:
         try:
-            await surface_service.drain()
+            await companion_cards.drain()
         except Exception:
             logger.warning("F097: error draining the companion's alerts", exc_info=True)
 
