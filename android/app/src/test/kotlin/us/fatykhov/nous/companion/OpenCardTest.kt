@@ -168,6 +168,21 @@ class OpenCardTest {
         button("What would help").assertTextContains("Hide")
     }
 
+    // --------------------------------------------------- figures from Nous
+
+    private val figures = "Figures from Nous, not from a data source"
+
+    @Test fun figures_that_are_all_from_nous_say_so_once_at_the_top() {
+        openApp(money = ""","provenance":"model"""", help = ""","provenance":"model"""")
+        assertTrue(box(figures).top < box("By category").top)
+        assertEquals("under the line of the figures comes the line of the section", 29f, (box("By category").top - box(figures).bottom).value, 0.5f)
+    }
+
+    @Test fun figures_that_are_partly_from_nous_say_so_under_the_title() {
+        openApp(money = ""","provenance":"source"""", help = ""","provenance":"model"""")
+        assertEquals(box("What would help").bottom, box(figures).top)
+    }
+
     // ---------------------------------------- what a screen reader is told
 
     @Test fun a_tick_changes_nothing_spoken() {

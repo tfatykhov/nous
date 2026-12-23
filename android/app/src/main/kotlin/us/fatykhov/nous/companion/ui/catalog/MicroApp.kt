@@ -131,12 +131,21 @@ private fun wordFor(kind: ActivityKind) = when (kind) {
 private fun headerWords(host: SurfaceHost, header: JsonObject): List<String> =
     listOf("subtitle", "note").map { Functions.toDisplayString(host.resolve(header[it], null, pressed = false)) }.filter { it.isNotEmpty() }
 
-/** The title and the time of an app stand in the bar. What is left for the card is the subtitle, and how far the data reaches. */
+private const val FIGURES = "Figures from Nous, not from a data source"
+
+/** Said once by the header instead of under every title. */
+private fun figuresFromNous(host: SurfaceHost) = headerOf(host) != null && host.surface?.let(Shell::onlyModelFigures) == true
+
+/** The title and the time of an app stand in the bar. What is left for the card: whose figures these are, the subtitle, and how far the data reaches. */
 @Composable
 fun AppHeaderView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
+    val figures = rememberShown(host) { figuresFromNous(host) }
     val words = rememberShown(host, node) { headerWords(host, node.props) }
-    if (words.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { for (w in words) Text(w, style = NousType.small, color = t.muted) }
+    if (figures || words.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (figures) Text(FIGURES, style = NousType.small, color = t.warn)
+        for (w in words) Text(w, style = NousType.small, color = t.muted)
+    }
 }
 
 // -------------------------------------------------------------- AppFooter
@@ -206,18 +215,18 @@ fun AppFooterView(node: Node.Render) {
 
 // ---------------------------------------------------------------- Section
 
-/** Whether nothing is drawn above this part of the card: then no line belongs there. A header without subtitle and note draws nothing. */
+/** Whether nothing is drawn above this part of the card: then no line belongs there. A header can be empty. */
 private fun startsCard(host: SurfaceHost, id: String): Boolean {
     val parts = host.surface?.components.orEmpty()
     return parts["root"]?.arr("children").orEmpty().mapNotNull { it.stringOrNull }
-        .firstOrNull { child -> parts[child]?.let { it.str("component") != "AppHeader" || headerWords(host, it).isNotEmpty() } ?: true } == id
+        .firstOrNull { child -> parts[child]?.let { it.str("component") != "AppHeader" || figuresFromNous(host) || headerWords(host, it).isNotEmpty() } ?: true } == id
 }
 
 @Composable
 fun SectionView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val layout = node.props.str("layout")?.takeIf { it in setOf("stack", "hero", "grid-2", "grid-3", "rail", "accordion", "cards") } ?: "stack"   // R14 fallback
-    val model = node.props.str("provenance") == "model"
+    val model = rememberShown(host, node) { node.props.str("provenance") == "model" && !figuresFromNous(host) }
     val caption = host.text(node.props["caption"], node.scope)
     val now = rememberNow(fast = false)
     // Read through rememberShown: a Section that reads the store itself is built again with every change, and Compose then
@@ -235,7 +244,7 @@ fun SectionView(node: Node.Render) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text(node.props.str("title") ?: "", style = if (layout == "hero") NousType.cardTitle else NousType.section, color = t.text, modifier = Modifier.semantics { heading() })
-                if (model) Text("Figures from Nous, not from a data source", style = NousType.small, color = t.warn)
+                if (model) Text(FIGURES, style = NousType.small, color = t.warn)
                 if (caption.isNotEmpty()) Text(caption, style = NousType.small, color = t.muted)
             }
             if (collapsible) Text(if (open) "Hide" else "Show", style = NousType.label, color = t.muted)
