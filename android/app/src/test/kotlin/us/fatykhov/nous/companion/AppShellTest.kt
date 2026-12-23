@@ -380,7 +380,7 @@ class AppShellTest {
             assertEquals("$name: the second tab", 0, nodes(hasText("What was spent")).size)
             assertEquals("$name: the open section", 1, nodes(hasText("Cook twice.")).size)
             assertEquals("$name: the error", 1, nodes(hasContentDescription("HTTP 500")).size)
-            assertEquals("$name: the place", before, place(), 1f)
+            assertEquals("$name: the place", before, place(), 20f)   // less than a line: the title has another height there
         }
     }
 
@@ -505,8 +505,10 @@ class AppShellTest {
         for (size in listOf(DpSize(960.dp, 600.dp), UPRIGHT, ON_A_PHONE)) { turn(size); assertEquals("$size", share, kept().chatShare) }
         turn(DpSize(960.dp, 600.dp))
         assertEquals("fitted to what there is", 360, panes().second)
+        rule.runOnIdle { handle.fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == "Wider" }.action() }
+        drag(200f)
         turn(DpSize(1400.dp, 876.dp))
-        assertEquals("and back", wide, panes())
+        assertEquals("and back, also after a try to go further there", wide, panes())
     }
 
     @Test fun the_handle_speaks_and_obeys_the_arrow_keys() {
@@ -545,6 +547,18 @@ class AppShellTest {
         handle.performTouchInput { down(center - Offset(8f, 0f)); repeat(20) { moveBy(Offset(0f, 15f)) }; up() }
         assertTrue("the chat has scrolled: $before, ${gone()}", gone() < before - 0.01f)
         assertEquals("and the line stands", width, panes())
+    }
+
+    @Test fun a_long_card_keeps_its_place_while_the_line_moves() {
+        val id = "nous:agent:micro_app:report"
+        receive(id, "Report", 0, """{"id":"root","component":"Text","text":"${(1..40).joinToString("\\n\\n") { "part $it" + " of a long report".repeat(12) }}"}""")
+        route = Route.Surface(id, Route.Chat); window = DpSize(1400.dp, 876.dp)
+        show()
+        awaitChat()
+        rule.onNodeWithText("part 20 ", substring = true).performScrollTo()
+        fun first() = (1..40).first { nodes(hasText("part $it ", substring = true)).single().boundsInRoot.let { b -> b.height > 0 && b.bottom > 150 } }
+        val before = first()
+        for (by in listOf(200f, 900f, -1300f, 400f)) { drag(by); assertEquals("after $by", before.toFloat(), first().toFloat(), 1f) }
     }
 
     /** The card's edge lies under a part of the handle. */

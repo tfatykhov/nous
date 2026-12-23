@@ -75,7 +75,13 @@ class MarkdownTest {
             // A fence in a quote ends with the quote.
             "> ```\n> x\nafter" to listOf(quote(Block.CodeBlock("x")), p("after")),
             ">" to listOf(quote()),
+            // Limits.
+            "> 100" to listOf(p("> 100")),
+            "At most:\n> 5 %" to listOf(p("At most:\n> 5 %")),
+            ">= 100 days" to listOf(p(">= 100 days")),
+            "> 1\n> 2" to listOf(quote(p("1\n2"))),
         )) for (tables in listOf(false, true)) assertEquals(blocks, Markdown.parse(src, tables), src)
+        assertEquals(listOf(p("> one")), Markdown.parse("> one", quotes = false))
         assertEquals(listOf(quote(Block.Paragraph(listOf(Strong(listOf(Text("bold"))), Text(" "), Link("https://a.b", listOf(Text("link"))))))), Markdown.parse("> **bold** [link](https://a.b)"))
         assertEquals(listOf(quote(p("| a | b |"))), Markdown.parse("> | a | b |", tables = true))
         assertEquals(listOf(quote()), Markdown.parse("> | a | b |", tables = true, growing = true))

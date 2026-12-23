@@ -168,16 +168,24 @@ object Markdown {
         return Block.Table(header.map { parseInline(it) }, alignment, cells.map { row -> row.map { parseInline(it) } }) to next
     }
 
-    /** What a line of a quote says without its mark, or null. As in CommonMark up to three spaces may stand before ">" and one after it is the mark's. */
+    private const val DEPTH = 4
+
+    /** What a line of a quote says without its mark, or null. As in CommonMark up to three spaces may stand before ">" and one after it is the mark's; but ">=" is no mark. */
     private fun quoted(line: String): String? {
         val at = line.until(0) { it != ' ' }
-        return if (at <= 3 && line.startsWith(">", at)) line.substring(at + 1).removePrefix(" ") else null
+        return if (at <= 3 && line.startsWith(">", at) && !line.startsWith(">=", at)) line.substring(at + 1).removePrefix(" ") else null
     }
 
-    /** [tables]: this text can have tables. [growing]: more of it is to come, so lines at its end that may become a table wait until they are one. */
-    fun parse(src: String, tables: Boolean = false, growing: Boolean = false): List<Block> = read(src.split(JsRegex.compile("\r?\n")), tables, growing, 0)
+    /** A figure alone in its line is a limit, not a quote: "> 100", "> 5 %". */
+    private fun quotedAt(lines: List<String>, at: Int): Boolean {
+        val text = quoted(lines[at]) ?: return false
+        return !NUMBER.matches(text.trim()) || at > 0 && quoted(lines[at - 1]) != null || at + 1 < lines.size && quoted(lines[at + 1]) != null
+    }
 
-    /** [depth]: in how many quotes these lines stand. A mark below the fourth is text, so that a line of nothing else does no harm. */
+    /** [quotes]: false for the words of a button, where "> 100" is what one chooses. [tables]: this text can have tables. [growing]: more of it is to come, so lines at its end that may become a table wait until they are one. */
+    fun parse(src: String, tables: Boolean = false, growing: Boolean = false, quotes: Boolean = true): List<Block> = read(src.split(JsRegex.compile("\r?\n")), tables, growing, if (quotes) 0 else DEPTH)
+
+    /** [depth]: in how many quotes these lines stand. From [DEPTH] on the mark is text, so that a line of nothing else does no harm. */
     private fun read(lines: List<String>, tables: Boolean, growing: Boolean, depth: Int): List<Block> {
         var tail = lines.size
         if (tables && growing) {
@@ -208,7 +216,7 @@ object Markdown {
                 blocks.add(Block.CodeBlock(body.joinToString("\n"), lang.ifEmpty { null }))
                 continue
             }
-            if (depth < 4 && quoted(line) != null) {
+            if (depth < DEPTH && quotedAt(lines, i)) {
                 flushParagraph()
                 val inside = mutableListOf<String>()
                 while (i < lines.size) { inside.add(quoted(lines[i]) ?: break); i += 1 }

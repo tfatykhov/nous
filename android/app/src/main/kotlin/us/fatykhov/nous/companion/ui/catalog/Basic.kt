@@ -127,7 +127,7 @@ fun TextView(node: Node.Render) {
     // Inside a button the words are the button's label and look like it.
     val ink = LocalButtonInk.current
     val style = when { ink != null -> LocalTextStyle.current.copy(color = ink); caption -> NousType.small.copy(color = t.muted); else -> NousType.body.copy(color = t.text) }
-    val read = remember(raw) { Markdown.parse(raw) }
+    val read = remember(raw, ink == null) { Markdown.parse(raw, quotes = ink == null) }
     val blocks = if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) read.map { if (it is Block.CodeBlock) Block.Paragraph(listOf(Inline.Text(it.value))) else it } else read
     MarkdownBlocks(blocks, style.color, style, Modifier.weightOf(node)) { UrlOpener.open(host.graph.appContext, it) }
 }
@@ -151,7 +151,7 @@ internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, 
             is Block.CodeBlock ->
                 Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
             is Block.Quote -> MarkdownBlocks(
-                b.blocks, if (LocalButtonInk.current == null) t.muted else color, base,
+                b.blocks, t.muted, base,
                 Modifier.semantics { text = AnnotatedString("Quote") }.drawBehind { val x = if (layoutDirection == LayoutDirection.Rtl) size.width - 1.dp.toPx() else 1.dp.toPx(); drawLine(t.ctl, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx()) }.padding(start = 14.dp),
                 onLink,
             )

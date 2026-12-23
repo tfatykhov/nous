@@ -38,8 +38,12 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -49,6 +53,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -231,7 +236,16 @@ internal fun EvenRow(modifier: Modifier = Modifier, content: @Composable () -> U
 /** A screen's content: scrolls, 16 dp from the edge, never wider than one can read. */
 @Composable
 fun Page(modifier: Modifier = Modifier, gap: Dp = 8.dp, scroll: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
-    Box(modifier.fillMaxSize().verticalScroll(scroll), contentAlignment = Alignment.TopCenter) {
+    var width by remember { mutableIntStateOf(0) }
+    // In another width the words have another height, and the scroll state keeps only pixels: the reader stays at the same part of the page.
+    LaunchedEffect(scroll) {
+        var last = Triple(0, 0, 0); var part = 0f
+        snapshotFlow { Triple(width, scroll.value, scroll.maxValue + scroll.viewportSize) }.collect { now ->
+            if (last.first != 0 && now.first != last.first && part > 0f) { scroll.dispatchRawDelta(part * now.third - now.second); last = now.copy(second = scroll.value) }
+            else if (now != last) { part = now.second.toFloat() / now.third.coerceAtLeast(1); last = now }
+        }
+    }
+    Box(modifier.fillMaxSize().onSizeChanged { width = it.width }.verticalScroll(scroll), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).widthIn(max = LocalLine.current + Dimens.edge * 2).fillMaxWidth().padding(Dimens.edge), verticalArrangement = Arrangement.spacedBy(gap), content = content)
     }
 }

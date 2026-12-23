@@ -208,7 +208,11 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
                     // After the panes, so that it lies above them, and in the middle of what the keyboard leaves.
                     if (two) PaneHandle(
                         ::chatNow, room, Modifier.align(Alignment.CenterStart).then(low).offset { IntOffset((chatNow() - 23.5.dp).roundToPx(), 0) }, drag = { dragged = it },
-                        keep = { width -> dragged = null; graph.settings.chatShare = width?.let { fit(it, room) / room } },
+                        keep = { width ->
+                            dragged = null
+                            val to = width?.let { fit(it, room) }
+                            if (to != chatNow()) graph.settings.chatShare = to?.let { it / room }   // at the limit nothing moves, and the choice for a wider window stays
+                        },
                     )
                 }
                 if (bar) BottomBar(route, waiting, navigate)
