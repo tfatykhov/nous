@@ -49,7 +49,8 @@
       <p dir="auto"><MarkdownInline nodes={block.children} /></p>
     {:else if block.type === 'list'}
       {#if block.ordered}
-        <ol dir="auto">
+        <!-- The indent grows with the first number, or 1998. would stand outside the card. -->
+        <ol dir="auto" start={block.start} style:padding-inline-start="max(1.2rem, {String(block.start ?? 1).length}ch)">
           {#each block.items as item, j (j)}
             <li><MarkdownInline nodes={item} /></li>
           {/each}

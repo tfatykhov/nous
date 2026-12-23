@@ -124,7 +124,8 @@
 
   async function act(actionId: string) {
     if (locked) return;
-    error = '';
+    error = store.justMoved();
+    if (error) return;
     const id = surfaceId; // the prop moves on if another card opens during the wait
     const token = store.beginActivity(id, 'act', actionId);
     let held = false;
@@ -139,7 +140,8 @@
 
   async function call(name: string, args: Record<string, unknown>, kind: ActivityKind, id: string) {
     if (locked) return;
-    error = '';
+    error = store.justMoved();
+    if (error) return;
     const sid = surfaceId; // the prop moves on if another card opens during the wait
     const token = store.beginActivity(sid, kind, id);
     let held = false;
@@ -171,6 +173,8 @@
     }
     clearTimeout(disarmTimer);
     armed = false;
+    error = store.justMoved();
+    if (error) return;
     void close();
   }
 

@@ -3,6 +3,7 @@
   // actions resolve their context bindings against the CURRENT data model at
   // click time and POST through the transport; a rejection paints inline and
   // the surface stays interactive (never a silent no-op).
+  import { setContext } from 'svelte';
   import Renderer from '../Renderer.svelte';
   import { store } from '../store.svelte';
   import { transport } from '../transport';
@@ -24,6 +25,8 @@
     ancestors?: readonly string[];
   } = $props();
 
+  setContext('inButton', true); // MarkdownInline draws no link in the label
+
   let busy = $state(false);
   let error = $state('');
   // Success feedback: a press that worked must look different from a press
@@ -40,8 +43,9 @@
   const variant = $derived(typeof comp.variant === 'string' ? comp.variant : 'default');
 
   async function onClick() {
-    error = '';
+    error = store.justMoved();
     notice = '';
+    if (error) return;
     const action = comp.action as
       | { event?: { name: string; context?: Record<string, unknown> }; functionCall?: { call: string; args?: Record<string, unknown> } }
       | undefined;
@@ -54,20 +58,24 @@
       }
       return;
     }
+    if (store.activity[surfaceId]) return;
     if (!action.event) return;
     const resolved: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(action.event.context ?? {})) {
       resolved[key] = resolveDynamic(value, ctx);
     }
     busy = true;
+    const id = surfaceId; // the prop moves on if another card opens during the wait
+    const token = store.beginActivity(id, 'send', comp.id);
     try {
-      const result = await transport.postAction(surfaceId, action.event.name, comp.id, resolved);
+      const result = await transport.postAction(id, action.event.name, comp.id, resolved);
       if (!result.ok) error = result.message || 'action failed';
       else {
         notice = result.message || 'Done';
         store.noticeOwner[noticeGroup] = comp.id;
       }
     } finally {
+      store.endActivityIf(id, token, false);
       busy = false;
     }
   }
@@ -76,7 +84,7 @@
 <span class="wrap" style:flex-grow={flexGrow(comp.weight)}>
   <button
     class="btn {variant}"
-    disabled={busy || failures.length > 0}
+    disabled={busy || store.activity[surfaceId] !== undefined || failures.length > 0}
     title={failures[0]?.message ?? null}
     onclick={onClick}
   >

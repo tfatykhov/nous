@@ -6383,7 +6383,7 @@ class AgentRunner:
 You are answering in the chat of the companion app. Format accordingly:
 
 - Shown: headings, **bold**, *italic*, `code`, code blocks, bullet and numbered lists, tables and links as [text](https://...).
-- Not shown: lists inside lists, quotes, rules, strikethrough and HTML.
+- Not shown: lists inside lists, quotes, rules, strikethrough, images and HTML.
 - Answer a yes or no question in one sentence. Use a table for three or more items with two or more properties each.
   Keep cells short and use at most four columns. Do not repeat in words what the table shows.
 - An app or card you make in this turn is shown inside your reply. Do not paste a link to it.

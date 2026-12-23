@@ -24,6 +24,7 @@
               <MarkdownInline nodes={parseInline(cell)} />
             </td>
           {/each}
+          {#if row.length < table.header.length}<td colspan={table.header.length - row.length}></td>{/if}
         </tr>
       {/each}
     </tbody>

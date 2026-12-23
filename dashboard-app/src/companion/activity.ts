@@ -12,15 +12,18 @@
 //   - app.act: the SERVER stamps /meta/pendingAction {id, label, at,
 //     timeout_s?}; the activity is derived from the data model so it survives
 //     a reload and ends when the recompose replaces the model.
+//
+// A Button's press (send) keeps the same record until its answer is there.
+// The record is the card's one lock: no control of the card sends meanwhile.
 
-export type ActivityKind = 'refresh' | 'refine' | 'act';
+export type ActivityKind = 'refresh' | 'refine' | 'act' | 'send';
 
 export interface Activity {
   kind: ActivityKind;
   /** Which control was pressed: the refine option's id, the agent action's
-   *  id, or 'refresh'. Ids, not labels — two agent actions may share a
-   *  label (`_normalize_agent_actions` makes only ids unique), and a
-   *  label-keyed record would light both spinners. */
+   *  id, the button's id, or 'refresh'. Ids, not labels — two agent actions
+   *  may share a label (`_normalize_agent_actions` makes only ids unique),
+   *  and a label-keyed record would light both spinners. */
   id: string;
   /** Epoch ms; elapsed time is measured from here. */
   startedAt: number;
@@ -79,6 +82,7 @@ export const ACTIVITY_VERBS: Record<ActivityKind, string> = {
   refresh: 'refreshing',
   refine: 'rethinking layout',
   act: 'agent working',
+  send: 'sending',
 };
 
 /** How long the "updated just now" flash stays after a successful call. */

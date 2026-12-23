@@ -182,6 +182,56 @@ describe('what the screen says', () => {
     await vi.waitFor(() => expect(moved).toHaveBeenCalledWith(0, 600));
   });
 
+  it('stays with the older messages in a list shorter than the window, and at the end when none came', async () => {
+    let height = 500;
+    let grown = () => {};
+    vi.stubGlobal('innerHeight', 600);
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { grown = cb; } observe() {} disconnect() {} }); // prettier-ignore
+    vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => height);
+    vi.stubGlobal('scrollBy', () => {});
+    const to = vi.fn();
+    vi.stubGlobal('scrollTo', to);
+    chat.hasOlder = true;
+    const load = vi.spyOn(chat, 'loadOlder').mockResolvedValue(undefined);
+    await show([message()]);
+    window.dispatchEvent(new Event('scroll')); // at the end, wherever the test before this one left the page
+    const older = async () => {
+      await fireEvent.click(button('Show older messages'));
+      await new Promise((r) => setTimeout(r, 0));
+      to.mockClear();
+      grown();
+      return to.mock.calls.length;
+    };
+    expect(await older()).toBe(1);
+    load.mockImplementation(async () => {
+      height = 2000;
+      grown(); // the browser tells of the growth before the place is held
+      expect(to).not.toHaveBeenCalled();
+    });
+    to.mockClear();
+    expect(await older()).toBe(0);
+    window.dispatchEvent(new Event('scroll'));
+  });
+
+  it('comes back to the place where the reader was after a look at the cards', async () => {
+    let top = 0;
+    vi.stubGlobal('innerHeight', 600);
+    vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => 5000);
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => top);
+    const to = vi.fn();
+    vi.stubGlobal('scrollTo', to);
+    const scroll = (y: number) => ((top = y), window.dispatchEvent(new Event('scroll')));
+    await show([message()]);
+    scroll(3000);
+    scroll(700);
+    top = 0; // the browser moves up as soon as the list is gone
+    cleanup();
+    await show([message()]);
+    await tick();
+    expect(to).toHaveBeenLastCalledWith(0, 700);
+    scroll(4400); // at the end again: the next test starts there
+  });
+
   it('follows a growing reply until the reader moves up, and again after a message of their own', async () => {
     let height = 1000;
     let top = 0;
@@ -224,6 +274,49 @@ describe('what the screen says', () => {
     await fireEvent.click(button('Send'));
     await tick();
     expect(top).toBe(3400);
+  });
+
+  it('sends no press on a card just after the chat followed new text, but does after a scroll by hand', async () => {
+    let grown = () => {};
+    let height = 2000;
+    let top = 1400;
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { grown = cb; } observe() {} disconnect() {} }); // prettier-ignore
+    vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => height);
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => top);
+    vi.stubGlobal('innerHeight', 600);
+    vi.stubGlobal('scrollTo', (_x: number, y: number) => (top = Math.min(y, height - 600)));
+    const post = vi.spyOn(transport, 'postAction').mockResolvedValue({ ok: true, message: '' });
+    store.apply(null, {
+      version: 'v1.0',
+      createSurface: {
+        surfaceId: 'nous:chat:micro_app:a', catalogId: 'nous-core', dataModel: {}, metadata: { extensions: { com_nous_nonce: 'n' } },
+        components: [{ id: 'root', component: 'Button', child: 'l', action: { event: { name: 'go' } } }, { id: 'l', component: 'Text', text: 'Go' }],
+      },
+    } as never); // prettier-ignore
+    await show([message({ parts: [surface()] }), running()]);
+
+    grown(); // nothing moved: the page is at its end already
+    await fireEvent.click(button('Go'));
+    expect(post).toHaveBeenCalledTimes(1);
+
+    height = 2100;
+    grown();
+    expect(top).toBe(1500);
+    await fireEvent.click(button('Go'));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert').textContent).toBe('The page just changed. Check it and press again.');
+    clock += 500;
+    await fireEvent.click(button('Go'));
+    expect(post).toHaveBeenCalledTimes(2);
+
+    top = 1000;
+    await fireEvent.scroll(window);
+    height = 2200;
+    grown(); // the reader has moved up: the chat does not follow
+    await fireEvent.click(button('Go'));
+    expect(post).toHaveBeenCalledTimes(3);
+    top = 1600; // at the end again: the next test starts there
+    await fireEvent.scroll(window);
   });
 
   it('looks again whether the chat is on', async () => {
@@ -549,6 +642,18 @@ describe('a screen reader', () => {
     expect(document.activeElement).toBe(field());
   });
 
+  it('keeps its place after Remove by key or mouse; a finger does not get the keyboard', async () => {
+    for (const [detail, pointerType, there] of [[1, 'touch', false], [1, 'mouse', true], [0, '', true]] as const) {
+      chat.pending = [{ clientId: 'a', text: 'hello', at: 0, state: 'failed', final: false, error: '' }];
+      await show();
+      button('Remove').dispatchEvent(Object.assign(new MouseEvent('click', { bubbles: true, detail }), { pointerType }));
+      await tick();
+      expect(chat.pending).toEqual([]);
+      expect(document.activeElement === field()).toBe(there);
+      cleanup();
+    }
+  });
+
   it('gets each message in its own direction', async () => {
     const { container } = await show([message({ role: 'user', parts: [{ type: 'text', text: 'שלום' }] }), message({ id: 2 })]);
     expect(container.querySelector('.bubble')!.getAttribute('dir')).toBe('auto');
@@ -765,6 +870,16 @@ describe('Chat tables', () => {
     const { container } = render(Text, { surfaceId: '', comp: { id: 'note', component: 'Text', text: 'A|B\n-|-\n1|2' } });
     expect(container.querySelector('table')).toBeNull();
     expect(container.querySelector('p')?.textContent).toBe('A|B\n-|-\n1|2');
+  });
+
+  it('draws the line of a short row to the end of the header', async () => {
+    const { markdown } = tables.find((t) => t.name === 'Short and long rows preserve every cell')!;
+    await show([message({ parts: [{ type: 'text', text: markdown }] })]);
+    const rows = [...screen.getByRole('region', { name: 'Table in the reply' }).querySelectorAll('tbody tr')];
+    expect(rows.map((row) => [...row.querySelectorAll('td')].map((cell) => [cell.textContent, cell.colSpan]))).toEqual([
+      [['One', 1], ['Park', 1], ['', 1]],
+      [['Two', 1], ['Port', 1], ['9', 1], ['Late', 1]],
+    ]);
   });
 
   it('consumes a tall ragged table without expanding it to a rectangle', () => {

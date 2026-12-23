@@ -50,11 +50,10 @@ _FCM_ENDPOINT = "https://fcm.googleapis.com/v1/projects/{project_id}/messages:se
 # A Google API key is a fixed shape; a truncated paste is the likeliest way to
 # get a config that looks present and fails at Firebase Installations instead.
 _API_KEY_RE = re.compile(r"^A[\w-]{38}$")
-# FCM's documented data-payload limit. Titles and bodies are truncated long
-# before this; the check catches a pathological surface id or link.
+# FCM's documented data-payload limit. The words are fixed; the check catches a
+# pathological surface id or link.
 _MAX_PAYLOAD_BYTES = 4096
-_TITLE_MAX = 100
-_BODY_MAX = 240
+_ALERT_TITLE = "Nous needs an answer"
 _NAME_MAX = 40
 _APP_VERSION_MAX = 32
 # Refresh a little before the token actually dies, so a send never races it.
@@ -439,7 +438,8 @@ class PushService:
         still_open: Callable[[], Awaitable[bool]] | None = None,
     ) -> int:
         """Send a card's alert. Returns how many messages the push service accepted. ``still_open`` is asked after
-        each wait for another try: no more is sent for a card that was closed meanwhile."""
+        each wait for another try: no more is sent for a card that was closed meanwhile. ``title`` and ``body``
+        are not sent: every alert says ``_ALERT_TITLE``."""
         ttl = _SURFACE_TTL_MAX_SECONDS
         if expires_at is not None:
             remaining = (expires_at - datetime.now(UTC)).total_seconds()
@@ -448,8 +448,8 @@ class PushService:
             "v": "1",
             "type": "surface",
             "surface_id": surface_id,
-            "title": _clean(title, _TITLE_MAX),
-            "body": _clean(body, _BODY_MAX),
+            "title": _ALERT_TITLE,
+            "body": "",
             "priority": str(priority),
             "kind": kind,
         }

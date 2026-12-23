@@ -27,6 +27,7 @@
 
   function duration(seconds: number): string {
     const whole = Math.floor(seconds);
+    if (!whole) return 'under 1 sec';
     const minutes = Math.floor(whole / 60);
     const secs = whole % 60;
     return minutes ? `${minutes} min${secs ? ' ' + secs + ' sec' : ''}` : `${secs} sec`;
@@ -122,6 +123,10 @@
     align-items: baseline;
   }
   .live li { grid-template-columns: 1rem minmax(0, 1fr) fit-content(40%); }
+  /* On a phone the label gets the room before the bar does. */
+  @container (max-width: 28rem) {
+    li { grid-template-columns: minmax(0, 1fr) minmax(1rem, 12%) min(25%, 6.5rem); }
+  }
   /* At large text sizes move the duration below the label before words start breaking. */
   @container (max-width: 17rem) {
     li { grid-template-columns: minmax(0, 1fr) auto; }

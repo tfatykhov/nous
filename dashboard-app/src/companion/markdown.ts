@@ -34,17 +34,71 @@ export type BlockNode =
   | TableBlock
   | { type: 'heading'; level: number; children: InlineNode[] }
   | { type: 'paragraph'; children: InlineNode[] }
-  | { type: 'list'; ordered: boolean; items: InlineNode[][] }
+  // `start`: the number of the first item, when it is not 1.
+  | { type: 'list'; ordered: boolean; items: InlineNode[][]; start?: number }
   | { type: 'codeblock'; value: string; lang?: string };
 
 // Reading time stays in step with the length of the text: `(?!\s)` keeps
 // `\s+` from scanning the same spaces again.
 const UNORDERED = /^\s*[-*+]\s+(?!\s)(.*)$/;
-const ORDERED = /^\s*\d+[.)]\s+(?!\s)(.*)$/;
+// Ten digits or more are no number of a list: a browser cannot count from there.
+const ORDERED = /^\s*(\d{1,9})[.)]\s+(?!\s)(.*)$/;
 const HEADING = /^(#{1,6})\s+(?!\s)(.*)$/;
 const FENCE = /^\s*```(.*)$/;
+// Code, and stars between two digits (30*20*10): a star in there is no mark.
+const PLAIN_STARS = /`[^`]*`|\d\*{1,99}(?=\d)/g;
+// It may hold one pair of brackets: https://en.wikipedia.org/wiki/Foo_(bar)
+const ADDRESS = /^[^\s()<>"`]*(?:\([^\s()<>"`]*\)[^\s()<>"`]*)?/;
+// What an address can end with; other signs behind it belong to the sentence.
+const ADDRESS_END = /[\p{L}\p{Nd}/)=&#+\-_~]/u;
 
-export function parseInline(src: string): InlineNode[] {
+// A further backtick makes the line text with code in it (```npm i```), not a
+// fence. FENCE itself stays the wider rule: the server keeps model text inside
+// a card's code block by escaping every line FENCE matches (card_text).
+function fenceOf(line: string): RegExpExecArray | null {
+  const match = FENCE.exec(line);
+  return match && !/[^`]`/.test(match[1]) ? match : null;
+}
+
+function starsEnd(s: string, from: number): number {
+  let at = from;
+  while (s[at] === '*') at += 1;
+  return at;
+}
+
+const spaceAt = (s: string, at: number) => at >= s.length || /\s/.test(s[at]);
+
+// Where the star `mark` at `from` closes, or -1. A star after a space closes
+// nothing: it is plain (`2 * 3`), or it opens something itself.
+function closing(s: string, mark: string, from: number): number {
+  let end = s.indexOf(mark, from + mark.length);
+  while (end > 0 && spaceAt(s, end - 1)) {
+    let after = starsEnd(s, end);
+    if (!spaceAt(s, after)) {
+      // A longer mark, bold inside italic, is passed over as a whole. The same
+      // mark once more leaves this one open (`*.py` before a later *word*).
+      const run = after - end;
+      const inner = run > mark.length && run <= 3 ? closing(s, s.slice(end, after), end) : -1;
+      if (inner < 0) return -1;
+      after = inner + run;
+    }
+    end = s.indexOf(mark, after);
+  }
+  return end;
+}
+
+function withoutOuterBackticks(s: string): string {
+  let from = 0;
+  let to = s.length;
+  while (s[from] === '`') from += 1;
+  while (to > from && s[to - 1] === '`') to -= 1;
+  return s.slice(from, to);
+}
+
+// `inLabel`: `src` is the label of a link; an address in it is no link of its own.
+export function parseInline(src: string, inLabel = false): InlineNode[] {
+  // `src` with its code and its plain stars blanked out: here the marks are found.
+  const marks = src.replace(PLAIN_STARS, (m) => '.'.repeat(m.length));
   const out: InlineNode[] = [];
   let buffer = '';
   const flush = () => {
@@ -54,8 +108,15 @@ export function parseInline(src: string): InlineNode[] {
     }
   };
 
-  let close = -2;
-  let paren = -2;
+  // The next `]` and `)`, or the end of the text, and the end of the stars at
+  // `i`. Kept until passed, so that no mark is searched twice.
+  const next = (mark: string, from: number) => {
+    const at = src.indexOf(mark, from);
+    return at < 0 ? src.length : at;
+  };
+  let bracket = -1;
+  let paren = -1;
+  let stars = -1;
   let i = 0;
   while (i < src.length) {
     const rest = src.slice(i);
@@ -71,23 +132,57 @@ export function parseInline(src: string): InlineNode[] {
       }
     }
 
-    // Link text up to 300 characters and address up to 2,000 (longer stays plain
-    // text). The nearest `]` and `)` are remembered, so no mark is searched twice.
     if (src[i] === '[') {
-      close = close === -1 || close > i ? close : src.indexOf(']', i + 1);
-      if (close > 0 && close - i <= 301 && src[close + 1] === '(') {
-        paren = paren === -1 || paren > close + 1 ? paren : src.indexOf(')', close + 2);
-        if (paren > 0 && paren - close <= 2002) {
-          flush();
-          const label = parseInline(src.slice(i + 1, close));
-          const href = src.slice(close + 2, paren).trim();
-          // Scheme gate at PARSE time: a javascript:/data: href never becomes a
-          // link node at all, so no renderer can accidentally honour it.
-          if (isSafeUrl(href)) out.push({ type: 'link', href, children: label });
-          else out.push(...label);
-          i = paren + 1;
-          continue;
+      if (bracket < i) bracket = next(']', i);
+      if (paren < bracket) paren = next(')', bracket);
+      // A link does not end inside code: there `marks` has no bracket.
+      if (src[bracket + 1] === '(' && marks[paren] === ')') {
+        // A picture is shown as a link and never loaded; its `!` goes.
+        if (buffer !== '' && src[i - 1] === '!') buffer = buffer.slice(0, -1);
+        flush();
+        const text = src.slice(i + 1, bracket);
+        const label = parseInline(text, true);
+        const paired = bracket + 2 + ADDRESS.exec(src.slice(bracket + 2))![0].length;
+        const end = src[paired] === ')' ? paired : paren;
+        const href = src.slice(bracket + 2, end).trim();
+        // Scheme gate at PARSE time: a javascript:/data: href never becomes a
+        // link node at all, so no renderer can accidentally honour it.
+        if (isSafeUrl(href)) {
+          if (label.length === 0) label.push({ type: 'text', value: href });
+          out.push({ type: 'link', href, children: label });
+        } else {
+          // One by one: a very long label would not fit into one call.
+          for (const node of label) out.push(node);
+          if (href !== '' && href !== withoutOuterBackticks(text)) {
+            buffer = label.length > 0 ? ` (${href})` : `(${href})`;
+          }
         }
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // A bare address is a link too, except in a label, which is one already.
+    const scheme = inLabel ? null : /^https?:\/\//.exec(rest);
+    if (scheme) {
+      let end = ADDRESS.exec(rest)![0].length;
+      while (!ADDRESS_END.test(rest[end - 1])) end -= 1;
+      if (end > scheme[0].length) {
+        flush();
+        const href = rest.slice(0, end);
+        out.push({ type: 'link', href, children: [{ type: 'text', value: href }] });
+        i += end;
+        continue;
+      }
+    }
+
+    // Stars before a space open nothing, nor do plain ones.
+    if (src[i] === '*') {
+      if (stars <= i) stars = starsEnd(src, i);
+      if (spaceAt(src, stars) || marks[i] !== '*') {
+        buffer += src.slice(i, stars);
+        i = stars;
+        continue;
       }
     }
 
@@ -97,34 +192,35 @@ export function parseInline(src: string): InlineNode[] {
     // agent-authored status text warrants. Such input degrades to literal
     // asterisks rather than being dropped.
     if (rest.startsWith('***')) {
-      const end = rest.indexOf('***', 3);
-      if (end > 3) {
+      const end = closing(marks, '***', i);
+      if (end > i + 3) {
         flush();
         out.push({
           type: 'strong',
-          children: [{ type: 'em', children: parseInline(rest.slice(3, end)) }],
+          children: [{ type: 'em', children: parseInline(src.slice(i + 3, end), inLabel) }],
         });
-        i += end + 3;
+        i = end + 3;
         continue;
       }
     }
 
     if (rest.startsWith('**')) {
-      const end = rest.indexOf('**', 2);
-      if (end > 2) {
+      const end = closing(marks, '**', i);
+      if (end > i + 2) {
         flush();
-        out.push({ type: 'strong', children: parseInline(rest.slice(2, end)) });
-        i += end + 2;
+        out.push({ type: 'strong', children: parseInline(src.slice(i + 2, end), inLabel) });
+        i = end + 2;
         continue;
       }
     }
 
-    if (rest[0] === '*') {
-      const end = rest.indexOf('*', 1);
-      if (end > 1) {
+    // A star behind a plain star opens nothing.
+    if (src[i] === '*' && (buffer === '' || src[i - 1] !== '*')) {
+      const end = closing(marks, '*', i);
+      if (end > i + 1) {
         flush();
-        out.push({ type: 'em', children: parseInline(rest.slice(1, end)) });
-        i += end + 1;
+        out.push({ type: 'em', children: parseInline(src.slice(i + 1, end), inLabel) });
+        i = end + 1;
         continue;
       }
     }
@@ -204,13 +300,17 @@ export function parseMarkdown(src: string, { tables = false, streaming = false }
   while (i < lines.length) {
     const line = lines[i];
 
-    const marker = tables && line.trimStart().startsWith('~~~') ? /^\s*~~~(.*)$/ : FENCE;
-    const fence = marker.exec(line);
+    // Where tables are drawn, ~~~ is a fence too, as the server reads it.
+    const fence = (tables && /^\s*~~~(.*)$/.exec(line)) || fenceOf(line);
     if (fence) {
       flushParagraph();
       const body: string[] = [];
+      const ticks = /^(`+|~+)/.exec(line.trim())![0];
+      // Only the same marks end it, at least as many as began it: "```bash" in
+      // between is a line of the block.
+      const closes = (s: string) => s.startsWith(ticks) && s === ticks[0].repeat(s.length);
       i += 1;
-      while (i < lines.length && !marker.test(lines[i])) {
+      while (i < lines.length && !closes(lines[i].trim())) {
         body.push(lines[i]);
         i += 1;
       }
@@ -247,13 +347,27 @@ export function parseMarkdown(src: string, { tables = false, streaming = false }
       flushParagraph();
       const ordered = !UNORDERED.test(line);
       const items: InlineNode[][] = [];
+      let start = 1;
       while (i < lines.length) {
         const match = (ordered ? ORDERED : UNORDERED).exec(lines[i]);
         if (!match) break;
-        items.push(parseInline(match[1]));
+        const item = match.at(-1)!;
+        if (ordered) {
+          const number = Number(match[1]);
+          // Numbers are shown as written: one that does not count on starts a
+          // list of its own. Only "1. 1. 1." counts by itself.
+          const mark = lines[i].slice(0, lines[i].length - item.length);
+          if (items.length === 0) start = number;
+          else if (
+            number !== start + items.length &&
+            (number !== start || !lines[i - 1].startsWith(mark))
+          )
+            break;
+        }
+        items.push(parseInline(item));
         i += 1;
       }
-      blocks.push({ type: 'list', ordered, items });
+      blocks.push({ type: 'list', ordered, items, ...(start !== 1 ? { start } : {}) });
       continue;
     }
 
