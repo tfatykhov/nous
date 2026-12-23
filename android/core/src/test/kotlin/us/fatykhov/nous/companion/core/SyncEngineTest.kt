@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -85,6 +86,41 @@ class SyncEngineTest {
         assertNotNull(store.activity["a"])         // R5: resync preserves in-flight records
         assertTrue(store.surfaces.isEmpty())       // ...but drops surfaces until the next hydration
         assertEquals(1, e.reconnects)
+    }
+
+    @Test fun aRetryByItselfKeepsNotConnected() = runTest {
+        val store = SurfaceStore()
+        val during = mutableListOf<Connection>()   // what the screens show while a load runs
+        val self = arrayOfNulls<SyncEngine>(1)
+        val http = object : FakeHttp(emptyMap()) {
+            override suspend fun get(path: String): Http.Response {
+                during.add(store.connection)
+                if (during.size % 3 == 0) self[0]!!.stop()
+                throw IOException("offline")
+            }
+        }
+        self[0] = SyncEngine(store, http, unconfined, sleep = { })
+        self[0]!!.connect()
+        assertEquals(listOf(Connection.CONNECTING, Connection.ERROR, Connection.ERROR), during)
+        during.clear()
+        self[0]!!.connect()   // "Try again"
+        assertEquals(listOf(Connection.RESYNCING, Connection.ERROR, Connection.ERROR), during)
+    }
+
+    @Test fun theLoadAfterAResyncIsNotLive() = runTest {
+        val store = SurfaceStore()
+        val during = mutableListOf<Connection>()
+        val self = arrayOfNulls<SyncEngine>(1)
+        val http = object : FakeHttp(mapOf("/a2ui/surfaces" to ok("""{"latest_seq":1,"surfaces":[]}""")), frames = listOf(resyncFrame)) {
+            override suspend fun get(path: String): Http.Response {
+                during.add(store.connection)
+                if (during.size == 2) self[0]!!.stop()
+                return super.get(path)
+            }
+        }
+        self[0] = SyncEngine(store, http, unconfined, sleep = { })
+        self[0]!!.run()
+        assertEquals(listOf(Connection.CONNECTING, Connection.CONNECTING), during, "the store is empty by then: live would read as nothing to do")
     }
 
     @Test fun runLoopsWithoutRecursionAndStops() = runTest {

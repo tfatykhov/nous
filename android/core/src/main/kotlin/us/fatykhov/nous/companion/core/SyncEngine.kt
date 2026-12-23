@@ -72,7 +72,11 @@ class SyncEngine(
     /** Why the loop stopped for the device proof; null while it runs. */
     var refused: Refusal? = null; private set
 
-    fun connect() { stopped = false; refused = null; job?.cancel(); job = scope.launch { run() } }
+    fun connect() {
+        stopped = false; refused = null; job?.cancel()
+        store.connection = Connection.RESYNCING
+        job = scope.launch { run() }
+    }
     fun stop() { stopped = true; job?.cancel(); job = null }
 
     /** The device token was refused on another call. A loop that runs ends as after a refused read of its own. */
@@ -98,7 +102,8 @@ class SyncEngine(
     /** R1. One full hydration then a stream tail. Returns true when the next cycle should run at once (resync). */
     internal suspend fun cycle(): Boolean {
         if (stopped) return false
-        store.connection = if (attempt == 0) Connection.CONNECTING else Connection.RESYNCING
+        // After a failure a retry by itself changes nothing on the screens; [connect] does.
+        if (store.connection != Connection.ERROR) store.connection = if (attempt == 0) Connection.CONNECTING else Connection.RESYNCING
         try {
             val index = http.get("/a2ui/surfaces")
             if (!index.ok) refusedRead(index)?.let { return it }
