@@ -77,13 +77,21 @@ async def test_off_changes_nothing(tmp_path) -> None:
     chat._save.assert_not_awaited()
 
 
+async def test_a_picture_without_a_caption_is_not_kept_as_a_question(tmp_path) -> None:
+    app, chat, runner = _app(tmp_path, on=True)
+    picture = {"filename": "photo_u.jpg", "media_type": "image/jpeg", "data_base64": "aGk="}
+    await _call(app, "POST", "/chat", "owner", {**OWNER_CHAT, "message": "", "attachments": [picture]})
+    assert chat.kept == ["Picture"]
+    assert runner.run_turn.await_args.args[1] == "What can you tell me about this?"
+
+
 async def test_a_proven_telegram_call_joins_and_is_kept(tmp_path) -> None:
     app, chat, runner = _app(tmp_path, on=True)
     body = {**OWNER_CHAT, "attachments": [{"filename": "a.txt", "media_type": "text/plain", "data_base64": "aGk="}]}
     response = await _call(app, "POST", "/chat", "owner", body)
     assert response.json()["session_id"] == SHARED
     assert runner.run_turn.await_args.args[0] == SHARED
-    assert chat.kept == [f"{MESSAGE}\nAttached: a.txt"]
+    assert chat.kept == [f"{MESSAGE}\nFile: a.txt"]
     saved = chat._save.await_args.args
     assert saved[1] == "done" and saved[0].parts == [{"type": "text", "text": "hello"}]
 

@@ -67,6 +67,7 @@ async def test_handle_update_photo_extracts_attachment():
     await bot._handle_update(update)
 
     bot._chat_streaming.assert_awaited_once()
+    assert bot._chat_streaming.await_args.args == (1, "")  # no caption: the API asks the default question
     kwargs = bot._chat_streaming.await_args.kwargs
     atts = kwargs["attachments"]
     assert atts is not None and len(atts) == 1

@@ -741,7 +741,6 @@ class NousTelegramBot:
         nous_url: str = "http://localhost:8000",
         allowed_users: set[int] | None = None,
         attachments_enabled: bool = False,
-        attachments_default_prompt: str = "What can you tell me about this?",
         owner_chat_id: int | None = None,
         owner_route_secret: str | None = None,
     ):
@@ -753,7 +752,6 @@ class NousTelegramBot:
         self.nous_url = nous_url.rstrip("/")
         self.allowed_users = allowed_users
         self.attachments_enabled = attachments_enabled
-        self.attachments_default_prompt = attachments_default_prompt
         self.owner_chat_id = owner_chat_id
         self._offset = 0
         # Map telegram chat_id -> nous session_id for continuity
@@ -951,11 +949,8 @@ class NousTelegramBot:
         if not text and not attachments:
             return
 
-        # If the user sent only an attachment (no caption), give the agent a prompt.
-        if not text and attachments:
-            text = self.attachments_default_prompt
-
-        # Forward to Nous (streaming) — 007.4: pass user identity
+        # Forward to Nous (streaming) — 007.4: pass user identity. An attachment without a caption goes with no
+        # text: the API asks the default question itself, and the chat does not show it as the owner's words.
         user_display_name = message.get("from", {}).get("first_name")
         await self._chat_streaming(
             chat_id, text, user_id=str(user_id) if user_id else None,
@@ -1608,7 +1603,6 @@ async def main() -> None:
     bot = NousTelegramBot(
         bot_token, nous_url, allowed_users,
         attachments_enabled=_settings.attachments_enabled,
-        attachments_default_prompt=_settings.attachments_default_prompt,
         owner_chat_id=parse_chat_id(_settings.telegram_chat_id),
         owner_route_secret=os.environ.get("NOUS_OWNER_ROUTE_SECRET"),
     )

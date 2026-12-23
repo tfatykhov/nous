@@ -90,6 +90,7 @@ list item can stay as written. A numbered list starts with the number of its fir
 it was typed.
 
 A file Nous sends goes to Telegram only; the text of the reply then has the line `Sent to Telegram: <name>`.
+What the owner attached in Telegram is a line of their text, `Picture` or `File: <name>`, without the file itself.
 
 ## Newer servers and older clients
 

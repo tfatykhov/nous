@@ -191,10 +191,9 @@ def create_app(
         return bool(clen and clen.isdigit() and int(clen) > max_body)
 
     def _kept_text(message: Any, attachments: list[Attachment]) -> str:
-        """What the owner's chat keeps of a message: their text, and the names of what they attached."""
+        """What the owner's chat keeps of a message: their text, and a line for each thing they attached."""
         lines = [str(message)] if message else []
-        if attachments:
-            lines.append("Attached: " + ", ".join(a.filename for a in attachments))
+        lines += ["Picture" if a.content_type == "image" else f"File: {a.filename}" for a in attachments]
         return "\n".join(lines)
 
     async def chat(request: Request) -> JSONResponse:
