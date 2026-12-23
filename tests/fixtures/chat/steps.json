@@ -1,0 +1,53 @@
+[
+  {
+    "name": "A finished reply",
+    "steps": {
+      "seconds": 104,
+      "items": [
+        {"kind":"think","label":"Thought","detail":null,"state":"done","seconds":12,"count":1},
+        {"kind":"search","label":"Searched the web, 4 times","detail":"To check the last opening time","state":"done","seconds":16,"count":4},
+        {"kind":"search","label":"Searched the web","detail":null,"state":"failed","seconds":55,"count":1},
+        {"kind":"card","label":"Built a card","detail":"To compare the options","state":"done","seconds":15,"count":1}
+      ]
+    },
+    "summary": "4 steps, 1 min 44 sec. 1 did not work.",
+    "lines": [
+      ["Thought","12 sec"],
+      ["Searched the web, 4 times","16 sec"],
+      ["Searched the web. It did not work.","55 sec"],
+      ["Built a card","15 sec"],
+      ["Thinking and writing","6 sec"]
+    ]
+  },
+  {
+    "name": "A slow step",
+    "steps": {
+      "seconds": 191.4,
+      "items": [
+        {"kind":"memory","label":"Looked in memory","detail":null,"state":"done","seconds":10,"count":1},
+        {"kind":"search","label":"Searched the web, 4 times","detail":null,"state":"done","seconds":6.2,"count":4},
+        {"kind":"page","label":"Read a web page","detail":null,"state":"done","seconds":8,"count":1},
+        {"kind":"think","label":"Thought","detail":null,"state":"done","seconds":34,"count":1},
+        {"kind":"browser","label":"Used the browser","detail":null,"state":"failed","seconds":55,"count":1},
+        {"kind":"browser","label":"Using the browser","detail":"To check the opening times","state":"running","seconds":70.3,"count":1}
+      ]
+    },
+    "summary": "Nous is working",
+    "time": "3 min 11 sec",
+    "earlier": "Show 2 earlier steps",
+    "lines": [
+      ["Looked in memory","10 sec"],
+      ["Searched the web, 4 times","6 sec"],
+      ["Read a web page","8 sec"],
+      ["Thought","34 sec"],
+      ["Used the browser. It did not work.","55 sec"],
+      ["Using the browser","1 min 10 sec"]
+    ]
+  },
+  {
+    "name": "Stopped",
+    "steps": {"seconds":240.2,"items":[{"kind":"page","label":"Read a web page","detail":null,"state":"stopped","seconds":229.7,"count":1}]},
+    "summary": "1 step, 4 min.",
+    "lines": [["Read a web page. Stopped.","3 min 49 sec"],["Thinking and writing","11 sec"]]
+  }
+]

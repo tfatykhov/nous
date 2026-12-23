@@ -890,6 +890,17 @@ async def test_a_loader_call_whose_input_could_not_be_read_is_answered_by_the_wi
     assert turn.results[0].tool_results == []
 
 
+async def test_unreadable_loader_and_unloaded_tool_each_emit_one_failed_pair():
+    _on()
+    turn = await _turn("stream_chat", [[(LOADER_NAME, MALFORMED), ("send_email", {"to": "test"})]])
+    assert [(e.type, e.tool_name, e.is_error) for e in turn.events if e.type in ("tool_run", "tool_end")] == [
+        ("tool_run", LOADER_NAME, False),
+        ("tool_end", LOADER_NAME, True),
+        ("tool_run", "send_email", False),
+        ("tool_end", "send_email", True),
+    ]
+
+
 async def test_a_malformed_loader_call_is_one_of_the_turns_free_loads():
     _on()
     usage = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}

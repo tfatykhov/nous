@@ -5,6 +5,15 @@ import type { ApiAnswerError } from '../lib/api';
 /** 'off': 404 CHAT_OFF. 'signin': 401, 403, a redirect, or a 2xx that is not JSON. 'offline': any other failure. */
 export type Status = 'loading' | 'live' | 'offline' | 'off' | 'signin';
 
+export interface Step {
+  kind: string;
+  label: string;
+  detail: string | null;
+  state: 'running' | 'done' | 'failed' | 'stopped';
+  seconds: number;
+  count: number;
+}
+
 export interface Part {
   type: string;
   text?: string;
@@ -22,6 +31,7 @@ export interface Message {
   session: string | null;
   at: string;
   activity: { state: string; tool?: string } | null;
+  steps?: { seconds: number; items: Step[] } | null;
   parts: Part[];
 }
 
@@ -207,7 +217,7 @@ export class Chat {
   }
 
   private async read(query: string, signal: AbortSignal): Promise<Page> {
-    const page = await this.call<Page>(`/conversation/messages?${query}`, 'GET', undefined, signal);
+    const page = await this.call<Page>(`/conversation/messages?tables=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
     signal.throwIfAborted(); // the loop was stopped while this answer came in
     if (!Array.isArray(page?.messages) || typeof page.rev !== 'string') throw new Error('not a page');
     return page;

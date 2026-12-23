@@ -342,6 +342,8 @@ def create_app(
                         break
                     pending = None
 
+                    if event.type in ("work_start", "tool_run"):  # private progress for the companion chat
+                        continue
                     event_data: dict[str, Any] = {
                         "type": event.type,
                         "text": event.text,

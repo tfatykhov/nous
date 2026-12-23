@@ -669,3 +669,41 @@ async def test_forks_get_the_recorder():
     assert early._tool_call_recorder is spy and late._tool_call_recorder is spy
     r.set_tool_call_recorder(None)
     assert early._tool_call_recorder is None and late._tool_call_recorder is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasons", [True, False])
+async def test_stream_progress_pairs_each_call_including_refusals(reasons):
+    spy = _Spy()
+    r, _ = _runner(recorder=spy, store=_Store(), companion_chat_enabled=True, tool_reason_enabled=reasons)
+    r._action_gate = _Gate(block=frozenset({"lookup"}))
+    r._call_api_stream = _scripted_stream([*SCENARIO, [("t7", "lookup", ["invalid"])]])
+    try:
+        events = [e async for e in r.stream_chat("progress", "go")]
+    finally:
+        r._api_shared = True
+        await r.close()
+    assert events[0].type == "work_start"
+    pairs = [e for e in events if e.type in ("tool_run", "tool_end")]
+    assert [e.type for e in pairs] == ["tool_run", "tool_end"] * 7
+    assert [e.tool_name for e in pairs[::2]] == [
+        "lookup",
+        "not_offered",
+        "boom",
+        "recall_deep",
+        "recall_hubs",
+        "lookup",
+        "lookup",
+    ]
+    assert [e.is_error for e in pairs[1::2]] == [True, True, True, False, True, True, True]
+    assert all(not e.tool_input for e in pairs if e.is_error or e.type == "tool_run")
+    assert pairs[0].reason == ("Find the deploy date." if reasons else None)
+    assert [rec.outcome for rec in spy.records] == [
+        "gated",
+        "refused",
+        "error",
+        "ran",
+        "retired",
+        "bad_input",
+        "bad_input",
+    ]

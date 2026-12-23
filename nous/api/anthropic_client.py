@@ -66,6 +66,8 @@ class StreamEvent:
     block_index: int = 0
     usage: dict[str, int] | None = None
     status: int | None = None  # an error event's HTTP status, when the API answered with one (F120's fallback)
+    reason: str | None = None  # tool_run only, after split_reason
+    is_error: bool = False  # tool_end
 
 
 # ---------------------------------------------------------------------------
