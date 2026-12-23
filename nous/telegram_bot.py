@@ -100,20 +100,25 @@ def _hex_id(arg: str) -> str | None:
 def describe_decision(status: int, body: dict, approve: bool, short_id: str) -> tuple[str, bool]:
     """``(text, final)`` for the answer of the decide route. ``final`` says the buttons come off: the proposal can
     no longer be decided. Fixed vocabulary only (the state and refusal are looked up, never echoed)."""
+    state = body.get("state")
+    known = {
+        "executed": f"Approved and executed ({short_id}).",
+        "failed": f"Approved, but the call failed ({short_id}). Nothing was retried.",
+        "rejected": f"Rejected ({short_id}).",
+        "approved": f"Approved ({short_id}).",
+        "executing": f"Already running ({short_id}).",
+    }
+    decided = known.get(state) if isinstance(state, str) else None
+    earlier = "That proposal was already decided: "  # in the app, or here before
     if status == 200:
-        state = body.get("state")
-        known = {
-            "executed": f"Approved and executed ({short_id}).",
-            "failed": f"Approved, but the call failed ({short_id}). Nothing was retried.",
-            "rejected": f"Rejected ({short_id}).",
-            "approved": f"Approved ({short_id}).",
-            "executing": f"Already running ({short_id}).",
-        }
-        return (known.get(state, f"Done ({short_id}).") if isinstance(state, str) else f"Done ({short_id})."), True
+        text = decided or f"Done ({short_id})."
+        return (earlier + text if body.get("changed") is False else text), True
     if status == 404:
         return "That proposal is no longer available.", True
     if status == 409:
         refusal = body.get("refusal")
+        if refusal == "not_pending" and decided:
+            return earlier + decided, True
         text = DECISION_REFUSALS.get(refusal) if isinstance(refusal, str) else None
         return text or "That proposal can no longer be decided.", True
     if status == 400:

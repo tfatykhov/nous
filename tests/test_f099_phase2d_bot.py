@@ -120,6 +120,21 @@ async def test_reject_button():
 
 
 @pytest.mark.parametrize(
+    ("tap", "answer", "decided"),
+    [
+        ("a", (200, {"state": "executed", "changed": False}), "Approved and executed"),
+        ("r", (409, {"state": "executed", "refusal": "not_pending"}), "Approved and executed"),
+        ("a", (409, {"state": "rejected", "refusal": "not_pending"}), "Rejected"),
+        ("r", (200, {"state": "rejected", "changed": False}), "Rejected"),
+    ],
+)
+async def test_a_tap_after_the_proposal_was_decided_elsewhere_says_how(tap, answer, decided):
+    bot = _bot({DECIDE: answer})
+    await bot._handle_update(_callback(f"f099:p:{HEX}:{tap}"))
+    assert _sent(bot) == [f"That proposal was already decided: {decided} ({SHORT})."]
+
+
+@pytest.mark.parametrize(
     ("status", "body", "text", "buttons_removed"),
     [
         (404, {"error": "no such proposal"}, GONE, True),
