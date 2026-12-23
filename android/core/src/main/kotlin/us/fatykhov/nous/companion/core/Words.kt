@@ -1,21 +1,29 @@
 package us.fatykhov.nous.companion.core
 
 import java.time.Instant
-import java.time.ZoneOffset
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** The one way the app writes a time: date and time of day in UTC, in English whatever language the phone uses. */
+/**
+ * The one way the app writes a time: in the phone's own zone, without its name, and in English whatever language the phone uses.
+ * The zone is read at every call and never kept: a phone travels, and the app's process lives on.
+ */
 object Words {
-    /** "Dec 22 14:05 UTC" */
-    fun time(ms: Long): String =
-        DateTimeFormatter.ofPattern("MMM d HH:mm 'UTC'", Locale.US).withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(ms))
+    /** "Dec 22 14:05" */
+    fun time(ms: Long, zone: ZoneId = ZoneId.systemDefault()): String = format("MMM d HH:mm", ms, zone)
 
-    /** "Updated Dec 22 14:02 UTC", for a row of a list, however old. Everywhere else: [FreshnessFormatter.format], which adds the age. */
-    fun updated(iso: String?): String =
-        ActivityRules.parseIsoMs(iso)?.let { "Updated ${time(it)}" } ?: "Updated at an unknown time"
+    /** "14:05", where the day is clear or stands in a line of its own. */
+    fun clock(ms: Long, zone: ZoneId = ZoneId.systemDefault()): String = format("HH:mm", ms, zone)
 
-    /** "Waiting since Dec 22 13:40 UTC"; null (no line) when the time is missing or cannot be read. */
+    /** "Updated Dec 22 14:02", for a row of a list, however old. Everywhere else: [FreshnessFormatter.format], which adds the age. */
+    fun updated(iso: String?, zone: ZoneId = ZoneId.systemDefault()): String =
+        ActivityRules.parseIsoMs(iso)?.let { "Updated ${time(it, zone)}" } ?: "Updated at an unknown time"
+
+    /** "Waiting since Dec 22 13:40"; null (no line) when the time is missing or cannot be read. */
     fun waitingSince(iso: String?): String? =
         ActivityRules.parseIsoMs(iso)?.let { "Waiting since ${time(it)}" }
+
+    private fun format(pattern: String, ms: Long, zone: ZoneId) =
+        DateTimeFormatter.ofPattern(pattern, Locale.US).withZone(zone).format(Instant.ofEpochMilli(ms))
 }
