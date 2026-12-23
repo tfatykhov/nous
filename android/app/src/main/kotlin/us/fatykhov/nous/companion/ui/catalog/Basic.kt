@@ -235,7 +235,7 @@ fun ButtonView(node: Node.Render) {
         val ev = action?.get("event") as? JsonObject
         if (fc != null) {
             try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { error = "action failed" }
-        } else if (ev != null) {
+        } else if (ev != null && host.surfaceId !in host.graph.sending) {   // two buttons can be pressed before the card is drawn again
             val name = ev.str("name") ?: ""
             val ctxObj = buildJsonObject { ((ev["context"] as? JsonObject) ?: JsonObject(emptyMap())).forEach { (k, v) -> host.resolve(v, node.scope, pressed = true)?.let { put(k, it) } } }
             busy = true

@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
@@ -35,22 +36,27 @@ import java.net.SocketTimeoutException
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TapOutlivesScreenTest {
     @get:Rule val rule = createComposeRule()
-    private val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).apply { soTimeout = 5000 }
+    private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress()).apply { soTimeout = 5000 }
     private var call: Socket? = null
     private lateinit var graph: AppGraph
     private var route by mutableStateOf<Route>(Route.Surface("s"))
 
     @After fun close() { server.close(); call?.close() }
 
-    /** Opens the card and taps its button. Nobody has replied yet at the returned end of the call. */
-    private fun tap(): Socket {
+    private fun open() {
         graph = AppGraph(ApplicationProvider.getApplicationContext())
         graph.settings.baseUrl = "http://127.0.0.1:${server.localPort}"
         graph.store.connection = Connection.LIVE
         graph.store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"s","catalogId":"c","components":[
-            {"id":"root","component":"Button","child":"goText","action":{"event":{"name":"go"}}},
-            {"id":"goText","component":"Text","text":"Go"}]}}""").jsonObject)
+            {"id":"root","component":"Column","children":["go","no"]},
+            {"id":"go","component":"Button","child":"goText","action":{"event":{"name":"go"}}},{"id":"goText","component":"Text","text":"Go"},
+            {"id":"no","component":"Button","child":"noText","action":{"event":{"name":"no"}}},{"id":"noText","component":"Text","text":"No"}]}}""").jsonObject)
         rule.setContent { CompanionApp(graph, route) { } }
+    }
+
+    /** Opens the card and taps "Go". Nobody has replied yet at the returned end of the call. */
+    private fun tap(): Socket {
+        open()
         rule.onNodeWithText("Go").performClick()
         rule.waitForIdle()
         return server.accept().also { call = it }
@@ -74,6 +80,15 @@ class TapOutlivesScreenTest {
         s.soTimeout = 500
         // Nobody replies, so an open call runs into the time limit. A cancelled one ends the stream instead.
         assertThrows(SocketTimeoutException::class.java) { s.getInputStream().readBytes() }
+    }
+
+    @Test fun two_buttons_pressed_at_once_send_one_answer() {
+        open()
+        val clicks = listOf("Go", "No").map { rule.onNodeWithText(it).fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
+        rule.runOnUiThread { clicks.forEach { it() } }   // before the card is drawn again with its buttons off
+        call = server.accept()
+        server.soTimeout = 1000
+        assertThrows(SocketTimeoutException::class.java) { server.accept() }
     }
 
     @Test fun a_card_opened_again_waits_for_the_reply_to_its_first_tap() {
