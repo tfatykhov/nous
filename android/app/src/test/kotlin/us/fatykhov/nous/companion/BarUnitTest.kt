@@ -51,6 +51,12 @@ class BarUnitTest {
         rule.onAllNodesWithText("-€5").assertCountEquals(1)
     }
 
+    @Test fun the_names_under_the_bars_stand_whole_and_a_day_without_its_year() {
+        fun series(vararg names: String) = names.joinToString(",", """{"kind":"series","points":[""", "]}") { """{"t":"$it","v":3}""" }
+        show("""{"kinds":${series("episodes", "decisions")},"days":${series("2026-12-16", "2026-12-17")}}""", """{"id":"a","component":"BarChart","path":"/kinds"},{"id":"b","component":"BarChart","path":"/days"}""")
+        for (name in listOf("episodes", "decisions", "12-16", "12-17")) rule.onAllNodesWithText(name).assertCountEquals(1)
+    }
+
     @Test fun a_chart_without_figures_says_so_in_plain_words() {
         show("""{"list":[1,2],"none":{"kind":"series","points":[]}}""", """{"id":"a","component":"BarChart","path":"/list"},{"id":"b","component":"LineChart","path":"/none","series":[{"key":"v"}]}""")
         rule.onAllNodesWithText("This chart has no figures yet.").assertCountEquals(2)
