@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -376,6 +377,9 @@ class OwnerChat:
             turn.activity = "writing"
         elif event.type == "tool_start":
             turn.activity, turn.tool, turn.new_paragraph = "tool", event.tool_name, True
+        elif event.type == "tool_end" and event.tool_name == "send_file" and event.tool_input:
+            turn.write(f"Sent to Telegram: {os.path.basename(event.tool_input['file_path'])}")
+            turn.new_paragraph = True
         elif event.type in ("thinking_start", "redacted_thinking") or turn.activity == "waiting":
             turn.activity = "thinking"
         else:
