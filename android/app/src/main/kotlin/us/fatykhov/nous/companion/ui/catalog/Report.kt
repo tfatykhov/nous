@@ -26,6 +26,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonArray
@@ -65,14 +66,15 @@ fun MetricCardView(node: Node.Render) {
     val tone = Chart.normalizeTone(host.resolve(node.props["tone"], node.scope))   // literal or {path}
     val trendPath = node.props.str("trend")?.trim()?.takeIf { it.isNotEmpty() }
     val series = trendPath?.let { host.resolve(JsonObject(mapOf("path" to JsonPrimitive(it))), node.scope) }?.let { Chart.readSeries(it) }
+    val label = host.text(node.props["label"], node.scope)
     Column(modifier = Modifier.fillMaxWidth().background(t.surface, RoundedCornerShape(10.dp)).border(1.dp, t.border, RoundedCornerShape(10.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(host.text(node.props["label"], node.scope), color = t.soft, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(label, color = t.soft, fontSize = 12.sp, modifier = Modifier.weight(1f))
             host.text(node.props["delta"], node.scope).takeIf { it.isNotEmpty() }?.let { TonePill(it, tone) }
         }
         Text(unitJoin(host.text(node.props["value"], node.scope), host.text(node.props["unit"], node.scope)), color = t.text, fontFamily = t.mono, fontSize = 24.sp, fontWeight = FontWeight.Medium)
         host.text(node.props["caption"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, color = t.muted, fontSize = 12.sp) }
-        if (series != null) { if (series.ok && Chart.classify(Chart.seriesValues(series.points).map { it.v }) != us.fatykhov.nous.companion.core.Degenerate.EMPTY) SparkCanvas(series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true", height = 32) else Text(series.reason ?: "no trend data", color = t.muted, fontSize = 11.sp) }
+        if (series != null) { if (series.ok && Chart.classify(Chart.seriesValues(series.points).map { it.v }) != us.fatykhov.nous.companion.core.Degenerate.EMPTY) SparkCanvas(label, series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true", height = 32) else Text(series.reason ?: "no trend data", color = t.muted, fontSize = 11.sp) }
         host.text(node.props["footnote"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, color = t.muted, fontSize = 11.sp) }
     }
 }
@@ -124,8 +126,10 @@ fun DeltaListView(node: Node.Render) {
 
 /** The web's `td`/`th` horizontal cell padding (`0.5rem`), which a Compose `Row` has no equivalent of. */
 private val CELL_PAD = 6.dp
-/** A prose column wraps past this; a figure/date/id column never wraps at all. */
+/** A prose column wraps past this; a figure/date/id column wraps only past [CELL_MAX]. */
 private val PROSE_MAX = 220.dp
+/** The most a column asks for. Compose has a widest size that it can lay out, and throws past it. */
+private val CELL_MAX = 600.dp
 
 @Composable
 fun DataTableView(node: Node.Render) {
@@ -142,7 +146,7 @@ fun DataTableView(node: Node.Render) {
     fun isToken(s: String) = !s.any { it.isWhitespace() }
     // Column widths the way `table-layout: auto` sizes them: each column is as wide
     // as its widest cell, where an end-aligned or single-token cell (a figure, a
-    // date, an id) is measured UNWRAPPED and is never broken — equal-weight columns
+    // date, an id) is measured UNWRAPPED and not broken up to CELL_MAX — equal-weight columns
     // split "0.018581" into "0.0185 / 81" and "(−0.0%)" into "(−0.0% / )", which
     // misread as two values (Bitsgap app on the emulator). A prose cell caps at
     // PROSE_MAX and wraps at spaces. If the columns fit they stretch to fill, like
@@ -157,7 +161,7 @@ fun DataTableView(node: Node.Render) {
                 val capped = if (end || isToken(s)) px else minOf(px, with(density) { PROSE_MAX.roundToPx() })
                 if (capped > w) w = capped
             }
-            with(density) { w.toDp() } + CELL_PAD * 2
+            with(density) { minOf(w.toDp(), CELL_MAX) } + CELL_PAD * 2
         }
         val total = raw.fold(0.dp) { a, b -> a + b }
         if (total.value > 0f && total < available) raw.map { it * (available / total) } else raw
@@ -173,7 +177,8 @@ fun DataTableView(node: Node.Render) {
                     for ((i, c) in columns.withIndex()) {
                         val end = c.str("align") == "end"; val sec = (c["secondary"] as? JsonPrimitive)?.content == "true"
                         val s = Functions.toDisplayString(r[c.str("key")!!])
-                        Text(s, color = if (sec) t.muted else t.text, fontSize = 13.sp, fontFamily = if (end) t.mono else androidx.compose.ui.text.font.FontFamily.Default, softWrap = !(end || isToken(s)), textAlign = if (end) TextAlign.End else TextAlign.Start, modifier = Modifier.width(widths[i]).padding(horizontal = CELL_PAD))
+                        val capped = (end || isToken(s)) && widths[i] >= CELL_MAX + CELL_PAD * 2   // prose is never cut, however far its column is stretched
+                        Text(s, color = if (sec) t.muted else t.text, fontSize = 13.sp, fontFamily = if (end) t.mono else androidx.compose.ui.text.font.FontFamily.Default, softWrap = !(end || isToken(s)) || capped, maxLines = if (capped) 20 else Int.MAX_VALUE, overflow = if (capped) TextOverflow.Ellipsis else TextOverflow.Clip, textAlign = if (end) TextAlign.End else TextAlign.Start, modifier = Modifier.width(widths[i]).padding(horizontal = CELL_PAD))
                     }
                 }
                 if (ri < items.lastIndex) HorizontalDivider(color = t.border)   // web: border-bottom on every row but the last

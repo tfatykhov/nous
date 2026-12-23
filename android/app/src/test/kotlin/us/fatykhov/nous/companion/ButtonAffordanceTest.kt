@@ -11,12 +11,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -77,7 +79,8 @@ class ButtonAffordanceTest {
         rule.onNodeWithText("Disabled").assertIsNotEnabled().performClick()
         rule.onNodeWithText("Busy").assertIsNotEnabled().performClick()
         assertEquals("a second tap while the first is in flight must not fire", 0, taps)
-        rule.onNodeWithContentDescription("busy").assertExists()
+        rule.onNodeWithTag("busy").assertRangeInfoEquals(ProgressBarRangeInfo.Indeterminate)   // Compose reads it out as "In progress"
+        assertEquals(emptyList<String>(), rule.internalNames())
     }
 
     /** The resting fill: a default button is not the colour of the page behind it. */

@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -85,7 +85,7 @@ fun TextView(node: Node.Render) {
             is Block.Paragraph -> InlineText(b.children, TextStyle(color = color, fontSize = base))
             is Block.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 b.items.forEachIndexed { i, item ->
-                    Row { Text(if (b.ordered) "${i + 1}. " else "• ", color = color, fontSize = base); InlineText(item, TextStyle(color = color, fontSize = base)) }
+                    Row { Text(if (b.ordered) "${b.start + i}. " else "• ", color = color, fontSize = base); InlineText(item, TextStyle(color = color, fontSize = base)) }
                 }
             }
             is Block.CodeBlock -> Text(b.value, color = t.text, fontFamily = t.mono, fontSize = 13.sp,
@@ -190,6 +190,10 @@ private val ICONS = mapOf(
 )
 private const val UNKNOWN_ICON = "M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z"
 
+/** "skipPrevious" or "skip_previous" as words: "Skip previous". */
+private fun iconWords(name: String): String =
+    name.replace(Regex("(?<=[a-z])(?=[A-Z])|_"), " ").lowercase().replaceFirstChar { it.uppercase() }
+
 @Composable
 fun IconView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
@@ -199,7 +203,9 @@ fun IconView(node: Node.Render) {
     val custom = (raw as? JsonObject)?.get("svgPath")?.let { host.resolve(it, node.scope) }?.stringOrNull
     val path = custom ?: raw?.stringOrNull?.let { ICONS[it] } ?: UNKNOWN_ICON
     val p = remember(path) { runCatching { PathParser().parsePathString(path).toPath() }.getOrNull() ?: Path() }
-    androidx.compose.foundation.Canvas(modifier = Modifier.size(20.dp).semantics { contentDescription = raw?.stringOrNull ?: "icon" }) {
+    // Its name is said as words: beside a text it may be the only sign of a state ("Error"), and TalkBack skips a button with nothing to say.
+    val name = raw?.stringOrNull ?: "icon"
+    androidx.compose.foundation.Canvas(modifier = Modifier.size(20.dp).testTag(name).semantics { contentDescription = iconWords(name) }) {
         val s = size.minDimension / 24f
         scale(s, s, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawPath(p, t.text) }
     }
@@ -210,7 +216,7 @@ fun IconView(node: Node.Render) {
 @Composable
 fun ButtonView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
-    val scope = rememberCoroutineScope()
+    val scope = host.graph.mainScope   // the screen's own scope would cancel the call when the card is left
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var refusal by remember { mutableStateOf<us.fatykhov.nous.companion.core.Refusal?>(null) }
@@ -220,7 +226,8 @@ fun ButtonView(node: Node.Render) {
     // accepted by the server if the card was merely UPDATED rather than
     // resolved. The Inbox already hides itself on ERROR; this is the same
     // rule at the action itself (codex P1).
-    val enabled = !busy && failures.isEmpty() && host.store.connection == us.fatykhov.nous.companion.core.Connection.LIVE
+    // And one answer per card at a time, also when the card was left and opened again.
+    val enabled = host.surfaceId !in host.graph.sending && failures.isEmpty() && host.store.connection == us.fatykhov.nous.companion.core.Connection.LIVE
     val onClick: () -> Unit = {
         error = ""
         val action = node.props["action"] as? JsonObject
@@ -228,14 +235,19 @@ fun ButtonView(node: Node.Render) {
         val ev = action?.get("event") as? JsonObject
         if (fc != null) {
             try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { error = "action failed" }
-        } else if (ev != null) {
+        } else if (ev != null && host.surfaceId !in host.graph.sending) {   // two buttons can be pressed before the card is drawn again
             val name = ev.str("name") ?: ""
             val ctxObj = buildJsonObject { ((ev["context"] as? JsonObject) ?: JsonObject(emptyMap())).forEach { (k, v) -> host.resolve(v, node.scope, pressed = true)?.let { put(k, it) } } }
             busy = true
+            host.graph.sending[host.surfaceId] = Unit
             scope.launch {
-                val r = host.engine.postAction(host.surfaceId, name, node.componentId, ctxObj)
-                if (!r.ok) { error = r.message; refusal = r.refusal }
-                busy = false
+                try {
+                    val r = host.engine.postAction(host.surfaceId, name, node.componentId, ctxObj)
+                    if (!r.ok) { error = r.message; refusal = r.refusal }
+                } finally {
+                    host.graph.sending.remove(host.surfaceId)
+                    busy = false
+                }
             }
         }
     }

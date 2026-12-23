@@ -1,15 +1,18 @@
 package us.fatykhov.nous.companion
 
+import android.app.Notification
+import android.app.NotificationManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -34,6 +37,8 @@ import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Pointer
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.push.PushManager
+import us.fatykhov.nous.companion.push.TokenState
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 
@@ -67,6 +72,11 @@ class OpenScreensTest {
         rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"/sum","value":"new sum"}}""") }
         rule.onNodeWithText("new sum").assertExists()
         rule.onNodeWithText("old sum").assertDoesNotExist()
+    }
+
+    @Test fun a_numbered_list_starts_at_its_first_number() {
+        rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"s","components":[{"id":"note","component":"Text","text":"3. third\n4. fourth"}]}}""") }
+        for (number in listOf("3. ", "4. ")) rule.onNodeWithText(number).assertExists()
     }
 
     @Test fun a_card_shows_changed_and_added_parts() {
@@ -119,7 +129,7 @@ class OpenScreensTest {
         rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"/rows/1/name","value":"second"}}""") }
         rule.onNodeWithText("second").assertExists()
         assertEquals("one of three rows changed", 4, row.draws)
-        rule.onNodeWithContentDescription("textfield:name").performTextInput("Ada")
+        rule.onNodeWithTag("textfield:name").performTextInput("Ada")
         rule.runOnIdle { receive("""{"createSurface":{"surfaceId":"t","catalogId":"c","components":[],"dataModel":{}}}""") }
         rule.onNodeWithText("Ada").assertExists()
         assertEquals("typing and another card change no row", 4, row.draws)
@@ -131,7 +141,7 @@ class OpenScreensTest {
         val inside = Counted(parsed("""{"id":"inside","component":"Text","text":{"path":"/sum"}}"""))
         rule.runOnIdle { show(JsonObject(inside), """{"id":"note","component":"Section","child":"inside"}""") }
         rule.onAllNodesWithText("old sum").assertCountEquals(2)
-        rule.onNodeWithContentDescription("textfield:name").performTextInput("Ada")
+        rule.onNodeWithTag("textfield:name").performTextInput("Ada")
         rule.onNodeWithText("Ada").assertExists()
         assertEquals(1, inside.draws)
     }
@@ -153,7 +163,7 @@ class OpenScreensTest {
         painted()
         rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"s","path":"/sum","value":"new sum"}}""") }
         assertEquals("a value changed in one of two sections", 1, painted())
-        rule.onNodeWithContentDescription("slider:size").performClick()
+        rule.onNodeWithTag("slider:size").performClick()
         assertEquals("a slider moved in one of two sections", 1, painted())
     }
 
@@ -210,16 +220,82 @@ class OpenScreensTest {
         }
     }
 
+    /** What uiautomator is told about the part with this tag. */
+    private fun resourceId(tag: String): String? {
+        val node = rule.onNodeWithTag(tag).fetchSemanticsNode()
+        return (node.root as ViewRootForTest).view.accessibilityNodeProvider.createAccessibilityNodeInfo(node.id)?.viewIdResourceName
+    }
+
+    @Test fun a_test_tag_is_the_resource_id_also_in_a_dialog() {
+        rule.runOnIdle {
+            receive("""{"updateComponents":{"surfaceId":"s","components":[
+                {"id":"note","component":"Modal","trigger":"more","content":"inside"},
+                {"id":"more","component":"Text","text":"More"},
+                {"id":"inside","component":"TextField","label":"Inside","value":{"path":"/name"}}]}}""")
+        }
+        assertEquals("textfield:name", resourceId("textfield:name"))
+        rule.onNodeWithTag("modal-trigger:note").performClick()
+        assertEquals("textfield:inside", resourceId("textfield:inside"))
+    }
+
     @Test fun text_typed_key_by_key_stays_whole() {
-        for (key in listOf("A", "d", "a")) rule.onNodeWithContentDescription("textfield:name").performTextInput(key)
+        for (key in listOf("A", "d", "a")) rule.onNodeWithTag("textfield:name").performTextInput(key)
         rule.onNodeWithText("Ada").assertExists()
         assertEquals(JsonPrimitive("Ada"), Pointer.get(graph.store.surfaces["s"]!!.dataModel, "/name"))
+    }
+
+    /** An app that is only a footer. All apps give their footer the same id. */
+    private fun receiveApp(id: String) = receive("""{"createSurface":{"surfaceId":"$id","catalogId":"c","components":[
+        {"id":"root","component":"Column","children":["footer"]},{"id":"footer","component":"AppFooter"}]}}""")
+
+    @Test fun a_question_stays_with_the_card_it_was_asked_on() {
+        rule.runOnIdle { receiveApp("a"); receiveApp("b"); route = Route.Surface("a") }
+        rule.onNodeWithText("close").performClick()
+        rule.onNodeWithText("sure? close").assertExists()
+        rule.runOnIdle { route = Route.Surface("b") }
+        rule.onNodeWithText("close").assertExists()
+        rule.onNodeWithText("sure? close").assertDoesNotExist()
     }
 
     @Test fun a_button_pauses_when_the_connection_is_lost() {
         rule.onNodeWithText("Go").assertIsEnabled()
         rule.runOnIdle { graph.store.connection = Connection.ERROR }
         rule.onNodeWithText("Go").assertIsNotEnabled()
+    }
+
+    @Test fun a_card_that_is_not_here_is_gone_only_with_a_connection_and_keeps_its_notification() {
+        val app = ApplicationProvider.getApplicationContext<TestApp>()
+        val nm = app.getSystemService(NotificationManager::class.java)
+        nm.notify("nope", PushManager.NOTIF_ID, Notification.Builder(app, PushManager.CHANNEL_APPROVALS).setContentTitle("t").build())
+        rule.runOnIdle { route = Route.Surface("nope"); graph.store.connection = Connection.ERROR }
+        rule.onNodeWithText("Can't reach Nous").assertExists()
+        rule.onNodeWithText("This card is no longer live").assertDoesNotExist()
+        assertEquals(1, shadowOf(nm).size())
+        rule.runOnIdle { graph.store.connection = Connection.LIVE }
+        rule.onNodeWithText("This card is no longer live").assertExists()
+        assertEquals(1, shadowOf(nm).size())
+    }
+
+    @Test fun a_footer_pauses_when_the_connection_is_lost() {
+        rule.runOnIdle { receiveApp("a"); route = Route.Surface("a") }
+        for (label in listOf("close", "refresh")) rule.onNodeWithText(label).assertIsEnabled()
+        rule.runOnIdle { graph.store.connection = Connection.ERROR }
+        for (label in listOf("close", "refresh")) rule.onNodeWithText(label).assertIsNotEnabled()
+    }
+
+    @Test fun close_all_pauses_while_the_app_connects() {
+        rule.runOnIdle { receiveApp("x:y:micro_app:1"); receiveApp("x:y:micro_app:2"); route = Route.Inbox }
+        rule.onNodeWithText("close all apps (2)").assertIsEnabled()
+        rule.runOnIdle { graph.store.connection = Connection.CONNECTING }
+        rule.onNodeWithText("close all apps (2)").assertIsNotEnabled()
+    }
+
+    @Test fun settings_show_a_new_push_error() {
+        rule.runOnIdle { route = Route.Settings }
+        try {
+            rule.runOnIdle { TokenState.lastError = "boom" }
+            rule.onNodeWithText("boom").assertExists()
+        } finally { TokenState.lastError = null }
     }
 
     @Test fun settings_show_a_lost_connection() {

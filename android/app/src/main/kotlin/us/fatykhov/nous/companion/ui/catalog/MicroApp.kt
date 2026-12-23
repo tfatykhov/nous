@@ -21,16 +21,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
@@ -41,6 +43,7 @@ import kotlinx.serialization.json.put
 import us.fatykhov.nous.companion.core.Activity
 import us.fatykhov.nous.companion.core.ActivityKind
 import us.fatykhov.nous.companion.core.ActivityRules
+import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.FreshnessFormatter
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Node
@@ -52,11 +55,13 @@ import us.fatykhov.nous.companion.ui.Render
 import us.fatykhov.nous.companion.ui.rememberShown
 import us.fatykhov.nous.companion.ui.str
 
-/** A clock that ticks fast only while something is being counted (web: 1 s working, 30 s idle). */
+/** A clock that ticks fast only while something is being counted (web: 1 s working, 30 s idle). Read again on every return to the app: the wait does not count the phone's sleep. */
 @Composable
 private fun rememberNow(fast: Boolean): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(fast) { while (true) { delay(if (fast) 1000 else 30_000); now = System.currentTimeMillis() } }
+    val life = LocalLifecycleOwner.current
+    LaunchedEffect(fast, life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        while (true) { now = System.currentTimeMillis(); delay(if (fast) 1000 else 30_000) } } }
     return now
 }
 
@@ -74,7 +79,7 @@ fun AppHeaderView(node: Node.Render) {
     val meta = metaOf(host)
     val pending = ActivityRules.pendingActionOf(meta)
     val activityNow = host.store.activity[host.surfaceId] != null || pending != null
-    val now = rememberNow(fast = activityNow)
+    val now = rememberNow(fast = activityNow || System.currentTimeMillis() - (host.store.doneAt[host.surfaceId] ?: 0L) < ActivityRules.DONE_FLASH_MS)
     val activity = activityOf(host, now)
     val flashing = activity == null && now - (host.store.doneAt[host.surfaceId] ?: 0L) < ActivityRules.DONE_FLASH_MS
     val pendingStale = pending != null && !ActivityRules.pendingIsFresh(pending, now)
@@ -94,7 +99,7 @@ fun AppHeaderView(node: Node.Render) {
             else -> freshness.label to (if (freshness.stale) t.warn else t.muted)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(stamp, color = color, fontFamily = t.mono, fontSize = 12.sp, modifier = Modifier.semantics { contentDescription = "stamp" })
+            Text(stamp, color = color, fontFamily = t.mono, fontSize = 12.sp, modifier = Modifier.testTag("stamp"))
             if (note.isNotEmpty()) Text(note, color = t.muted, fontSize = 12.sp)
         }
     }
@@ -105,7 +110,7 @@ fun AppHeaderView(node: Node.Render) {
 @Composable
 fun AppFooterView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
-    val scope = rememberCoroutineScope()
+    val scope = host.graph.mainScope   // the screen's own scope would cancel the call when the app is left
     var error by remember { mutableStateOf("") }
     var refusal by remember { mutableStateOf<us.fatykhov.nous.companion.core.Refusal?>(null) }
     var closing by remember { mutableStateOf(false) }
@@ -122,7 +127,8 @@ fun AppFooterView(node: Node.Render) {
     val actionError = (meta as? JsonObject)?.get("actionError")?.stringOrNull ?: ""
     val activity = host.store.activity[host.surfaceId]
     val inFlight = activity != null
-    val locked = inFlight || closing || pendingFresh
+    val live = host.store.connection == Connection.LIVE   // actions pause while not LIVE, as in ButtonView
+    val locked = !live || inFlight || closing || pendingFresh
     // The hold bound (web: the footer's own timeout): past HOLD_WAIT_MS the record releases without claiming success.
     LaunchedEffect(activity?.token, activity?.holdSince) {
         val a = activity ?: return@LaunchedEffect
@@ -136,9 +142,10 @@ fun AppFooterView(node: Node.Render) {
     }
     val refine = opts("refineOptions"); val actions = opts("agentActions")
     val showRefresh = (node.props["showRefresh"] as? JsonPrimitive)?.content != "false"
-    fun act(id: String) { if (locked) return; error = ""; val token = host.store.beginActivity(host.surfaceId, ActivityKind.ACT, id)
+    fun taken() = closing || host.store.activity[host.surfaceId] != null   // read at the tap: two buttons can be pressed before the footer is drawn again
+    fun act(id: String) { if (locked || taken()) return; error = ""; val token = host.store.beginActivity(host.surfaceId, ActivityKind.ACT, id)
         scope.launch { var held = false; try { val r = host.engine.postAction(host.surfaceId, "app.act", node.componentId, buildJsonObject { put("actionId", id) }); if (r.ok) held = host.store.holdForStamp(host.surfaceId, token) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
-    fun call(name: String, args: JsonObject, kind: ActivityKind, id: String) { if (locked) return; error = ""; val token = host.store.beginActivity(host.surfaceId, kind, id)
+    fun call(name: String, args: JsonObject, kind: ActivityKind, id: String) { if (locked || taken()) return; error = ""; val token = host.store.beginActivity(host.surfaceId, kind, id)
         scope.launch { var held = false; try { val r = host.engine.callAgentFunction(host.surfaceId, name, args); if (r.ok) held = host.store.holdForModel(host.surfaceId, token, ActivityRules.responseSeq(r.value)) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
     @Composable fun Ctl(label: String, pressed: Boolean, enabled: Boolean, primary: Boolean = false, onClick: () -> Unit) {
         us.fatykhov.nous.companion.ui.NousButton(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(999.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
@@ -151,7 +158,8 @@ fun AppFooterView(node: Node.Render) {
             for ((id, label) in actions) Ctl(label, pressed = (pendingFresh && pending?.id == id) || (activity?.kind == ActivityKind.ACT && activity.id == id), enabled = !locked, primary = true) { act(id) }
             for ((id, label) in refine) Ctl(label, pressed = activity?.kind == ActivityKind.REFINE && activity.id == id, enabled = !locked) { call("app.refine", buildJsonObject { put("id", id) }, ActivityKind.REFINE, id) }
             if (showRefresh) Ctl(if (activity?.kind == ActivityKind.REFRESH) "Refreshing" else "refresh", pressed = activity?.kind == ActivityKind.REFRESH, enabled = !locked) { call("app.refresh", JsonObject(emptyMap()), ActivityKind.REFRESH, "refresh") }
-            Ctl(if (armed && closeArm.armed) "sure? close" else "close", pressed = false, enabled = !inFlight && !closing) {
+            Ctl(if (armed && closeArm.armed) "sure? close" else "close", pressed = false, enabled = live && !inFlight && !closing) {
+                if (taken()) return@Ctl
                 val ids = closeArm.tap(listOf(host.surfaceId)); armed = ids == null
                 if (ids != null) { closing = true; scope.launch { val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap())); if (!r.ok) { error = r.message; refusal = r.refusal; closing = false } } }
             }
@@ -174,7 +182,7 @@ fun SectionView(node: Node.Render) {
     // Read through rememberShown: a Section that reads the store itself is built again with every change, and Compose then
     // builds its child again too, with the chart or table in it, although nothing in them changed.
     val dimmed = rememberShown(host, now) { host.store.activity[host.surfaceId] != null || ActivityRules.pendingActivity(metaOf(host), now) != null }
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
     val collapsible = layout == "accordion"
     // A layer of its own: a change in one section does not paint the others again.
     Column(modifier = Modifier.fillMaxWidth().then(if (model) Modifier.border(1.dp, t.warn, RoundedCornerShape(8.dp)).padding(8.dp) else Modifier).graphicsLayer { alpha = if (dimmed) 0.72f else 1f }, verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -3,6 +3,9 @@ package us.fatykhov.nous.companion.push
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -29,7 +32,7 @@ class PushManager(private val context: Context, private val settings: Settings, 
         fun channelFor(priority: Int) = when (priority) { 2 -> CHANNEL_APPROVALS; 1 -> CHANNEL_UPDATES; else -> CHANNEL_GENERAL }
     }
 
-    @Volatile var status: String = "not configured"; private set
+    var status by mutableStateOf("not configured"); private set
 
     fun initialiseIfConfigured() {
         ensureChannels()
@@ -78,11 +81,13 @@ class PushManager(private val context: Context, private val settings: Settings, 
         WorkManager.getInstance(context).cancelUniqueWork("push-token")
     }
 
-    fun notificationsEnabled(): Boolean {
-        val nm = NotificationManagerCompat.from(context)
-        if (!nm.areNotificationsEnabled()) return false
-        val ch = nm.getNotificationChannel(CHANNEL_UPDATES)
-        return ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
+    /** What Nous is told. One channel that is off does not count: Nous would send nothing at all, and Android blocks that channel itself. */
+    fun notificationsEnabled() = NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    /** Whether a new approval alerts the owner: notifications are allowed and the Approvals channel is neither off nor silent. */
+    fun approvalsRing(): Boolean {
+        val ch = NotificationManagerCompat.from(context).getNotificationChannel(CHANNEL_APPROVALS)
+        return notificationsEnabled() && (ch == null || ch.importance >= NotificationManager.IMPORTANCE_DEFAULT)
     }
 
     private fun ensureChannels() {

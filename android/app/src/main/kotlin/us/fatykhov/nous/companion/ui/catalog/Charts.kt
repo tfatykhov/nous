@@ -21,7 +21,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,7 +52,7 @@ private fun SeriesState(series: ReadSeries, kind: Degenerate): Boolean {
         kind == Degenerate.EMPTY -> series.reason ?: "no data"
         else -> return false
     }
-    Text(msg, color = t.muted, fontSize = 12.sp, modifier = Modifier.semantics { contentDescription = "series-state" })
+    Text(msg, color = t.muted, fontSize = 12.sp, modifier = Modifier.testTag("series-state"))
     return true
 }
 
@@ -68,7 +71,7 @@ private fun DrawScope.drawSegments(segments: List<String>, color: Color, width: 
 
 /** The sparkline body shared by Sparkline and MetricCard (web: SparkSvg). */
 @Composable
-fun SparkCanvas(series: ReadSeries, tone: Tone, trendline: Boolean, height: Int = 40) {
+fun SparkCanvas(label: String, series: ReadSeries, tone: Tone, trendline: Boolean, height: Int = 40) {
     val t = LocalNousTheme.current
     val w = 260.0; val pad = 6.0
     val finite = Chart.seriesValues(series.points)
@@ -80,7 +83,7 @@ fun SparkCanvas(series: ReadSeries, tone: Tone, trendline: Boolean, height: Int 
     val focus = Chart.focusStartIndex(series.points, series.focusFrom)
     val last = finite.lastOrNull()
     val lastIsolated = finite.size == 1 || (finite.size > 1 && finite[finite.size - 1].i != finite[finite.size - 2].i + 1)
-    Canvas(modifier = Modifier.fillMaxWidth().height(height.dp).semantics { contentDescription = "sparkline" }) {
+    Canvas(modifier = Modifier.fillMaxWidth().height(height.dp).testTag("sparkline").semantics { contentDescription = label.ifEmpty { "Trend" }; role = Role.Image }) {
         val sx = size.width / w.toFloat(); val sy = size.height / height.toFloat()
         if (focus != null) drawRect(t.accentGlow, topLeft = Offset(x(focus).toFloat() * sx, 0f), size = size.copy(width = size.width - x(focus).toFloat() * sx))
         if (domain.zeroBreak) drawLine(t.muted, Offset(0f, size.height), Offset(6f * sx, size.height - 4f * sy), strokeWidth = 1f)   // `~` break marker
@@ -97,12 +100,13 @@ fun SparklineView(node: Node.Render) {
     val values = Chart.seriesValues(series.points).map { it.v }
     val kind = Chart.classify(values)
     val tone = Chart.normalizeTone(node.props["tone"])
+    val label = Functions.toDisplayString(node.props["label"])
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(Functions.toDisplayString(node.props["label"]), color = t.muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(label, color = t.muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
             values.lastOrNull()?.let { Text(Chart.formatTick(it) + series.unit, color = t.text, fontFamily = t.mono, fontSize = 13.sp) }
         }
-        if (!SeriesState(series, kind)) SparkCanvas(series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true")
+        if (!SeriesState(series, kind)) SparkCanvas(label, series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true")
         val dropped = Chart.countDropped(series.points, listOf("v"))
         if (dropped > 0) Text("$dropped reading${if (dropped == 1) "" else "s"} missing", color = t.muted, fontSize = 11.sp)
         series.downsampledFrom?.let { Text("downsampled from $it", color = t.muted, fontSize = 11.sp) }
@@ -120,9 +124,10 @@ fun LineChartView(node: Node.Render) {
     val w = 320.0; val h = 160.0; val padL = 34.0; val padR = 8.0; val padT = if (node.props.str("yLabel") != null) 20.0 else 8.0; val padB = 22.0
     val px: (Int) -> Double = { i -> val usable = w - padL - padR; if (series.points.size <= 1) padL + usable / 2 else padL + usable * i / (series.points.size - 1) }
     val py: (Double) -> Double = { v -> val usable = h - padT - padB; val span = (domain.max - domain.min).let { if (it == 0.0) 1.0 else it }; padT + usable * (1 - (v - domain.min) / span) }
+    val label = Functions.toDisplayString(node.props["label"])
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(Functions.toDisplayString(node.props["label"]), color = t.muted, fontSize = 12.sp)
-        if (!SeriesState(series, kind)) Canvas(modifier = Modifier.fillMaxWidth().height(160.dp).semantics { contentDescription = "linechart" }) {
+        Text(label, color = t.muted, fontSize = 12.sp)
+        if (!SeriesState(series, kind)) Canvas(modifier = Modifier.fillMaxWidth().height(160.dp).testTag("linechart").semantics { contentDescription = label.ifEmpty { "Line chart" }; role = Role.Image }) {
             val sx = size.width / w.toFloat(); val sy = size.height / h.toFloat()
             for (tick in Chart.ticks(domain, 3)) { val yy = py(tick).toFloat() * sy; drawLine(t.chartGrid, Offset(padL.toFloat() * sx, yy), Offset(size.width - padR.toFloat() * sx, yy), 1f) }
             specs.forEachIndexed { si, s ->

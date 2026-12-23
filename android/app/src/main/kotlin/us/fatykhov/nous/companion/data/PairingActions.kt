@@ -10,12 +10,13 @@ import us.fatykhov.nous.companion.core.Pairing
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.RedeemOutcome
 import us.fatykhov.nous.companion.push.Notifications
+import us.fatykhov.nous.companion.push.TokenState
 
 /**
  * Pair, Unpair and Disconnect, run on the app's scope rather than a screen's,
  * and one at a time.
  *
- * The app's scope: leaving Settings or turning the phone while the server
+ * The app's scope: leaving Settings or a change to dark mode while the server
  * answers would otherwise cancel the work halfway. A code the server already
  * redeemed would leave a live device whose token the phone never stored, and
  * an unpair stopped after the push row was deleted would leave the phone
@@ -61,6 +62,7 @@ class PairingActions(private val graph: AppGraph) {
     fun unpair() = enqueue(Op.UNPAIR) {
         if (!graph.settings.configured || graph.credential.pairedFor(graph.settings.baseUrl) == null) return@enqueue null
         val report = Pairing.unpair(graph.http, graph.settings.installationId, paired = true, forget = { graph.credential.clear() })
+        TokenState.registeredAt = null
         reconnectIfForeground()
         if (report.revoked) State(note = PairingWords.UNPAIRED) else State(note = PairingWords.UNPAIRED_UNCONFIRMED, isError = true)
     }
@@ -75,6 +77,7 @@ class PairingActions(private val graph: AppGraph) {
         graph.engine.stop()
         graph.push.cancelRegistration()   // a registration still waiting must not put the row back
         Pairing.unpair(graph.http, graph.settings.installationId, paired = graph.credential.pairedFor(graph.settings.baseUrl) != null, forget = { graph.credential.clear() })
+        TokenState.registeredAt = null
         Notifications.cancelAll(graph.appContext)
         graph.credential.clear()
         graph.settings.clear()

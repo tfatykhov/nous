@@ -25,8 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
 /**
@@ -105,7 +104,7 @@ fun NousButton(
         CompositionLocalProvider(LocalButtonInk provides if (enabled && !busy) ink else ink.copy(alpha = 0.5f)) {
             if (busy) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp).semantics { contentDescription = "busy" },
+                    modifier = Modifier.size(14.dp).testTag("busy"),
                     color = ink, strokeWidth = 2.dp,
                 )
                 Spacer(Modifier.width(8.dp))

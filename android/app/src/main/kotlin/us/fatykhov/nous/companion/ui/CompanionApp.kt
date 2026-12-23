@@ -1,7 +1,9 @@
 package us.fatykhov.nous.companion.ui
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,18 +35,24 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -58,7 +66,6 @@ import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.SurfaceState
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.DeviceCredential
-import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.TokenState
 
 /** Android 16+ runtime permission for private / link-local / CGNAT addresses; a string so older compile targets need no constant. */
@@ -84,17 +91,18 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // stayed (on-device report). This state is what flips the shell.
     var configured by remember { mutableStateOf(graph.settings.configured) }
     // A Disconnect finishes on the app's scope, possibly after this screen was rebuilt
-    // (a rotation): read the settings again whenever that work changes state.
+    // (a change to dark mode): read the settings again whenever that work changes state.
     val pairingWork = graph.pairing.state
     LaunchedEffect(pairingWork) { if (configured && !graph.settings.configured) { configured = false; navigate(Route.Inbox) } }
     NousThemed(t) {
         CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }) {
-            Box(Modifier.fillMaxSize().background(t.bg).safeDrawingPadding()) {
+            // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
+            Box(Modifier.fillMaxSize().background(t.bg).safeDrawingPadding().semantics { testTagsAsResourceId = true }) {
                 if (!configured) ConnectScreen(graph) { configured = true; navigate(Route.Inbox) }
                 else when (route) {
                     Route.Inbox -> InboxScreen(graph, navigate)
                     Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Inbox) }) { navigate(Route.Inbox) }
-                    is Route.Surface -> SurfaceScreen(graph, route.id) { navigate(Route.Inbox) }
+                    is Route.Surface -> key(route.id) { SurfaceScreen(graph, route.id) { navigate(Route.Inbox) } }
                 }
             }
         }
@@ -140,15 +148,16 @@ fun fieldColors(): androidx.compose.material3.TextFieldColors {
 @Composable
 fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
     val t = LocalNousTheme.current
-    var url by remember { mutableStateOf(graph.settings.baseUrl.ifEmpty { "https://" }) }
-    var name by remember { mutableStateOf(graph.settings.deviceName) }
+    var url by rememberSaveable { mutableStateOf(graph.settings.baseUrl.ifEmpty { "https://" }) }
+    var name by rememberSaveable { mutableStateOf(graph.settings.deviceName) }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // Granting notifications after the token Worker already ran would leave the
-    // server holding notifications_enabled=false for the rest of the session;
-    // re-register from the result (codex P2).
-    val askNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { graph.push.registerIfPossible() }
+    // server holding notifications_enabled=false for the rest of the session.
+    // `MainActivity.onResume` registers again when the dialog closes; a callback
+    // here may never run, because this screen can be gone by then.
+    val askNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // Android 16+ (API 36) gates private / link-local / CGNAT addresses behind a
     // runtime permission — and a Tailscale host IS one (100.64/10 or *.ts.net).
     // Ask before the probe, and continue the probe from the result either way:
@@ -217,7 +226,6 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     var closeAllArmed by remember { mutableStateOf(false) }
     // Disarm on a timer; the getter alone never recomposed, so "sure?" could stay up indefinitely (codex P2).
     LaunchedEffect(closeAllArmed) { if (closeAllArmed) { delay(Shell.CLOSE_ALL_ARM_MS); closeAllArmed = false; closeAll.disarm() } }
-    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Nous", color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -225,15 +233,26 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
             Spacer(Modifier.width(8.dp))
             TextButton(onClick = { navigate(Route.Settings) }) { Text("Settings", color = t.accent) }
         }
-        if (conn == Connection.ERROR) NotConnected(graph) { navigate(Route.Settings) } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Read again whenever the window gets the focus back: the owner may come from the system's notification settings.
+        val focused = LocalWindowInfo.current.isWindowFocused
+        val rings = remember(focused) { graph.push.approvalsRing() }
+        if (!rings) {
+            val context = LocalContext.current
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                Text("This phone won't alert you to approvals: notifications are off or silent.", color = t.warn, fontSize = 13.sp)
+                TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }, contentPadding = PaddingValues(0.dp)) { Text("Open notification settings", color = t.accent, fontSize = 13.sp) }
+            }
+        }
+        if (conn == Connection.ERROR) NotConnected(graph, rings) { navigate(Route.Settings) } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (feed.isEmpty()) Text(if (conn == Connection.LIVE) "Nothing needs you right now. Surfaces Nous pushes — escalations, action reviews, triage — appear here." else "Connecting…", color = t.muted, fontSize = 15.sp, modifier = Modifier.padding(top = 24.dp))
             val micro = feed.filter { Shell.kindOf(it.surfaceId) == "micro_app" }
             for (s in feed) SurfaceRow(graph, s) { navigate(Route.Surface(s.surfaceId)) }
             if (micro.size >= 2) NousButton(onClick = {
                 val ids = closeAll.tap(micro.map { it.surfaceId })
                 closeAllArmed = ids == null
-                if (ids != null) scope.launch { for (id in ids) if (graph.store.surfaces.containsKey(id)) graph.engine.postAction(id, "app.close", "footer", JsonObject(emptyMap())) }
-            }, modifier = Modifier.fillMaxWidth()) {
+                // One launch per app, on the app's scope: every request is made in this tap, and leaving the list stops none of them.
+                ids?.forEach { id -> if (graph.store.surfaces.containsKey(id)) graph.mainScope.launch { graph.engine.postAction(id, "app.close", "footer", JsonObject(emptyMap())) } }
+            }, enabled = conn == Connection.LIVE, modifier = Modifier.fillMaxWidth()) {
                 Text(if (closeAllArmed && closeAll.armed) "sure? close ${closeAll.armedIds.size} apps" else "close all apps (${micro.size})", color = t.accent)
             }
             Spacer(Modifier.height(24.dp))
@@ -284,7 +303,7 @@ private fun NotPaired(refused: Refusal, openSettings: () -> Unit) {
 }
 
 @Composable
-private fun NotConnected(graph: AppGraph, openSettings: () -> Unit) {
+private fun NotConnected(graph: AppGraph, rings: Boolean, openSettings: () -> Unit) {
     val t = LocalNousTheme.current
     graph.engine.refused?.let { NotPaired(it, openSettings); return }
     if (graph.needsHttps()) {
@@ -297,10 +316,10 @@ private fun NotConnected(graph: AppGraph, openSettings: () -> Unit) {
         }
         return
     }
-    Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(32.dp))
         Text("Can't reach Nous", color = t.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text("This phone isn't on your tailnet. Turn on Tailscale, then try again. Notifications still arrive while you're away.", color = t.soft, fontSize = 15.sp)
+        Text("This phone isn't on your tailnet. Turn on Tailscale, then try again." + (if (rings) " Notifications still arrive while you're away." else ""), color = t.soft, fontSize = 15.sp)
         NousButton(onClick = { graph.engine.connect() }, kind = ButtonKind.Primary, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(14.dp)) { Text("Retry", color = t.onAccent, fontWeight = FontWeight.SemiBold) }
         graph.engine.lastError?.let { Text(it, color = t.muted, fontSize = 12.sp) }
         Text("Cards aren't shown while disconnected, so nothing here is ever out of date.", color = t.muted, fontSize = 13.sp)
@@ -325,9 +344,11 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
             }
             val refused = graph.engine.refused
             if (refused != null) {
-                // Refused for the device proof: no stale card, and not "no longer live" either
-                // (that branch would also clear the card's notification).
+                // Refused for the device proof: no stale card, and not "no longer live" either.
                 NotPaired(refused, LocalOpenSettings.current)
+            } else if (s == null && graph.store.connection == Connection.ERROR) {
+                val focused = LocalWindowInfo.current.isWindowFocused
+                NotConnected(graph, remember(focused) { graph.push.approvalsRing() }, LocalOpenSettings.current)
             } else if (s == null || graph.store.connection == Connection.RESYNCING) {
                 // R16/R17: absent after hydration → not-found; resyncing → nothing presented as current.
                 Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -335,8 +356,7 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
                     if (graph.store.connection == Connection.RESYNCING || graph.store.connection == Connection.CONNECTING) Text("Connecting…", color = t.muted)
                     else {
                         Text("This card is no longer live", color = t.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        Text("Surface not found — it may have resolved or expired. Its notification has been cleared.", color = t.soft, fontSize = 15.sp)
-                        LaunchedEffect(id) { Notifications.cancel(graph.appContext, id) }
+                        Text("Surface not found — it may have resolved or expired.", color = t.soft, fontSize = 15.sp)
                     }
                 }
             } else {
@@ -371,8 +391,11 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
         }
         PairingSection(graph)
         Section("Notifications") {
+            // Asked again when the window gets the focus back: the answer changes in the system's settings.
+            val focused = LocalWindowInfo.current.isWindowFocused
+            val allowed = remember(focused) { graph.push.notificationsEnabled() }
             KV("Push", graph.push.status); KV("Registered", TokenState.registeredAt?.let { java.text.DateFormat.getTimeInstance().format(it) } ?: "—")
-            KV("System permission", if (graph.push.notificationsEnabled()) "Allowed" else "Blocked")
+            KV("System permission", if (allowed) "Allowed" else "Blocked")
             TokenState.lastError?.let { KV("Last error", it) }
             NousButton(onClick = { scope.launch { graph.push.refreshConfig(); val r = runCatching { graph.http.postJson("/a2ui/push/test", """{"installation_id":"${graph.settings.installationId}"}""") }.getOrNull()
                 testMsg = when {
@@ -410,7 +433,7 @@ private fun PairingSection(graph: AppGraph) {
     val t = LocalNousTheme.current
     val credVersion by rememberCredentialVersion(graph.credential)
     val paired = remember(credVersion) { graph.credential.pairedFor(graph.settings.baseUrl) }
-    var code by remember { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
     // The work runs on the app's scope (PairingActions), so it finishes if this screen goes away.
     val work = graph.pairing.state
     val busy = work.busy
