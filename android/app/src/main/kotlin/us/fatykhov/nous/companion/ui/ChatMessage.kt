@@ -258,7 +258,8 @@ private fun CardPlace(graph: AppGraph, part: ChatPart.Surface, messageId: Long, 
     val closed = rememberShown(graph, part) { part.state == "closed" && part.surfaceId !in graph.sending }
     val height = remember { intArrayOf(0) }
     // By all that [ChatCard] chooses by. Not with every change of height: a section that the reader folds has to get lower.
-    val least = remember(moved, here, answered, closed) { if (place.following) 0 else height[0] }
+    // Compose ends the app at a minimum of more than 262,142 pixels, and a card can be taller.
+    val least = remember(moved, here, answered, closed) { if (place.following) 0 else minOf(height[0], 200_000) }
     Box(Modifier.heightIn(min = with(LocalDensity.current) { least.toDp() }).onSizeChanged { height[0] = it.height }, propagateMinConstraints = true) {
         ChatCard(graph, part, messageId, moved, { toNewest(part.surfaceId) }, open)
     }

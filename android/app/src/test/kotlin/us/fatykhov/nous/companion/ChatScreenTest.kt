@@ -39,6 +39,11 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -624,6 +629,19 @@ class ChatScreenTest {
         hold(talk("closed") + talk(27L..60L))
         staysPut("question 23") { rule.runOnIdle { graph.sending.remove("s") } }
         rule.onNodeWithText("row a", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun a_very_tall_card_can_be_answered() {
+        receiveCard()
+        graph.store.apply(null, buildJsonObject { putJsonObject("updateComponents") {
+            put("surfaceId", "s"); putJsonArray("components") { addJsonObject { put("id", "root"); put("component", "Text"); put("text", "W\n".repeat(40_000)) } }
+        } })
+        hold(talk(1L..2L) + yours(3, "q") + reply(4, card()) + talk(5L..6L))
+        rule.runOnIdle { place.following = false; place.list.requestScrollToItem(3) }
+        open()
+        place.list.layoutInfo.run { assertTrue("the card is not tall enough", visibleItemsInfo.maxOf { it.size } > 262_142) }
+        rule.runOnIdle { graph.store.keepAnswered("s", Answered("Three rooms", "Yes", "2026-12-22T14:05:00+00:00")) }
+        rule.onNodeWithText("You answered: Yes", substring = true).assertExists()
     }
 
     @Test fun a_section_that_the_reader_folds_gets_lower() {
