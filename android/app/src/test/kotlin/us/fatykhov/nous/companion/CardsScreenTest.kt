@@ -7,8 +7,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DarkMode
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
@@ -17,17 +23,25 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.then
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
@@ -46,6 +60,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -275,6 +290,139 @@ class CardsScreenTest {
         rule.runOnIdle { press.forEach { it() } }
         await { graph.sending.isEmpty() && presses.isNotEmpty() }
         assertEquals(listOf("0"), presses.map { it.third["optionId"]!!.jsonPrimitive.content })
+    }
+
+    // --------------------------------------------------------- after the answer
+
+    private fun later() = """{"ok":true,"message":"deferred, the card stays","resolved":false}"""
+
+    @Test fun answered_card_stays_until_you_leave() {
+        answering()
+        approval("1", "Send the December newsletter?", "Send it", "Don't send")
+        approval("2", "Which story should lead the page?", "Harbour at night", "Old town stairs")
+        show()
+        words("Send it").performClick()
+        awaitText("You answered: Send it.")
+        rule.onNodeWithText("Nous has your answer. ", substring = true).assertExists()
+        assertTrue("in its place", bounds("Send the December newsletter?").top < bounds("Which story should lead the page?").top)
+        words("Don't send").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Cards, 1 needs you").assertExists()
+        rule.runOnIdle { receive("""{"deleteSurface":{"surfaceId":"${gate("1")}"}}""") }   // the stream says it too
+        words("You answered: Send it.").assertExists()
+        rule.runOnIdle { route = Route.Settings }
+        rule.runOnIdle { route = Route.Inbox }
+        words("Which story should lead the page?").assertExists()
+        words("Send the December newsletter?").assertDoesNotExist()
+        assertEquals(listOf(gate("1") to "approval.choose"), presses.map { it.first to it.second })
+    }
+
+    @Test fun the_answer_drops_recommended() {
+        answering()
+        approval("1", "Send the December newsletter?", "Send it (recommended)", "Don't send")
+        show()
+        words("Send it (recommended)").performClick()
+        awaitText("You answered: Send it.")
+    }
+
+    @Test fun a_typed_answer_is_told_as_it_was_typed() {
+        answering()
+        question("1", "Which evening suits the dinner?")
+        show()
+        rule.onNode(hasSetTextAction()).performTextInput("Friday at seven.")
+        words("Send answer").performClick()
+        awaitText("You answered: Friday at seven.")
+        words("Question from Nous").assert(isHeading)
+        assertEquals("Friday at seven.", presses.single().third["text"]!!.jsonPrimitive.content)
+    }
+
+    /** Nous refuses, or the card just stays open: nothing is kept as an answer, and the card still waits. */
+    @Test fun only_an_answer_that_nous_took_is_kept() {
+        answering()
+        for ((id, reply) in listOf("1" to (409 to """{"error":{"message":"It has expired."}}"""), "2" to (200 to later()))) {
+            replies[gate(id)] = reply
+            approval(id, "Question $id", "Yes $id", "No $id")
+        }
+        show()
+        words("Yes 1").performClick()
+        awaitText("It has expired.")
+        words("Yes 2").performClick()
+        await { presses.size == 2 && graph.sending.isEmpty() }
+        for (words in listOf("Yes 1", "No 1", "Yes 2", "No 2")) words(words).assertIsEnabled()
+        rule.runOnIdle { assertEquals(emptyMap<String, Any>(), graph.store.answered) }
+        rule.onNodeWithText("You answered", substring = true).assertDoesNotExist()
+    }
+
+    /** The person has gone on before Nous replies. The next look at the list says how it went, once. */
+    @Test fun a_reply_after_leaving_is_there_on_return() {
+        approval("1", "Send the December newsletter?", "Send it", "Don't send")
+        show()
+        words("Send it").performClick()   // Nous does not answer yet
+        rule.runOnIdle { route = Route.Settings }
+        nous.enqueue(MockResponse.Builder().body("""{"ok":true,"message":"recorded","resolved":true}""").build())
+        await { graph.sending.isEmpty() }
+        rule.runOnIdle { route = Route.Inbox }
+        words("You answered: Send it.").assertExists()
+        rule.runOnIdle { route = Route.Settings }
+        rule.runOnIdle { route = Route.Inbox }
+        words("You answered: Send it.").assertDoesNotExist()
+    }
+
+    /** A card is much shorter after the answer, so its place would be above the screen. */
+    @Test fun the_answered_card_is_in_view() {
+        answering()
+        approval("1", "Send the December newsletter?", "Send it", "Don't send", summary = "It is ready for 214 readers. ".repeat(60))
+        approval("2", "Which story should lead the page?", "Harbour at night", "Old town stairs", summary = "The page waits for it. ".repeat(60))
+        show()
+        words("Send it").performScrollTo().performClick()
+        awaitText("You answered: Send it.")
+        words("You answered: Send it.").assertIsDisplayed()
+        words("Send the December newsletter?").assertIsDisplayed()
+    }
+
+    /** One place says what a press did. It is there before, or a screen reader would not speak it, and it is no stop while it is silent. */
+    @Test fun what_a_press_did_is_said_once_and_politely() {
+        answering()
+        replies[gate("1")] = 409 to """{"error":{"message":"It has expired."}}"""
+        approval("1", "Send the December newsletter?", "Send it", "Don't send")
+        approval("2", "Which story should lead the page?", "Harbour at night", "Old town stairs")
+        show()
+        fun speaking() = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNode()   // fails if there are two
+        fun said() = speaking().config.getOrNull(SemanticsProperties.ContentDescription)
+        val before = speaking()
+        assertEquals(LiveRegionMode.Polite, before.config[SemanticsProperties.LiveRegion])
+        assertTrue("seen by a screen reader", before.size.width > 0 && before.size.height > 0)
+        assertNull(said())
+        words("Send it").performClick()
+        awaitText("It has expired.")
+        assertEquals(listOf("It has expired."), said())
+        words("Harbour at night").performClick()
+        awaitText("You answered: Harbour at night.")
+        assertEquals(listOf("Nous has your answer: Harbour at night"), said())
+        assertEquals("the same place", before.id, speaking().id)
+    }
+
+    /** Or a screen reader would keep silent when Nous refuses twice in the same words. */
+    @Test fun a_new_press_takes_the_last_words_back() {
+        approval("1", "Send the December newsletter?", "Send it", "Don't send")
+        show()
+        words("Send it").performClick()
+        nous.enqueue(MockResponse.Builder().code(409).body("""{"error":{"message":"It has expired."}}""").build())
+        awaitText("It has expired.")
+        words("Send it").performClick()   // Nous does not answer yet
+        words("It has expired.").assertDoesNotExist()
+        assertNull(rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
+    }
+
+    @Test fun the_keyboard_stays_at_the_answered_card() {
+        answering()
+        approval("1", "Send the December newsletter?", "Send it", "Don't send")
+        lateinit var input: InputModeManager
+        rule.setContent { input = LocalInputModeManager.current; CompanionApp(graph, route) { route = it } }
+        rule.runOnIdle { assertTrue(input.requestInputMode(InputMode.Keyboard)) }
+        words("Send it").requestFocus()
+        words("Send it").performKeyInput { pressKey(Key.Enter) }
+        awaitText("You answered: Send it.")
+        words("You answered: Send it.").assertIsFocused()
     }
 
     // ------------------------------------------------------- the parts of a card

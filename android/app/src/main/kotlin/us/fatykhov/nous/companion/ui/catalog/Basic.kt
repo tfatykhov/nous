@@ -57,6 +57,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Block
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Functions
@@ -64,6 +65,7 @@ import us.fatykhov.nous.companion.core.Inline
 import us.fatykhov.nous.companion.core.Markdown
 import us.fatykhov.nous.companion.core.Node
 import us.fatykhov.nous.companion.core.Refusal
+import us.fatykhov.nous.companion.core.Scope
 import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.data.UrlOpener
@@ -74,13 +76,16 @@ import us.fatykhov.nous.companion.ui.Children
 import us.fatykhov.nous.companion.ui.Dimens
 import us.fatykhov.nous.companion.ui.Hairline
 import us.fatykhov.nous.companion.ui.LocalButtonInk
+import us.fatykhov.nous.companion.ui.LocalCardList
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousButton
 import us.fatykhov.nous.companion.ui.NousType
+import us.fatykhov.nous.companion.ui.Spoken
 import us.fatykhov.nous.companion.ui.SurfaceHost
 import us.fatykhov.nous.companion.ui.rememberShown
 import us.fatykhov.nous.companion.ui.str
+import java.time.Instant
 
 /** `weight` → flex-grow; the Compose analogue is a fill modifier when > 0. */
 private fun Modifier.weightOf(node: Node.Render): Modifier =
@@ -300,29 +305,45 @@ fun IconView(node: Node.Render) {
 
 // --------------------------------------------------------------- Button
 
-/** What became of a press that Nous did not take. */
-private data class NotTaken(val words: String, val refusal: Refusal? = null)
+/** What became of a press, in words. They are shown when it was not [taken], and spoken always. */
+private data class Pressed(val words: String, val taken: Boolean = false, val refusal: Refusal? = null)
 
 /** Buttons that stand together share one, so that its words get the whole width below them. */
-private val LocalNotTaken = compositionLocalOf<MutableState<NotTaken?>?> { null }
+private val LocalPressed = compositionLocalOf<MutableState<Pressed?>?> { null }
 
 /** Buttons that belong together, in halves. Under the text of a card a [line] divides them from it. */
 @Composable
 private fun ButtonGroup(line: Boolean, buttons: @Composable () -> Unit) {
-    val notTaken = remember { mutableStateOf<NotTaken?>(null) }
+    val pressed = remember { mutableStateOf<Pressed?>(null) }
     Column(Modifier.fillMaxWidth()) {
         if (line) Hairline(Modifier.padding(top = 4.dp, bottom = 12.dp))
-        CompositionLocalProvider(LocalNotTaken provides notTaken) { EqualParts(2, buttons) }
-        WhyNot(notTaken.value)
+        CompositionLocalProvider(LocalPressed provides pressed) { EqualParts(2, buttons) }
+        BelowButtons(pressed.value)
     }
 }
 
 @Composable
-private fun WhyNot(notTaken: NotTaken?) {
-    if (notTaken == null) return
-    val view = remember { BringIntoViewRequester() }
-    Column(Modifier.padding(top = 8.dp).bringIntoViewRequester(view)) { ActionError(notTaken.words, notTaken.refusal) }
-    LaunchedEffect(notTaken) { view.bringIntoView() }   // it may be below the edge of the screen
+private fun BelowButtons(pressed: Pressed?) {
+    if (pressed != null && !pressed.taken) {
+        val view = remember { BringIntoViewRequester() }
+        Column(Modifier.padding(top = 8.dp).bringIntoViewRequester(view)) { ActionError(pressed.words, pressed.refusal) }
+        LaunchedEffect(pressed) { view.bringIntoView() }   // it may be below the edge of the screen
+    }
+    if (LocalCardList.current == null) Spoken(pressed?.words.orEmpty())
+}
+
+/** The words on a button. */
+private fun wordsOn(host: SurfaceHost, id: JsonElement?, scope: Scope?, depth: Int = 0): String {
+    val part = host.surface?.components?.get(id?.stringOrNull)?.takeIf { depth < 4 } ?: return ""
+    val inside = listOfNotNull(part["child"]) + (part["children"] as? JsonArray).orEmpty()
+    return (listOf(Functions.toDisplayString(host.resolve(part["text"], scope, pressed = false))) + inside.map { wordsOn(host, it, scope, depth + 1) }).filter { it.isNotEmpty() }.joinToString(" ")
+}
+
+/** What the person answers with this press: the text they typed, if it goes along, else the words on the button. */
+private fun answerOf(host: SurfaceHost, node: Node.Render, context: JsonObject): String {
+    val fields = host.surface?.components?.values.orEmpty().filter { it.str("component") == "TextField" }.map { it["value"] }
+    val typed = context.values.firstOrNull { it in fields }?.let { host.resolve(it, node.scope, pressed = false)?.stringOrNull }
+    return typed?.trim()?.ifEmpty { null } ?: wordsOn(host, node.props["child"], node.scope).removeSuffix(" (recommended)").ifEmpty { "done" }
 }
 
 @Composable
@@ -330,9 +351,11 @@ fun ButtonView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val scope = host.graph.mainScope   // the screen's own scope would cancel the call when the card is left
     var busy by remember { mutableStateOf(false) }
-    val shared = LocalNotTaken.current
-    val own = remember { mutableStateOf<NotTaken?>(null) }
-    var notTaken by shared ?: own
+    val list = LocalCardList.current
+    val shared = LocalPressed.current
+    val own = remember { mutableStateOf<Pressed?>(null) }
+    var pressed by shared ?: own
+    fun tell(p: Pressed?) { pressed = p; list?.news = p?.words.orEmpty() }
     val failures = host.functions.runChecks(node.props["checks"] as? JsonArray, host.ctx(node.scope))
     // Actions pause while not LIVE: during a reconnect backoff the snapshot on
     // screen may be stale, and an approval submitted against it would be
@@ -342,23 +365,31 @@ fun ButtonView(node: Node.Render) {
     // And one answer per card at a time, also when the card was left and opened again.
     fun paused() = host.surfaceId in host.graph.sending || host.store.connection != Connection.LIVE
     val onClick: () -> Unit = {
-        notTaken = null
+        tell(null)   // the same words again would not be spoken
         val action = node.props["action"] as? JsonObject
         val fc = action?.get("functionCall") as? JsonObject
         val ev = action?.get("event") as? JsonObject
         if (fc != null) {
-            try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { notTaken = NotTaken("action failed") }
+            try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { tell(Pressed("action failed")) }
         } else if (ev != null && !paused()) {   // asked again: a second finger can be faster than the drawing of the pause
             val name = ev.str("name") ?: ""
-            val ctxObj = buildJsonObject { ((ev["context"] as? JsonObject) ?: JsonObject(emptyMap())).forEach { (k, v) -> host.resolve(v, node.scope, pressed = true)?.let { put(k, it) } } }
+            val context = (ev["context"] as? JsonObject) ?: JsonObject(emptyMap())
+            val ctxObj = buildJsonObject { context.forEach { (k, v) -> host.resolve(v, node.scope, pressed = true)?.let { put(k, it) } } }
+            // Read now: when Nous has taken the answer, the card is gone.
+            val title = host.surface?.let { s -> s.title.ifEmpty { Shell.chipLabel(s, host.functions) } }.orEmpty()
+            val answer = answerOf(host, node, context)
             busy = true
             host.graph.sending[host.surfaceId] = Unit
+            host.store.awaitReply(host.surfaceId)
             scope.launch {
+                var answered: Answered? = null
                 try {
                     val r = host.engine.postAction(host.surfaceId, name, node.componentId, ctxObj)
-                    if (!r.ok) notTaken = NotTaken(r.message, r.refusal)
+                    if (r.ok && r.resolved == true) answered = Answered(title, answer, Instant.now().toString())
+                    tell(Pressed(if (answered != null) "Nous has your answer: $answer" else r.message, r.ok, r.refusal))
                 } finally {
                     host.graph.sending.remove(host.surfaceId)
+                    host.store.replied(host.surfaceId, answered)
                     busy = false
                 }
             }
@@ -373,7 +404,7 @@ fun ButtonView(node: Node.Render) {
             onClick, if (shared == null) Modifier else Modifier.fillMaxWidth(), enabled = busy || failures.isEmpty() && !paused(), busy = busy, kind = kind,
             contentPadding = PaddingValues(horizontal = if (busy) 10.dp else 21.dp, vertical = 14.dp),
         ) { ChildSlot(node.props["child"], node) }
-        if (notTaken == null) failures.firstOrNull()?.message?.let { Text(it, style = NousType.small, color = t.muted, modifier = Modifier.padding(top = 4.dp)) }
-        if (shared == null) WhyNot(notTaken)
+        if (pressed == null) failures.firstOrNull()?.message?.let { Text(it, style = NousType.small, color = t.muted, modifier = Modifier.padding(top = 4.dp)) }
+        if (shared == null) BelowButtons(pressed)
     }
 }
