@@ -16,7 +16,7 @@ import us.fatykhov.nous.companion.push.ReconcileFlag
  * ON_START marks the store RESYNCING (R17: never present old state as
  * current) and connects; ON_STOP disconnects with no extra grace (the
  * cached-apps freezer would race a longer timer). A network switch cancels
- * the stream so R2 reconnects immediately.
+ * the stream so R2 reconnects immediately, and the chat reads anew.
  */
 class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserver {
     private var lastConnection: Connection? = null
@@ -35,8 +35,12 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         val cm = graph.appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onLost(network: Network) { graph.http.cancelStream() }
-            override fun onAvailable(network: Network) { graph.http.cancelStream() }
+            override fun onLost(network: Network) = switched()
+            override fun onAvailable(network: Network) = switched()
+            private fun switched() {
+                graph.http.cancelStream()
+                graph.mainScope.launch { graph.chat.restart() }   // Android calls this on a thread of its own
+            }
         })
         // Spec §6.6 reconcile runs on EVERY completed hydration, from the store
         // — not from a screen. It used to live in the Inbox composable, so a
