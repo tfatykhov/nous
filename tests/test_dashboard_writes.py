@@ -51,6 +51,7 @@ KNOWN_WRITES = {
     ("POST", "/goals/{}/{}"),
     ("POST", "/a2ui/devices/pairings"),
     ("DELETE", "/a2ui/devices/{}"),
+    ("PUT", "/a2ui/devices/{}/chat"),
     ("PUT", "/autonomy/limits/{}"),
     ("DELETE", "/autonomy/limits/{}"),
     ("PUT", "/autonomy/entries/{}"),

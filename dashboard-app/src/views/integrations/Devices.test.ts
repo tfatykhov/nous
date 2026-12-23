@@ -225,7 +225,7 @@ describe('Devices: a pairing code', () => {
     const code = await s.findByText(CODE);
     expect(code.classList.contains('code')).toBe(true);
     expect(s.getByText('Valid for 5 minutes')).toBeTruthy();
-    expect(s.getByText('Type this code in the app under Settings, Pair this device. It works once.')).toBeTruthy();
+    expect(s.getByText('Type this code in the app. It works once.')).toBeTruthy();
     expect(changes().map((c) => ({ method: c.method, url: c.url, headers: c.headers, raw: c.raw }))).toEqual([
       { method: 'POST', url: '/a2ui/devices/pairings', headers: { 'Content-Type': 'application/json' }, raw: '{}' },
     ]);
@@ -621,7 +621,7 @@ describe('Devices: Revoke', () => {
     await fireEvent.click(await s.findByRole('button', { name: 'Revoke Pixel 7' }));
     const before = reads();
     await fireEvent.click(s.getByRole('button', { name: 'Yes, revoke' }));
-    expect((await s.findByRole('status')).textContent).toBe('Revoked Pixel 7.');
+    expect((await s.findByText('Revoked Pixel 7.')).getAttribute('role')).toBe('status');
     expect(changes().map((c) => ({ method: c.method, url: c.url, headers: c.headers, raw: c.raw }))).toEqual([
       { method: 'DELETE', url: '/a2ui/devices/d-1', headers: { 'Content-Type': 'application/json' }, raw: undefined },
     ]);
@@ -652,7 +652,7 @@ describe('Devices: Revoke', () => {
     expect((await s.findByRole('alert')).textContent).toBe('Revoke a device first.');
     await fireEvent.click(s.getByRole('button', { name: 'Revoke Pixel 7' }));
     await fireEvent.click(s.getByRole('button', { name: 'Yes, revoke' }));
-    expect((await s.findByRole('status')).textContent).toBe('Revoked Pixel 7.');
+    expect((await s.findByText('Revoked Pixel 7.')).getAttribute('role')).toBe('status');
     expect(s.queryByText('Revoke a device first.')).toBeNull();
   });
 
@@ -661,7 +661,7 @@ describe('Devices: Revoke', () => {
     const s = await shown();
     await fireEvent.click(await s.findByRole('button', { name: 'Revoke Pixel 7' }));
     await fireEvent.click(s.getByRole('button', { name: 'Yes, revoke' }));
-    expect((await s.findByRole('status')).textContent).toBe('Pixel 7 was already revoked.');
+    expect((await s.findByText('Pixel 7 was already revoked.')).getAttribute('role')).toBe('status');
   });
 
   it('a revoke with no answer is given up after 15 s and says to check the list', async () => {
@@ -708,5 +708,234 @@ describe('Devices on the Integrations screen', () => {
     const before = reads();
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await vi.waitFor(() => expect(reads()).toBe(before + 1));
+  });
+});
+
+describe('Devices: Chat with Nous, per device', () => {
+  const phone = (over: Partial<ReturnType<typeof PIXEL>> = {}) => ({ ...PIXEL(), chat_allowed: false, ...over });
+  const withChat = (enabled = true) => ({ ...deviceList({ devices: [phone()] }), chat: { enabled } });
+  const sw = (s: ReturnType<typeof within>, name = 'Pixel 7') => s.getByRole('switch', { name: `Chat with Nous, ${name}` });
+  const PUT = 'PUT /a2ui/devices/d-1/chat';
+  const GROUP = 'Confirm switching on Chat with Nous for Pixel 7';
+  const answer = (allowed: boolean, enabled = true) => () => {
+    listed = { ...withChat(enabled), devices: [phone({ chat_allowed: allowed })] };
+    return [200, { id: 'd-1', chat_allowed: allowed }] as Answer;
+  };
+
+  it('has role and state, and its name holds the device\'s name; Off after pairing, and nothing is sent', async () => {
+    listed = withChat();
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    expect(sw(s).getAttribute('aria-checked')).toBe('false');
+    expect(sw(s).textContent?.trim()).toBe('Off');
+    expect(changes()).toEqual([]);
+  });
+
+  it('says once, under "Paired devices", what the permission is', async () => {
+    listed = { ...withChat(), devices: [phone(), phone({ id: 'd-2', name: 'Tablet' })] };
+    const s = await shown();
+    await s.findAllByRole('switch');
+    expect(s.getAllByText('Chat with Nous lets a device read your conversation, Telegram included, and write to Nous.')).toHaveLength(1);
+    const heading = s.getByRole('heading', { name: 'Paired devices' });
+    expect(heading.nextElementSibling?.textContent).toBe('Chat with Nous lets a device read your conversation, Telegram included, and write to Nous.');
+  });
+
+  it('keeps "Last seen" in the device\'s line, which sits right above the switch (the row after it), and says it once', async () => {
+    listed = { ...withChat(), devices: [phone(), phone({ id: 'd-2', name: 'Tablet', last_seen_at: null })] };
+    const s = await shown();
+    const rows = await s.findAllByRole('switch');
+    const lines = rows.map((r) => r.closest('.device')?.querySelector('.device-text') ?? null);
+    expect(lines[0]?.textContent).toContain('Last seen today.');
+    expect(lines[1]?.textContent).toContain('Not seen yet.');
+    expect(s.getAllByText(/Last seen today\./)).toHaveLength(1);
+  });
+
+  it('has no switch and no explanation when the server does not know the permission (an older server)', async () => {
+    listed = deviceList({ devices: [PIXEL()] });
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    expect(s.queryByRole('switch')).toBeNull();
+    expect(s.queryByText(/^Chat with Nous lets a device/)).toBeNull();
+  });
+
+  it('a revoked device has no switch', async () => {
+    listed = deviceList({ devices: [phone({ revoked_at: `${YEAR}-11-14T10:00:00Z` })] });
+    const s = await shown();
+    await s.findByText('Revoked on Nov 14');
+    expect(s.queryByRole('switch')).toBeNull();
+  });
+
+  it('On asks first; the question takes the focus and nothing is sent; Cancel and Escape give the focus back', async () => {
+    listed = withChat();
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    await fireEvent.click(sw(s));
+    const group = s.getByRole('group', { name: GROUP });
+    const sentence = within(group).getByText('Anyone who unlocks this device can then read your conversation, give Nous tasks and approve them.');
+    await vi.waitFor(() => expect(document.activeElement).toBe(sentence));
+    expect(within(group).getByRole('button', { name: 'Yes, switch on' })).toBeTruthy();
+    expect(changes()).toEqual([]);
+    await fireEvent.click(within(group).getByRole('button', { name: 'Cancel' }));
+    expect(s.queryByRole('group', { name: GROUP })).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(sw(s)));
+    await fireEvent.click(sw(s));
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(s.queryByRole('group', { name: GROUP })).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(sw(s)));
+    expect(changes()).toEqual([]);
+  });
+
+  it('Yes sends one PUT with allowed true as JSON; the switch is On and the row says you can open Chat', async () => {
+    listed = withChat();
+    handlers[PUT] = answer(true);
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    await fireEvent.click(sw(s));
+    await fireEvent.click(s.getByRole('button', { name: 'Yes, switch on' }));
+    expect((await s.findByText('You can now open Chat on Pixel 7.')).getAttribute('role')).toBe('status');
+    expect(changes().map((c) => ({ method: c.method, url: c.url, headers: c.headers, raw: c.raw }))).toEqual([
+      { method: 'PUT', url: '/a2ui/devices/d-1/chat', headers: { 'Content-Type': 'application/json' }, raw: '{"allowed":true}' },
+    ]);
+    expect(sw(s).getAttribute('aria-checked')).toBe('true');
+    expect(sw(s).textContent?.trim()).toBe('On');
+    expect(s.getByText('You can now open Chat on Pixel 7.').closest('.device')).toBe(sw(s).closest('.device'));
+    await vi.waitFor(() => expect(document.activeElement).toBe(sw(s)));
+  });
+
+  it('says "Saving…" in the row until the server answers', async () => {
+    listed = withChat();
+    let release: () => void = () => {};
+    handlers[PUT] = () => new Promise<Answer>((resolve) => { release = () => resolve(answer(true)()); });
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    await fireEvent.click(sw(s));
+    await fireEvent.click(s.getByRole('button', { name: 'Yes, switch on' }));
+    const saving = await s.findByText('Saving…');
+    expect(saving.getAttribute('role')).toBe('status');
+    expect(saving.closest('.device')).toBe(sw(s).closest('.device'));
+    release();
+    expect(await s.findByText('You can now open Chat on Pixel 7.')).toBeTruthy();
+    expect(s.queryByText('Saving…')).toBeNull();
+  });
+
+  it('Off asks nothing, is sent at once, and says what that means', async () => {
+    listed = { ...withChat(), devices: [phone({ chat_allowed: true })] };
+    handlers[PUT] = answer(false);
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    await fireEvent.click(sw(s));
+    expect((await s.findByText('This device can no longer read or write the chat.')).getAttribute('role')).toBe('status');
+    expect(changes().map((c) => c.raw)).toEqual(['{"allowed":false}']);
+    expect(sw(s).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('two quick presses send one request: on Off at once, and on Yes', async () => {
+    listed = { ...withChat(), devices: [phone({ chat_allowed: true })] };
+    handlers[PUT] = answer(false);
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    const off = sw(s);
+    off.click();
+    off.click(); // before the button is drawn as disabled
+    await s.findByText('This device can no longer read or write the chat.');
+    expect(changes().map((c) => c.raw)).toEqual(['{"allowed":false}']);
+
+    handlers[PUT] = answer(true);
+    await fireEvent.click(sw(s));
+    const yes = s.getByRole('button', { name: 'Yes, switch on' });
+    yes.click();
+    yes.click();
+    await s.findByText('You can now open Chat on Pixel 7.');
+    expect(changes().map((c) => c.raw)).toEqual(['{"allowed":false}', '{"allowed":true}']);
+  });
+
+  it('while chat is off for all devices: says so above the list with a link to its setting, and after On says it is still off', async () => {
+    listed = withChat(false);
+    handlers[PUT] = answer(true, false);
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    const link = s.getByRole('link', { name: 'Chat in the companion app' });
+    expect(link.getAttribute('href')).toBe('#/settings/heartbeat-alerts-and-companion/companion-app');
+    expect(link.parentElement?.textContent).toBe('Chat in the companion app is switched off for all devices.');
+    await fireEvent.click(sw(s));
+    expect(within(s.getByRole('group', { name: GROUP })).queryByText(/switched off/)).toBeNull();
+    await fireEvent.click(s.getByRole('button', { name: 'Yes, switch on' }));
+    expect((await s.findByText('Switched on, but chat is still off for all devices.')).getAttribute('role')).toBe('status');
+    expect(sw(s).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('says nothing about the chat as a whole while it is on, and when the server does not say', async () => {
+    listed = withChat(true);
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    expect(s.queryByText(/switched off for all devices/)).toBeNull();
+    cleanup();
+    listed = { ...deviceList({ devices: [phone()] }) };
+    const t = await shown();
+    await t.findByText('Pixel 7');
+    expect(t.queryByText(/switched off for all devices/)).toBeNull();
+  });
+
+  it('no answer: said in the row in the error colour, the list is read again, and the switch shows what the server holds', async () => {
+    listed = withChat();
+    handlers[PUT] = () => [0, undefined];
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    const before = reads();
+    await fireEvent.click(sw(s));
+    await fireEvent.click(s.getByRole('button', { name: 'Yes, switch on' }));
+    const alert = await s.findByRole('alert');
+    expect(alert.textContent).toBe('No answer came back. Check the list before trying again.');
+    expect(alert.classList.contains('note-err')).toBe(true);
+    expect(alert.closest('.device')).toBe(sw(s).closest('.device'));
+    expect(reads()).toBeGreaterThan(before);
+    expect(sw(s).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('another refusal is said as before, in the row', async () => {
+    listed = { ...withChat(), devices: [phone({ chat_allowed: true })] };
+    handlers[PUT] = () => [400, { error: 'the body must be a JSON object with a true or false allowed' }];
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    await fireEvent.click(sw(s));
+    expect((await s.findByRole('alert')).textContent).toBe('The body must be a JSON object with a true or false allowed.');
+  });
+
+  it('revoked meanwhile: the end of the section says it was already revoked, in the error colour, and the row has no switch', async () => {
+    listed = withChat();
+    handlers[PUT] = () => {
+      listed = deviceList({ devices: [phone({ revoked_at: `${YEAR}-11-14T10:00:00Z` })] });
+      return [404, { error: 'no such device' }];
+    };
+    const s = await shown();
+    await s.findByText('Pixel 7');
+    await fireEvent.click(sw(s));
+    await fireEvent.click(s.getByRole('button', { name: 'Yes, switch on' }));
+    const alert = await s.findByRole('alert');
+    expect(alert.textContent).toBe('Pixel 7 was already revoked.');
+    expect(alert.classList.contains('note-err')).toBe(true);
+    expect(s.queryByRole('switch')).toBeNull();
+    expect(alert.closest('.device')).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('dev-top'));
+  });
+
+  it('two paired devices with one name show their exact times in UTC; others keep the day words', async () => {
+    const mine = (id: string, name: string, made: string, seen: string | null) =>
+      phone({ id, name, created_at: `${YEAR}-${made}Z`, last_seen_at: seen && `${YEAR}-${seen}Z` });
+    listed = {
+      ...withChat(),
+      devices: [
+        mine('d-1', 'My phone', '12-01T09:12:00', '12-04T18:40:00'),
+        mine('d-2', 'my phone ', '12-22T14:05:00', null),
+        mine('d-3', 'Kitchen tablet', '12-03T08:00:00', null),
+        phone({ id: 'd-4', name: 'My phone', revoked_at: `${YEAR}-12-12T08:00:00Z`, created_at: `${YEAR}-11-01T08:00:00Z` }),
+      ],
+    };
+    const s = await shown();
+    await s.findByText('Kitchen tablet');
+    expect(s.getByText(`Paired on Dec 1 09:12 UTC. Last seen Dec 4 18:40 UTC.`)).toBeTruthy();
+    expect(s.getByText('Paired on Dec 22 14:05 UTC. Not seen yet.')).toBeTruthy();
+    expect(s.getByText('Paired on Dec 3. Not seen yet.')).toBeTruthy();
+    expect(s.getByText('Revoked on Dec 12')).toBeTruthy();
   });
 });

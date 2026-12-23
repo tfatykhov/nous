@@ -4,19 +4,21 @@ The owner opens a pairing (an 8-character code shown once on the dashboard) and 
 phone redeems it and is given a device token (``nd1_`` and 256 random bits) in that one response. The token is
 stored only as its SHA-256 (``nous_system.a2ui_devices``, migration 115), so it cannot be read back. The phone sends
 it as ``X-Nous-Device-Token``; the owner guard looks it up (``OwnerGuard.resolve``) and a live device holds the
-``card_decision`` and ``companion`` capabilities, never ``owner``.
+``card_decision`` and ``companion`` capabilities, never ``owner``, and ``chat`` once the owner has allowed that device
+(``chat_allowed``, migration 161, off by default).
 
 ``DeviceStore`` keeps the devices of one agent. Revoking a device runs the revoke hooks (``revoke_hooks``): the
-application drops the device's window of the action limiter and its push installation there. A hook that fails is
-logged by its exception class and does not undo the revoke.
+application ends the device's chat calls there and drops its window of the action limiter and its push installation. A
+hook that fails is logged by its exception class and does not undo the revoke.
 
 ``PairingDesk`` holds the one open pairing, in memory only and as the code's digest: 8 characters of a 30-symbol
 alphabet, five minutes, closed by five wrong tries. A restart forgets it. Redeeming is limited to 10 calls a minute
 for the whole process; a call refused by that limit does not look at the code.
 
-The routes (``build_device_routes``): ``POST /a2ui/devices/pairings``, ``GET /a2ui/devices`` and
-``DELETE /a2ui/devices/{id}`` need the owner's or the proxy's secret; ``POST /a2ui/devices/redeem`` needs none (the
-code is the proof); ``POST /a2ui/devices/unpair`` needs the calling device's own token.
+The routes (``build_device_routes``): ``POST /a2ui/devices/pairings``, ``GET /a2ui/devices``,
+``DELETE /a2ui/devices/{id}`` and ``PUT /a2ui/devices/{id}/chat`` need the owner's or the proxy's secret;
+``POST /a2ui/devices/redeem`` needs none (the code is the proof); ``POST /a2ui/devices/unpair`` needs the calling
+device's own token.
 
 Nothing here logs, raises or stores a token, a pairing code or a digest of either: an exception is logged by its
 class only, because a database error's text can carry the statement's parameters. The redeem response that carries
@@ -39,7 +41,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Any
 
 import httpx
-from pydantic import BaseModel, ConfigDict, StrictStr, StringConstraints, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, StringConstraints, ValidationError, field_validator
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
@@ -122,6 +124,7 @@ class Device:
     id: uuid.UUID
     name: str
     installation_id: str
+    chat_allowed: bool = False  # the owner has allowed it to use the owner's chat (migration 161)
 
 
 def clean_name(value: object) -> str | None:
@@ -234,7 +237,13 @@ class DeviceStore:
         async with self._db.session() as session:
             row = (
                 await session.execute(
-                    select(A2uiDevice.id, A2uiDevice.name, A2uiDevice.installation_id, stale.label("stale")).where(
+                    select(
+                        A2uiDevice.id,
+                        A2uiDevice.name,
+                        A2uiDevice.installation_id,
+                        A2uiDevice.chat_allowed,
+                        stale.label("stale"),
+                    ).where(
                         A2uiDevice.agent_id == self._agent_id,
                         A2uiDevice.token_sha256 == token_digest(token),
                         A2uiDevice.revoked_at.is_(None),
@@ -250,7 +259,9 @@ class DeviceStore:
                     .values(last_seen_at=func.now())
                 )
                 await session.commit()
-        return Device(id=row.id, name=row.name, installation_id=row.installation_id)
+        return Device(
+            id=row.id, name=row.name, installation_id=row.installation_id, chat_allowed=row.chat_allowed is True
+        )
 
     async def list_devices(self) -> list[dict[str, Any]]:
         """The live devices (oldest first) and the 20 most recently revoked: id, name, created_at, last_seen_at and
@@ -261,6 +272,7 @@ class DeviceStore:
             A2uiDevice.created_at,
             A2uiDevice.last_seen_at,
             A2uiDevice.revoked_at,
+            A2uiDevice.chat_allowed,
         )
         async with self._db.session() as session:
             live = (
@@ -285,6 +297,7 @@ class DeviceStore:
                 "created_at": _iso(row.created_at),
                 "last_seen_at": _iso(row.last_seen_at),
                 "revoked_at": _iso(row.revoked_at),
+                "chat_allowed": row.chat_allowed is True and row.revoked_at is None,
             }
             for row in [*live, *revoked]
         ]
@@ -319,6 +332,30 @@ class DeviceStore:
             await session.commit()
         await self._run_hooks(Device(id=row.id, name=row.name, installation_id=row.installation_id))
         return True
+
+    async def set_chat_allowed(self, device_id: object, allowed: bool) -> str | None:
+        """Allow or forbid a live device of this agent to use the owner's chat. The device's name, or None when this
+        agent has no such live device (or the id is not a UUID). The one place the flag is written; pairing never
+        calls it. Not cached: the next call of the device sees it."""
+        try:
+            wanted = device_id if isinstance(device_id, uuid.UUID) else uuid.UUID(str(device_id))
+        except ValueError:
+            return None
+        async with self._db.session() as session:
+            row = (
+                await session.execute(
+                    update(A2uiDevice)
+                    .where(
+                        A2uiDevice.agent_id == self._agent_id,
+                        A2uiDevice.id == wanted,
+                        A2uiDevice.revoked_at.is_(None),
+                    )
+                    .values(chat_allowed=allowed)
+                    .returning(A2uiDevice.name)
+                )
+            ).one_or_none()
+            await session.commit()
+        return row.name if row is not None else None
 
     async def live_count(self) -> int:
         """How many devices are live."""
@@ -495,6 +532,13 @@ class _PairingBody(BaseModel):
     name: StrictStr | None = None
 
 
+class _ChatBody(BaseModel):
+    """PUT /a2ui/devices/{id}/chat: a real true or false, nothing else."""
+
+    model_config = ConfigDict(extra="forbid")
+    allowed: StrictBool
+
+
 class _RedeemBody(BaseModel):
     """``POST /a2ui/devices/redeem``: the code, the device's push installation id and the name it reports."""
 
@@ -544,9 +588,12 @@ def build_device_routes(
     settings: Any,
     bus: Any = None,
     http: httpx.AsyncClient | None = None,
+    on_chat_denied: RevokeHook | None = None,
 ) -> list[Route]:
-    """The five device routes over ``store`` and ``desk``. The owner's three go behind ``guard``. ``bus`` may be a
-    lazy component; ``http`` is the client the Telegram line is sent with (a new one per send when None)."""
+    """The six device routes over ``store`` and ``desk``. The owner's four go behind ``guard``. ``bus`` may be a
+    lazy component; ``http`` is the client the Telegram line is sent with (a new one per send when None).
+    ``on_chat_denied(device)`` runs after the owner took a device's chat permission back (its waiting reads and
+    running replies end); a failure of it is logged by its class and the permission stays taken back."""
 
     def safe(handler: Handler) -> Handler:
         async def run(request: Request) -> Response:
@@ -560,6 +607,25 @@ def build_device_routes(
         run.__name__ = handler.__name__
         return run
 
+    async def send_line(text: str) -> None:
+        """One plain-text Telegram line to the owner, when Telegram is set up. Never raises."""
+        token = getattr(settings, "telegram_bot_token", None)
+        chat_id = getattr(settings, "telegram_chat_id", None)
+        if not token or not chat_id:
+            return
+        client = http or httpx.AsyncClient()
+        try:
+            await client.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": text},
+                timeout=10,
+            )
+        except Exception as exc:
+            logger.warning("a companion device line was not sent (%s)", type(exc).__name__)
+        finally:
+            if http is None:
+                await client.aclose()
+
     async def notify_owner(device: Device) -> None:
         """One plain-text Telegram line naming the device, and the change event (the action and the device's id).
         Never fails the pairing."""
@@ -569,26 +635,10 @@ def build_device_routes(
                 await bus.emit(Event(type=DEVICE_EVENT, agent_id=settings.agent_id, data=data))
             except Exception as exc:
                 logger.warning("the companion device event was not emitted (%s)", type(exc).__name__)
-        token = getattr(settings, "telegram_bot_token", None)
-        chat_id = getattr(settings, "telegram_chat_id", None)
-        if not token or not chat_id:
-            return
-        text = (
+        await send_line(
             f"Companion device paired: {device.name}. "
             "If you did not just do this, open Devices in the dashboard and revoke it."
         )
-        client = http or httpx.AsyncClient()
-        try:
-            await client.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": chat_id, "text": text},
-                timeout=10,
-            )
-        except Exception as exc:
-            logger.warning("the companion device pairing line was not sent (%s)", type(exc).__name__)
-        finally:
-            if http is None:
-                await client.aclose()
 
     async def open_pairing(request: Request) -> Response:
         """POST /a2ui/devices/pairings (owner): a new code, shown once."""
@@ -608,7 +658,9 @@ def build_device_routes(
     async def list_devices(request: Request) -> Response:
         """GET /a2ui/devices (owner): the devices, the pairing's state and whether redeeming is limited now."""
         devices = await store.list_devices()
-        return _json({"devices": devices, "pairing": desk.status(), "redeem": {"limited": desk.limited()}})
+        chat = {"enabled": getattr(settings, "companion_chat_enabled", False) is True}
+        redeem = {"limited": desk.limited()}
+        return _json({"devices": devices, "pairing": desk.status(), "redeem": redeem, "chat": chat})
 
     async def revoke_device(request: Request) -> Response:
         """DELETE /a2ui/devices/{id} (owner)."""
@@ -616,6 +668,34 @@ def build_device_routes(
         if revoked is None:
             return _json({"error": "no such device"}, 404)
         return _json({"revoked": revoked})
+
+    async def set_chat(request: Request) -> Response:
+        """PUT /a2ui/devices/{id}/chat (owner): allow or forbid the device to use the owner's chat."""
+        try:
+            body = _ChatBody.model_validate(await _body(request))
+        except (ValueError, ValidationError):
+            return _json({"error": "the body must be a JSON object with a true or false allowed"}, 400)
+        device_id = request.path_params["id"]
+        name = await store.set_chat_allowed(device_id, body.allowed)
+        if name is None:
+            return _json({"error": "no such device"}, 404)
+        # Straight after the write: the waiting reads look the permission up again and end, and so do the replies.
+        if not body.allowed and on_chat_denied is not None:
+            try:
+                await on_chat_denied(Device(id=uuid.UUID(str(device_id)), name="", installation_id=""))
+            except Exception as exc:
+                logger.warning("the chat permission hook failed (%s): the permission stays off", type(exc).__name__)
+        # The device's id and the proof only: never a name or a token.
+        verb = "allowed" if body.allowed else "forbidden"
+        logger.info("companion device %s: chat %s by the %s", device_id, verb, guard.proof(request))
+        line = (
+            f"Chat with Nous switched on for companion device: {name}. "
+            "If you did not just do this, open Devices in the dashboard and revoke it."
+        )
+        return _json(
+            {"id": str(device_id), "chat_allowed": body.allowed},
+            background=BackgroundTask(send_line, line) if body.allowed else None,
+        )
 
     async def redeem(request: Request) -> Response:
         """POST /a2ui/devices/redeem (no secret: the code is the proof). Every refused code answers ``NOT_VALID``.
@@ -666,5 +746,6 @@ def build_device_routes(
         Route("/a2ui/devices/redeem", safe(redeem), methods=["POST"]),
         Route("/a2ui/devices/unpair", safe(unpair), methods=["POST"]),
         guard.route("/a2ui/devices/{id}", safe(revoke_device), methods=["DELETE"]),
+        guard.route("/a2ui/devices/{id}/chat", safe(set_chat), methods=["PUT"]),
         guard.route("/a2ui/devices", safe(list_devices), methods=["GET"]),
     ]

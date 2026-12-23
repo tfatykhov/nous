@@ -33,6 +33,7 @@ MCP_DIGEST = hashlib.sha256(MCP_VALUE.encode()).hexdigest()
 
 # The names of the checks.
 OWNER = "owner"  # OwnerGuard.route: the owner's or the proxy's secret
+CHAT = "chat"  # OwnerGuard.chat_route: the owner's or the proxy's secret, or the token of a phone the owner allowed
 ENTRY = "entry"  # EntryGate.route: the entry gate, under NOUS_OWNER_ENTRY_MODE
 OWNER_SECRET = "owner secret"  # the route's own check of the owner's secret
 PROXY_SECRET = "proxy secret"  # the route's own check of the proxy's secret
@@ -43,9 +44,20 @@ PER_FUNCTION = "per function, against the surface's nonce"
 INSTALLATION = "keyed by the installation id in the request"
 PAIRING_CODE = "a pairing code, valid once, under the redeem limiter"  # nous/api/companion_devices.py
 DEVICE_TOKEN = "the calling device's own token"  # nous/api/companion_devices.py
-RULES = {OWNER, ENTRY, OWNER_SECRET, PROXY_SECRET, PER_VERB, PER_FUNCTION, INSTALLATION, PAIRING_CODE, DEVICE_TOKEN}
+RULES = {
+    OWNER,
+    CHAT,
+    ENTRY,
+    OWNER_SECRET,
+    PROXY_SECRET,
+    PER_VERB,
+    PER_FUNCTION,
+    INSTALLATION,
+    PAIRING_CODE,
+    DEVICE_TOKEN,
+}
 # The rules the behavioural test checks by sending a call that carries neither secret and expecting 403.
-RULES_CHECKED_BY_A_403 = {OWNER, ENTRY, OWNER_SECRET, PROXY_SECRET, DEVICE_TOKEN}
+RULES_CHECKED_BY_A_403 = {OWNER, CHAT, ENTRY, OWNER_SECRET, PROXY_SECRET, DEVICE_TOKEN}
 
 # Every route not listed in READS, by (method, path), mapped to the name of the check it applies.
 ROUTE_RULE: dict[tuple[str, str], str] = {
@@ -85,6 +97,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("POST", "/a2ui/devices/pairings"): OWNER,
     ("GET", "/a2ui/devices"): OWNER,
     ("DELETE", "/a2ui/devices/{id}"): OWNER,
+    ("PUT", "/a2ui/devices/{id}/chat"): OWNER,  # the owner or the proxy only: a device token never sets it
     ("POST", "/a2ui/devices/redeem"): PAIRING_CODE,
     ("POST", "/a2ui/devices/unpair"): DEVICE_TOKEN,
     # Heartbeat, undo and sleep
@@ -130,10 +143,10 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("POST", "/intentions/{root_id}/cancel"): OWNER,
     ("POST", "/commitments/{short_id}/{verb}"): OWNER_SECRET,
     # F127: the owner's chat (always mounted; with the switch off they answer that it is off)
-    ("GET", "/conversation/messages"): OWNER,
-    ("POST", "/conversation/messages"): OWNER,
-    ("POST", "/conversation/messages/{id}/stop"): OWNER,
-    ("POST", "/conversation/new"): OWNER,
+    ("GET", "/conversation/messages"): CHAT,
+    ("POST", "/conversation/messages"): CHAT,
+    ("POST", "/conversation/messages/{id}/stop"): CHAT,
+    ("POST", "/conversation/new"): CHAT,
     # Goals (always mounted; with NOUS_GOALS_ENABLED off they answer that goals are off)
     ("GET", "/goals"): OWNER,
     ("GET", "/goals/options"): OWNER,
@@ -370,6 +383,8 @@ def _declaration(method: str, path: str, route: Route) -> str:
     """What declares ``route`` in this file, read from the marker its builder sets: the entry to write."""
     if getattr(route.endpoint, "owner_guarded", False):
         return f'declare ("{method}", "{path}"): OWNER, in ROUTE_RULE (the route is built with OwnerGuard.route)'
+    if getattr(route.endpoint, "chat_guarded", False):
+        return f'declare ("{method}", "{path}"): CHAT, in ROUTE_RULE (the route is built with OwnerGuard.chat_route)'
     if getattr(route.endpoint, "entry_gated", False):
         return f'declare ("{method}", "{path}"): ENTRY, in ROUTE_RULE (the route is built with EntryGate.route)'
     if method == "GET":
@@ -502,9 +517,14 @@ def test_each_declared_rule_is_the_marker_the_route_carries(tmp_path, stand_ins)
         rule = ROUTE_RULE.get((method, path))
         guarded = getattr(route.endpoint, "owner_guarded", False)
         gated = getattr(route.endpoint, "entry_gated", False)
-        if guarded is not (rule == OWNER) or gated is not (rule == ENTRY):
-            found = f"{method} {path}: declared {rule!r}, owner_guarded is {guarded}, entry_gated is {gated}"
-            if guarded or gated:
+        chat = getattr(route.endpoint, "chat_guarded", False)
+        marks = {OWNER: guarded, ENTRY: gated, CHAT: chat}
+        if any(mark is not (rule == name) for name, mark in marks.items()):
+            found = (
+                f"{method} {path}: declared {rule!r}, owner_guarded is {guarded}, entry_gated is {gated}, "
+                f"chat_guarded is {chat}"
+            )
+            if guarded or gated or chat:
                 in_reads = method == "GET" and path in READS
                 fix = _declaration(method, path, route) + (", and take it out of READS" if in_reads else "")
             else:
@@ -533,7 +553,9 @@ async def test_each_route_whose_rule_is_checked_by_a_403_answers_403_to_a_call_c
 
 async def test_with_neither_digest_set_every_owner_route_refuses_even_with_a_header(tmp_path, stand_ins) -> None:
     app = _app(tmp_path, digests=False)
-    owner_rows = [(method, path) for method, path, _route in _rows(app) if ROUTE_RULE.get((method, path)) == OWNER]
+    owner_rows = [
+        (method, path) for method, path, _route in _rows(app) if ROUTE_RULE.get((method, path)) in (OWNER, CHAT)
+    ]
     assert owner_rows
     answers = {}
     for method, path in owner_rows:

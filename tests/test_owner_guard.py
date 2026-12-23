@@ -14,9 +14,12 @@ from starlette.responses import JSONResponse
 
 from nous.api.owner_guard import (
     CARD_DECISION,
+    CHAT,
+    CHAT_NOT_ALLOWED,
     COMPANION,
     DEVICE_TOKEN_HEADER,
     DEVICE_TOKEN_REJECTED,
+    DEVICE_TOKEN_UNCHECKED,
     GRANTS,
     OWNER,
     OWNER_SECRET_HEADER,
@@ -245,14 +248,15 @@ def test_the_proxy_header_name_is_the_mcp_routes_name() -> None:
 
 def test_the_grants_table_is_the_rule() -> None:
     assert GRANTS == {
-        "owner": frozenset({OWNER, CARD_DECISION, COMPANION}),
-        "proxy": frozenset({OWNER, CARD_DECISION, COMPANION}),
-        "device": frozenset({CARD_DECISION, COMPANION}),
+        "owner": frozenset({OWNER, CARD_DECISION, COMPANION, CHAT}),
+        "proxy": frozenset({OWNER, CARD_DECISION, COMPANION, CHAT}),
+        "device": frozenset({CARD_DECISION, COMPANION, CHAT}),  # chat: only a device the owner allowed
     }
-    assert (OWNER, CARD_DECISION, COMPANION, DEVICE_TOKEN_HEADER) == (
+    assert (OWNER, CARD_DECISION, COMPANION, CHAT, DEVICE_TOKEN_HEADER) == (
         "owner",
         "card_decision",
         "companion",
+        "chat",
         "X-Nous-Device-Token",
     )
 
@@ -293,13 +297,13 @@ async def test_a_proxy_proof_without_json_grants_no_capability() -> None:
     assert await guard.grants(_request("GET", headers=proxy), OWNER) is True
 
 
-async def test_a_store_error_is_a_refusal_and_not_a_rejected_token(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_store_error_is_an_unchecked_token_and_not_a_rejected_one(caplog: pytest.LogCaptureFixture) -> None:
     token = "nd1_" + "L" * 43  # token-shaped, so the store is asked
     caplog.set_level(logging.DEBUG)
     devices = _Devices(error=RuntimeError(f"boom {token}"))
     guard = OwnerGuard(_settings(), devices=devices)
     request = _request(headers={DEVICE_TOKEN_HEADER: token, "content-type": "application/json"})
-    assert await guard.decide(request, CARD_DECISION) == (False, None)
+    assert await guard.decide(request, CARD_DECISION) == (False, DEVICE_TOKEN_UNCHECKED)
     assert devices.calls == 1
     assert "RuntimeError" in caplog.text
     for record in caplog.records:
@@ -455,12 +459,12 @@ async def test_resolve_a_token_no_live_device_has_is_rejected() -> None:
     assert devices.calls == 1
 
 
-async def test_resolve_a_store_error_is_a_plain_refusal_logged_by_class(caplog: pytest.LogCaptureFixture) -> None:
+async def test_resolve_a_store_error_is_an_unchecked_token_logged_by_class(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     devices = _Devices(error=RuntimeError(f"boom {TOKEN}"))
     guard = OwnerGuard(_settings(), devices=devices)
     caller = await guard.resolve(_request(headers={DEVICE_TOKEN_HEADER: TOKEN, **JSON_TYPE}), CARD_DECISION)
-    assert caller == Caller(False, None, None, None)
+    assert caller == Caller(False, DEVICE_TOKEN_UNCHECKED, None, None)
     assert "RuntimeError" in caplog.text
     for record in caplog.records:
         assert TOKEN not in record.getMessage() + repr(record.args)
@@ -484,3 +488,77 @@ async def test_resolve_holds_a_proxy_call_to_the_json_rule() -> None:
     assert smuggled.key == "anonymous"  # an unproven caller never has a window of its own
     read = await guard.resolve(_request("GET", headers=proxy), COMPANION)
     assert read == Caller(True, None, "proxy", None)
+
+
+# ---- the chat capability: a device holds it only when the owner has allowed it -----------------------------------
+
+
+class _ChatDevices(_Devices):
+    def __init__(self, allowed: bool, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self.device = SimpleNamespace(**{**vars(DEVICE), "chat_allowed": allowed})
+
+    async def verify(self, token: str | None) -> SimpleNamespace | None:
+        return self.device if await super().verify(token) else None
+
+
+async def test_a_device_holds_chat_only_when_the_owner_allowed_it() -> None:
+    headers = {DEVICE_TOKEN_HEADER: TOKEN}
+    allowed = await OwnerGuard(_settings(), devices=_ChatDevices(True)).resolve(_request(headers=headers), CHAT)
+    assert (allowed.granted, allowed.refusal, allowed.proof) == (True, None, "device")
+    refused = await OwnerGuard(_settings(), devices=_ChatDevices(False)).resolve(_request(headers=headers), CHAT)
+    assert (refused.granted, refused.refusal, refused.proof) == (False, CHAT_NOT_ALLOWED, "device")
+    assert refused.device is not None and refused.key == "anonymous"
+    # the flag changes nothing for the other capabilities, which every live device holds
+    for capability in (CARD_DECISION, COMPANION):
+        got = await OwnerGuard(_settings(), devices=_ChatDevices(False)).resolve(_request(headers=headers), capability)
+        assert got.granted is True
+    # a device that is not a real flag (None, a string, a mock) is not allowed
+    for flag in (None, "yes", 1):
+        guard = OwnerGuard(_settings(), devices=_ChatDevices(flag))  # type: ignore[arg-type]
+        assert (await guard.resolve(_request(headers=headers), CHAT)).granted is False
+    # and never owner
+    guard = OwnerGuard(_settings(), devices=_ChatDevices(True))
+    assert (await guard.resolve(_request(headers=headers), OWNER)).granted is False
+
+
+async def test_a_store_fault_is_told_from_a_refusal_for_chat_too() -> None:
+    headers = {DEVICE_TOKEN_HEADER: TOKEN}
+    guard = OwnerGuard(_settings(), devices=_ChatDevices(True, error=RuntimeError(f"boom {TOKEN}")))
+    assert await guard.resolve(_request(headers=headers), CHAT) == Caller(False, DEVICE_TOKEN_UNCHECKED)
+    assert await guard.resolve(_request(headers=headers), COMPANION) == Caller(False, DEVICE_TOKEN_UNCHECKED)
+
+
+async def test_the_owner_and_the_proxy_hold_chat_with_no_lookup() -> None:
+    devices = _ChatDevices(False)
+    guard = OwnerGuard(_settings(), devices=devices)
+    proxy = {PROXY_SECRET_HEADER: PROXY_VALUE, "content-type": "application/json"}
+    for headers in ({OWNER_SECRET_HEADER: OWNER_VALUE}, proxy):
+        assert (await guard.resolve(_request(headers={**headers, DEVICE_TOKEN_HEADER: TOKEN}), CHAT)).granted is True
+    assert devices.calls == 0
+
+
+async def test_a_refused_chat_call_is_logged_once_a_minute_per_method_path_code_and_device(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    now = [0.0]
+    guard = OwnerGuard(_settings(), devices=_ChatDevices(False), clock=lambda: now[0])
+
+    async def refuse(method: str, path: str, headers: dict[str, str]) -> int:
+        request = _request(method, headers=headers)
+        guard.chat_refusal(request, await guard.resolve(request, CHAT), path)
+        return sum(record.getMessage().startswith("refused ") for record in caplog.records)
+
+    phone = {DEVICE_TOKEN_HEADER: TOKEN}
+    assert [await refuse("GET", "/a", phone) for _ in range(3)] == [1, 1, 1]
+    assert await refuse("POST", "/a", phone) == 2  # another method
+    assert await refuse("GET", "/b", phone) == 3  # another path
+    assert await refuse("GET", "/a", {}) == 4  # another code, no device
+    guard._devices.device = SimpleNamespace(**{**vars(guard._devices.device), "id": "another"})
+    assert await refuse("GET", "/a", phone) == 5  # another device
+    now[0] = 59.9
+    assert await refuse("GET", "/a", phone) == 5
+    now[0] = 60.0
+    assert await refuse("GET", "/a", phone) == 6
+    assert len(guard._chat_logged) == 1  # what is past its minute is forgotten
