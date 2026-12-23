@@ -58,6 +58,7 @@ import us.fatykhov.nous.companion.core.SurfaceState
 import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.push.NoAlerts
 
 /** What the buttons of a card know about the list they stand in. An open card stands alone and has none. */
 internal class CardList(val scroll: ScrollState) {
@@ -117,11 +118,13 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
         // Read again whenever the window gets the focus back: the owner may come from the system's notification settings.
         val focused = LocalWindowInfo.current.isWindowFocused
         val rings = remember(focused) { graph.push.approvalsRing() }
+        val why = graph.push.noAlerts(rings)
         if (conn == Connection.ERROR) {
-            if (!rings) WontRing(Modifier.padding(start = Dimens.edge, end = Dimens.edge, top = Dimens.edge))
-            NotConnected(graph, rings) { navigate(Route.Settings) }
+            val told = why == NoAlerts.NOT_PAIRED && graph.engine.refused != null   // by the notice below
+            if (why != null && !told) WontRing(why, Modifier.padding(start = Dimens.edge, end = Dimens.edge, top = Dimens.edge))
+            NotConnected(graph, why == null) { navigate(Route.Settings) }
         } else Page(gap = 16.dp, scroll = scroll) {
-            if (!rings) WontRing()
+            if (why != null) WontRing(why)
             if (whole.isNotEmpty() || answered.isNotEmpty()) Group("Needs you") {
                 CompositionLocalProvider(LocalCardList provides list) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -155,10 +158,15 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
 }
 
 @Composable
-private fun WontRing(modifier: Modifier = Modifier) = Column(modifier) {
+private fun WontRing(why: NoAlerts, modifier: Modifier = Modifier) = Column(modifier) {
     val context = LocalContext.current
-    Text("This phone won't alert you to approvals: notifications are off or silent.", style = NousType.small, color = LocalNousTheme.current.warn)
-    NousButton(
+    val reason = when (why) {
+        NoAlerts.BLOCKED -> "notifications are off or silent"
+        NoAlerts.NOT_SENT -> "Nous cannot send notifications to it"
+        NoAlerts.NOT_PAIRED -> "it is not paired"
+    }
+    Text("This phone won't alert you to approvals: $reason.", style = NousType.small, color = LocalNousTheme.current.warn)
+    if (why == NoAlerts.BLOCKED) NousButton(
         onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) },
         kind = ButtonKind.Borderless, contentPadding = PaddingValues(0.dp),
     ) { Text("Open notification settings") }

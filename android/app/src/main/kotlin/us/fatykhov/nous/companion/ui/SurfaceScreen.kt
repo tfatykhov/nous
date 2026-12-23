@@ -48,7 +48,7 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
             Page { AnsweredCard(answered) }
         } else if (s == null && connection == Connection.ERROR) {
             val focused = LocalWindowInfo.current.isWindowFocused
-            NotConnected(graph, remember(focused) { graph.push.approvalsRing() }, LocalOpenSettings.current)
+            NotConnected(graph, graph.push.noAlerts(remember(focused) { graph.push.approvalsRing() }) == null, LocalOpenSettings.current)
         } else if (s == null || connection == Connection.RESYNCING) {
             // R16/R17: absent after hydration → not-found; resyncing → nothing presented as current.
             if (connection == Connection.LIVE) Notice(GONE, "It was answered or closed, or it has expired.")

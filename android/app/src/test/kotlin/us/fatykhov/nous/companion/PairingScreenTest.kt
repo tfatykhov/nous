@@ -371,4 +371,17 @@ class PairingScreenTest {
         assertEquals(1, openedPairing)
         assertEquals(Connection.LIVE, g.store.connection)
     }
+
+    /** The notice about pairing stands there already. */
+    @Test fun a_refused_phone_is_not_told_twice_that_it_is_not_paired() {
+        answers = { json(403, notPaired) }
+        val g = graph()
+        g.settings.firebaseOptions = mapOf("project_id" to "p", "application_id" to "1:2:android:3", "api_key" to "A" + "b".repeat(38), "sender_id" to "123")
+        g.push.answered(403, notPaired)
+        rule.setContent { CompanionApp(g, Route.Inbox) { } }
+        rule.onNodeWithText("it is not paired", substring = true).assertExists()
+        rule.runOnIdle { g.engine.connect() }
+        waitForText("Pair this phone")
+        rule.onNodeWithText("it is not paired", substring = true).assertDoesNotExist()
+    }
 }
