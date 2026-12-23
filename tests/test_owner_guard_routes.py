@@ -353,6 +353,7 @@ GOAL_ROUTE_SET = {
 }
 CHAT_ROUTE_SET = {
     ("GET", "/conversation/files/{id}"),
+    ("GET", "/conversation/views/{run_id}/{n}"),
     ("GET", "/conversation/messages"),
     ("POST", "/conversation/messages"),
     ("POST", "/conversation/messages/{id}/stop"),

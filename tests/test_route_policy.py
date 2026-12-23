@@ -133,6 +133,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("POST", "/commitments/{short_id}/{verb}"): OWNER_SECRET,
     # F127: the owner's chat (always mounted; with the switch off they answer that it is off)
     ("GET", "/conversation/files/{id}"): CHAT,
+    ("GET", "/conversation/views/{run_id}/{n}"): CHAT,
     ("GET", "/conversation/messages"): CHAT,
     ("POST", "/conversation/messages"): CHAT,
     ("POST", "/conversation/messages/{id}/stop"): CHAT,

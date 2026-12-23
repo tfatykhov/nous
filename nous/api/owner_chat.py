@@ -25,17 +25,19 @@ import json
 import logging
 import os
 import re
+import stat
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, NamedTuple
 from uuid import uuid4
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import String, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from nous.api import chat_chart, chat_files
@@ -67,6 +69,10 @@ ID_MAX = 2**63 - 1
 _BOT_COMMAND = re.compile(
     r"/(start|debug|identity|goal|approve|reject|answer|cancel_intention|drop|done)(@\w+)?(\s|$)", re.IGNORECASE
 )
+
+# A browser run's id and the number of one of its pictures, as an address names them.
+_RUN = re.compile(r"[0-9a-f]{12}")
+_VIEW = re.compile(r"[1-9][0-9]?")
 
 
 @dataclass
@@ -372,7 +378,12 @@ class OwnerChat:
                 turn.new_paragraph = True
             return None
 
-        return ChatDelivery(turn.origin != "telegram", save)
+        def view(run: str, count: int) -> None:
+            if turn.steps.view(run, count):
+                self._note_change()
+
+        app = turn.origin != "telegram"
+        return ChatDelivery(app, save, view if app else None)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
         """Only an admitted chat turn supplies this tool. POST /chat has no event stream to follow."""
@@ -637,6 +648,7 @@ class OwnerChat:
         tables: bool = False,
         charts: bool = False,
         files: bool = False,
+        views: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -690,9 +702,42 @@ class OwnerChat:
             "more": more,
             "open_surfaces": sorted(surface_id for surface_id, status in states.items() if status == "live"),
             "messages": [
-                _message(row, running.get(row.id), parts[row.id], states, tables, charts, files) for row in rows
+                _message(row, running.get(row.id), parts[row.id], states, tables, charts, files, views) for row in rows
             ],
         }
+
+    async def view(self, run_id: str, n: str) -> Response:
+        """One picture of a browser run that a step of this chat names."""
+        if not _RUN.fullmatch(run_id) or not _VIEW.fullmatch(n):
+            return Response(status_code=404)
+        found = [turn.steps.snapshot() for turn in self._turns.values()]
+        # shortcut: reads a year of one owner's replies without an index, add one when this takes long
+        query = select(ChatMessage.steps).where(self._mine, cast(ChatMessage.steps, String).contains(run_id))
+        async with self._db.session() as s:
+            found += await s.scalars(query)
+        kept = [
+            v["count"]
+            for steps in found
+            if steps
+            for step in steps["items"]
+            for v in step.get("views", ())
+            if v["run"] == run_id
+        ]
+        if int(n) > max(kept, default=0):
+            return Response(status_code=404)
+        path = Path(self._settings.workspace_dir) / "browser-task" / run_id / f"view-{int(n):03d}.jpg"
+        try:
+            info = await asyncio.to_thread(path.lstat)
+        except (FileNotFoundError, NotADirectoryError):
+            return Response(status_code=410)  # `prune_runs` has deleted the run
+        if not stat.S_ISREG(info.st_mode):
+            return Response(status_code=404)
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none'",
+            "Cache-Control": "private, max-age=86400, immutable",
+        }
+        return FileResponse(path, stat_result=info, headers=headers, media_type="image/jpeg")
 
 
 def _surface(part: dict[str, Any], status: str | None) -> dict[str, Any]:
@@ -728,6 +773,7 @@ def _message(
     tables: bool,
     charts: bool,
     files: bool,
+    views: bool,
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -737,6 +783,8 @@ def _message(
             steps = interrupted(steps)
         else:
             activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
+    if steps and not views:
+        steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
     return {
         "id": row.id,
         "role": row.role,
@@ -822,6 +870,9 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
     async def file(request: Request) -> Response:
         return await chat.files.serve(request.path_params["id"], request.query_params.get("download") == "1")
 
+    async def view(request: Request) -> Response:
+        return await chat.view(request.path_params["run_id"], request.path_params["n"])
+
     async def read(request: Request) -> JSONResponse:
         """GET /conversation/messages"""
         try:
@@ -840,6 +891,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 tables=request.query_params.get("tables") == "1",
                 charts=request.query_params.get("charts") == "1",
                 files=request.query_params.get("files") == "1",
+                views=request.query_params.get("views") == "1",
                 recheck=lambda: recheck(request, "/conversation/messages"),
             )
         except Refused:
@@ -903,6 +955,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
 
     return [
         guard.chat_route("/conversation/files/{id}", while_on(file), methods=["GET"]),
+        guard.chat_route("/conversation/views/{run_id}/{n}", while_on(view), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(read), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(send), methods=["POST"]),
         guard.chat_route("/conversation/messages/{id}/stop", while_on(stop), methods=["POST"]),

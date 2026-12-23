@@ -109,6 +109,8 @@ class ChatDelivery:
 
     app: bool
     save: Callable[[str, bytes, str | None], Awaitable[str | None]] = field(repr=False, compare=False)
+    # Hears a browser run's id and how many pictures of its page it has. None: no pictures are taken.
+    view: Callable[[str, int], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

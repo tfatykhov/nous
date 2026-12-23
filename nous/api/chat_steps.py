@@ -53,6 +53,7 @@ class _Step:
     state: str = "running"
     seconds: float = 0
     count: int = 1
+    views: list[dict[str, Any]] = field(default_factory=list)  # browser runs and how many pictures each has
 
     def show(self, now: float) -> dict[str, Any]:
         running = self.state == "running"
@@ -66,6 +67,7 @@ class _Step:
             "state": self.state,
             "seconds": round(now - self.start if running else self.seconds, 1),
             "count": self.count,
+            **({"views": [dict(view) for view in self.views]} if self.views else {}),
         }
 
 
@@ -100,6 +102,7 @@ class Steps:
                 previous.seconds += step.seconds
                 previous.count += 1
                 previous.detail = step.detail
+                previous.views += step.views
                 self.items.pop()
 
     def take(self, event: Any, reason: str | None) -> bool:
@@ -142,6 +145,17 @@ class Steps:
         if self.running and reason:
             self.running.detail = reason if len(reason) <= 120 else reason[:121].rpartition(" ")[0] or None
         return bool(self.running)
+
+    def view(self, run: str, count: int) -> bool:
+        """A browser run has ``count`` pictures of its page now. False when no browser step is running."""
+        step = self.running
+        if not step or step.kind != "browser":
+            return False
+        if step.views and step.views[-1]["run"] == run:
+            step.views[-1]["count"] = count
+        else:
+            step.views.append({"run": run, "count": count})
+        return True
 
     def finish(self, broken_off: bool) -> None:
         """Freeze the timeline before saving. Only a reply that broke off leaves its last step stopped."""
