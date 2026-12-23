@@ -347,7 +347,7 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 
 **New chat and Stop**
 
-- **New chat** (the button, or a typed `/new`) starts a new conversation, for Telegram too. It waits in the same queue as a message and is repeated like one, with an id of its own. One that never reached Nous, or that Nous refused, is dropped, and a notice says so: later it would cut the conversation in the wrong place. The old messages stay above the line "New chat", and a reply that is still being written goes on there. The draft stays as well, so the app does not ask first. Directly after another one, or in an empty chat, the button is paused and a typed `/new` does nothing.
+- **New chat** (the button, or a typed `/new`) starts a new conversation, for Telegram too. It waits in the same queue as a message and is repeated like one, with an id of its own. One that never reached Nous, or that Nous refused, is dropped, and a notice says so: later it would cut the conversation in the wrong place. What was written after it waits for a tap of its own, because it was meant for the new conversation. The old messages stay above the line "New chat", and a reply that is still being written goes on there. The draft stays as well, so the app does not ask first. Directly after another one, or in an empty chat, the button is paused and a typed `/new` does nothing.
 - **One button beside the field:** Send with text in it, also while Nous writes; Stop with an empty field, while a reply is being written that was not asked for in Telegram.
 - **Stop means the reply that is being written at the moment of the tap,** never one that waits its turn. Without an answer it goes to the same reply again while the chat is on screen. The button pauses until the list shows the end, so a second tap does not stop the next reply. For half a second after Send a tap on Stop does nothing, so a double tap on Send does not stop the reply.
 
@@ -364,7 +364,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 **Without a connection, without a chat**
 
 - **No connection:** the messages stay and typing goes on; the button is off. A notice at the end of the list says so and has "Try again".
-- **The chat is switched off, or the server has none:** the messages stay, and a notice with "Check again" takes the place of the field. When the server has none, it reads "Nous has no chat right now. What you have not sent stays on this phone." Only the first read after a start can find that. Once the app has read messages, the same answer counts as no connection.
+- **The chat is switched off, or the server has none:** the messages stay, and a notice with "Check again" takes the place of the field. When the server has none, it reads "Nous has no chat right now. What you have not sent stays on this phone." Only the first read after a start or a new pairing can find that. Once the app has read messages, the same answer counts as no connection.
 - **The server decides whether this phone may chat.** If not, the notice says so, in the server's words if there are any, and shows the way to the cards. The messages go from the screen and from memory; the draft and what has not been sent stay. The pairing stays too, and the cards go on working.
 - **Pair this phone, or sign in again:** the notice says which.
 - While such a notice stands in place of the field, the app does not read the chat. It starts again when the chat is opened anew, "Check again" is tapped or the network changes.
