@@ -18,7 +18,20 @@ sealed interface Block {
     data class Heading(val level: Int, val children: List<Inline>) : Block
     data class Paragraph(val children: List<Inline>) : Block
     data class ListBlock(val ordered: Boolean, val items: List<List<Inline>>, val start: Int = 1) : Block
-    data class CodeBlock(val value: String, val lang: String? = null) : Block
+    data class CodeBlock(val value: String, val lang: String? = null) : Block {
+        /** Tabs, drawn lines or gaps between words: its columns fit together only in letters of one width and on whole lines. */
+        val aligned: Boolean by lazy(LazyThreadSafetyMode.NONE) { ALIGNED.containsMatchIn(value) }
+
+        /** A drafted message or another text to read, not code. The web has the same rule. */
+        val isText: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+            (if (lang == null) value.lineSequence().any { it.length > 80 } else lang.substringBefore(' ').lowercase() in TEXTS) && !aligned
+        }
+
+        private companion object {
+            val ALIGNED = JsRegex.compile("""[\t\u2500-\u257f]|\S {2,}\S""")
+            val TEXTS = setOf("text", "txt", "plain", "plaintext", "markdown", "md", "email")
+        }
+    }
     /** What stands behind ">", with blocks of its own. */
     data class Quote(val blocks: List<Block>) : Block
     /** A row has as many cells as it was written with, fewer or more than [header]. */

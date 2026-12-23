@@ -134,6 +134,27 @@ class MarkdownTest {
         assertEquals(listOf(Block.CodeBlock("dangling")), Markdown.parse("```\ndangling"))
     }
 
+    @Test fun aFenceIsATextOrCode() {
+        val long = "word ".repeat(17).trim()   // 84
+        for ((block, text) in listOf(
+            Block.CodeBlock("Hi Ann,\n\n$long\n\nBob") to true,
+            Block.CodeBlock("x".repeat(80)) to false,
+            Block.CodeBlock("x".repeat(81)) to true,
+            Block.CodeBlock("npm i") to false,
+            Block.CodeBlock("Hi Ann", "text") to true,
+            Block.CodeBlock("Hi Ann", "Email") to true,
+            Block.CodeBlock("# Title", "md title=x") to true,
+            Block.CodeBlock(long, "python") to false,
+            Block.CodeBlock("$long\n    indented is no gap") to true,
+            Block.CodeBlock("name  price\n$long", "text") to false,
+            Block.CodeBlock("a\tb", "text") to false,
+            Block.CodeBlock("\u250c\u2500\u2510", "text") to false,
+        )) assertEquals(text, block.isText, "$block")
+        assertTrue(Block.CodeBlock("name  price").aligned)
+        assertFalse(Block.CodeBlock("if a:\n    b").aligned)
+        assertFalse(Block.CodeBlock(" ".repeat(1_000_000)).aligned)
+    }
+
     @Test fun aCodeBlockEndsAtAsManyBackticksAsBeganIt() {
         assertEquals(listOf(Block.CodeBlock("a\n```bash\nb"), Block.Paragraph(listOf(Text("c")))), Markdown.parse("```\na\n```bash\nb\n```\nc"))
         val blocks = Markdown.parse("````\n```bash\nnpm i\n```\n````\nafter")

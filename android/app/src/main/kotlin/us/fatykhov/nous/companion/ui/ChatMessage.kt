@@ -235,7 +235,7 @@ private fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, st
         Box(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
             if (speaker) Box(Modifier.size(1.dp).semantics { contentDescription = "Nous:" })
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                MarkdownBlocks(part.blocks, LocalNousTheme.current.text, NousType.body) { UrlOpener.open(graph.appContext, it) }
+                MarkdownBlocks(part.blocks, LocalNousTheme.current.text, NousType.body, reply = true) { UrlOpener.open(graph.appContext, it) }
                 if (status != null) DisableSelection { Quiet(status) }
             }
         }
