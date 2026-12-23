@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -86,6 +91,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.ActivityKind
+import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Paired
@@ -122,9 +128,10 @@ class AppShellTest {
     @get:Rule val rule = createComposeRule()
     private val ends = CountDownLatch(1)
     /** What the chat's first read gets: forty messages, the second last a reply with the app in it. */
-    @Volatile private var talk = MockResponse.Builder().body("""{"rev":"r1","reset":false,"more":false,"messages":[${(1..40).joinToString { """
+    private val conversation = MockResponse.Builder().body("""{"rev":"r1","reset":false,"more":false,"messages":[${(1..40).joinToString { """
         {"id":$it,"role":"${if (it % 2 == 1) "user" else "assistant"}","origin":"companion","status":"done","reply_to":null,"client_id":null,"session":"s","at":"2126-12-22T14:00:00+00:00","activity":null,
         "parts":[{"type":"text","text":"message $it${if (it == 20) (1..900).joinToString(" ", " ") { n -> "word $n" } else ""}"}${if (it == 38) """,{"type":"surface","surface_id":"$TRIP","title":"$TITLE","kind":"micro_app","state":"open"}""" else ""}]}""" }}]}""").build()
+    @Volatile private var talk = conversation
     /** Every action fails, and a read that waits for news gets none. */
     private val nous = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -263,6 +270,28 @@ class AppShellTest {
         rule.waitUntil(5_000) { rule.runOnIdle { route } == Route.Inbox }
         assertEquals("the cards alone", 0 to 1, nodes(hasText("Chat") and isHeading).size to nodes(hasText("Cards") and isHeading).size)
         assertEquals("the rail leads to the chat all the same", 3, nodes(isItem).size)
+
+        go(Route.Surface(TRIP))
+        button("Plan").performClick()
+        rule.onNode(hasSetTextAction()).performScrollTo().performClick().performTextInput("Ada")
+        talk = conversation
+        rule.runOnIdle { graph.chat.onScreen(true) }
+        awaitTalk()
+        heading("Chat")
+        rule.onNode(hasText("Ada") and hasSetTextAction()).assertIsFocused()   // the chat has come on: what is open and typed stays
+    }
+
+    @Test fun an_answered_card_goes_when_the_app_goes_to_the_background() {
+        route = Route.Chat
+        val life = object : LifecycleOwner { override val lifecycle = LifecycleRegistry(this) }
+        fun move(to: Lifecycle.State) = rule.runOnUiThread { life.lifecycle.currentState = to }
+        move(Lifecycle.State.RESUMED)
+        show { CompositionLocalProvider(LocalLifecycleOwner provides life) { CompanionApp(graph, route) { route = it } } }
+        rule.runOnIdle { graph.store.keepAnswered("nous:agent:approval_gate:story", Answered("Which story should lead?", "Harbour at night", "2126-12-22T14:02:00Z")) }
+        fun answers() = nodes(hasText("You answered: Harbour at night.", substring = true)).size
+        assertEquals(1, answers())
+        move(Lifecycle.State.CREATED); move(Lifecycle.State.RESUMED)
+        assertEquals(0, answers())
     }
 
     /** The parts of a card ask how wide the screen is. In a pane that is the width of the pane. */

@@ -24,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -50,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import androidx.lifecycle.compose.LifecycleStartEffect
 import us.fatykhov.nous.companion.core.ActionResult
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Connection
@@ -106,7 +106,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     val (whole, rest) = graph.store.ordered().partition(::needsYou)
     val (apps, others) = rest.partition { Shell.kindOf(it.surfaceId) == "micro_app" }
     val answered = graph.store.answered
-    DisposableEffect(Unit) { onDispose { graph.store.forgetAnswered() } }
+    LifecycleStartEffect(graph) { onStopOrDispose { graph.store.forgetAnswered() } }   // on a tablet the list can stay on the screen for days
     val scroll = rememberScrollState()
     val list = rememberCardList(conn, scroll)
     // While this screen is open a card keeps its place and a new one comes last, so that nothing slides under a finger.

@@ -102,7 +102,7 @@ Both POSTs require `Content-Type: application/json` (415 otherwise). Push endpoi
 - **R16 — Surface screen.**
   - It never navigates away on `deleteSurface`, because replacement arrives as delete + create for the same id.
   - A surface absent after hydration says so. The web: "Surface not found — it may have resolved or expired" (`Companion.svelte:313`). The app: "This card is no longer live", "It was answered or closed, or it has expired."
-  - A card answered on this phone stays, with the answer, until the owner leaves the screen. The answer is kept in memory only.
+  - A card answered on this phone stays, with the answer, until the owner leaves the screen or the app. The answer is kept in memory only.
 - **R17 — Warm resume.** On `ON_START` the store is marked *resyncing*, and actions are disabled until R1 completes. A process that survived in the background must not present old state as current.
 
 **Formatting parity** (JS semantics are the reference)
@@ -385,7 +385,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 - From 960 dp of window width and 480 dp of height the chat keeps a column of its own at the left. Beside it stands the open card, else Settings, else the list of cards. From 600 dp there is a rail at the side and one column. The measures are in `DESIGN.md`, "Columns"; `layoutFor` in `AppShell.kt` decides.
 - A tap on a card or an app, in the chat or in the list, opens it beside the chat. "Hide" and Back close it and the list returns; Back once more leaves the app. Held upright, the card covers the chat.
 - When the tablet is turned, the chat, the open card and Settings keep what was typed, their scroll position and the keyboard, as long as they stay on the screen. The chat keeps draft and place also behind a card. The list of cards starts at its top again.
-- While the chat is off or not allowed for this device there is one column, so that the cards have the whole window.
+- While the chat is off or not allowed for this device there is one column, so that the cards have the whole window. Once the chat answers, its column appears, and what is open beside it stays as it is.
 
 **Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. A micro-app appears when it is finished, not part by part.
 
