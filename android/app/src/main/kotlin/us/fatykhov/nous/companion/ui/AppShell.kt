@@ -41,8 +41,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +67,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Refusal
@@ -101,6 +107,17 @@ internal val LocalLine = staticCompositionLocalOf { Dimens.line }
 private val covered: WindowInsets
     @Composable get() = WindowInsets.systemBars.union(WindowInsets.displayCutout)
 
+/** The chat is read by its own screen, which is missing while there is no chat: on each return and once a minute, so that its column comes without a restart. */
+@Composable
+private fun AskForTheChat(graph: AppGraph) {
+    var minute by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(60_000); minute++ } }
+    LifecycleResumeEffect(graph, minute) {
+        graph.chat.onScreen(true)
+        onPauseOrDispose { graph.chat.onScreen(false) }
+    }
+}
+
 /**
  * What stands around the screens: on a phone the bar below them; in a wider window the rail at their side, and where there is room
  * for it the chat at the left with the rest beside it: the open card, Settings, else the cards. Without a [chat] there is one pane.
@@ -119,6 +136,7 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
     val card = if (alone) null else route as? Route.Surface
     val beside = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
     val waiting = graph.store.ordered().count(::needsYou)
+    if (!alone && !chat && layout == WindowLayout.TWO_PANES && route != Route.Chat && graph.store.connection == Connection.LIVE) AskForTheChat(graph)
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
         if (wide) Rail(graph, card?.from ?: route, two, chatAlone = route == Route.Chat, waiting, navigate)

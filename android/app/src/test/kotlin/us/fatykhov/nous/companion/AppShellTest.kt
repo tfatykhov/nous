@@ -275,7 +275,7 @@ class AppShellTest {
         button("Plan").performClick()
         rule.onNode(hasSetTextAction()).performScrollTo().performClick().performTextInput("Ada")
         talk = conversation
-        rule.runOnIdle { graph.chat.onScreen(true) }
+        rule.mainClock.advanceTimeBy(61_000)
         awaitTalk()
         heading("Chat")
         rule.onNode(hasText("Ada") and hasSetTextAction()).assertIsFocused()   // the chat has come on: what is open and typed stays
