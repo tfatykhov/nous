@@ -1,16 +1,16 @@
 # F097 — Native Android Companion (beta)
 
-> **Status:** 📋 Spec — rev 2, 2026-09-27. Rev 1 was reviewed by a three-person team (protocol/server, Android platform, devil's advocate); every confirmed finding is folded in (§15).
+> **Status:** 🟢 Built, in beta; the chat (§7.6) is built and not yet released. Spec rev 2, 2026-09-27. Rev 1 was reviewed by a three-person team (protocol/server, Android platform, devil's advocate); every confirmed finding is folded in (§15).
 > **Builds on:** [F092](F092-a2ui-companion.md), [F092.1](F092.1-ephemeral-micro-apps.md), [F092.2](F092.2-agent-actions.md), F092.4 (#637), [F093](F093-microapp-design-system.md), [F094](F094-visualization-vocabulary.md), [F096](F096-report-vocabulary.md).
 
 ## 1. Summary
 
-A native Android app (Kotlin, Jetpack Compose) that renders the same A2UI surfaces as the web companion at `/companion`, plus **push notifications** via Firebase Cloud Messaging (FCM).
+A native Android app (Kotlin, Jetpack Compose) that renders the same A2UI surfaces as the web companion at `/companion`, plus **push notifications** via Firebase Cloud Messaging (FCM). Since 2026-12 it also has the **chat** with Nous, with those surfaces inside the replies (§7.6).
 
 - The web companion keeps its production behaviour and remains the default.
 - The native app is an **opt-in beta alternative** until it reaches rendering parity.
 - **Access:** the app reaches Nous over the user's Tailscale tailnet (§5). The public web path is unchanged.
-- **Not in scope:** a chat client (the companion has no free-text input today), offline-first rendering, iOS.
+- **Not in scope:** offline-first rendering, iOS.
 
 ### 1.1 What changed since F092 Q2
 
@@ -20,8 +20,6 @@ F092 resolved Q2 as "PWA only for v1" and kept Telegram as the only push channel
 - **The phone reconciles against the server.** Every hydration cancels notifications for surfaces that are no longer live (§6.6), so a lost dismiss self-heals on the next open.
 - **Duplicate alerts are accepted by default.** Telegram and push both fire (`NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED` is `true`). With it `false`, the Telegram message of a pushed card is sent only when the push round accepted no message: no phone registered, no sign-in token at Google, or every send failed. FCM accepting a message still says nothing about delivery, which is why the default keeps both.
 - **The cost of a second renderer is accepted and bounded:**
-  - golden vectors shared by the web and native test suites (§10.1);
-  - a hash lock on the web sources that have no vectors (§10.2);
   - a prop-level coverage manifest enforced in the always-on CI (§8.3);
   - a visible "open in web" fallback (§8.2).
 
@@ -107,7 +105,7 @@ Both POSTs require `Content-Type: application/json` (415 otherwise). Push endpoi
   - A card answered on this phone stays, with the answer, until the owner leaves the screen. The answer is kept in memory only.
 - **R17 — Warm resume.** On `ON_START` the store is marked *resyncing*, and actions are disabled until R1 completes. A process that survived in the background must not present old state as current.
 
-**Formatting parity** (JS semantics are the reference; checked by golden vectors, §10.1)
+**Formatting parity** (JS semantics are the reference)
 - Figures use `Locale.ROOT`.
 - `toFixed(n)` is emulated with `BigDecimal(double)` and `HALF_UP`, the double's exact binary value, so `1.005 → "1.00"` as in V8.
 - Integral doubles print without `.0`.
@@ -127,11 +125,11 @@ Nous
 Android (android/)
   :core  pure Kotlin/JVM — envelopes, SSE parser, SyncEngine (R1–R5), SurfaceStore (R3/R4/R7),
          JSON Pointer, binding + function table, walker (R11/R12/R14), markdown-lite,
-         chart/figure/graph geometry, activity/freshness (R9/R10)
+         chart/figure/graph geometry, activity/freshness (R9/R10), the chat (§7.6)
   :app   Compose UI, catalog renderers, OkHttp transport, FCM service, token Worker, settings
 ```
 
-**Split rule:** what to show lives in `:core`, tested on the plain JVM (this machine has a JDK but no Android SDK). How it looks, plus the Android plumbing, lives in `:app`, which CI builds and tests (§11).
+**Split rule:** what to show lives in `:core`, tested on the plain JVM without an Android SDK. How it looks, plus the Android plumbing, lives in `:app`, which needs one (§11).
 
 ## 5. Access — Tailscale (decided by the user, 2026-09-27)
 
@@ -143,7 +141,7 @@ The web companion keeps its public path (Traefik + oauth2-proxy with Google sign
 - **App.** One base URL and, once the phone is paired (§7.5), a device token sent only to that address's origin.
   - Release builds allow **HTTPS only**.
   - Debug builds allow cleartext through a debug-only network security config, for `http://10.0.2.2:8000` (emulator → local Nous).
-  - The manifest declares `ACCESS_LOCAL_NETWORK` (enforced on Android 17+ at targetSdk 37). The Connect screen requests it before the first request when the base-URL host resolves to a private, link-local, CGNAT (`100.64/10`) or `.local` address. A connect timeout while it is denied is reported as "local network permission required", not as a network error. Whether Android classifies Tailscale's `100.x` addresses as local is on the device checklist (§10.6).
+  - The manifest declares `ACCESS_LOCAL_NETWORK` (enforced on Android 17+ at targetSdk 37). The Connect screen requests it before the first request when the base-URL host resolves to a private, link-local, CGNAT (`100.64/10`) or `.local` address. When Nous does not answer while it is denied, the screen adds: "Android also does not let the app use your local network yet: allow it in Android's settings for Nous." Whether Android classifies Tailscale's `100.x` addresses as local is on the device checklist (§10.6).
 - **Push is independent of the tunnel.** Nous calls FCM outbound; the phone receives through Google Play services.
 - **Limitation:** the app works only while the phone is on the tailnet. Pushes still arrive; tapping one shows "not connected" until Tailscale is up.
 - **Exposure note:** the `ts.net` address exposes the whole Nous API to tailnet devices. That is the same exposure the LAN port `:8383` already has.
@@ -242,7 +240,7 @@ Telegram and FCM both fire by default; `NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=false`
   - It runs on every app start, on resume, and from `onNewToken`. Failures show in Settings, under "Connection details".
 - **Permissions.** `POST_NOTIFICATIONS` is requested at first run; after two denials, Settings deep-links to `ACTION_APP_NOTIFICATION_SETTINGS`.
 - **When approvals do not alert,** the Cards screen and Settings say why: Android blocks or silences them, Nous cannot send any, or the phone is not paired. In the first case both lead to Android's notification settings; in the second, Settings has "Check again".
-- **No Google Play services** (`GoogleApiAvailability`): Settings shows push as unavailable, and the app works in the foreground.
+- **No Google Play services:** no token comes, Settings says that Nous cannot send notifications right now, and the app works in the foreground.
 
 ### 6.7 Settings (server)
 
@@ -270,7 +268,7 @@ Each gets a `docker-compose.yml` line with a real default, plus a read-only volu
 | Compose BOM / Firebase BoM | 2026.09.00 / 34.19.0 |
 | OkHttp / kotlinx-serialization / coroutines | 5.5.0 / 1.11.0 / 1.11.0 |
 | WorkManager / DataStore / lifecycle-process | 2.12.0 / 1.2.1 / 2.11.0 |
-| Robolectric / Roborazzi / JUnit | 4.17 / 1.75.0 / 4.13.2 |
+| Robolectric / JUnit | 4.17 / 4.13.2 |
 | JDK | CI Temurin 21 (Robolectric at SDK 37 needs 21); locally 25 (`:core` only); bytecode 17 |
 
 - **`:core`** pins `sourceCompatibility`, `targetCompatibility` and `jvmTarget` to 17 with no toolchain, so JDK 25 compiles it.
@@ -280,19 +278,25 @@ Each gets a `docker-compose.yml` line with a real default, plus a read-only volu
   - otherwise it logs "No Android SDK: :app excluded".
 - **Test tasks** in both modules:
   - set `nous.repoRoot=../..` (relative, so the build cache is machine-independent);
-  - declare the catalogs, `tests/fixtures/a2ui` and the F096 fixture as `inputs` with `PathSensitivity.RELATIVE`, so a catalog-only change can never leave a test UP-TO-DATE;
+  - declare the catalogs and `tests/fixtures/a2ui` (`:core` also the F096 fixture, `:app` the coverage manifest) as `inputs` with `PathSensitivity.RELATIVE`, so a catalog-only change can never leave a test UP-TO-DATE;
   - `maxHeapSize = 2g`, `org.gradle.jvmargs=-Xmx4g`, `isIncludeAndroidResources = true`.
 - **`isMinifyEnabled = false`** for the beta.
 
 ### 7.2 Screens
 
-Every screen has a bar at the top with a title and, after Connect and Pair, the state of the connection in a word. The list of cards and Settings have a second bar at the bottom that leads from one to the other. [DESIGN.md](../../DESIGN.md), section "Android app", describes the look.
+Every screen has a bar at the top with a title and, after Connect and Pair, the state of the connection in a word. The chat, the list of cards and Settings have a second bar at the bottom that leads from one to the other. [DESIGN.md](../../DESIGN.md), section "Android app", describes the look.
 
 1. **Connect** — base URL (the tailnet `ts.net` URL) and device name. Only the scheme, host and port of an address are kept. The local-network permission is requested when needed (§5), then the notification permission. A failure suggests checking Tailscale, or says that the certificate was not accepted. A plain http address is named at the field while it is typed.
 2. **Pair** — the code from the dashboard (§7.5). It follows Connect, and no button goes past it. "Pair this phone" opens it too, wherever Nous refuses the phone and in Settings. Back returns to the screen before.
-3. **Cards** (`InboxScreen`) — three groups. "Needs you" has every surface of priority 2 and above, and of priority 1 when it is not a micro-app, drawn whole with its buttons; the bar at the bottom shows how many there are. While the list is open, such a card keeps its place and a new one comes last, so that nothing slides under a finger. "Also from Nous" has the other cards and "Apps" the micro-apps, as rows with the time of the last update; "Apps" also has "Close all" (R15). When approvals do not alert, a line says why (§6.6).
+3. **Cards** (`InboxScreen`) — three groups. "Needs you" has every surface of priority 2 and above, and of priority 1 when it is not a micro-app, drawn whole with its buttons; the bar at the bottom shows how many there are. While the list is open, such a card keeps its place and a new one comes last. "Also from Nous" has the other cards and "Apps" the micro-apps, as rows with the time of the last update; with two or more apps, "Apps" also has "Close all" (R15). When approvals do not alert, a line says why (§6.6).
 4. **Open card** (`SurfaceScreen`) — the renderer, following R16. The bar has "Back", the name of a micro-app ("Card" for any other surface), and the time of its last update or what Nous is doing with it ("Refreshing, 3s"). When Nous wrote every figure of a micro-app itself, one line at its top says "Figures from Nous, not from a data source"; when that is so for some sections only, the line stands under their titles (the web marks each with "model-supplied"). A micro-app ends with its actions, "Refresh" and "Close for good", which asks first.
-5. **Settings** — this phone (name, address, "Remove this phone"), whether it may answer cards, notifications with "Send a test", "Connection details" (last problem, reconnects, last seq, installation, push status, registration, and the last crash, which stays on the phone until the owner presses "Send"), "Open web companion", the version.
+5. **Settings** — this phone (name, address, "Remove this phone"), whether it may answer cards and chat, notifications with "Send a test", "Connection details" (last problem, reconnects, last seq, installation, push status, registration, and the last crash, which stays on the phone until the owner presses "Send"), "Open web companion", "Licences", the version.
+6. **Chat** (`ChatScreen`) — where the app opens (§7.6): the messages, the field with its one button, and "New chat" in the bar. A card opened from a reply leads back to it.
+
+In all of them a card behaves the same:
+
+- **A button rests for half a second** after it moved without the reader scrolling (for example because a reply above it grew), after its words or its card changed, and after the card stream came back. A press in that time sends nothing and says "This card just moved or changed. Check it and press again."
+- **What a person typed or ticked in a card comes back** when the card is loaded again, for example after a look at another app: only on the same card (same nonce), only where the server left the field as it was, and for ten minutes after the last key. It is held in memory only, never for an obscured field, and it is forgotten once Nous has taken a press on that card.
 
 ### 7.3 Lifecycle and networking
 
@@ -301,15 +305,16 @@ Every screen has a bar at the top with a title and, after Connect and Pair, the 
 - **OkHttp clients:**
   - *stream:* `readTimeout` 45 s (3× the 15 s keepalive, which doubles as the watchdog), `callTimeout` 0;
   - *`/a2ui/call`:* `readTimeout` 200 s, since `app.refine` can run up to three 60 s compose rounds;
+  - *a read of the chat that waits for news* (§7.6): `readTimeout` 30 s, since the server answers it after 22 s at the latest;
   - *other REST:* 15 s.
-- A `ConnectivityManager.NetworkCallback` (`onLost` / `onAvailable`) cancels the stream call, so R2 reconnects immediately on a network switch.
+- A `ConnectivityManager.NetworkCallback` (`onLost` / `onAvailable`) cancels the stream call, so R2 reconnects immediately on a network switch. The chat, when it is on screen, reads anew.
 
 ### 7.4 Manifest and storage
 
 - **Permissions:** `INTERNET`, `POST_NOTIFICATIONS`, `ACCESS_LOCAL_NETWORK`.
 - **Messaging service:** `exported="false"` with the `MESSAGING_EVENT` filter. Plus the `FirebaseInitProvider` removal and auto-init meta-data from §6.2.
 - **Network security:** the release config has no cleartext; the debug config permits cleartext.
-- **Backup:** `allowBackup="false"` plus `dataExtractionRules` excluding both `<cloud-backup>` and `<device-transfer>`. All app state (DataStore file, options cache, `installation_id`, tombstones, the pairing in `device.properties`) lives in `noBackupFilesDir`. Otherwise a restore clones `installation_id` onto a second phone, and the two overwrite each other's token.
+- **Backup:** `allowBackup="false"` plus `dataExtractionRules` excluding both `<cloud-backup>` and `<device-transfer>`. The settings, the options cache, `installation_id`, the pairing in `device.properties` and the chat's draft and unsent messages in `chat.json` also live in `noBackupFilesDir`; the tombstones and the record of the last crash do not. Otherwise a restore clones `installation_id` onto a second phone, and the two overwrite each other's token.
 - **UI:** edge-to-edge (enforced from targetSdk 35): the bar at the top lies under the status bar, and `Page`, the scrolling part of every screen, keeps clear of the navigation bar, the keyboard and a cutout; predictive back.
 
 ### 7.5 Pairing
@@ -317,9 +322,62 @@ Every screen has a bar at the top with a title and, after Connect and Pair, the 
 - **Pair.** On the Pair screen the owner types the code the dashboard shows (any case, with or without the dash). The app posts it with its `installation_id` and device name to `POST /a2ui/devices/redeem` and stores the returned token. Each failure has its own sentence: a code that is not valid, too many tries (from `Retry-After`), ten devices paired already (409), no connection, a server without the route ("This server does not support pairing yet."), an address that is not https or cannot be parsed. Pairing and removing run on the app's scope, so leaving the screen or turning the phone does not stop them halfway; the screen shows the result when it comes back.
 - **Storage.** `device.properties` in `noBackupFilesDir` holds the token encrypted with AES-256-GCM under an Android Keystore key (`nous_device_token_v1`, made inside the Keystore, not exportable by app code), the origin it was paired with, the device name and the server's `public_base_url`. It keeps the token off the disk in plain text, out of backups and away from other apps; code running in the app's own process, or a rooted phone, can still use it. On a debuggable build someone with USB debugging can also use the token, and that build trusts user-installed certificate authorities; the release build does neither. A Keystore failure reads as not paired. Before pairing the app tries a seal; a key that fails is replaced once, and if that fails too, pairing does not start and nothing is sent.
 - **Where the token goes.** `X-Nous-Device-Token` on every call to the paired origin (scheme, host, port) and nowhere else: a network interceptor adds it only to a call's own request (never a redirect's follow-up), and no client follows redirects. Only over https, except `http://10.0.2.2` and `http://localhost` on a debuggable build (the emulator). The paired origin and each request's origin come from one parser (OkHttp's). A changed server address is not paired until it is paired itself. On a build that does not permit clear text, an `http://` address is refused on Connect, and one that is configured already is named as the problem on the Cards screen and in Settings: "This app needs the https address of Nous."
-- **Refusals.** `DEVICE_TOKEN_REJECTED` on any call forgets the token ("This phone is no longer paired. Pair it again with a new code from the dashboard."). A hydration read refused with `OWNER_PROOF_REQUIRED` or `DEVICE_TOKEN_REJECTED` stops the sync loop, and the Cards screen or the open card says so and offers "Pair this phone"; a refused tap says "Pair this phone to use this button." and offers the way there, and the loop goes on. Nothing jumps to the Pair screen by itself. The push token worker stops on an answer a retry cannot change (a 3xx, or a 4xx other than 404, 408 and 429), and Settings shows why.
-- **Remove this phone** (asks first): delete this installation's push registration while the token still works, then `POST /a2ui/devices/unpair`, then forget the token, the address and every setting, each call bounded to 5 s. When Nous did not confirm that it revoked the phone, Connect says so and sends the owner to the dashboard.
+- **Refusals.** `DEVICE_TOKEN_REJECTED` on any call forgets the token ("This phone is no longer paired. Pair it again with a new code from the dashboard."). A hydration read refused with `OWNER_PROOF_REQUIRED` or `DEVICE_TOKEN_REJECTED` stops the sync loop, and the Cards screen or the open card says so and offers "Pair this phone"; a refused tap says "Pair this phone to use this button." and offers the way there, and the loop goes on unless the token was rejected. Nothing jumps to the Pair screen by itself. The push token worker stops on an answer a retry cannot change (a 3xx, or a 4xx other than 404, 408 and 429), and Settings shows why.
+- **Remove this phone** (asks first): delete the chat on this phone (§7.6), then this installation's push registration while the token still works, then `POST /a2ui/devices/unpair`, then forget the token, the address and every setting, each call bounded to 5 s. When Nous did not confirm that it revoked the phone, Connect says so and sends the owner to the dashboard.
+- **What goes with the pairing.** When it ends, by "Remove this phone" or a rejected token, the app deletes the chat, the cards in memory, every notification and the record of the last crash. After a rejected token it also stops reading cards, whichever call learned of it, until the phone is paired again, "Try again" is tapped or the app comes to the front anew.
 - **Web links** ("Open web companion", "Open in web") open the configured address's companion page while the phone is not paired, as before; once paired, the pairing's `public_base_url` when the server gave one, else the configured address. They are never hidden.
+
+### 7.6 Chat
+
+The owner's private Telegram chat and the app are one conversation (F127). The server keeps it; the app shows it and writes into it. [companion-chat.md](../reference/companion-chat.md) has the calls and their answers, this section has the rules of the app.
+
+**Reading**
+
+- **Only while the chat is on screen** and the app is in front. Leaving ends the read that waits for news, and no other follows.
+- The first read brings the newest page. Each further one names what the app has seen, and the server holds it for up to 20 s until something changes. So a reply grows on the screen while Nous writes it. Earlier messages load as the reader nears the top; meanwhile the screen says "Loading earlier".
+- **A page counts as a whole or not at all,** or a message could be missing without a word. A lost read goes out again after 1, 2, 4 … 30 s, and at once when the network changes.
+- What the app does not know stays visible: an unknown role as a plain message, an unknown part as "This needs a newer app."
+- **Messages are held in memory only.** On disk (`chat.json` in `noBackupFilesDir`) are the draft and what has not been sent.
+- The list keeps its end in view while a reply grows. For a reader who has scrolled up it stays where it is.
+- The text of a reply can be selected. Its web and mail links open outside the app.
+- What Nous is doing stands in words below the reply ("Nous is thinking", "40 seconds since you asked"). A reply that ended early says "Stopped", "Nous could not finish this reply" or "This reply was cut off". While the chat is off, one still being written says "Nous finishes this reply. You see it when chat is on again." A screen reader hears that work has begun and that the reply is there (one under 300 characters in full), not the text as it grows; also "No connection to Nous", "Connected again" and "New chat started".
+
+**Sending**
+
+- **First stored, then sent.** A tap on Send stores the message with an id of its own and empties the field, both in one write. Only then does the request go out. Every try carries the same id (`client_id`), so the server counts them as one message.
+- **One at a time, in the order of the taps.** The next one goes when the server has accepted or refused the one before, not when its reply is there. Otherwise two messages could change places, or one could land on the wrong side of a New chat. A question whose turn has not come says "Waits its turn"; the line of a New chat says "Nous is still finishing its last answer." while an older reply goes on.
+- **By itself only for a minute after its tap.** Without an answer, or after an error of the server, the app tries again after 1, 2, 4 … s; while Nous is busy (429), every 5 s. Then the message reads "Not sent. Tap to try again". An old "yes, do it" must not go into a conversation that has moved on. For the same reason a new start of the app sends nothing by itself.
+- **Then only by a tap on that very message:** after its minute, after a new start of the app, and when the chat was off, missing or not for this phone. Neither Send nor "Try again" nor "Check again" takes it along. What waited behind it stays with it, each for its own tap.
+- **A refusal of the message itself is final,** for example when it is too long. The server's sentence stands below it, and a tap puts the text back into the empty field.
+- Under a question whose reply failed or was cut off without a word stands "Send again". It sends the same text as a new message.
+
+**New chat and Stop**
+
+- **New chat** (the button, or a typed `/new`) starts a new conversation, for Telegram too. It waits in the same queue as a message and is repeated like one, with an id of its own. One that never reached Nous, or that Nous refused, is dropped, and a notice says so: later it would cut the conversation in the wrong place. What was written after it waits for a tap of its own, because it was meant for the new conversation. The old messages stay above the line "New chat", and a reply that is still being written goes on there. The draft stays as well, so the app does not ask first. Directly after another one, or in an empty chat, the button is paused and a typed `/new` does nothing.
+- **One button beside the field:** Send with text in it, also while Nous writes; Stop with an empty field, while a reply is being written that was not asked for in Telegram.
+- **Stop means the reply that is being written at the moment of the tap,** never one that waits its turn. Without an answer it goes to the same reply again while the chat is on screen. The button pauses until the list shows the end, so a second tap does not stop the next reply. For half a second after Send a tap on Stop does nothing, so a double tap on Send does not stop the reply.
+
+**Cards inside replies**
+
+A card stands in the reply that brought it. It is the same live card as under "Cards", from the same stream (§7.3). The first line that fits counts:
+
+1. **Answered on this phone:** the answer, and when Nous took it, as long as the app runs. The phone holds it in memory only; after a new start line 2 fits. When Nous asks a new question under the same id, that one is shown live. In the list of cards and on an open card it goes when the person leaves the screen.
+2. **Closed:** the server's sentence, without buttons. Only the server says that a card is closed, and one that was read as closed does not open again.
+3. **In a newer message too:** "Shown again further down"; a tap goes there. So a card has its buttons in one place only.
+4. **Open:** a card whole, with its buttons. A micro-app short: its title, the time of its last update, its first two parts, "Open" for the rest, and "Close for good", which asks first.
+5. **Not there:** "Loading". The app reads the message again, then asks for this one card, and at last says "This card couldn't load". Nothing says "Loading" for good. Without a connection it says "Not connected", and on a phone that Nous refuses "Open cards are not shown on this phone".
+
+**Without a connection, without a chat**
+
+- **No connection:** the messages stay and typing goes on; the button is off. A notice at the end of the list says so and has "Try again".
+- **The chat is switched off, or the server has none:** the messages stay, and a notice with "Check again" takes the place of the field. When the server has none, it reads "Nous has no chat right now. What you have not sent stays on this phone." Only the first read after a start or a new pairing can find that. Once the app has read messages, the same answer counts as no connection.
+- **The server decides whether this phone may chat.** If not, the notice says so, in the server's words if there are any, and shows the way to the cards. The messages go from the screen and from memory; the draft and what has not been sent stay. The pairing stays too, and the cards go on working.
+- **Pair this phone, or sign in again:** the notice says which.
+- While such a notice stands in place of the field, the app does not read the chat. It starts again when the chat is opened anew, "Check again" is tapped or the network changes.
+- **The app opens on the chat,** and Back leads there from the cards and Settings; without a chat, Back leads to the cards. When the first answer says that the chat is off or that the server has none, the app goes to the cards once, unless a message or a draft is held or the person has gone somewhere else. A phone that is not paired, or may not chat, stays on the chat, where the notice says what helps. "Chat" is always in the bar at the bottom, so nothing appears by itself later.
+- **Removing the phone,** or a token that Nous rejects (§7.5), ends every request of the chat and deletes messages, draft and unsent messages. "Remove this phone" does this first, so nothing goes out while Nous is asked.
+
+**Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. The app does not show the timed steps of a reply yet, and tables reach it as lists (it does not ask for `tables=1`). A tablet shows the phone's one column. A micro-app appears when it is finished, not part by part.
 
 ## 8. Rendering parity
 
@@ -345,7 +403,7 @@ An unported component renders a bordered card, "*⟨Name⟩* isn't supported in 
 
 Two checks enforce it:
 1. **A pytest in the always-on `ci.yml`** walks both `catalog.json` files (`properties` / `allOf` / `anyOf` / `oneOf`) and fails on any component, prop, enum value or function the manifest does not cover. A catalog change therefore turns required CI red until the native side acknowledges it; adding `"ignored": "not yet ported"` is the one-line minimum.
-2. **A JUnit test** asserts that each Kotlin renderer's declared `handledProps` equals the manifest.
+2. **A JUnit test** asserts that the app has a renderer for exactly the components the manifest marks `ported`. It does not compare props.
 
 A name-only check would have missed F096, which added props to components that were already registered.
 
@@ -357,8 +415,8 @@ Before that, the app had hand-copied token sets of six web themes and applied th
 
 ### 8.5 Charts and graphs
 
-- `chart.ts` and `figure.ts` are DOM-free and are ported against golden vectors (§10.1).
-- The MemoryGraph and DagGraph layouts are **extracted** from their Svelte views into `:core` geometry. That is its own task in PR 5; it is guarded by the parity lock (§10.2), since the web has no tests to derive vectors from.
+- `chart.ts` and `figure.ts` are DOM-free and are ported into `:core`, which has its own tests for them.
+- The MemoryGraph and DagGraph layouts are **extracted** from their Svelte views into `:core` geometry. They too have their own tests there; nothing compares them with the web by itself.
 - F094/F096 rules carry over:
   - bars zero-based;
   - gaps break lines;
@@ -369,28 +427,20 @@ Before that, the app had hand-copied token sets of six web themes and applied th
 
 ## 9. Web companion changes
 
-No production behaviour change. Test-only additions:
-- a vitest file that checks the TypeScript implementation against the shared golden vectors, and regenerates their `expected` values when `UPDATE_GOLDEN=1`;
-- builder fixtures (§10.3).
+No production behaviour change.
 
 ## 10. Testing
 
-1. **Golden vectors.**
-   - Files: `tests/fixtures/a2ui/golden/{pointer,format,chart,figure,freshness,activity,store,markdown}.json`, each `[{name, input, expected}]`. Inputs come from the existing web test cases; `expected` is generated from the TypeScript.
-   - Both sides pin UTC and `en-US`. Floats compare with an epsilon.
-   - A parameterized JUnit test per `:core` module reads the files in place.
-   - Intl-backed vectors run on vitest and on the device checklist only.
-   - The chain: a web change turns vitest red → regenerate → the Android workflow fires → JUnit stays red until Kotlin matches.
-2. **Parity lock.** `android/parity-sources.lock` lists the sha256 of every non-test file under `dashboard-app/src/companion/` (`.ts`, `.svelte`, `.css`). A JUnit test fails on any mismatch and names the changed files. `android/scripts/update-parity-lock` re-stamps the lock after the port is reviewed. This covers logic no vector reaches: the walker, graph layouts and shell rules.
+1. **Golden vectors.** Planned, not built: a file of inputs and expected values that both the web's tests and `:core` read.
+2. **Parity lock.** Planned, not built. A change of the web companion's sources starts the Android workflow (§11), but turns none of its tests red by itself: whoever changes a rule there checks `:core` too.
 3. **Fixture sweep.**
-   - Inputs: the 43 examples, the F096 app, and **builder fixtures** — new JSON generated from `nous/a2ui/builders/*` and locked by pytest, as `f096-report-app.json` is.
+   - Inputs: the 43 examples and the F096 app.
    - Each must parse and walk with **no placeholder or fallback node** for any component the manifest marks `ported`.
    - Expected text is derived mechanically from each fixture's literal strings, not written by the renderer's author.
 4. **`:app` (Robolectric, CI).**
    - Renderers against those fixtures, with the same two assertions over the Compose semantics tree.
    - The messaging handler with `ShadowNotificationManager`: post by tag, cancel by tag, channel mapping, tombstone suppression, foreground suppression (priority 0 and 1), reconcile.
    - A test `Application` keeps Firebase and WorkManager out of unit tests.
-   - Roborazzi images are **review artifacts** (record mode), not verification.
 5. **Server (pytest, Postgres in CI).**
    - config mapping and validation;
    - token upsert, delete, cap, tripwire;
@@ -400,8 +450,6 @@ No production behaviour change. Test-only additions:
    - the race: block the fake FCM transport on an `asyncio.Event`, resolve, release, and assert a dismiss was sent;
    - dismiss at all three sites and not on replacement; `updated_at` untouched;
    - the migration.
-
-   `scripts/diag/f097_fcm_validate_only.py` does a `validate_only` dry run once real credentials exist.
 6. **On-device checklist** (user-run, recorded in the PR):
    - real delivery with the screen off (Doze);
    - the permission prompts;
@@ -438,7 +486,7 @@ No production behaviour change. Test-only additions:
   - `.gitattributes` gains `android/gradlew text eol=lf`, `*.bat text eol=crlf`, `*.jar binary`.
   - `gradlew` is committed with `git add --chmod=+x`.
   - `.gitignore` gains `android/local.properties`, `android/.gradle/`, `android/**/build/`, `*.jks`, `*.keystore`.
-- **Locally** only `:core` builds (no SDK here); CI is the gate for `:app`.
+- **Locally** `:core` builds with a JDK alone and `:app` with an Android SDK; CI is the gate for both.
 
 ## 12. Delivery sequence and acceptance
 
@@ -446,9 +494,9 @@ Rule: every notification a milestone can produce for a **template** surface open
 
 | PR | Scope | Acceptance |
 |---|---|---|
-| 1 — server push | this spec; migration 077; `PushService`; `/a2ui/push/*`; intent flag; three dismiss sites; settings + compose lines; `validate_only` diag script | pytest green on CI Postgres, including the race test; ruff clean on new code; inert until configured |
-| 2 — `:core` | Gradle project, sync engine, store, pointer, binding and function table, walker, markdown-lite, formatting; golden vectors + vitest file; coverage manifest + `ci.yml` pytest (everything `unsupported`); parity lock | `:core` tests pass locally (JDK 25) and in CI; vitest green |
-| 3 — app shell + push + templates | Connect, Inbox, Surface, Settings; transport; FCM handler + Worker; every component the six builders emit (ApprovalPanel, ActionReviewCard, DecisionCard, ConfidenceMeter, DagGraph, MemoryGraph, KeyValueTable, StatTile, StatRow, Timeline, plus the basic layout, display and Button components they use) | CI builds the APK; builder fixtures render with zero fallbacks; notification tests green |
+| 1 — server push | this spec; migration 077; `PushService`; `/a2ui/push/*`; intent flag; three dismiss sites; settings + compose lines | pytest green on CI Postgres, including the race test; ruff clean on new code; inert until configured |
+| 2 — `:core` | Gradle project, sync engine, store, pointer, binding and function table, walker, markdown-lite, formatting; coverage manifest + `ci.yml` pytest (everything `unsupported`) | `:core` tests pass locally (JDK 25) and in CI |
+| 3 — app shell + push + templates | Connect, Inbox, Surface, Settings; transport; FCM handler + Worker; every component the six builders emit (ApprovalPanel, ActionReviewCard, DecisionCard, ConfidenceMeter, DagGraph, MemoryGraph, KeyValueTable, StatTile, StatRow, Timeline, plus the basic layout, display and Button components they use) | CI builds the APK; the examples that use only these components render with zero fallbacks; notification tests green |
 | 4 — inputs | TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Modal, Tabs, with two-way binding | the 43 examples render with zero fallbacks |
 | 5 — parity | AppHeader, AppFooter, Section, charts, report vocabulary, graph-layout extraction, F092.4 activity | manifest `unsupported` = {Video, AudioPlayer} |
 
@@ -484,14 +532,14 @@ existing A2UI tests unchanged.
 
 | Risk | Mitigation |
 |---|---|
-| The native renderer drifts behind the web | golden vectors, parity lock, prop-level manifest in required CI, fallback card |
+| The native renderer drifts behind the web | prop-level manifest in required CI, fallback card |
 | Duplicate alerts (Telegram + push) | accepted for the beta; §6.5 names the ack-based path |
 | Out-of-order or lost FCM messages | tombstones, reconcile on hydration and after `onDeletedMessages`, `setTimeoutAfter`, TTL clamp |
 | Anyone who can reach `/a2ui/*` can register an FCM token and receive every future notification's title and body | the same audience can already read full surfaces, so what is exposed doesn't grow; what changes is persistence and channel. Bounded by the installation cap, the Telegram tripwire on each new installation, the list + delete endpoints, `/push/test` rate limiting and field escaping |
 | Push payload passes through Google | an alert carries fixed words ("Nous needs an answer") and no title or text of the card |
 | Malformed Firebase options crash on every start | validated on both server and app before caching; auto-init disabled |
 | Backup or device transfer clones `installation_id` | `noBackupFilesDir` plus `dataExtractionRules` |
-| JS vs JVM formatting differences | formatting rules in §3.2; golden vectors; the device checklist for Intl |
+| JS vs JVM formatting differences | formatting rules in §3.2 with tests in `:core`; the device checklist for Intl |
 | No Google Play services | foreground-only use; Settings says so |
 
 ## 14. Decisions
@@ -499,13 +547,13 @@ existing A2UI tests unchanged.
 | # | Decision | Why |
 |---|---|---|
 | D1 | Kotlin + Compose | first-party Android stack; GenUI is not turnkey at A2UI v1.0 (F092 §12.0) |
-| D2 | `:core` pure JVM | rules testable without an SDK; shares vectors with vitest |
+| D2 | `:core` pure JVM | rules testable without an SDK |
 | D3 | FCM data-only + runtime Firebase config | the app owns dismissal; one generic APK for a public repo |
 | D4 | dismiss gated on an intent flag written at create | race-free by construction; answers F092's split-state objection |
 | D5 | no Telegram fallback mode | FCM acceptance ≠ delivery; priority-2 safety |
 | D6 | access over Tailscale (user decision) | no public exposure, no auth code, a real TLS certificate |
 | D7 | beta signing key in secrets, never committed | public repo: a committed key lets anyone ship an "update" |
-| D8 | golden vectors + parity lock + prop-level manifest | parity that turns red on the first divergent change |
+| D8 | prop-level manifest | a catalog change turns required CI red until the app acknowledges it |
 | D9 | five-PR sequence | each PR reviewable; notifications never open onto fallbacks for templates |
 
 ## 15. Review log (rev 1 → rev 2)
@@ -518,4 +566,4 @@ existing A2UI tests unchanged.
 
 **Overridden:**
 - *Commit a throwaway debug keystore* (DA-11): overridden by the platform reviewer's public-repo argument (D7).
-- *Extract the web graph layouts into a `.ts` module first:* rejected so the web stays untouched; guarded by the parity lock instead.
+- *Extract the web graph layouts into a `.ts` module first:* rejected so the web stays untouched.

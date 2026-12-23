@@ -7,6 +7,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.launch
+import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.ReconcileFlag
@@ -16,7 +17,7 @@ import us.fatykhov.nous.companion.push.ReconcileFlag
  * ON_START marks the store RESYNCING (R17: never present old state as
  * current) and connects; ON_STOP disconnects with no extra grace (the
  * cached-apps freezer would race a longer timer). A network switch cancels
- * the stream so R2 reconnects immediately.
+ * the stream so R2 reconnects immediately, and the chat reads anew.
  */
 class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserver {
     private var lastConnection: Connection? = null
@@ -35,8 +36,12 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         val cm = graph.appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onLost(network: Network) { graph.http.cancelStream() }
-            override fun onAvailable(network: Network) { graph.http.cancelStream() }
+            override fun onLost(network: Network) = switched()
+            override fun onAvailable(network: Network) = switched()
+            private fun switched() {
+                graph.http.cancelStream()
+                graph.mainScope.launch { graph.chat.restart() }   // Android calls this on a thread of its own
+            }
         })
         // Spec §6.6 reconcile runs on EVERY completed hydration, from the store
         // — not from a screen. It used to live in the Inbox composable, so a
@@ -49,6 +54,7 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
             val becameLive = now == Connection.LIVE && lastConnection != Connection.LIVE
             if (now != Connection.LIVE && now != lastConnection) reloadStarted = System.currentTimeMillis()
             lastConnection = now
+            if (becameLive && graph.chat.state == ChatState.NOT_CONNECTED) graph.chat.restart()   // Nous is back: the chat need not wait for the end of its pause
             if (now == Connection.LIVE && (becameLive || ReconcileFlag.pending)) {
                 Notifications.reconcile(graph.appContext, graph.store.surfaces.keys.toSet(), reloadStarted)
                 ReconcileFlag.pending = false

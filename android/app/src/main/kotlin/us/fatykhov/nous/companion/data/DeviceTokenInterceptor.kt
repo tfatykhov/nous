@@ -2,9 +2,12 @@ package us.fatykhov.nous.companion.data
 
 import okhttp3.Interceptor
 import okhttp3.Response
+import okio.GzipSource
+import okio.buffer
 import us.fatykhov.nous.companion.core.DeviceToken
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.core.TokenPolicy
+import java.io.IOException
 
 /**
  * Puts the device token on a request as `X-Nous-Device-Token`, and only when
@@ -30,11 +33,17 @@ class DeviceTokenInterceptor(private val credential: DeviceCredential, private v
         } else null
         if (token == null) return chain.proceed(request)
         val response = chain.proceed(request.newBuilder().header(DeviceToken.HEADER, token).build())
-        // The body is read as sent: a refusal compressed in transit would not parse here, so it would not be recognised and the token would be kept.
-        if (response.code == 403 && Refusal.of(403, response.peekBody(PEEK_BYTES).string()) == Refusal.TOKEN_REJECTED) {
+        if (response.code == 403 && Refusal.of(403, startOf(response)) == Refusal.TOKEN_REJECTED) {
             credential.clear(onlyIf = token)
         }
         return response
+    }
+
+    /** The first bytes of the body as text. OkHttp unpacks an answer only after this interceptor, so a compressed one is unpacked here. */
+    private fun startOf(response: Response): String {
+        val body = response.peekBody(PEEK_BYTES)
+        if (!response.header("Content-Encoding").equals("gzip", ignoreCase = true)) return body.string()
+        return try { GzipSource(body.source()).buffer().use { it.readUtf8() } } catch (_: IOException) { "" }   // not a refusal of ours, or too long for one
     }
 
     private companion object { const val PEEK_BYTES = 8_192L }

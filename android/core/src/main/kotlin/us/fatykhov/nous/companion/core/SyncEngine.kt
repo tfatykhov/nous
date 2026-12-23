@@ -69,11 +69,24 @@ class SyncEngine(
     var attempt = 0; private set
     var reconnects = 0; private set
     var lastError: String? = null; private set
+    /** Whether anything answered the last read, also with an error: false means that the network ends before Nous. */
+    var reached = false; private set
     /** Why the loop stopped for the device proof; null while it runs. */
     var refused: Refusal? = null; private set
 
-    fun connect() { stopped = false; refused = null; job?.cancel(); job = scope.launch { run() } }
+    fun connect() {
+        stopped = false; refused = null; job?.cancel()
+        store.connection = Connection.RESYNCING
+        job = scope.launch { run() }
+    }
     fun stop() { stopped = true; job?.cancel(); job = null }
+
+    /** The device token was refused on another call. A loop that runs ends as after a refused read of its own. */
+    fun tokenRejected() {
+        if (job == null || stopped) return
+        job?.cancel(); job = null   // a read on its way must not fill the store again
+        refuse(Refusal.TOKEN_REJECTED)
+    }
 
     /**
      * The connection loop: a cycle, then either an immediate rerun (server
@@ -91,9 +104,11 @@ class SyncEngine(
     /** R1. One full hydration then a stream tail. Returns true when the next cycle should run at once (resync). */
     internal suspend fun cycle(): Boolean {
         if (stopped) return false
-        store.connection = if (attempt == 0) Connection.CONNECTING else Connection.RESYNCING
+        // After a failure a retry by itself changes nothing on the screens; [connect] does.
+        if (store.connection != Connection.ERROR) store.connection = if (attempt == 0) Connection.CONNECTING else Connection.RESYNCING
         try {
             val index = http.get("/a2ui/surfaces")
+            reached = true
             if (!index.ok) refusedRead(index)?.let { return it }
             if (!index.ok) throw IllegalStateException("HTTP ${index.status} for /a2ui/surfaces")
             val idx = Json.parseToJsonElement(index.body).jsonObject
@@ -142,6 +157,7 @@ class SyncEngine(
             return false
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) {
+            if (e is java.io.IOException) reached = false
             // Class name too: a Kotlin `!!` NPE carries no message, and "none" hides the failure.
             lastError = e.javaClass.simpleName + (e.message?.let { ": $it" } ?: "")
             store.connection = Connection.ERROR
@@ -163,11 +179,15 @@ class SyncEngine(
             store.connection = Connection.ERROR; attempt += 1
             return false
         }
+        refuse(r)
+        return false
+    }
+
+    private fun refuse(r: Refusal) {
         refused = r; stopped = true
         // Short, for Diagnostics: the screens say it in full from [refused].
         lastError = if (r == Refusal.TOKEN_REJECTED) "device token rejected (HTTP 403)" else "not paired (HTTP 403)"
         store.connection = Connection.ERROR
-        return false
     }
 
     /** The sentence for a refused tap or call, and the refusal when pairing is the remedy. */
@@ -204,7 +224,10 @@ class SyncEngine(
             val refusal = if (res.ok) null else Refusal.of(res.status, res.body)
             if (refusal != null) refusedTap(refusal).let { (words, r) -> ActionResult(false, words, refusal = r) }
             else if (!res.ok) ActionResult(false, ((p?.get("error") as? JsonObject)?.get("message")?.stringOrNull) ?: "HTTP ${res.status}")
-            else ActionResult(true, p?.get("message")?.stringOrNull ?: "", (p?.get("resolved") as? JsonPrimitive)?.let { it.content.toBooleanStrictOrNull() })
+            else {
+                store.forgetTyped(surfaceId)
+                ActionResult(true, p?.get("message")?.stringOrNull ?: "", (p?.get("resolved") as? JsonPrimitive)?.let { it.content.toBooleanStrictOrNull() })
+            }
         } catch (e: Exception) { ActionResult(false, NO_REPLY) }
     }
 

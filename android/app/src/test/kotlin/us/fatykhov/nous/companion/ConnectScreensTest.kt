@@ -183,7 +183,8 @@ class ConnectScreensTest {
         field("Address of Nous").assertTextContains(base)
         connect()
         pair()
-        heading("Cards").assertExists()
+        heading("Chat").assertExists()   // the app begins there
+        button("Cards").performClick()
 
         // Later Nous no longer accepts the phone. The list says so and offers the same screen.
         answer = { if (it == "/a2ui/surfaces") json(403, notPaired) else null }
@@ -226,7 +227,7 @@ class ConnectScreensTest {
         heading("Connect this phone").assertExists()
         button("Connect").performClick()
         waitForText("Settings")
-        heading("Cards").assertExists()
+        heading("Chat").assertExists()
     }
 
     @Test fun an_address_that_does_not_answer_stays_and_is_named_in_plain_words() {
@@ -577,6 +578,20 @@ class ConnectScreensTest {
         for (answer in listOf("Remove", "Keep it")) {
             assertTrue("$answer is in large text", button(answer).assertIsDisplayed().getUnclippedBoundsInRoot().height.value > 52f)
         }
+    }
+
+    @Test fun a_nous_that_does_not_answer_right_now_does_not_send_one_to_tailscale() {
+        answer = { if (it == "/a2ui/surfaces") json(502, "") else null }
+        graph(base, paired = true); graph.settings.firebaseOptions = options; show()
+        rule.runOnIdle { graph.engine.connect() }
+        waitForText("Nous is not answering right now. The app tries again by itself.")
+        rule.onNodeWithText("Tailscale", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("still arrive", substring = true).assertDoesNotExist()   // nobody is there to send them
+
+        server.close()   // nothing listens there any more
+        rule.runOnIdle { graph.engine.connect() }
+        waitForText("Check that Tailscale is on, then try again. Notifications still arrive while you're away.")
+        rule.onNodeWithText("Nous is not answering", substring = true).assertDoesNotExist()
     }
 
     /** On a phone held sideways, in large text, the button starts below the window: only a notice that scrolls lets one reach it. */

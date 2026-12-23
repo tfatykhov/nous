@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "TOO_LONG",
+    "message": "This message is too long. The limit is 32,000 characters."
+  }
+}

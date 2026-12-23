@@ -1,0 +1,656 @@
+package us.fatykhov.nous.companion.core
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+
+/**
+ * One message of the owner's chat, as the server sent it (docs/reference/companion-chat.md).
+ * Role, origin, status and activity stay text, so a value this app does not know survives.
+ */
+data class ChatMessage(
+    val id: Long,
+    val role: String,
+    val origin: String,
+    val status: String,
+    /** On a reply, the id of the message it answers. */
+    val replyTo: Long?,
+    val clientId: String?,
+    val session: String?,
+    /** ISO 8601; a reply has the time of its question. */
+    val at: String,
+    /** What a running reply does: `waiting`, `thinking`, `writing`, `tool`. */
+    val activity: String?,
+    val parts: List<ChatPart>,
+) {
+    /** Only a running message can still change. */
+    val running: Boolean get() = status == "running"
+}
+
+/** A part of a message. Its place in the message is its identity. */
+sealed interface ChatPart {
+    /** [blocks] is [text] read as Markdown. What the owner wrote is shown as typed, so from [text]. */
+    data class Text(val text: String, val blocks: List<Block>) : ChatPart
+    /** A card or app; [message] is the sentence to show in its place once [state] is `closed`. */
+    data class Surface(val surfaceId: String, val title: String, val kind: String, val state: String, val message: String?) : ChatPart
+    /** A part of a type this app does not know. */
+    data class Unknown(val type: String) : ChatPart
+}
+
+/** A message or a New chat that was tapped here and that the list does not show yet. */
+data class ChatEntry(
+    /** Sent with every try, so the server counts them as one. */
+    val clientId: String,
+    /** As typed; null for a New chat. */
+    val text: String?,
+    /** When it was tapped, in ms since 1970. */
+    val at: Long,
+    /** The server has it. */
+    val accepted: Boolean = false,
+    /** The id of the reply to an accepted message. */
+    val replyId: Long? = null,
+    /** The server's sentence, once it has refused the message for good: a tap takes the text back ([Chat.takeBack]). */
+    val refusal: String? = null,
+    /**
+     * It was not sent within its minute, or it waited when the app started anew or when an answer ended the sending.
+     * The talk may have moved on since, so only a tap on it sends it ([Chat.retry]).
+     */
+    val setAside: Boolean = false,
+) {
+    /** It is being sent, or is next in line: [Chat.busy] says how it goes on. */
+    val waits: Boolean get() = !accepted && refusal == null && !setAside
+}
+
+/** The one button beside the text field. */
+enum class ChatButton {
+    SEND,
+    /** Send, with nothing to send or no connection. */
+    SEND_OFF,
+    STOP,
+    /** Stop, after its tap and until the list shows the end of that reply. */
+    STOP_OFF,
+}
+
+/** What the last answer said. All but the first three end the reading until the chat next comes on screen, or [Chat.retry]. */
+enum class ChatState {
+    /** Nothing was read yet. */
+    LOADING,
+    LIVE,
+    /** No answer, or none that can be read; it is asked again. */
+    NOT_CONNECTED,
+    /** The chat is switched off. */
+    OFF,
+    /** This server has no chat. */
+    NO_CHAT,
+    /** A login page, or the way to one. */
+    SIGN_IN,
+    /** The phone has to be paired. */
+    NOT_PAIRED,
+    /** The chat is not available on this device; its pairing stays. */
+    NOT_ALLOWED,
+}
+
+/**
+ * The owner's chat: reads the server's messages while the chat is on screen, and holds them in memory. The draft
+ * and what was tapped but is not in the list yet are kept in [file].
+ *
+ * Not thread-safe: the app confines it, and [scope], to the main dispatcher; only the answers are taken apart
+ * on [parsing]. The reading loop keeps its place in the fields alone, so a wait is ended by cancelling the
+ * loop and starting it again. Sending goes on off screen.
+ */
+class Chat(
+    private val http: Http,
+    private val file: File,
+    private val scope: CoroutineScope,
+    private val parsing: CoroutineDispatcher = Dispatchers.Default,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val hasDeviceToken: () -> Boolean,
+) {
+    /** By rising id, and only what a read has brought. What a read leaves as it was stays the same object. */
+    var messages: List<ChatMessage> = emptyList(); private set
+    var state = ChatState.LOADING; private set
+    /** The server's sentence to an answer that ended the reading, to be shown as it is; null when it gave none. */
+    var reason: String? = null; private set
+    /** When the last read ended, with a page or without one. */
+    var checkedAt = 0L; private set
+
+    /** The server has messages below the first one held. */
+    var hasOlder = false; private set
+    var loadingOlder = false; private set
+
+    /** What is in the text field, as typed. */
+    var draft: String
+        get() = kept.draft
+        set(v) { kept = kept.copy(draft = v) }
+    /** In the order of the taps, to be shown below [messages]. */
+    val entries: List<ChatEntry> get() = kept.entries
+    /** What waits is being sent. */
+    var sending = false; private set
+    /** The last answer since the last tap was that Nous is busy. */
+    var busy = false; private set
+
+    /** A New chat that was tapped did not reach the server and is not tried again. False again with the next tap on Send or New chat. */
+    var newChatLost = false; private set
+
+    /** The server's sentence when it refused to stop a reply, for as long as that is being written. */
+    var notice: String? = null; private set
+
+    /** Every change of it is one write, so a new entry and the emptied draft never part. */
+    private var kept = try { Kept(Json.parseToJsonElement(file.readText()).jsonObject) } catch (_: Exception) { Kept() }
+        set(v) { field = v; write(); changed() }
+
+    private var visible = false
+    private var loop: Job? = null
+    private var older: Job? = null
+    private var sender: Job? = null
+    /** The wait before the next try of a send. */
+    private var sendPause: Job? = null
+    private var sendPauseMs = 0L
+    /** The reply a Stop was tapped for, until the list shows its end. */
+    private var stopping: Long? = null
+    private var stopper: Job? = null
+    /** Until this moment, for half a second, a tap on Stop was meant for the button as it was just before. */
+    private var stopFrom = 0L
+    /** The `rev` up to which [messages] has every change above [seenAfter]. */
+    private var seen: String? = null
+    /** A page was read since the app started, so this server has a chat. */
+    private var pageRead = false
+    private var seenAfter = 0L
+    /** The messages to read again, each alone, before the next read for news. */
+    private val rereads = LinkedHashSet<Long>()
+
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    fun onChange(l: () -> Unit) { listeners += l }
+
+    init { giveUp() }   // what an earlier run of the app left unsent is old by now
+    private fun changed() { listeners.forEach { it() } }
+
+    /** Reads only while [visible]: leaving ends the waiting read, and no other follows. */
+    fun onScreen(visible: Boolean) {
+        this.visible = visible
+        loop?.cancel()
+        // It may have been paired since: until the answer says so again, nothing is known.
+        if (visible && state == ChatState.NOT_PAIRED) say(ChatState.LOADING)
+        if (visible) loop = scope.launch { read() }
+        else if (stopper?.isActive == true) { endStop(); changed() }   // it has no answer yet, so it can be tapped again
+    }
+
+    /**
+     * After a change of network: ends the waiting read, or the pause after a lost one, and reads at once, also
+     * when an answer had ended the reading. What waits to be sent is tried at once, too.
+     */
+    fun restart() {
+        endSendPause()
+        readNow()
+    }
+
+    private fun readNow() { if (visible) onScreen(true) }
+
+    /** "Try again": reads at once and without `seen`, so the answer does not wait for news. It sends nothing. */
+    fun retry() {
+        seen = null
+        if (visible) onScreen(true)
+    }
+
+    /**
+     * Reads the message [id] again, to learn whether its card is still open. It is the loop's own next read, so no
+     * answer of another read can come in after it; a lost one is asked again. Off screen it waits for the way back.
+     * Nothing for a message that is not held.
+     */
+    fun reread(id: Long) {
+        if (messages.none { it.id == id }) return
+        // The read that this starts takes every id that comes while it runs. A second call for the same message
+        // starts it anew: the answer under way may be older than what the call knows. Once an answer has ended
+        // the reading, the id waits for the next start.
+        if ((!rereads.add(id) || rereads.size == 1) && loop?.isActive == true) readNow()
+    }
+
+    /** Loads the page below the first message held, one at a time. A lost one is not asked for again by itself. */
+    fun loadOlder() {
+        if (!hasOlder || loadingOlder) return
+        loadingOlder = true
+        changed()
+        older = scope.launch {
+            val page = fetch("?before=${messages.first().id}")
+            loadingOlder = false
+            if (page != null) {
+                hasOlder = page.more
+                hold(page.messages)
+                if (page.messages.any { it.running }) readNow()   // the waiting read does not reach down to it
+            }
+            changed()
+        }
+    }
+
+    val button: ChatButton get() = when {
+        state != ChatState.LIVE -> ChatButton.SEND_OFF
+        draft.isNotBlank() -> ChatButton.SEND
+        draft.isNotEmpty() -> ChatButton.SEND_OFF
+        stopping != null -> ChatButton.STOP_OFF
+        beingWritten() != null -> ChatButton.STOP
+        else -> ChatButton.SEND_OFF
+    }
+
+    /** Whether a reply waits behind another one of its session. That it reads `waiting` does not say so: every reply does at first. */
+    fun waitsItsTurn(reply: ChatMessage): Boolean = reply.running && reply.activity == "waiting" &&
+        messages.any { it.running && it.id < reply.id && it.session == reply.session }
+
+    /** The newest reply that Stop can end. */
+    private fun beingWritten() = messages.lastOrNull { it.running && it.origin != "telegram" && !waitsItsTurn(it) }
+
+    /** Stops the reply that is being written at the moment of the tap. A lost Stop goes to the same reply again. */
+    fun stop() {
+        if (stopping != null || nowMs() in stopFrom - SECOND_TAP_MS until stopFrom) return
+        val id = beingWritten()?.id ?: return
+        stopping = id
+        changed()
+        stopper = scope.launch {
+            var pause = FIRST_PAUSE_MS
+            while (true) {
+                val answer = ask { http.postJson("/conversation/messages/$id/stop", "{}") }
+                if (answer != null) {
+                    if (answer.status >= 400) { notice = answer.refusal; changed() }
+                    break
+                }
+                delay(pause)
+                pause = minOf(pause * 2, LAST_PAUSE_MS)
+            }
+        }
+    }
+
+    private fun endStop() {
+        stopper?.cancel()
+        stopping = null
+        notice = null
+    }
+
+    /** Sends the draft; `/new` is a New chat. */
+    fun send() {
+        if (draft.isBlank()) return
+        stopFrom = nowMs() + SECOND_TAP_MS
+        tap(draft.takeUnless { it.trim().equals("/new", ignoreCase = true) }, draft = "")
+    }
+
+    fun newChat() = tap(null, draft)
+
+    /** The text of a message whose reply broke off without a word, sent as a new message. A second tap makes no second one. */
+    fun sendAgain(text: String) {
+        val same = entries.lastOrNull { it.refusal == null }?.takeIf { it.text == text }
+        when {
+            same == null -> tap(text, draft)
+            same.setAside -> retry(same.clientId)
+            else -> sendWaiting()
+        }
+    }
+
+    /** A tap on a message that was set aside: it is sent for a minute from now. Nothing else sends such a message. */
+    fun retry(clientId: String) {
+        replace(clientId) { if (it.setAside) it.copy(setAside = false, at = nowMs()) else it }
+        retry()
+        sendWaiting()
+    }
+
+    /** A tap on a refused message: moves its text into the field, unless something is typed there. */
+    fun takeBack(clientId: String) {
+        val entry = entries.firstOrNull { it.clientId == clientId } ?: return
+        if (entry.refusal != null && draft.isBlank()) kept = Kept(entry.text.orEmpty(), entries - entry)
+    }
+
+    private fun underWay() = entries.lastOrNull { it.waits || it.accepted }
+
+    /** A new entry, unless it is a New chat directly after one, or in a chat that a read has shown to be empty. */
+    private fun tap(text: String?, draft: String) {
+        val last = underWay()
+        val newAlready = if (last != null) last.text == null else messages.lastOrNull()?.let { it.role == "new" } ?: (seen != null)
+        val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs()).takeUnless { text == null && newAlready }
+        newChatLost = false
+        kept = Kept(draft, entries + listOfNotNull(entry))
+        sendWaiting()
+    }
+
+    /** Sends all that waits, in order and one at a time; a try that pauses is made at once. */
+    private fun sendWaiting() {
+        busy = false
+        endSendPause()
+        if (!sending) {
+            sending = true
+            sender = scope.launch { sendLoop() }
+        }
+        changed()
+    }
+
+    private fun endSendPause() { sendPauseMs = FIRST_PAUSE_MS; sendPause?.cancel() }
+
+    private suspend fun sendLoop() {
+        while (true) {
+            val entry = entries.firstOrNull { it.waits } ?: break
+            // Each is tried for a minute from its own tap; the minute is also over when the clock was set back.
+            val until = entry.at + SEND_FOR_MS
+            if (nowMs() !in entry.at until until) { giveUp(); break }
+            if (post(entry)) { sendPauseMs = FIRST_PAUSE_MS; continue }
+            changed()
+            val wait = if (busy) BUSY_PAUSE_MS else sendPauseMs.also { sendPauseMs *= 2 }
+            coroutineScope { sendPause = launch { delay(minOf(wait, until - nowMs())) } }
+        }
+        sending = false
+        changed()
+    }
+
+    /** One try. False when it has to be made again. */
+    private suspend fun post(entry: ChatEntry): Boolean {
+        val path = if (entry.text == null) "/conversation/new" else "/conversation/messages"
+        val body = buildJsonObject { entry.text?.let { put("text", it) }; put("client_id", entry.clientId) }.toString()
+        val answer = ask { http.postJson(path, body) }
+        busy = answer?.status == 429
+        val taken = answer?.body?.takeIf { answer.status == 202 }
+        val reply = (taken?.get("id") as? JsonPrimitive)?.longOrNull
+        when {
+            taken != null && entry.text == null -> {
+                replace(entry.clientId) { it.copy(accepted = true) }
+                seen = null   // a New chat that changed nothing is no news: ask so that the answer comes at once
+                readNow()   // the next complete answer has the marker, or there is none to come
+            }
+            // It was read as a new chat, so the list will never show it.
+            (taken?.get("new") as? JsonPrimitive)?.booleanOrNull == true -> replace(entry.clientId) { null }
+            reply != null -> replace(entry.clientId) { it.copy(accepted = true, replyId = reply) }
+            answer == null || busy || answer.status < 400 -> return false
+            // What was typed behind it was meant for the new chat: it does not go into the old one by itself.
+            entry.text == null -> { newChatLost = true; replace(entry.clientId) { null }; giveUp() }
+            else -> replace(entry.clientId) { it.copy(refusal = answer.refusal) }
+        }
+        return true
+    }
+
+    /**
+     * Ends the tries for all that waits, so that nothing old goes out with a later tap on something else: a message
+     * is set aside for its own tap; a New chat is dropped and reported, since it would begin a new chat in the
+     * middle of what went on meanwhile.
+     */
+    private fun giveUp() {
+        if (entries.none { it.waits }) return
+        if (entries.any { it.waits && it.text == null }) newChatLost = true
+        kept = kept.copy(entries = entries.mapNotNull { if (!it.waits) it else if (it.text == null) null else it.copy(setAside = true) })
+    }
+
+    private fun replace(clientId: String, by: (ChatEntry) -> ChatEntry?) {
+        kept = kept.copy(entries = entries.mapNotNull { if (it.clientId == clientId) by(it) else it })
+    }
+
+    /** Drops the entries that the list shows or has passed; after a [complete] answer also each New chat the server has. */
+    private fun settle(complete: Boolean) {
+        // A message that the server read as a new chat comes back as a marker with its id: that is not the message.
+        val shown = messages.mapNotNull { m -> m.clientId?.let { it to m.role } }.toSet()
+        val top = messages.lastOrNull()?.id ?: 0
+        val (done, left) = entries.partition {
+            (it.clientId to if (it.text == null) "new" else "user") in shown || it.replyId != null && it.replyId <= top || complete && it.accepted && it.text == null
+        }
+        if (done.isEmpty()) return
+        kept = kept.copy(entries = left)
+        if (done.any { it.waits }) endSendPause()   // the server has it, so what comes after it can go
+    }
+
+    /** The phone is no longer paired: ends every request and deletes messages, entries and draft. */
+    fun forget() {
+        end()
+        clear()
+        kept = Kept()
+        pageRead = false   // the next server may be another one
+        newChatLost = false
+        busy = false
+        say(ChatState.NOT_PAIRED)
+    }
+
+    private fun end() {
+        loop?.cancel()
+        sender?.cancel()
+        sending = false
+        endStop()
+    }
+
+    // shortcut: each typed character writes this small file on the caller's thread, hand it to a writer if typing ever stutters
+    private fun write() {
+        val next = File("$file.tmp")
+        try {
+            if (kept == Kept()) { next.delete(); file.delete(); return }
+            next.writeText(kept.toJson())
+            Files.move(next.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: IOException) {
+            // No room: it is still held in memory.
+        }
+    }
+
+    private suspend fun read() {
+        var pause = FIRST_PAUSE_MS
+        while (true) {
+            if (round()) { pause = FIRST_PAUSE_MS; continue }
+            say(ChatState.NOT_CONNECTED)
+            delay(pause)
+            pause = minOf(pause * 2, LAST_PAUSE_MS)
+        }
+    }
+
+    /** One answer with all its pages. False when a page is missing: the next round goes on from what is held. */
+    private suspend fun round(): Boolean {
+        if (messages.isEmpty() && seen == null) { newest(fetch("") ?: return false); return true }
+        while (true) {
+            val id = rereads.firstOrNull() ?: break
+            // Its `rev` and `more` say nothing about the list as a whole.
+            val page = fetch("?after=${id - 1}&limit=1") ?: return false
+            rereads -= id
+            // A message that is gone is answered with the one after it, or with none.
+            hold(page.messages.take(1).filter { it.id == id && !page.reset && messages.any { held -> held.id == id } })
+            say(ChatState.LIVE)
+        }
+        val after = messages.firstOrNull { it.running }?.let { it.id - 1 } ?: messages.lastOrNull()?.id ?: 0
+        // `seen` says nothing about what lies below the `after` it came with. After a read without an answer it
+        // is left out once, so that this one is answered at once and not only when there is news.
+        val since = seen?.takeIf { after >= seenAfter && state == ChatState.LIVE }?.let { "&seen=" + encodeURIComponent(it) } ?: ""
+        val start = nowMs()
+        var page = fetch("?after=$after$since") ?: return false
+        val rev = page.rev
+        // A waiting read that is answered at once and without news would be asked again and again without a break.
+        if (since.isNotEmpty() && page.messages.isEmpty() && !page.reset) delay((start + ROUND_MS - nowMs()).coerceIn(0, ROUND_MS))
+        while (!page.reset) {
+            hold(page.messages, complete = !page.more)
+            say(ChatState.LIVE)
+            if (!page.more) { seen = rev; seenAfter = after; return true }
+            page = fetch("?after=${page.messages.last().id}") ?: return false
+        }
+        newest(page)
+        return true
+    }
+
+    private fun hold(new: List<ChatMessage>, complete: Boolean = false) {
+        val held = messages.associateBy { it.id }
+        val written = beingWritten()?.id
+        messages = (messages + new.map { it.keepingClosed(held[it.id]) }).associateBy { it.id }.values.sortedBy { it.id }
+        // Stop now means another reply than a moment ago: a tap that was on its way was not meant for this one.
+        if (written != null && beingWritten()?.id != written) stopFrom = nowMs() + SECOND_TAP_MS
+        if (messages.none { it.id == stopping && it.running }) endStop()
+        settle(complete)
+    }
+
+    /** Drops the conversation: the next read is a first one, and an older page still on its way is thrown away. */
+    private fun clear() {
+        older?.cancel()
+        loadingOlder = false
+        hasOlder = false
+        rereads.clear()
+        messages = emptyList()
+        seen = null
+    }
+
+    /** Takes a first page, or the page of a reset, in place of all that is held. */
+    private fun newest(page: Page) {
+        clear()
+        hasOlder = page.more
+        hold(page.messages, complete = true)
+        seen = page.rev
+        seenAfter = (messages.firstOrNull()?.id ?: 1) - 1
+        say(ChatState.LIVE)
+    }
+
+    private fun say(state: ChatState, reason: String? = null) {
+        this.state = state; this.reason = reason; checkedAt = nowMs()
+        changed()
+    }
+
+    private suspend fun fetch(query: String): Page? {
+        val body = ask { http.get("/conversation/messages$query") }?.body ?: return null
+        val held = messages
+        return withContext(parsing) { try { Page(body, held.associateBy { it.id }) } catch (_: Exception) { null } }?.also { pageRead = true }
+    }
+
+    /**
+     * Sorts every answer, by its status first. Returns a good one and a refusal of this one request, or null when
+     * the request may go out again. An answer that says why there is no chat sets [state] and ends the reading
+     * and the sending, the one that asked included.
+     */
+    private suspend fun ask(request: suspend () -> Http.Response): Answer? {
+        currentCoroutineContext().ensureActive()   // a listener may have ended what asks here
+        val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); return null }
+        if (res.status >= 500) return null
+        val answer = withContext(parsing) { Answer(res) }
+        val end = when (res.status) {
+            in 200..299 -> if (answer.body != null) return answer else ChatState.SIGN_IN
+            401, in 300..399 -> ChatState.SIGN_IN
+            403 -> when {
+                // With a token the phone is still paired: the proof was not checked this time.
+                Refusal.of(res.status, res.body) == Refusal.NOT_PAIRED && hasDeviceToken() -> return null
+                Refusal.of(res.status, res.body) != null -> ChatState.NOT_PAIRED
+                hasDeviceToken() -> ChatState.NOT_ALLOWED
+                else -> ChatState.SIGN_IN
+            }
+            // Where a page was read there is a chat: without it, the answer came from something in between.
+            404, 405 -> if (answer.code == "CHAT_OFF") ChatState.OFF else if (pageRead) return null else ChatState.NO_CHAT
+            else -> return answer
+        }
+        end()
+        seen = null   // so the next read is answered at once, not when there is news
+        if (end == ChatState.NOT_ALLOWED) {
+            clear()
+            kept = kept.copy(entries = entries.filter { !it.accepted })
+        }
+        giveUp()
+        say(end, answer.message)
+        currentCoroutineContext().ensureActive()
+        return null
+    }
+}
+
+private const val FIRST_PAUSE_MS = 1_000L
+private const val LAST_PAUSE_MS = 30_000L
+private const val BUSY_PAUSE_MS = 5_000L
+private const val SEND_FOR_MS = 60_000L
+private const val ROUND_MS = 300L
+private const val SECOND_TAP_MS = 500L
+
+private class Answer(res: Http.Response) {
+    val status = res.status
+    val body = try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null }
+    private val error = body?.get("error") as? JsonObject
+    val code = error?.get("code")?.stringOrNull
+    /** The server's sentence. */
+    val message = error?.get("message")?.stringOrNull
+    /** What to show when it refuses a request. */
+    val refusal get() = message ?: "HTTP $status"
+}
+
+/** What the file holds. An accepted New chat is held in memory only: a new start of the app finds its marker in the list. */
+private data class Kept(val draft: String = "", val entries: List<ChatEntry> = emptyList()) {
+    constructor(o: JsonObject) : this(o.text("draft"), o.getValue("entries").jsonArray.map { it.jsonObject }.map { e ->
+        val replyId = e["reply_id"]?.jsonPrimitive?.longOrNull
+        ChatEntry(e.text("client_id"), e["text"]?.stringOrNull, e.getValue("at").jsonPrimitive.long, replyId != null, replyId,
+            e["refusal"]?.stringOrNull, e["set_aside"]?.jsonPrimitive?.booleanOrNull == true)
+    })
+
+    fun toJson(): String = buildJsonObject {
+        put("draft", draft)
+        putJsonArray("entries") {
+            for (e in entries) if (e.text != null || !e.accepted) addJsonObject {
+                put("client_id", e.clientId); put("text", e.text); put("at", e.at); put("reply_id", e.replyId)
+                put("refusal", e.refusal); put("set_aside", e.setAside)
+            }
+        }
+    }.toString()
+}
+
+/** One answer to a read. Throws when anything in it cannot be read: a page counts as a whole or not at all. */
+private class Page(o: JsonObject, held: Map<Long, ChatMessage>) {
+    val rev = o.text("rev")
+    val reset = o.getValue("reset").jsonPrimitive.boolean
+    val more = o.getValue("more").jsonPrimitive.boolean
+    val messages = o.getValue("messages").jsonArray.map { message(it.jsonObject, held) }
+    init { require(!more || messages.isNotEmpty()) { "more messages, but none to read on from" } }
+}
+
+private fun message(o: JsonObject, held: Map<Long, ChatMessage>): ChatMessage {
+    val id = o.getValue("id").jsonPrimitive.long
+    val old = held[id]
+    return ChatMessage(
+        id = id,
+        role = o.text("role"),
+        origin = o.text("origin"),
+        status = o.text("status"),
+        replyTo = o["reply_to"]?.jsonPrimitive?.longOrNull,
+        clientId = o["client_id"]?.stringOrNull,
+        session = o["session"]?.stringOrNull,
+        at = o.text("at"),
+        activity = (o["activity"] as? JsonObject)?.get("state")?.stringOrNull,
+        parts = o.getValue("parts").jsonArray.mapIndexed { i, part -> part(part.jsonObject, old?.parts?.getOrNull(i)) },
+    ).orHeld(old)
+}
+
+private fun part(o: JsonObject, old: ChatPart?): ChatPart = when (val type = o.text("type")) {
+    "text" -> {
+        val blocks = (old as? ChatPart.Text)?.blocks
+        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text")).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
+    }
+    "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
+    else -> ChatPart.Unknown(type)
+}.orHeld(old)
+
+/**
+ * A card that was read as closed stays closed: an answer that was made earlier and comes in later still calls
+ * it open.
+ */
+private fun ChatMessage.keepingClosed(old: ChatMessage?): ChatMessage {
+    if (old == null) return this
+    val closed = old.parts.map { (it as? ChatPart.Surface)?.takeIf { card -> card.state == "closed" } }
+    if (closed.all { it == null }) return this
+    val kept = copy(parts = parts.mapIndexed { i, part ->
+        closed.getOrNull(i)?.takeIf { part is ChatPart.Surface && part.surfaceId == it.surfaceId && part.state != "closed" } ?: part
+    })
+    return if (kept == old) old else kept
+}
+
+/** The object already held when the new one is equal: a screen that compares by identity then draws only what changed. */
+private fun <T : Any> T.orHeld(old: T?): T = old?.takeIf { it == this } ?: this
+
+private fun JsonObject.text(key: String): String = requireNotNull(getValue(key).stringOrNull) { key }

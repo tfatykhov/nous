@@ -14,8 +14,9 @@ import androidx.work.WorkManager
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.Settings
@@ -62,9 +63,11 @@ class PushManager(private val context: Context, private val settings: Settings, 
         if (!settings.configured || settings.baseUrl != asked) return
         if (res.status == 404) { status = "Nous does not offer notifications"; return }
         if (!res.ok) { status = "Nous answered HTTP ${res.status}"; return }
-        val o = runCatching { Json.parseToJsonElement(res.body).jsonObject }.getOrNull() ?: return
-        if (o["enabled"]?.jsonPrimitive?.content != "true") { status = "Switched off in Nous" + (o["reason"]?.jsonPrimitive?.content?.let { ": $it" } ?: ""); return }
-        val opts = listOf("project_id", "application_id", "api_key", "sender_id").associateWith { o[it]?.jsonPrimitive?.content ?: "" }
+        val o = runCatching { Json.parseToJsonElement(res.body).jsonObject }.getOrNull()
+        fun text(key: String) = (o?.get(key) as? JsonPrimitive)?.contentOrNull   // null also for a value of the wrong type
+        val enabled = text("enabled") ?: run { status = "Nous sent settings that cannot be used"; return }
+        if (enabled != "true") { status = "Switched off in Nous" + (text("reason")?.let { ": $it" } ?: ""); return }
+        val opts = listOf("project_id", "application_id", "api_key", "sender_id").associateWith { text(it) ?: "" }
         if (!Settings.validFirebaseOptions(opts)) { status = "Nous sent settings that cannot be used"; return }
         val changed = settings.firebaseOptions != opts
         settings.firebaseOptions = opts

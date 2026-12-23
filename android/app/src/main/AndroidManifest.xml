@@ -26,6 +26,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:label="Nous"
             android:exported="true"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|uiMode"

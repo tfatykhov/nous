@@ -14,14 +14,14 @@ import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 
 class MainActivity : ComponentActivity() {
-    private var route by mutableStateOf<Route>(Route.Inbox)
+    private var route by mutableStateOf<Route>(Route.Chat)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // The navy bar lies under the status bar by day and in the dark, so its icons are always light. Below, they follow the page.
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
         // A rebuilt screen shows what was open. The intent is still the one that started the app and may name another card.
-        route = if (savedInstanceState == null) routeFor(intent) else routeOf(savedInstanceState.getString("route"))
+        route = if (savedInstanceState == null) routeFor(intent, Route.Inbox) else routeOf(savedInstanceState.getString("route"), savedInstanceState.getString("from"))
         setContent { CompanionApp((application as NousApp).graph, route) { route = it } }
     }
 
@@ -34,30 +34,36 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        route = routeFor(intent)
+        // Back from the card leads to the chat only if that, or a card opened from it, is what the card now covers.
+        route = routeFor(intent, when (val r = route) { Route.Chat -> r; is Route.Surface -> r.from; else -> Route.Inbox })
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString("route", when (val r = route) {
-            Route.Inbox -> "inbox"
-            Route.Settings -> "settings"
-            is Route.Surface -> "s:${r.id}"
-        })
+        outState.putString("route", nameOf(route))
+        (route as? Route.Surface)?.let { outState.putString("from", nameOf(it.from)) }
     }
 
-    private fun routeOf(saved: String?): Route = when {
+    private fun nameOf(route: Route): String = when (route) {
+        Route.Chat -> "chat"
+        Route.Inbox -> "inbox"
+        Route.Settings -> "settings"
+        is Route.Surface -> "s:${route.id}"
+    }
+
+    private fun routeOf(saved: String?, from: String? = null): Route = when {
+        saved == "inbox" -> Route.Inbox
         saved == "settings" -> Route.Settings
-        saved != null && saved.startsWith("s:") -> Route.Surface(saved.removePrefix("s:"))
-        else -> Route.Inbox
+        saved != null && saved.startsWith("s:") -> Route.Surface(saved.removePrefix("s:"), routeOf(from))
+        else -> Route.Chat
     }
 
     /** A notification tap carries `nouscompanion://s/<id>` (only to make PendingIntents distinct). */
-    private fun routeFor(intent: Intent?): Route {
+    private fun routeFor(intent: Intent?, from: Route): Route {
         val data = intent?.data ?: return route
         if (data.scheme == "nouscompanion" && data.host == "s") {
             val id = data.pathSegments.firstOrNull() ?: return Route.Inbox
-            return Route.Surface(id)
+            return Route.Surface(id, from)
         }
         return route
     }

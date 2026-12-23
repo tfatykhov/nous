@@ -38,7 +38,7 @@ object Inputs {
     /** Write through the binding. Returns false when the input is unbound or the surface is gone. */
     fun write(store: SurfaceStore, surfaceId: String, comp: JsonObject, scope: Scope?, value: JsonElement?): Boolean {
         val path = boundPath(comp, scope) ?: return false
-        return store.patchLocal(surfaceId, path, value)
+        return store.edit(surfaceId, path, value, secret = comp["variant"]?.stringOrNull == "obscured")
     }
 
     // ------------------------------------------------------------- TextField

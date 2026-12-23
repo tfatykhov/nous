@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "TELEGRAM_REPLY",
+    "message": "This reply is being written in Telegram, so it cannot be stopped here."
+  }
+}

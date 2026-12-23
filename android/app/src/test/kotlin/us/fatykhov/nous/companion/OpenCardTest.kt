@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion
 
+import android.os.SystemClock
 import android.view.View
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -224,6 +225,20 @@ class OpenCardTest {
         assertEquals(box("€920").left, box("€1,000 until the end of the month").left)
     }
 
+    private fun showEnergy() = rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"$APP","components":[
+        {"id":"help","component":"Section","title":"December so far","layout":"grid-2","child":"two"},
+        {"id":"two","component":"Row","children":["used","pay"]},
+        {"id":"used","component":"MetricCard","label":"used","value":"214","unit":"kWh","delta":"18 less than Nov 1 to 20"},
+        {"id":"pay","component":"MetricCard","label":"to pay","value":"64","unit":"€","delta":"€6 less than Nov 1 to 20"}]}}""") }
+
+    @Config(qualifiers = "w360dp-h740dp")
+    @Test fun on_a_narrow_phone_the_energy_figures_still_stand_beside_each_other() {
+        openApp()
+        showEnergy()
+        assertEquals(box("214 kWh").top, box("€64").top)
+        nothingIsCut()
+    }
+
     // --------------------------------------------------- figures from Nous
 
     private val figures = "Figures from Nous, not from a data source"
@@ -292,6 +307,20 @@ class OpenCardTest {
         assertTrue(nous.takeRequest(5, TimeUnit.SECONDS)!!.body!!.utf8().contains("\"app.close\""))
         rule.onNode(isDialog()).assertDoesNotExist()
         for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsNotEnabled()
+    }
+
+    /** Nous can take the press and still not close the app: then it says why, and the footer is free again. */
+    @Test fun an_app_that_nous_did_not_close_says_so_and_can_be_pressed_again() {
+        nous.enqueue(MockResponse.Builder().code(200).body("""{"ok":true,"message":"the app is still open","resolved":false}""").build())
+        nous.enqueue(MockResponse.Builder().code(200).body("""{"ok":true,"message":"","resolved":false}""").build())
+        openApp()
+        fun close() { button(CLOSE).performScrollTo().performClick(); button(CLOSE, asked = true).performClick() }
+        fun waitFor(words: String) = rule.waitUntil(5_000) { rule.onAllNodes(hasContentDescription(words)).fetchSemanticsNodes().isNotEmpty() }
+        close()
+        waitFor("the app is still open")
+        for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsEnabled()
+        close()
+        waitFor("Nous did not close this app. Press again to retry.")   // without words of its own
     }
 
     @Test fun a_question_that_can_no_longer_be_carried_out_goes_away() {
@@ -370,6 +399,25 @@ class OpenCardTest {
         rule.onNodeWithText("Second page").assertExists()   // the same card, sent again after a reconnect
         send("n2")
         rule.onNodeWithText("First page").assertExists()
+    }
+
+    @Test fun an_open_card_that_was_just_redrawn_rests_for_a_moment() {
+        fun ask(words: String, nonce: String) = receive("""{"createSurface":{"surfaceId":"$GATE","catalogId":"c","metadata":{"extensions":{"com_nous_nonce":"$nonce"}},"components":[
+            {"id":"root","component":"Column","children":["q","yes"]},{"id":"q","component":"Text","text":"$words"},
+            {"id":"yes","component":"Button","child":"yes_l","action":{"event":{"name":"yes"}}},{"id":"yes_l","component":"Text","text":"Send it"}]}}""")
+        fun still() { rule.waitForIdle(); SystemClock.sleep(600) }
+        fun sent() = rule.runOnIdle { graph.sending.keys.toList() }
+        ask("First text", "n1")
+        route = Route.Surface(GATE)
+        show()
+        still()
+        rule.runOnIdle { ask("Second text", "n2") }
+        button("Send it").performClick()
+        assertEquals(emptyList<String>(), sent())
+        rule.onNodeWithText("This card just moved or changed. Check it and press again.").assertExists()
+        still()
+        button("Send it").performClick()
+        assertEquals(listOf(GATE), sent())
     }
 
     @Test fun an_app_that_nous_updates_stays_as_it_was_left() {

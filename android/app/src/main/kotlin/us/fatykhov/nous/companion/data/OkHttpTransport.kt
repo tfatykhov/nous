@@ -17,12 +17,14 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * `:core.Http` over OkHttp (spec §7.3). Three clients: the stream (45 s read
+ * `:core.Http` over OkHttp (spec §7.3). Four clients: the stream (45 s read
  * = 3× the 15 s keepalive, no call timeout), `/a2ui/call` (200 s: refine
- * runs up to three 60 s compose rounds) and everything else (15 s). The
- * stream never sends `Last-Event-ID` (R2) and returns on any failure.
+ * runs up to three 60 s compose rounds), a read of the chat that waits for
+ * news (30 s: with `seen` the server answers after 22 s at the latest) and
+ * everything else (15 s). The stream never sends `Last-Event-ID` (R2) and
+ * returns on any failure.
  *
- * All three share one [DeviceTokenInterceptor] and follow no redirect: a 3xx
+ * All four share one [DeviceTokenInterceptor] and follow no redirect: a 3xx
  * is the answer, so the device token never travels with a redirect. [base]
  * is only for tests (a trusted test certificate).
  */
@@ -37,13 +39,16 @@ class OkHttpTransport(
         .addNetworkInterceptor(DeviceTokenInterceptor(credential, debuggable))
         .build()
     private val call = plain.newBuilder().readTimeout(200, TimeUnit.SECONDS).build()
+    private val news = plain.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
     private val stream = plain.newBuilder().readTimeout(45, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build()
     @Volatile private var activeStream: Call? = null
 
     private fun url(path: String) = settings.baseUrl + path
 
-    override suspend fun get(path: String): Http.Response =
-        plain.newCall(Request.Builder().url(url(path)).get().build()).await()
+    override suspend fun get(path: String): Http.Response {
+        val client = if (path.startsWith("/conversation/messages?") && "&seen=" in path) news else plain
+        return client.newCall(Request.Builder().url(url(path)).get().build()).await()
+    }
 
     override suspend fun postJson(path: String, body: String): Http.Response {
         val client = if (path == "/a2ui/call") call else plain

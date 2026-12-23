@@ -1,6 +1,7 @@
 package us.fatykhov.nous.companion.ui
 
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -22,14 +23,22 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
+import java.time.ZoneId
 
 /** Shown in the inbox and Settings when the address is plain http on a build that will not use clear text. */
 const val NEEDS_HTTPS = "This app needs the https address of Nous. Remove this phone, then connect again with the https address."
@@ -41,9 +50,11 @@ val LocalOpenSettings = staticCompositionLocalOf<() -> Unit> { {} }
 val LocalOpenPairing = staticCompositionLocalOf<() -> Unit> { {} }
 
 sealed interface Route {
+    data object Chat : Route
     data object Inbox : Route
     data object Settings : Route
-    data class Surface(val id: String) : Route
+    /** [from] is the list it was opened from, the chat or the cards: Back leads there. */
+    data class Surface(val id: String, val from: Route = Inbox) : Route
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -61,19 +72,43 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // A Disconnect finishes on the app's scope, possibly after this screen was rebuilt
     // (a change to dark mode): read the settings again whenever that work changes state.
     val pairingWork = graph.pairing.state
-    LaunchedEffect(pairingWork) { if ((configured || pairing) && !graph.settings.configured) { configured = false; pairing = false; navigate(Route.Inbox) } }
+    LaunchedEffect(pairingWork) { if ((configured || pairing) && !graph.settings.configured) { configured = false; pairing = false; navigate(Route.Chat) } }
+    // A phone travels while the app's process lives on: read on every return and twice a minute, like the age of an open app.
+    val life = LocalLifecycleOwner.current
+    val zone by produceState(ZoneId.systemDefault(), life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { value = ZoneId.systemDefault(); delay(30_000) } } }
+    // Above the screens, so that a look at the cards changes nothing in the chat. A new connection begins at its end.
+    val place = remember(configured) { ChatPlace() }
+    val chatState = rememberShown(graph) { graph.chat.state }
+    // A phone that is not paired or may not chat yet is not meant: the chat tells it what to do.
+    val noChat = chatState == ChatState.OFF || chatState == ChatState.NO_CHAT
+    val home = if (noChat) Route.Inbox else Route.Chat
+    // Without a chat the app opens on the cards: once, at the first answer, and only while the person has not gone anywhere yet.
+    var opened by rememberSaveable(configured) { mutableStateOf(false) }
+    LaunchedEffect(configured, route, chatState) {
+        if (opened || !configured || route == Route.Chat && (chatState == ChatState.LOADING || chatState == ChatState.NOT_PAIRED)) return@LaunchedEffect
+        opened = true
+        if (route == Route.Chat && noChat && graph.chat.run { messages.isEmpty() && entries.isEmpty() && draft.isEmpty() }) navigate(Route.Inbox)
+    }
+    // Draws the screen of any route, not only of the app's own: two can stand side by side.
+    val screen: @Composable (Route) -> Unit = { shown ->
+        when (shown) {
+            Route.Chat -> ChatScreen(graph, place, openCard = { navigate(Route.Surface(it, Route.Chat)) }, openCards = { navigate(Route.Inbox) }, openSettings = { navigate(Route.Settings) })
+            Route.Inbox -> InboxScreen(graph, navigate)
+            Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }) { navigate(home) }
+            is Route.Surface -> key(shown.id) { SurfaceScreen(graph, shown.id) { navigate(shown.from) } }
+        }
+    }
     NousThemed(t) {
-        CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }, LocalOpenPairing provides openPairing) {
+        CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }, LocalOpenPairing provides openPairing, LocalZone provides zone) {
             // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
             Column(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
                 val bar = configured && !pairing && route !is Route.Surface && !WindowInsets.isImeVisible   // the keyboard needs the room more
                 Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)) else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)))) {
                     if (pairing) PairScreen(graph, onBack = { pairing = false }) { pairing = false; configured = true }
-                    else if (!configured) ConnectScreen(graph) { navigate(Route.Inbox); openPairing() }
-                    else when (route) {
-                        Route.Inbox -> InboxScreen(graph, navigate)
-                        Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Inbox) }) { navigate(Route.Inbox) }
-                        is Route.Surface -> key(route.id) { SurfaceScreen(graph, route.id) { navigate(Route.Inbox) } }
+                    else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }
+                    else {
+                        BackHandler(enabled = route !is Route.Surface && route != home) { navigate(home) }   // before the screen: what that has open goes first
+                        screen(route)
                     }
                 }
                 if (bar) BottomBar(route, graph.store.ordered().count(::needsYou), navigate)

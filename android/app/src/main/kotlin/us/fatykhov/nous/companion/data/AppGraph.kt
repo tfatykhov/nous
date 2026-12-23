@@ -2,13 +2,18 @@ package us.fatykhov.nous.companion.data
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.os.Looper
 import android.security.NetworkSecurityPolicy
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import us.fatykhov.nous.companion.lastCrash
+import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.PushManager
+import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.SecretBox
 import us.fatykhov.nous.companion.core.SurfaceStore
@@ -29,7 +34,8 @@ class AppGraph(
     val settings = Settings(appContext)
     /** Read at run time: the project generates no BuildConfig. A release build is not debuggable. */
     val debuggable = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    val credential = DeviceCredential(File(appContext.noBackupFilesDir, "device.properties"), box)
+    private val pairingFile = File(appContext.noBackupFilesDir, "device.properties")
+    val credential = DeviceCredential(pairingFile, box)
     private val storeChanges = mutableIntStateOf(0)
     /** Compose cannot watch the store. Reading it here also reads a count of its changes, so whatever shows it is drawn again. */
     val store: SurfaceStore = SurfaceStore().apply { onChange { storeChanges.intValue++ } }
@@ -41,6 +47,35 @@ class AppGraph(
     /** Read like the store: each time the engine changes a value that a screen shows, it changes the store right after. */
     val engine: SyncEngine = SyncEngine(store, http, mainScope, tokenSent = ::tokenSent)
         get() = field.also { storeChanges.intValue }
+    private val chatChanges = mutableIntStateOf(0)
+    /** Read like the store, with a count of its own: a typed character draws no card again. */
+    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent)
+        .apply { onChange { chatChanges.intValue++ } }
+        get() = field.also { chatChanges.intValue }
+
+    init {
+        // A refused token is dropped on a network thread, what goes with it belongs to the main one; whether a pairing is left is asked
+        // here, so that one made before the main thread gets to it does not keep the old chat. On the main thread it is done at once,
+        // because Unpair starts the card loop again right after.
+        credential.onChange {
+            if (credential.pairedFor(settings.baseUrl) == null) {
+                if (Looper.getMainLooper().isCurrentThread) pairingEnded() else mainScope.launch { pairingEnded() }
+            }
+        }
+        // The app may have ended in between. A pairing that is there but cannot be read has not been removed.
+        if (!pairingFile.exists()) chat.forget()
+    }
+
+    /** What Nous showed on this phone goes with the pairing. */
+    private fun pairingEnded() {
+        chat.forget()
+        if (credential.pairedFor(settings.baseUrl) != null) return   // paired again by now: the loop and the cards are the new one's
+        engine.tokenRejected()   // whichever call learned of it; before the store, or the loop fills that again
+        http.cancelStream()
+        store.reset()   // its place in the events too: the next server counts them from its own start
+        Notifications.cancelAll(appContext)
+        lastCrash(appContext).delete()   // the record of the last crash can quote what was shown
+    }
 
     /**
      * Whether [address] (the configured one, or one that is being typed) is plain http on a build that will
@@ -65,7 +100,7 @@ class AppGraph(
     fun webBaseUrl(): String = credential.pairedFor(settings.baseUrl)?.publicBaseUrl ?: settings.baseUrl
     // The device zone, not the :core default of UTC: the web formatter uses LOCAL
     // date getters, so an offset-bearing timestamp shows the user's wall clock.
-    val functions = Functions(fmt = AndroidFormatter, opener = { url -> UrlOpener.open(appContext, url) }, zone = java.time.ZoneId.systemDefault())
+    val functions = Functions(fmt = AndroidFormatter, opener = { url -> UrlOpener.open(appContext, url) }, zone = java.time.ZoneId::systemDefault)
     val push = PushManager(appContext, settings, http)
     val lifecycle = ForegroundLifecycle(this)
     /** Pair and Unpair, on [mainScope] so they finish whatever the screen does. */

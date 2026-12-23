@@ -49,7 +49,9 @@ internal fun NotConnected(graph: AppGraph, alerts: Boolean, openSettings: () -> 
     // Not a network problem: this build will never send plain http, so retrying cannot help.
     else if (graph.needsHttps()) Notice("Use the https address", NEEDS_HTTPS, "Open Settings", openSettings)
     else Notice(
-        "Can't reach Nous", "Check that Tailscale is on, then try again." + (if (alerts) " Notifications still arrive while you're away." else ""),
+        "Can't reach Nous",
+        if (graph.engine.reached) "Nous is not answering right now. The app tries again by itself."
+        else "Check that Tailscale is on, then try again." + (if (alerts) " Notifications still arrive while you're away." else ""),
         "Try again", { graph.engine.connect() },
     ) {
         val t = LocalNousTheme.current
