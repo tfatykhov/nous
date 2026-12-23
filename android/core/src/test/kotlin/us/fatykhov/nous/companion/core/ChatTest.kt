@@ -918,7 +918,7 @@ class ChatTest {
         assertEquals(listOf(stopOf(223)), server.stops)
         server.answer("$LIST?after=219&seen=k7-158", page("new-chat-3-newer-done")); runCurrent()
         assertEquals(ChatButton.STOP, chat.button)
-        chat.stop(); runCurrent()
+        advanceTimeBy(500); chat.stop(); runCurrent()   // not at once: that tap could have been meant for the reply that ended
         assertEquals(listOf(stopOf(223), stopOf(220)), server.stops)
         // Or until it no longer holds the reply.
         server.answer("$LIST?after=219&seen=k7-159", reset("sent-2-comes-back")); runCurrent()
@@ -1110,5 +1110,60 @@ class ChatTest {
         server.answer("$LIST?after=105&limit=1", closedCard); chat.reread(106); runCurrent()
         assertEquals("closed", chat.card().state)
         assertEquals(1, chat.entries.size, "only a complete answer ends the line")
+    }
+
+    @Test fun a_tap_on_a_set_aside_message_also_sends_the_new_chat_before_it() = runTest {
+        val server = ChatServer(LIST to page("first-page"), NEW to error(404, "CHAT_OFF"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.newChat(); chat.send("Into the new chat"); runCurrent()
+        assertEquals(ChatState.OFF, chat.state)
+        val (new, message) = chat.entries
+        assertTrue(new.setAside && message.setAside)
+        server.answer(NEW, newAccepted); server.answer(SEND, accepted(104))
+        chat.retry(message.clientId); runCurrent()
+        assertEquals(listOf(null to new.clientId, null to new.clientId, "Into the new chat" to message.clientId), server.sent)
+    }
+
+    @Test fun a_stop_right_after_a_reply_ended_does_not_stop_the_next_one() = runTest {
+        val (server, chat) = opened(page("waiting"))
+        val ended = messagesOf("waiting").filter { it.id == 225L }.map { Json.parseToJsonElement(it.toString().replace("\"status\":\"running\"", "\"status\":\"done\"")) }
+        server.answer("$LIST?after=224&seen=k7-165", page(ended, "r2", more = false)); runCurrent()
+        assertEquals(listOf(227L), chat.messages.filter { it.running }.map { it.id })
+        // The finger was on its way to the reply that has just ended.
+        chat.stop(); advanceTimeBy(499); chat.stop(); runCurrent()
+        assertEquals(emptyList(), server.stops)
+        advanceTimeBy(1); chat.stop(); runCurrent()
+        assertEquals(listOf(stopOf(227)), server.stops)
+    }
+
+    @Test fun a_clock_set_back_ends_the_minute_and_leaves_stop_alive() = runTest {
+        var skew = 3_600_000L
+        val server = ChatServer(LIST to page("sent-2-comes-back"), *Array(40) { SEND to null })
+        val chat = Chat(server.http, file, backgroundScope, StandardTestDispatcher(testScheduler), { currentTime + skew }, { true })
+        chat.onScreen(true); runCurrent()
+        chat.send("Yes, do it"); runCurrent()
+        skew = 0
+        advanceTimeBy(600_000); runCurrent()
+        assertEquals(1, server.sent.size, "only a tap sends it now")
+        assertFalse(chat.sending)
+        chat.stop(); runCurrent()
+        assertEquals(listOf(stopOf(108)), server.stops)
+    }
+
+    @Test fun a_final_refusal_lets_the_next_one_go_without_another_tap() = runTest {
+        val server = ChatServer()
+        val chat = chat(server)
+        chat.send("Too long"); chat.send("Next"); runCurrent()
+        assertEquals(listOf("Too long"), server.sent.map { it.first })
+        server.answer(SEND, error(413, "TOO_LONG")); runCurrent()
+        assertEquals(listOf("Too long", "Next"), server.sent.map { it.first })
+    }
+
+    @Test fun a_send_without_an_answer_goes_again_off_screen() = runTest {
+        val (server, chat) = opened(page("first-page"))
+        server.answer(SEND, null); chat.send("Yes"); runCurrent()
+        chat.onScreen(false); advanceTimeBy(1000); runCurrent()
+        assertEquals(List(2) { "Yes" to chat.entries.single().clientId }, server.sent)
     }
 }

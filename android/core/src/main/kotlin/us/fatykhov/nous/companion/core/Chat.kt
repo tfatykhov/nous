@@ -171,7 +171,7 @@ class Chat(
     /** The reply a Stop was tapped for, until the list shows its end. */
     private var stopping: Long? = null
     private var stopper: Job? = null
-    /** Before this moment a tap on Stop is the second of two quick taps on Send. */
+    /** Until this moment, for half a second, a tap on Stop was meant for the button as it was just before. */
     private var stopFrom = 0L
     /** The `rev` up to which [messages] has every change above [seenAfter]. */
     private var seen: String? = null
@@ -248,7 +248,7 @@ class Chat(
 
     /** Stops the reply that is being written at the moment of the tap. A lost Stop goes to the same reply again. */
     fun stop() {
-        if (stopping != null || nowMs() < stopFrom) return
+        if (stopping != null || nowMs() in stopFrom - SECOND_TAP_MS until stopFrom) return
         val id = beingWritten()?.id ?: return
         stopping = id
         changed()
@@ -284,9 +284,13 @@ class Chat(
     /** The text of a message whose reply broke off without a word, sent as a new message. A second tap makes no second one. */
     fun sendAgain(text: String) = if (underWay()?.text == text) sendWaiting() else tap(text, draft)
 
-    /** A tap on an entry that was not sent: like the other [retry], and this one goes along even if it was set aside. */
+    /**
+     * A tap on an entry that was not sent: like the other [retry], and this one goes along even if it was set aside,
+     * with every New chat that was tapped before it, so that a message never lands in the chat before its own.
+     */
     fun retry(clientId: String) {
-        replace(clientId) { it.copy(setAside = false) }
+        val at = entries.indexOfFirst { it.clientId == clientId }
+        kept = kept.copy(entries = entries.mapIndexed { i, e -> if (i == at || i < at && e.text == null) e.copy(setAside = false) else e })
         retry()
     }
 
@@ -322,7 +326,7 @@ class Chat(
     private fun endSendPause() { sendPauseMs = FIRST_PAUSE_MS; sendPause?.cancel() }
 
     private suspend fun sendLoop() {
-        while (nowMs() < sendUntil) {
+        while (nowMs() in sendUntil - SEND_FOR_MS until sendUntil) {   // also over when the clock was set back
             val entry = entries.firstOrNull { it.waits } ?: break
             if (post(entry)) { sendPauseMs = FIRST_PAUSE_MS; continue }
             changed()
@@ -438,7 +442,10 @@ class Chat(
 
     private fun hold(new: List<ChatMessage>, complete: Boolean = false) {
         val held = messages.associateBy { it.id }
+        val written = beingWritten()?.id
         messages = (messages + new.map { it.keepingClosed(held[it.id]) }).associateBy { it.id }.values.sortedBy { it.id }
+        // Stop now means another reply than a moment ago: a tap that was on its way was not meant for this one.
+        if (written != null && beingWritten()?.id != written) stopFrom = nowMs() + SECOND_TAP_MS
         if (messages.none { it.id == stopping && it.running }) endStop()
         settle(complete)
     }
