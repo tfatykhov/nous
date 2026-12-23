@@ -147,14 +147,15 @@ internal fun BarButton(label: String, enabled: Boolean = true, onClick: () -> Un
     }
 }
 
-/** The state of the connection in words; a colour alone would say nothing on the navy bar. */
+/** The state of the connection in words. What needs the owner has the warning colour too. */
 @Composable
 fun LivePill(connection: Connection, refused: Refusal?) {
     val t = LocalNousTheme.current
+    val lost = connection == Connection.ERROR
     val word = if (connection == Connection.ERROR && refused != null) "Not paired" else when (connection) {
         Connection.LIVE -> "Live"; Connection.CONNECTING -> "Connecting"; Connection.RESYNCING -> "Resyncing"; Connection.ERROR -> "Not connected"
     }
-    Text(word, style = NousType.pill, color = t.bar, modifier = Modifier.background(t.barSoft, CircleShape).padding(horizontal = 10.dp, vertical = 3.dp).semantics { contentDescription = "Connection: ${word.lowercase()}" })
+    Text(word, style = NousType.pill, color = if (lost) t.warn else t.bar, modifier = Modifier.background(if (lost) t.warnTint else t.barSoft, CircleShape).padding(horizontal = 10.dp, vertical = 3.dp).semantics { contentDescription = "Connection: ${word.lowercase()}" })
 }
 
 /** "Cards" and "Settings", on both screens. Chat becomes the first item when it exists. */

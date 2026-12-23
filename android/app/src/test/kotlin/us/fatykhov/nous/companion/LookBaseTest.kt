@@ -82,6 +82,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import us.fatykhov.nous.companion.core.Connection
+import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.AskFirst
 import us.fatykhov.nous.companion.ui.BarButton
@@ -322,6 +323,17 @@ class LookBaseTest {
         assertEquals("16 dp beside them, and 10 in the pill", 844f - 48 - 16 - 10, bounds("Live").right.value, 0.6f)
         for (node in rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes())
             assertTrue(node.config[SemanticsProperties.Text].toString(), node.boundsInRoot.right <= (844 - 48) * 2f)
+    }
+
+    @Test fun a_lost_connection_does_not_look_like_a_live_one() {
+        var state by mutableStateOf(Connection.LIVE); var refused by mutableStateOf<Refusal?>(null)
+        show { TopBar("Cards", state, refused) }
+        fun ground(word: String): Int { val b = bounds(word); return rule.onRoot().captureToImage().asAndroidBitmap().getPixel(((b.left.value - 5) * 2).toInt(), (b.top.value + b.bottom.value).toInt()) }
+        assertEquals(Themes.day.barSoft.toArgb(), ground("Live"))
+        rule.runOnIdle { state = Connection.ERROR }
+        assertEquals(Themes.day.warnTint.toArgb(), ground("Not connected"))
+        rule.runOnIdle { refused = Refusal.NOT_PAIRED }
+        assertEquals(Themes.day.warnTint.toArgb(), ground("Not paired"))
     }
 
     @Test fun the_bar_below_grows_with_its_words_and_the_count_stays_round() {
