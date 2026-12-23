@@ -65,6 +65,8 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // A phone that is not paired or may not chat yet is not meant: the chat tells it what to do.
     val noChat = chatState == ChatState.OFF || chatState == ChatState.NO_CHAT
     val home = if (noChat) Route.Inbox else Route.Chat
+    // Then the cards have the whole window: a pane that only says so would lead to the pane beside it.
+    val chat = !noChat && chatState != ChatState.NOT_ALLOWED
     // Without a chat the app opens on the cards: once, at the first answer, and only while the person has not gone anywhere yet.
     var opened by rememberSaveable(configured) { mutableStateOf(false) }
     LaunchedEffect(configured, route, chatState) {
@@ -76,7 +78,8 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     val screen: @Composable (Route) -> Unit = { shown ->
         when (shown) {
             Route.Chat -> ChatScreen(graph, place, openCard = { navigate(Route.Surface(it, Route.Chat)) }, openCards = { navigate(Route.Inbox) }, openSettings = { navigate(Route.Settings) })
-            Route.Inbox -> InboxScreen(graph, navigate)
+            // Beside the chat a card covers nothing but this list, so Back leads to the chat when the tablet is held upright.
+            Route.Inbox -> InboxScreen(graph) { navigate(if (route == Route.Chat && it is Route.Surface) it.copy(from = Route.Chat) else it) }
             Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }) { navigate(home) }
             is Route.Surface -> key(shown.id) { SurfaceScreen(graph, shown.id) { navigate(shown.from) } }
         }
@@ -84,8 +87,9 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     NousThemed(t) {
         CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }, LocalOpenPairing provides openPairing, LocalZone provides zone) {
             // Before the screens: what these have open goes first.
-            BackHandler(enabled = configured && !pairing && route !is Route.Surface && route != home) { navigate(home) }
-            AppShell(graph, route, alone = pairing || !configured, navigate) { shown ->
+            val bothShown = route == Route.Inbox && chat && windowLayout() == WindowLayout.TWO_PANES   // the cards beside the chat: Back leaves the app
+            BackHandler(enabled = configured && !pairing && route !is Route.Surface && route != home && !bothShown) { navigate(home) }
+            AppShell(graph, route, alone = pairing || !configured, chat, navigate) { shown ->
                 if (pairing) PairScreen(graph, onBack = { pairing = false }) { pairing = false; configured = true }
                 else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }
                 else screen(shown)

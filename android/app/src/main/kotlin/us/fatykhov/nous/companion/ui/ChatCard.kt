@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,11 +70,13 @@ internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, 
     val here = rememberShown(graph, id) { id in graph.store.surfaces }
     // A card can end, and the message say so, before the reply to its answer is here. That reply says more than "closed".
     val replyToCome = rememberShown(graph, id) { id in graph.sending }
+    val kept = rememberSaveableStateHolder()   // a section opened here is still open when the pane beside closes
     when {
         answered != null -> AnsweredCard(answered, Modifier.semantics(mergeDescendants = true) {})   // one stop, as a [QuietCard]
         part.state == "closed" && !replyToCome -> QuietCard(title, part.message.orEmpty())
         newerBelow -> QuietCard(title, "Shown again further down", Modifier.clip(RoundedCornerShape(Dimens.card)).clickable(onClickLabel = "go there", role = Role.Button, onClick = toNewest))
-        here -> {
+        here && id == LocalShownBeside.current -> QuietCard(title, "Shown beside this chat")
+        here -> kept.SaveableStateProvider(id) {
             KeepRowUnderPopUp()
             CompositionLocalProvider(LocalSurfaceHost provides remember(graph, id) { SurfaceHost(graph, id) }) {
                 // As in the list: a card that Nous replaces under its id starts afresh, an app stays as it was left.

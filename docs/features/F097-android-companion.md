@@ -380,7 +380,14 @@ A card stands in the reply that brought it. It is the same live card as under "C
 - **The app opens on the chat,** and Back leads there from the cards and Settings; without a chat, Back leads to the cards. When the first answer says that the chat is off or that the server has none, the app goes to the cards once, unless a message or a draft is held or the person has gone somewhere else. A phone that is not paired, or may not chat, stays on the chat, where the notice says what helps. "Chat" is always in the bar at the bottom, so nothing appears by itself later.
 - **Removing the phone,** or a token that Nous rejects (§7.5), ends every request of the chat and deletes messages, draft and unsent messages. "Remove this phone" does this first, so nothing goes out while Nous is asked.
 
-**Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. A tablet shows the phone's one column. A micro-app appears when it is finished, not part by part.
+**On a tablet**
+
+- From 960 dp of window width and 480 dp of height the chat keeps a column of its own at the left. Beside it stands the open card, else Settings, else the list of cards. From 600 dp there is a rail at the side and one column. The measures are in `DESIGN.md`, "Columns"; `layoutFor` in `AppShell.kt` decides.
+- A tap on a card or an app, in the chat or in the list, opens it beside the chat. "Hide" and Back close it and the list returns; Back once more leaves the app. Held upright, the card covers the chat.
+- When the tablet is turned, the chat, the open card and Settings keep what was typed, their scroll position and the keyboard, as long as they stay on the screen. The chat keeps draft and place also behind a card. The list of cards starts at its top again.
+- While the chat is off or not allowed for this device there is one column, so that the cards have the whole window.
+
+**Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. A micro-app appears when it is finished, not part by part.
 
 ## 8. Rendering parity
 

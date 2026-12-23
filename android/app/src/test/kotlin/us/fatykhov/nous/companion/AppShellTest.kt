@@ -1,5 +1,8 @@
 package us.fatykhov.nous.companion
 
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.SystemClock
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
@@ -13,7 +16,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -42,7 +44,10 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -52,6 +57,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.then
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
@@ -62,8 +69,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -77,13 +86,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.ActivityKind
+import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
+import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
-import us.fatykhov.nous.companion.ui.AppShell
 import us.fatykhov.nous.companion.ui.BottomBar
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.InboxScreen
-import us.fatykhov.nous.companion.ui.LocalShownBeside
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.Route
 import us.fatykhov.nous.companion.ui.SettingsScreen
@@ -94,21 +103,38 @@ import us.fatykhov.nous.companion.ui.WindowLayout.PHONE
 import us.fatykhov.nous.companion.ui.WindowLayout.TWO_PANES
 import us.fatykhov.nous.companion.ui.layoutFor
 import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 private const val TRIP = "nous:agent:micro_app:trip"
 private const val TITLE = "Lisbon trip budget"
 private const val CARDS = "Cards, 1 needs you"
+private const val FIELD = "Message to Nous"
 private val SIDEWAYS = DpSize(1280.dp, 800.dp)
 private val UPRIGHT = DpSize(800.dp, 1280.dp)
 private val ON_A_PHONE = DpSize(390.dp, 844.dp)
 
-/** The frame around the screens: the bar of a phone, the rail, one pane or two, and an open card that stays as it is when the window changes. */
+/** The frame around the screens: the bar of a phone, the rail, the chat with another pane beside it, and what stays as it is when the window changes. */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = TestApp::class, sdk = [34], qualifiers = "w1280dp-h1280dp-mdpi")
+@Config(application = TestApp::class, sdk = [34], qualifiers = "w1400dp-h1280dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AppShellTest {
     @get:Rule val rule = createComposeRule()
-    private val nous = MockWebServer()
+    private val ends = CountDownLatch(1)
+    /** What the chat's first read gets: forty messages, the second last a reply with the app in it. */
+    @Volatile private var talk = MockResponse.Builder().body("""{"rev":"r1","reset":false,"more":false,"messages":[${(1..40).joinToString { """
+        {"id":$it,"role":"${if (it % 2 == 1) "user" else "assistant"}","origin":"companion","status":"done","reply_to":null,"client_id":null,"session":"s","at":"2126-12-22T14:00:00+00:00","activity":null,
+        "parts":[{"type":"text","text":"message $it"}${if (it == 38) """,{"type":"surface","surface_id":"$TRIP","title":"$TITLE","kind":"micro_app","state":"open"}""" else ""}]}""" }}]}""").build()
+    /** Every action fails, and a read that waits for news gets none. */
+    private val nous = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.method == "POST" -> MockResponse.Builder().code(500).build()
+                "seen=" in request.target -> { ends.await(30, TimeUnit.SECONDS); talk }
+                else -> talk
+            }
+        }
+    }
     private lateinit var graph: AppGraph
     private lateinit var back: OnBackPressedDispatcher
     private var route by mutableStateOf<Route>(Route.Inbox)
@@ -118,8 +144,12 @@ class AppShellTest {
 
     @Before fun twoAppsAndAQuestion() {
         nous.start(InetAddress.getByName("127.0.0.1"), 0)
-        graph = AppGraph(ApplicationProvider.getApplicationContext())
-        graph.settings.baseUrl = "http://127.0.0.1:${nous.port}"
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ctx.applicationInfo.flags = ctx.applicationInfo.flags or ApplicationInfo.FLAG_DEBUGGABLE
+        graph = AppGraph(ctx, FakeBox())
+        val base = "http://localhost:${nous.port}"
+        graph.settings.baseUrl = base
+        assertTrue(graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "Tablet", null), base))
         graph.store.connection = Connection.LIVE
         fun days(range: IntRange) = range.joinToString("\\n\\n") { "Day $it" }
         receive(TRIP, TITLE, 0, """
@@ -140,7 +170,7 @@ class AppShellTest {
         receive("nous:agent:approval_gate:story", "Which story should lead?", 2, """{"id":"root","component":"Text","text":"The travel page waits for your choice."}""")
     }
 
-    @After fun theServerEnds() = nous.close()
+    @After fun theServerEnds() { graph.chat.onScreen(false); ends.countDown(); nous.close() }
 
     private fun receive(id: String, title: String, priority: Int, parts: String) = graph.store.apply(null, Json.parseToJsonElement(
         """{"createSurface":{"surfaceId":"$id","catalogId":"c","dataModel":{"name":""},"components":[$parts],
@@ -158,9 +188,12 @@ class AppShellTest {
     private fun turn(size: DpSize) = rule.runOnIdle { window = size }
     private fun go(to: Route) = rule.runOnIdle { route = to }
     private fun at() = rule.runOnIdle { route }
+    private fun awaitTalk() = rule.waitUntil(5_000) { nodes(hasText("message 40")).isNotEmpty() }
+    private fun awaitChat() = rule.waitUntil(5_000) { rule.runOnIdle { graph.chat.state } == ChatState.LIVE }
+    private fun press() = rule.runOnIdle { back.onBackPressed() }
 
     private val isHeading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
-    private val isItem = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+    private val isItem = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab) and SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription)   // an app can have tabs too
     private fun nodes(matcher: SemanticsMatcher) = rule.onAllNodes(matcher).fetchSemanticsNodes()
     private fun button(text: String) = rule.onNode(hasText(text) and hasClickAction())
     private fun box(text: String) = rule.onNodeWithText(text).getUnclippedBoundsInRoot()
@@ -175,43 +208,66 @@ class AppShellTest {
     // ----------------------------------------------------- how wide, how many
 
     @Test fun layout_for_window_sizes() {
-        fun layout(width: Int, height: Int, rail: Int = 112) = layoutFor(width.dp, height.dp, rail.dp)
-        assertEquals("a phone", PHONE, layout(390, 844))
-        assertEquals("a small window beside another app", PHONE, layout(420, 800))
-        assertEquals(listOf(PHONE, ONE_PANE), listOf(layout(599, 1000), layout(600, 1000)))
-        assertEquals(listOf(ONE_PANE, TWO_PANES), listOf(layout(839, 1000), layout(840, 1000)))
-        assertEquals(listOf(ONE_PANE, TWO_PANES), listOf(layout(1000, 479), layout(1000, 480)))
-        assertEquals("a phone on its side", ONE_PANE, layout(850, 390))
-        assertEquals("the right pane keeps 360 beside a rail in large text", listOf(TWO_PANES, ONE_PANE), listOf(layout(840, 1000, rail = 120), layout(840, 1000, rail = 121)))
-        assertEquals("a tablet on its side and upright", listOf(TWO_PANES, ONE_PANE), listOf(layout(1280, 800), layout(800, 1280)))
+        for ((size, layout) in listOf(
+            (390 to 844) to PHONE, (599 to 1000) to PHONE, (600 to 1000) to ONE_PANE, (959 to 1000) to ONE_PANE, (960 to 1000) to TWO_PANES, (1400 to 876) to TWO_PANES,
+            (960 to 479) to ONE_PANE, (960 to 480) to TWO_PANES, (900 to 400) to ONE_PANE,
+        )) assertEquals("$size", layout, layoutFor(size.first.dp, size.second.dp))
     }
 
-    @Test fun two_panes_sideways_one_upright() {
-        route = Route.Surface(TRIP)
+    @Test fun sideways_the_chat_stands_beside_the_cards_or_what_is_open() {
+        route = Route.Chat; window = DpSize(1400.dp, 876.dp)
         show()
+        awaitTalk()
         assertEquals("the rail is 112 wide", 112, railWidth())
-        val list = heading("Cards"); val card = heading(TITLE)
-        assertTrue("the list has the 440 beside the rail: $list, $card", list.left >= 112.dp && list.right < 552.dp && card.left > 552.dp)
-        assertEquals("both heads stand at the same height", list.top.value, card.top.value, 1f)
+        val line = image().toPixelMap().let { p -> (113 until p.width).first { p[it, 870] == Themes.day.border } }
+        assertEquals("the chat has two fifths of the room", 112 + 515, line)
+        val chat = heading("Chat")
+        assertEquals("both heads stand at the same height", chat.top.value, heading("Cards").top.value, 1f)
+        assertEquals("the title stands over what it names", heading("Cards").left.value, box("Needs you").left.value, 0.5f)
+        assertEquals("a page of 688 in the middle of its pane", (line + 1 + 1400 - 688) / 2f, heading("Cards").left.value, 1f)
+
+        button("Energy use").performScrollTo().performClick()
+        assertEquals("opened beside the chat, it leads back there", Route.Surface("nous:agent:micro_app:energy", Route.Chat), at())
+        assertEquals("the chat stays where it was", chat, heading("Chat"))
+        assertEquals("the card took the place of the list", 0 to 1, nodes(hasText("Cards") and isHeading).size to nodes(hasText("214 kWh")).size)
         assertEquals("Hide and no Back", 1 to 0, shown("Hide") to shown("Back"))
-        box("What was spent")
 
         turn(UPRIGHT)
-        assertEquals("the card alone", 0, nodes(hasText("Cards") and isHeading).size)
+        assertEquals("the card covers the chat", 0, nodes(hasText("Chat") and isHeading).size)
         assertEquals("Back and no Hide", 0 to 1, shown("Hide") to shown("Back"))
-        assertTrue("beside the rail", heading(TITLE).left > 112.dp)
-        box("What was spent")
         button("Back").performClick()
-        assertEquals(Route.Inbox, at())
-        assertEquals("the title stands over what it names", 136f to 136f, heading("Cards").left.value to box("Needs you").left.value)
+        assertEquals(Route.Chat, at())
+        assertEquals("one pane", 0, nodes(hasText("Cards") and isHeading).size)
 
-        turn(SIDEWAYS)
-        assertEquals("no open card: one pane, its page in the middle", (112f + 1280f) / 2, box("Needs you").let { it.left + it.right }.value / 2, 1f)
+        turn(SIDEWAYS); go(Route.Settings)
+        heading("Settings"); heading("Chat")
+        press()
+        heading("Cards")
+    }
+
+    /** The largest text makes the rail wider, not the panes narrower than a phone. */
+    @Test fun the_smallest_window_with_two_panes_has_room_for_both_in_large_text() {
+        route = Route.Surface(TRIP, Route.Chat); window = DpSize(960.dp, 600.dp)
+        show()
+        for (size in listOf(1f, 2f)) {
+            rule.runOnIdle { textSize = size }
+            assertTrue("at $size: ${railWidth()}", 960 - railWidth() - 361 >= 360)
+        }
+    }
+
+    /** Then the chat's pane would only say so, and its button leads to the cards. */
+    @Test fun a_phone_without_a_chat_has_one_pane() {
+        talk = MockResponse.Builder().code(404).body("""{"error":{"code":"CHAT_DISABLED","message":"The chat is off."}}""").build()
+        route = Route.Chat
+        show()
+        rule.waitUntil(5_000) { rule.runOnIdle { route } == Route.Inbox }
+        assertEquals("the cards alone", 0 to 1, nodes(hasText("Chat") and isHeading).size to nodes(hasText("Cards") and isHeading).size)
+        assertEquals("the rail leads to the chat all the same", 3, nodes(isItem).size)
     }
 
     /** The parts of a card ask how wide the screen is. In a pane that is the width of the pane. */
     @Test fun a_card_in_a_narrow_pane_looks_as_on_a_phone() {
-        route = Route.Surface(TRIP); window = DpSize(840.dp, 600.dp)
+        route = Route.Surface(TRIP); window = DpSize(960.dp, 600.dp)
         show()
         assertEquals("two panes", 1, shown("Hide"))
         val (day, refresh) = listOf("Show by day", "Refresh").map { button(it).getUnclippedBoundsInRoot() }
@@ -220,26 +276,38 @@ class AppShellTest {
         assertEquals("in a wide pane they share one", button("Show by day").getUnclippedBoundsInRoot().top, button("Refresh").getUnclippedBoundsInRoot().top)
     }
 
-    /** What a list reads to mark the row of the card that stands beside it. */
-    @Test fun only_a_list_beside_a_card_is_told_which_one_it_is() {
-        route = Route.Surface(TRIP)
-        show { NousThemed(Themes.day) { AppShell(graph, route, alone = false, { }) { Text("${if (it is Route.Surface) "card" else "list"}: ${LocalShownBeside.current}") } } }
-        assertEquals(listOf(1, 1), listOf("list: $TRIP", "card: null").map { nodes(hasText(it)).size })
-        turn(UPRIGHT)
-        assertEquals(listOf(0, 1), listOf("list: $TRIP", "card: null").map { nodes(hasText(it)).size })
-        turn(SIDEWAYS); go(Route.Inbox)
-        assertEquals(1, nodes(hasText("list: null")).size)
+    @Test fun the_chat_marks_the_place_of_the_app_that_stands_beside_it() {
+        route = Route.Chat
+        show()
+        awaitTalk()
+        fun marks() = nodes(hasText("Shown beside this chat", substring = true)).size
+        button("Open").performClick()
+        assertEquals(Route.Surface(TRIP, Route.Chat) to 1, at() to marks())
+        turn(UPRIGHT); press()
+        assertEquals("alone, the chat shows the app again", 0 to 1, marks() to shown("Open"))
+        turn(SIDEWAYS)
+        assertEquals("nothing is open", 0 to 1, marks() to shown("Open"))
     }
 
-    /** The chat has not answered yet, the cards are connected: the rail speaks for the list that is shown. */
-    @Test fun a_card_opened_from_the_chat_stands_beside_the_chat() {
-        route = Route.Surface(TRIP, Route.Chat)
-        show { NousThemed(Themes.day) { AppShell(graph, route, alone = false, { route = it }) { Text(if (it is Route.Surface) "card" else "list $it, ${LocalShownBeside.current}") } } }
-        assertEquals(1, nodes(hasText("list ${Route.Chat}, $TRIP")).size)
-        rule.onNodeWithContentDescription("Chat").assertIsSelected()
-        rule.onNodeWithContentDescription("Connection: connecting").assertExists()
-        rule.onNodeWithContentDescription(CARDS).performClick()
+    @Test fun nothing_moves_in_the_chat_when_a_reader_who_scrolled_up_opens_the_app() {
+        route = Route.Chat; window = DpSize(1280.dp, 600.dp)
+        show()
+        awaitTalk()
+        rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(200f, 250f) }
+        val below = box("message 39")
+        for (tap in listOf("Open", "Hide")) { button(tap).performClick(); assertEquals("after $tap", below, box("message 39")) }
+    }
+
+    /** The chat and the cards have a connection each. */
+    @Test fun the_rail_says_when_either_connection_is_lost() {
+        route = Route.Chat
+        show()
+        awaitTalk()
         rule.onNodeWithContentDescription("Connection: live").assertExists()
+        rule.runOnIdle { graph.store.connection = Connection.CONNECTING }
+        rule.onNodeWithContentDescription("Connection: connecting").assertExists()
+        turn(UPRIGHT)
+        rule.onNodeWithContentDescription("Connection: live").assertExists()   // the chat alone
     }
 
     // ------------------------------------------------------------ what stays
@@ -248,49 +316,61 @@ class AppShellTest {
         route = Route.Surface(TRIP); window = UPRIGHT
         show()
         button("Plan").performClick()
-        nous.enqueue(MockResponse.Builder().code(500).build())
-        button("Book it").performScrollTo().performClick()
-        rule.waitUntil(5_000) { nodes(hasText("HTTP 500")).isNotEmpty() }
+        button("Book it").performScrollTo()
+        SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + 1_000)   // a button that has just moved takes no press
+        button("Book it").performClick()
+        rule.waitUntil(5_000) { nodes(hasContentDescription("HTTP 500")).isNotEmpty() }
         button("What would help").performScrollTo().performClick()
         // From below, so that the field stands at the upper edge: a lower window then has no reason to scroll it back into view.
         button("Refresh").performScrollTo()
         rule.onNode(hasSetTextAction()).performScrollTo().performClick().performTextInput("Ada")
-        /** The scroll position of the card, by far the longest page. */
-        fun place() = nodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).map { it.config[SemanticsProperties.VerticalScrollAxisRange] }.maxBy { it.maxValue() }.value()
+        fun place() = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyDescendant(hasText("Who comes along"))).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
         val before = place()
         assertTrue("scrolled down: $before", before > 200f)
         for ((name, size) in listOf("sideways" to SIDEWAYS, "upright" to UPRIGHT, "a small window" to ON_A_PHONE, "sideways again" to SIDEWAYS)) {
             turn(size)
             assertEquals("$name: the typed text", 1, nodes(hasText("Ada") and hasSetTextAction()).size)
-            rule.onNode(hasSetTextAction()).assertIsFocused()
+            rule.onNode(hasSetTextAction() and hasText("Ada")).assertIsFocused()
             assertEquals("$name: the second tab", 0, nodes(hasText("What was spent")).size)
             assertEquals("$name: the open section", 1, nodes(hasText("Cook twice.")).size)
-            assertEquals("$name: the error", 1, nodes(hasText("HTTP 500")).size)
+            assertEquals("$name: the error", 1, nodes(hasContentDescription("HTTP 500")).size)
             assertEquals("$name: the place", before, place(), 1f)
+        }
+    }
+
+    @Test fun the_chat_keeps_text_and_place_when_the_tablet_is_turned() {
+        route = Route.Chat; window = UPRIGHT
+        show()
+        awaitTalk()
+        rule.onNodeWithContentDescription(FIELD).performClick().performTextInput("Als")
+        repeat(3) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(200f, 700f) } }
+        fun first() = (1..40).first { nodes(hasText("message $it")).any { node -> node.boundsInRoot.height > 0 } }
+        val before = first()
+        assertTrue("scrolled up: $before", before < 15)
+        for (size in listOf(SIDEWAYS, UPRIGHT, ON_A_PHONE, SIDEWAYS)) {
+            turn(size)
+            assertEquals("$size: the typed text", 1, nodes(hasText("Als") and hasSetTextAction()).size)
+            rule.onNode(hasText("Als") and hasSetTextAction()).assertIsFocused()
+            assertEquals("$size: the place", before.toFloat(), first().toFloat(), 1f)
         }
     }
 
     // ------------------------------------------------------------ Hide, Back
 
-    @Test fun the_open_row_is_marked_and_hide_closes() {
+    @Test fun hide_and_back_close_the_card_and_then_back_leaves_the_app() {
+        window = UPRIGHT
         show()
-        button(TITLE).performScrollTo().performClick()
-        assertEquals(Route.Surface(TRIP), at())
-        button("Hide").assertHeightIsAtLeast(48.dp).performClick()
-        assertEquals(Route.Inbox, at())
-        assertEquals("only the list", 0 to 1, shown("Hide") to nodes(hasText("Cards") and isHeading).size)
-    }
-
-    @Test fun back_closes_the_card_first_and_then_does_what_it_does_on_a_phone() {
-        fun press() = rule.runOnIdle { back.onBackPressed() }
-        route = Route.Surface(TRIP); window = UPRIGHT
-        show()
-        turn(SIDEWAYS)   // the list appears after the card and must not catch the press
+        for (close in listOf({ button("Hide").assertHeightIsAtLeast(48.dp).performClick(); Unit }, ::press)) {
+            button(TITLE).performScrollTo().performClick()
+            assertEquals(Route.Surface(TRIP), at())
+            turn(SIDEWAYS)   // the chat appears after the card and must not catch the press
+            close()
+            assertEquals(Route.Inbox to 0, at() to shown("Hide"))
+            assertFalse("chat and cards are both there: Back leaves the app", rule.runOnIdle { back.hasEnabledCallbacks() })
+            turn(UPRIGHT)
+        }
         press()
-        assertEquals("the card closes", Route.Inbox, at())
-        go(Route.Settings)
-        press()
-        assertEquals("then as on a phone: to the chat, where Back leaves the app", Route.Chat to false, at() to rule.runOnIdle { back.hasEnabledCallbacks() })
+        assertEquals("the cards alone lead to the chat first", Route.Chat to false, at() to rule.runOnIdle { back.hasEnabledCallbacks() })
     }
 
     // -------------------------------------------------------------- the rail
@@ -304,12 +384,14 @@ class AppShellTest {
             go(place); turn(ON_A_PHONE)
             val bar = items()
             assertEquals("the bar at $place", listOf("Chat" to false, CARDS to (place == Route.Inbox), "Settings" to (place == Route.Settings)), bar)
-            for (size in listOf(UPRIGHT, SIDEWAYS, DpSize(850.dp, 390.dp))) { turn(size); assertEquals("the rail at $place, $size", bar, items()) }
+            for (size in listOf(UPRIGHT, DpSize(850.dp, 390.dp))) { turn(size); assertEquals("the rail at $place, $size", bar, items()) }
+            turn(SIDEWAYS)
+            assertEquals("the chat is there anyway", bar.drop(1), items())
+            rule.onNodeWithText("Beside the chat").assertExists()
         }
         rule.onNodeWithContentDescription(CARDS).performClick()
         assertEquals(Route.Inbox, at())
-        go(Route.Surface(TRIP))
-        rule.onNodeWithContentDescription(CARDS).assertIsSelected()   // an open card belongs to its list
+        for (open in listOf(Route.Chat, Route.Surface(TRIP, Route.Chat), Route.Surface(TRIP))) { go(open); rule.onNodeWithContentDescription(CARDS).assertIsSelected() }
         rule.onNodeWithContentDescription("Settings").performClick()
         assertEquals("the card goes with its list", Route.Settings to 0, at() to shown("Hide"))
     }
@@ -317,6 +399,7 @@ class AppShellTest {
     /** "Connecting" is longer than "Live". If the rail followed the word, the panes would jump with the connection. */
     @Test fun the_rail_is_as_wide_as_its_words_and_stays_so_when_the_connection_changes() {
         show()
+        awaitChat()
         for (size in listOf(1f, 2f)) {
             rule.runOnIdle { textSize = size; graph.store.connection = Connection.LIVE }
             val width = railWidth()
@@ -381,9 +464,10 @@ class AppShellTest {
     @Test fun the_time_stands_beside_the_title_and_in_large_text_below_it() {
         route = Route.Surface(TRIP)
         show()
+        awaitChat()
         fun time() = rule.onNodeWithTag("stamp", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue("beside: ${time()}", time().left > heading(TITLE).right && time().top < heading(TITLE).bottom)
-        rule.runOnIdle { textSize = 2f }
+        rule.runOnIdle { textSize = 2f; window = DpSize(960.dp, 800.dp) }
         assertTrue("below: ${time()}", time().top >= heading(TITLE).bottom)
         assertEveryWordIsWhole("200%", above = 200)
     }
@@ -402,8 +486,8 @@ class AppShellTest {
         val p = image().toPixelMap()
         for (x in listOf(5, 300, 900, 1275)) assertEquals("navy under the status bar, at $x", Themes.day.bar, p[x, 20])
         for (x in listOf(300, 900, 1275)) assertEquals("the ground of the pane below it, at $x", Themes.day.bg, p[x, 30])
-        for (y in listOf(40, 798)) assertEquals("the line, at $y", Themes.day.border, p[552, y])
-        assertEquals("a head is 56 high", 28f + 56f / 2, heading("Cards").let { it.top + it.bottom }.value / 2, 1.5f)
+        for (y in listOf(40, 798)) assertEquals("the line, at $y", Themes.day.border, p[112 + 467, y])
+        assertEquals("a head is 56 high", 28f + 56f / 2, heading("Chat").let { it.top + it.bottom }.value / 2, 1.5f)
     }
 
     @Test fun nothing_stands_behind_a_camera_or_the_keyboard() {
@@ -412,22 +496,23 @@ class AppShellTest {
         assertEquals("the keyboard takes no pane away", 1, shown("Hide"))
         assertEquals("the rail keeps clear of the camera", 40 + 112, railWidth())
         assertTrue(rule.onNodeWithContentDescription(CARDS).getUnclippedBoundsInRoot().left >= 50.dp)
-        assertEquals("the list does not do so a second time", 152f + 16f, heading("Cards").left.value, 0.5f)
+        assertEquals("the chat does not do so a second time", 152f + 16f, heading("Chat").left.value, 0.5f)
         assertTrue("Hide keeps clear of the other side", button("Hide").getUnclippedBoundsInRoot().right <= 1250.dp)
         button("Plan").performClick()
-        assertTrue("the field stands above the keyboard", rule.onNode(hasSetTextAction()).performScrollTo().getUnclippedBoundsInRoot().bottom <= 400.dp)
+        assertTrue("the field stands above the keyboard", rule.onNode(hasSetTextAction() and hasText("Who comes along")).performScrollTo().getUnclippedBoundsInRoot().bottom <= 400.dp)
+        assertTrue("the chat's too", rule.onNodeWithContentDescription(FIELD).getUnclippedBoundsInRoot().bottom <= 400.dp)
         rule.onNodeWithContentDescription("Settings").assertExists()   // the bar of a phone goes, the rail stays
     }
 
     // ---------------------------------------------- the order of a screen reader
 
     /** The head stands outside the part that scrolls, which is a group of its own. Without a group around both, the two heads would be read before the two pages. */
-    @Test fun rail_list_and_card_are_read_one_after_the_other() {
+    @Test fun rail_chat_and_card_are_read_one_after_the_other() {
         route = Route.Surface(TRIP)
         show()
         fun group(head: String) = generateSequence(rule.onNode(hasText(head) and isHeading, useUnmergedTree = true).fetchSemanticsNode()) { it.parent }
-            .first { it.config.getOrNull(SemanticsProperties.IsTraversalGroup) == true }.boundsInRoot.let { it.left.toInt() to it.right.toInt() }
-        assertEquals(listOf(0 to 112, 112 to 552, 553 to 1280), listOf("Nous", "Cards", TITLE).map(::group))
+            .last { it.config.getOrNull(SemanticsProperties.IsTraversalGroup) == true }.boundsInRoot.let { it.left.toInt() to it.right.toInt() }
+        assertEquals(listOf(0 to 112, 112 to 579, 580 to 1280), listOf("Nous", "Chat", TITLE).map(::group))
         turn(UPRIGHT)
         assertEquals(listOf(0 to 112, 112 to 800), listOf("Nous", TITLE).map(::group))
     }

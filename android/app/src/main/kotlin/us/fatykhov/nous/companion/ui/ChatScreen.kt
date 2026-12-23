@@ -159,7 +159,7 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
         Spoken(cards.news)
         LazyColumn(
             Modifier.fillMaxSize().nestedScroll(reader), list, PaddingValues(start = Dimens.edge, top = Dimens.edge, end = Dimens.edge),
-            verticalArrangement = Arrangement.spacedBy(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(messageGap), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             items(rows, key = { it.key }) { CompositionLocalProvider(LocalCardList provides cards) { ChatRowView(it, graph, chat, place, toNewest, openCard) } }
             // Always there, so the end is a row of its own.
