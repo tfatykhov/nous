@@ -50,7 +50,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Answered
-import us.fatykhov.nous.companion.core.Block
 import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.ChatMessage
 import us.fatykhov.nous.companion.core.ChatPart
@@ -363,28 +362,30 @@ class ChatScreenTest {
 
     // ------------------------------------------------------------------ what is drawn again
 
-    /** Counts how often the blocks of a text are asked for, which only drawing it does. */
-    private class Counted(private val blocks: List<Block>) : List<Block> by blocks {
+    /** Counts how often it is asked for what it holds. */
+    private class Counted<T>(private val all: List<T>) : List<T> by all {
         var reads = 0
-        override val size: Int get() { reads++; return blocks.size }
-        override fun get(index: Int): Block { reads++; return blocks[index] }
-        override fun iterator(): Iterator<Block> { reads++; return blocks.iterator() }
+        override val size: Int get() { reads++; return all.size }
+        override fun get(index: Int): T { reads++; return all[index] }
+        override fun iterator(): Iterator<T> { reads++; return all.iterator() }
     }
 
     @Test fun growing_text_draws_only_its_row_again() {
-        val older = Counted(Markdown.parse("an older answer")); val first = Counted(Markdown.parse("its first part"))
-        val question = yours(1, "q"); val answer = reply(2, ChatPart.Text("an older answer", older)); val next = yours(3, "next")
-        val begun = ChatPart.Text("its first part", first); val card = app()
-        fun words(more: String) = hold(listOf(question, answer, next, growing(4, begun, card, text(more))))
+        // Every change reads the parts of all replies to make the rows. The far one is never drawn: what the near one is read more often is its drawing.
+        val far = Counted<ChatPart>(listOf(text("far above"))); val near = Counted<ChatPart>(listOf(text("an older answer")))
+        val first = Counted(Markdown.parse("its first part")); val begun = ChatPart.Text("its first part", first); val card = app()
+        val before = listOf(yours(1, "q"), reply(2).copy(parts = far)) + talk(3L..60L) + yours(61, "q") + reply(62).copy(parts = near) + yours(63, "next")
+        fun words(more: String) = hold(before + growing(64, begun, card, text(more)))
+        fun drawn() = near.reads - far.reads to first.reads
         words("It")
         open()
-        rule.onNodeWithText("It").assertIsDisplayed()
-        val before = older.reads to first.reads
-        assertTrue("nothing was counted", before.first > 0 && before.second > 0)
+        for (shown in listOf("It", "an older answer")) rule.onNodeWithText(shown).assertIsDisplayed()
+        val once = drawn()
+        assertTrue("nothing was counted: $once", once.first > 0 && once.second > 0)
         for (more in listOf("It grows", "It grows and grows")) { words(more); rule.onNodeWithText(more).assertIsDisplayed() }
         rule.runOnIdle { held.draft = "typed" }
         rule.waitForIdle()
-        assertEquals("a finished reply, and the finished part of the growing one", before, older.reads to first.reads)
+        assertEquals("a finished reply, and the finished part of the growing one", once, drawn())
     }
 
     // ------------------------------------------------------------------ the end of the list
@@ -448,6 +449,7 @@ class ChatScreenTest {
     @Test fun a_notice_taller_than_its_room_is_shown_to_its_end() {
         open(fontScale = 2f, size = DpSize(390.dp, 240.dp))
         hold(talk(1L..4L), ChatState.NOT_CONNECTED)
+        place.list.layoutInfo.run { assertTrue("the notice fits", visibleItemsInfo.last().size > viewportSize.height) }
         atTheEnd()
     }
 
@@ -610,13 +612,15 @@ class ChatScreenTest {
 
     @Test fun at_the_end_the_old_place_is_small_at_once() {
         receiveCard()
-        hold(listOf(yours(1, "q"), reply(2, card()), yours(3, "again")))
+        val before = listOf(yours(1, "q"), reply(2, card()), yours(3, "again"))
+        fun between() = top("again") - top("q")   // the end may scroll both
+        hold(before)
         open()
-        val tall = top("again")
-        hold(listOf(yours(1, "q"), reply(2, card()), yours(3, "again"), growing(4, text("the new place"))))
-        assertEquals(tall, top("again"))
-        hold(listOf(yours(1, "q"), reply(2, card()), yours(3, "again"), growing(4, card())))
-        assertTrue(top("again") < tall)
+        val tall = between()
+        hold(before + growing(4, text("the new place")))
+        assertEquals(tall, between())
+        hold(before + growing(4, card()))
+        assertTrue("${between()} of $tall", between() < tall / 2)
     }
 
     // ------------------------------------------------------------------ reading
