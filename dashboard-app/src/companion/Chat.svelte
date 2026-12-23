@@ -96,9 +96,9 @@
     return at;
   });
 
-  /** The newest reply ends with the sign of Nous until the owner's next message; "New chat" is not one. */
+  /** New chat markers and result links leave the sign on the newest reply until the owner writes again. */
   const signed = $derived.by(() => {
-    const last = chat.shown.findLast((m) => 'clientId' in m || m.role !== 'new');
+    const last = chat.shown.findLast((m) => 'clientId' in m || (m.role !== 'new' && m.role !== 'result'));
     return last && !('clientId' in last) && last.role !== 'user' ? last.id : 0;
   });
 

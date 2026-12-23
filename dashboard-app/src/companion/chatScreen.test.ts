@@ -870,6 +870,9 @@ describe('the still sign at the end of the newest reply', () => {
     expect(line.querySelector('.meta time')).toBeTruthy();
     expect(container.querySelectorAll('.reply .meta')).toHaveLength(2);
 
+    chat.messages.push(message({ role: 'result', parts: [{ type: 'text', text: 'Finished: Garden', update: 18 }] }));
+    await tick();
+    expect(signs(container)).toEqual([0, 1]);
     chat.messages.push(message({ role: 'new', parts: [] }));
     await tick();
     expect(signs(container)).toEqual([0, 1]);
