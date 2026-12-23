@@ -84,6 +84,13 @@ data class ChatEntry(
     val waits: Boolean get() = !accepted && refusal == null && !setAside
 }
 
+/** The one button beside the text field. */
+enum class ChatButton {
+    SEND, STOP,
+    /** Send, with nothing to send or no connection. */
+    OFF,
+}
+
 /** What the last answer said. All but the first three end the reading until the chat next comes on screen, or [Chat.retry]. */
 enum class ChatState {
     /** Nothing was read yet. */
@@ -142,6 +149,9 @@ class Chat(
     /** The last answer since the last tap was that Nous is busy. */
     var busy = false; private set
 
+    /** The server's sentence when it refused to stop a reply, for as long as that is being written. */
+    var notice: String? = null; private set
+
     /** Every change of it is one write, so a new entry and the emptied draft never part. */
     private var kept = try { Kept(Json.parseToJsonElement(file.readText()).jsonObject) } catch (_: Exception) { Kept() }
         set(v) { field = v; write(); changed() }
@@ -155,6 +165,11 @@ class Chat(
     private var sendPauseMs = 0L
     /** When sending by itself ends: a minute after the last tap. */
     private var sendUntil = 0L
+    /** The reply a Stop was tapped for, until the list shows its end. */
+    private var stopping: Long? = null
+    private var stopper: Job? = null
+    /** Before this moment a tap on Stop is the second of two quick taps on Send. */
+    private var stopFrom = 0L
     /** The `rev` up to which [messages] has every change above [seenAfter]. */
     private var seen: String? = null
     private var seenAfter = 0L
@@ -168,6 +183,7 @@ class Chat(
         this.visible = visible
         loop?.cancel()
         if (visible) loop = scope.launch { read() }
+        else if (stopper?.isActive == true) { endStop(); changed() }   // it has no answer yet, so it can be tapped again
     }
 
     /** After a change of network: ends the waiting read, or the pause after a lost one, and reads at once. */
@@ -197,9 +213,51 @@ class Chat(
         }
     }
 
+    val button: ChatButton get() = when {
+        state != ChatState.LIVE -> ChatButton.OFF
+        draft.isNotBlank() -> ChatButton.SEND
+        draft.isEmpty() && stopping == null && beingWritten() != null -> ChatButton.STOP
+        else -> ChatButton.OFF
+    }
+
+    /** Whether a reply waits behind another one of its session. That it reads `waiting` does not say so: every reply does at first. */
+    fun waitsItsTurn(reply: ChatMessage): Boolean = reply.running && reply.activity == "waiting" &&
+        messages.any { it.running && it.id < reply.id && it.session == reply.session }
+
+    /** The newest reply that Stop can end. */
+    private fun beingWritten() = messages.lastOrNull { it.running && it.origin != "telegram" && !waitsItsTurn(it) }
+
+    /** Stops the reply that is being written at the moment of the tap. A lost Stop goes to the same reply again. */
+    fun stop() {
+        if (stopping != null || nowMs() < stopFrom) return
+        val id = beingWritten()?.id ?: return
+        stopping = id
+        changed()
+        stopper = scope.launch {
+            var pause = FIRST_PAUSE_MS
+            while (true) {
+                val answer = ask { http.postJson("/conversation/messages/$id/stop", "{}") }
+                if (answer != null) {
+                    if (answer.status >= 400) { notice = answer.refusal; changed() }
+                    break
+                }
+                delay(pause)
+                pause = minOf(pause * 2, LAST_PAUSE_MS)
+            }
+        }
+    }
+
+    private fun endStop() {
+        stopper?.cancel()
+        stopping = null
+        notice = null
+    }
+
     /** Sends the draft; `/new` is a New chat. */
     fun send() {
-        if (draft.isNotBlank()) tap(draft.takeUnless { it.trim().equals("/new", ignoreCase = true) }, draft = "")
+        if (draft.isBlank()) return
+        stopFrom = nowMs() + SECOND_TAP_MS
+        tap(draft.takeUnless { it.trim().equals("/new", ignoreCase = true) }, draft = "")
     }
 
     fun newChat() = tap(null, draft)
@@ -274,7 +332,7 @@ class Chat(
             reply != null -> replace(entry.clientId) { it.copy(accepted = true, replyId = reply) }
             answer == null || busy || answer.status < 400 -> return false
             entry.text == null -> sendUntil = 0   // a New chat is never refused for good: it waits for a tap
-            else -> replace(entry.clientId) { it.copy(refusal = answer.message ?: "HTTP ${answer.status}") }
+            else -> replace(entry.clientId) { it.copy(refusal = answer.refusal) }
         }
         return true
     }
@@ -307,6 +365,7 @@ class Chat(
         loop?.cancel()
         sender?.cancel()
         sending = false
+        endStop()
     }
 
     // shortcut: each typed character writes this small file on the caller's thread, hand it to a writer if typing ever stutters
@@ -351,6 +410,7 @@ class Chat(
 
     private fun hold(new: List<ChatMessage>, complete: Boolean = false) {
         messages = (messages + new).associateBy { it.id }.values.sortedBy { it.id }
+        if (messages.none { it.id == stopping && it.running }) endStop()
         settle(complete)
     }
 
@@ -425,6 +485,7 @@ private const val FIRST_PAUSE_MS = 1_000L
 private const val LAST_PAUSE_MS = 30_000L
 private const val BUSY_PAUSE_MS = 5_000L
 private const val SEND_FOR_MS = 60_000L
+private const val SECOND_TAP_MS = 500L
 
 private class Answer(res: Http.Response) {
     val status = res.status
@@ -433,6 +494,8 @@ private class Answer(res: Http.Response) {
     val code = error?.get("code")?.stringOrNull
     /** The server's sentence. */
     val message = error?.get("message")?.stringOrNull
+    /** What to show when it refuses a request. */
+    val refusal get() = message ?: "HTTP $status"
 }
 
 /** What the file holds. An accepted New chat is held in memory only: a new start of the app finds its marker in the list. */

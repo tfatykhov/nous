@@ -1,0 +1,38 @@
+{
+  "rev": "k7-32",
+  "reset": false,
+  "more": false,
+  "messages": [
+    {
+      "id": 103,
+      "role": "user",
+      "origin": "telegram",
+      "status": "done",
+      "reply_to": null,
+      "session": "s-2",
+      "at": "2026-12-22T14:00:30+00:00",
+      "activity": null,
+      "client_id": null,
+      "parts": [
+        {
+          "type": "text",
+          "text": "Coffee, €3"
+        }
+      ]
+    },
+    {
+      "id": 104,
+      "role": "assistant",
+      "origin": "telegram",
+      "status": "running",
+      "reply_to": 103,
+      "session": "s-2",
+      "at": "2026-12-22T14:00:30+00:00",
+      "activity": {
+        "state": "thinking"
+      },
+      "client_id": null,
+      "parts": []
+    }
+  ]
+}

@@ -50,6 +50,7 @@ private class ChatServer(vararg answers: Pair<String, Http.Response?>) {
 private const val LIST = "GET /conversation/messages"
 private const val SEND = "POST /conversation/messages"
 private const val NEW = "POST /conversation/new"
+private fun stopOf(id: Long) = "POST /conversation/messages/$id/stop"
 
 private fun res(status: Int, body: String) = Http.Response(status, body, emptyMap())
 private fun error(status: Int, code: String) = res(status, """{"error":{"code":"$code","message":"Words for $code."}}""")
@@ -811,10 +812,123 @@ class ChatTest {
         assertEquals("typing", chat.draft)
     }
 
+    /** A chat that has read this first page, and its server. */
+    private fun TestScope.opened(first: Http.Response): Pair<ChatServer, Chat> {
+        val server = ChatServer(LIST to first)
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        return server to chat
+    }
+    private val ChatServer.stops get() = log.filter { "stop" in it }
+
+    @Test fun stop_keeps_the_id_from_its_tap() = runTest {
+        // The newest reply being written. One that reads "waiting" is not, if an older one of its session runs.
+        fun Http.Response.with(old: String, new: String) = res(200, body.replace(""""state": "$old"""", """"state": "$new"""").also { assertNotEquals(body, it) })
+        val (sessions, behind) = page("new-chat-2-both-running") to page("waiting")
+        val cases = listOf(
+            page("sent-2-comes-back") to 108L,
+            sessions to 223L, sessions.with("thinking", "waiting") to 223L,
+            behind to 225L, behind.with("writing", "waiting") to 225L, behind.with("waiting", "thinking") to 227L,
+        )
+        for ((n, case) in cases.withIndex()) {
+            val (server, chat) = opened(case.first)
+            chat.stop(); runCurrent()
+            assertEquals(listOf(stopOf(case.second)), server.stops, "case $n")
+        }
+        val (telegram, untouched) = opened(page("telegram-running"))
+        untouched.stop(); runCurrent()
+        assertEquals(emptyList(), telegram.stops)
+
+        // Without an answer it goes to the same reply again, although a newer one is being written by then, until the list shows the end.
+        val (server, chat) = opened(page("sent-2-comes-back"))
+        chat.stop(); runCurrent()
+        val newer = messagesOf("new-chat-2-both-running").filter { it.id == 223L }
+        server.answer("$LIST?after=107&seen=k7-39", page(newer, "r2", more = false))
+        server.answer(stopOf(108), null); server.answer(stopOf(108), error(503, "NOT_READ")); runCurrent()
+        assertEquals(listOf(108L, 223L), chat.messages.filter { it.running }.map { it.id })
+        advanceTimeBy(1000); runCurrent(); advanceTimeBy(1999)
+        assertEquals(2, server.stops.size)
+        advanceTimeBy(1); server.answer(stopOf(108), null); runCurrent()
+        server.answer("$LIST?after=107&seen=r2", page(messagesOf("missed-1").filter { it.id == 108L }, "r3", more = false)); runCurrent()
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(List(3) { stopOf(108) }, server.stops)
+    }
+
+    @Test fun a_stop_without_an_answer_ends_with_the_screen() = runTest {
+        for (leave in listOf<Chat.() -> Unit>({ onScreen(false) }, { forget() })) {
+            val (server, chat) = opened(page("sent-2-comes-back"))
+            server.answer(stopOf(108), null)
+            chat.stop(); runCurrent()
+            chat.leave(); advanceTimeBy(60_000); runCurrent()
+            assertEquals(1, server.stops.size)
+            // It can be tapped again.
+            if (chat.messages.isEmpty()) server.answer(LIST, page("sent-2-comes-back"))
+            chat.onScreen(true); runCurrent()
+            assertEquals(ChatState.LIVE to ChatButton.STOP, chat.state to chat.button)
+        }
+    }
+
+    @Test fun a_refused_stop_shows_the_servers_sentence() = runTest {
+        val (server, chat) = opened(page("sent-2-comes-back"))
+        server.answer(stopOf(108), res(409, sample("error-409-telegram-reply")))
+        chat.stop(); runCurrent(); advanceTimeBy(60_000); runCurrent()
+        assertEquals("This reply is being written in Telegram, so it cannot be stopped here.", chat.notice)
+        assertEquals(ChatButton.OFF, chat.button)
+        assertEquals(1, server.stops.size)
+        // The sentence goes with the reply.
+        server.answer("$LIST?after=107&seen=k7-39", page(messagesOf("missed-1").filter { it.id == 108L }, "r", more = false)); runCurrent()
+        assertNull(chat.notice)
+    }
+
+    @Test fun button_is_stop_send_or_off() = runTest {
+        // Nothing to stop: no reply, one for Telegram, and one that waits its turn behind that one.
+        assertEquals(ChatButton.OFF, opened(page("first-page")).second.button)
+        assertEquals(ChatButton.OFF, opened(page("telegram-running")).second.button)
+        val behind = messagesOf("sent-2-comes-back").filter { it.id == 108L }
+        val waits = chat(ChatServer(LIST to page(messagesOf("telegram-running") + behind, "r", more = false)))
+        waits.onScreen(true); runCurrent()
+        assertEquals(listOf(104L to false, 108L to true), waits.messages.filter { it.running }.map { it.id to waits.waitsItsTurn(it) })
+        assertEquals(ChatButton.OFF, waits.button)
+
+        val (server, chat) = opened(page("new-chat-2-both-running"))
+        assertEquals(ChatButton.STOP, chat.button)
+        chat.draft = " "; assertEquals(ChatButton.OFF, chat.button)
+        chat.draft = "Yes"; assertEquals(ChatButton.SEND, chat.button)
+
+        // The second of two quick taps on Send meets Stop: for half a second that does nothing.
+        chat.send(); runCurrent()
+        assertEquals(ChatButton.STOP, chat.button)
+        advanceTimeBy(499); chat.stop(); runCurrent()
+        assertEquals(0, server.stops.size)
+        advanceTimeBy(1); chat.stop(); runCurrent()
+        assertEquals(1, server.stops.size)
+
+        chat.draft = "And"; assertEquals(ChatButton.SEND, chat.button)
+        server.answer("$LIST?after=219&seen=k7-158", null); runCurrent()
+        assertEquals(ChatState.NOT_CONNECTED to ChatButton.OFF, chat.state to chat.button)
+    }
+
+    @Test fun stop_stays_off_until_the_list_shows_the_end() = runTest {
+        val (server, chat) = opened(page("new-chat-2-both-running"))
+        chat.stop(); runCurrent()
+        assertEquals(ChatButton.OFF, chat.button)
+        server.answer(stopOf(223), res(200, """{"ok":true}""")); runCurrent()
+        chat.onScreen(false); chat.onScreen(true); chat.stop(); runCurrent()
+        assertEquals(ChatButton.OFF to null, chat.button to chat.notice)
+        assertEquals(listOf(stopOf(223)), server.stops)
+        server.answer("$LIST?after=219&seen=k7-158", page("new-chat-3-newer-done")); runCurrent()
+        assertEquals(ChatButton.STOP, chat.button)
+        chat.stop(); runCurrent()
+        assertEquals(listOf(stopOf(223), stopOf(220)), server.stops)
+        // Or until it no longer holds the reply.
+        server.answer("$LIST?after=219&seen=k7-159", reset("sent-2-comes-back")); runCurrent()
+        assertEquals(ChatButton.STOP, chat.button)
+    }
+
     @Test fun a_listener_hears_of_every_change() = runTest {
         val server = ChatServer(LIST to page("reopened"))
         val chat = chat(server)
-        fun shown() = chat.run { listOf(state, reason, checkedAt, messages, hasOlder, loadingOlder, draft, entries, sending, busy) }
+        fun shown() = chat.run { listOf(state, reason, checkedAt, messages, hasOlder, loadingOlder, draft, entries, sending, busy, button, notice) }
         var heard = shown()
         chat.onChange { heard = shown() }
         fun after(step: String, what: () -> Unit) {
@@ -836,6 +950,10 @@ class ChatTest {
         after("a new chat") { chat.newChat() }
         after("accepted") { server.answer(NEW, newAccepted) }
         after("in the list") { server.answer(waiting, page("new-chat-1-tapped")) }
+        after("stopped") { chat.stop() }
+        after("left the screen") { chat.onScreen(false) }
+        after("stopped again") { chat.onScreen(true); chat.stop() }
+        after("not stopped") { server.answer(stopOf(220), error(409, "TELEGRAM_REPLY")) }
         after("not connected") { server.answer("$LIST?after=219&seen=k7-155", null) }
         after("switched off") { chat.restart(); server.answer("$LIST?after=219&seen=k7-155", error(404, "CHAT_OFF")) }
         after("taken back") { chat.takeBack(chat.entries.single().clientId) }
