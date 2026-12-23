@@ -3,7 +3,6 @@
   // paragraphs, lists, fenced code, and inline strong/em/code/link). The
   // parser — not this component — enforces the link scheme allowlist, so
   // nothing here has to be trusted with a raw href. No {@html} anywhere.
-  import { getContext } from 'svelte';
   import ChatBlock from '../ChatBlock.svelte';
   import ChatTable from '../ChatTable.svelte';
   import MarkdownInline from '../MarkdownInline.svelte';
@@ -29,12 +28,9 @@
     ancestors?: readonly string[];
   } = $props();
 
-  // Set by ButtonView: there "> 100" is what one chooses, not a quote.
-  const quotes = getContext('inButton') ? 0 : undefined;
-
   const ctx = $derived({ dataModel: store.surfaces[surfaceId]?.dataModel ?? {}, scope });
   const raw = $derived(toDisplayString(resolveDynamic(comp.text, ctx)));
-  const blocks = $derived(parseMarkdown(raw, { tables, streaming, quotes }));
+  const blocks = $derived(parseMarkdown(raw, { tables, streaming }));
   const variant = $derived(typeof comp.variant === 'string' ? comp.variant : 'body');
 </script>
 

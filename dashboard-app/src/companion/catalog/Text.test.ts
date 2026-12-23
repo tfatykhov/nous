@@ -101,22 +101,20 @@ describe('Text — markdown rendering', () => {
     );
   });
 
-  it('draws a quote in a card, and a text block there as the code block it was', () => {
-    const { container } = renderText('> Said **so**\n> - one\n\n```text\nHi\n```');
-    expect(container.querySelector('blockquote p strong')?.textContent).toBe('so');
-    expect(container.querySelector('blockquote li')?.textContent).toBe('one');
+  it('leaves a quote mark in a card as written, and a text block there as the code block it was', () => {
+    const { container } = renderText('> 90 % for five minutes\n\n```text\nHi\n```');
+    expect(container.querySelector('blockquote')).toBeNull();
+    expect(container.querySelector('p')?.textContent).toBe('> 90 % for five minutes');
     expect(container.querySelector('pre code')?.textContent).toBe('Hi');
     expect(container.querySelector('button')).toBeNull();
   });
 
-  it('leaves the words of a button as written', () => {
-    store.reset();
+  it('draws a quote in a reply of the chat', () => {
     const { container } = render(Text, {
-      props: { surfaceId: SURFACE, comp: { id: 't', component: 'Text', text: '> one' } },
-      context: new Map([['inButton', true]]),
+      props: { surfaceId: '', tables: true, comp: { id: 't', component: 'Text', text: '> Said **so**\n> - one' } },
     });
-    expect(container.querySelector('blockquote')).toBeNull();
-    expect(container.textContent).toContain('> one');
+    expect(container.querySelector('blockquote p strong')?.textContent).toBe('so');
+    expect(container.querySelector('blockquote li')?.textContent).toBe('one');
   });
 
   it('resolves a DynamicString binding before parsing it as markdown', () => {

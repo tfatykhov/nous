@@ -297,9 +297,12 @@ function tableAt(lines: string[], index: number): { block: TableBlock; next: num
   return { block: { type: 'table', header, alignment, cells }, next };
 }
 
-// `tables`: a reply of the chat, with tables and text blocks. `quotes`: how many may stand in one another;
-// beyond that, and in the words of a button (0), the mark is text.
-export function parseMarkdown(src: string, { tables = false, streaming = false, quotes = 4 } = {}): BlockNode[] {
+// `tables`: a reply of the chat, with tables, text blocks and quotes. `quotes`: how many may stand in one
+// another; beyond that the mark is text, as in a card, where "> 90 % for five minutes" is a limit.
+export function parseMarkdown(
+  src: string,
+  { tables = false, streaming = false, quotes = tables ? 4 : 0 }: { tables?: boolean; streaming?: boolean; quotes?: number } = {},
+): BlockNode[] {
   const lines = src.split(/\r?\n/);
   if (streaming && HALF_FENCE.test(lines.at(-1)!)) lines.pop();
   const blocks: BlockNode[] = [];

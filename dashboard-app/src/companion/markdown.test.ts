@@ -195,14 +195,13 @@ describe('parseMarkdown — quotes', () => {
   ];
   for (const [src, blocks] of cases) {
     it(`reads ${JSON.stringify(src)}`, () => {
-      expect(parseMarkdown(src)).toEqual(blocks);
       expect(parseMarkdown(src, { tables: true })).toEqual(blocks);
     });
   }
 
-  it('has none in the words of a button, and at most four in one another', () => {
-    expect(parseMarkdown('> one', { quotes: 0 })).toEqual([p('> one')]);
-    expect(parseMarkdown('>'.repeat(50_000))).toEqual([quote(quote(quote(quote(p('>'.repeat(49_996))))))]);
+  it('has none in a card, and at most four in one another', () => {
+    expect(parseMarkdown('> one\n> two')).toEqual([p('> one\n> two')]);
+    expect(parseMarkdown('>'.repeat(50_000), { tables: true })).toEqual([quote(quote(quote(quote(p('>'.repeat(49_996))))))]);
   });
 
   it('holds a table, and waits for one while the reply grows', () => {
