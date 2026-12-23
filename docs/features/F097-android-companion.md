@@ -412,16 +412,23 @@ No production behaviour change. Test-only additions:
 - **`.github/workflows/android.yml`.**
   - Triggers on `android/**`, `nous/a2ui/catalogs/**`, `tests/fixtures/a2ui/**`, `dashboard-app/src/companion/**` and itself.
   - Uses `actions/setup-java` (Temurin 21) and `gradle/actions/setup-gradle`, with `working-directory: android`.
-  - Runs `:core:test :app:testDebugUnitTest :app:recordRoborazziDebug :app:lintDebug :app:assembleDebug :app:assembleRelease`.
-  - Uploads the debug APK (`nous-companion-debug-apk`), the release APK (`nous-companion-apk`) and `app/build/outputs/roborazzi/**`, and caches Robolectric's android-all jars.
-  - The release APK is the one to install: not debuggable, https only, system certificates only.
+  - Runs `:core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease`.
+  - Uploads the debug APK (`nous-companion-debug-apk`), the release APK (`nous-companion-apk`) and the test and lint results, and caches Robolectric's android-all jars.
+  - The release APK is the one that gets published: not debuggable, https only, system certificates only.
   - The catalog ratchet lives in `ci.yml` (§8.3), so required CI enforces it; this workflow is path-filtered.
-- **Signing.**
-  - A beta keystore is generated once with `keytool` and stored as the secrets `ANDROID_BETA_KEYSTORE_B64` and `ANDROID_BETA_KEYSTORE_PASSWORD`. When present, it is the `debug` signingConfig, which the `release` build type uses too, so each build of either type installs as an update over the other and keeps the app's data.
-  - Without the secrets (fork PRs), a random key is used.
-  - **No keystore is ever committed** (the repo is public), and none goes into `actions/cache` (evicted after 7 idle days, which rotates the key silently).
+- **Signing and releases.** Every build of `main` that the owner approves becomes a GitHub pre-release, which a phone installs with [Obtainium](https://github.com/ImranR98/Obtainium).
+  - Gradle signs both build types with the debug key of the machine it runs on. Such a build does not install over a published one.
+  - The beta key is in the GitHub environment `android-release` (branch `main` only, the owner as required reviewer), as the secrets `ANDROID_BETA_KEYSTORE_B64` (a PKCS12 key store, alias `beta`) and `ANDROID_BETA_KEYSTORE_PASSWORD`.
+  - After `core` and `app`, the job `release` waits for the owner's approval, and a newer version replaces one that still waits. Approve only the newest run (its page shows the number), and do not start an older run again once a newer one waits or is out: Obtainium goes by the release date, so the older version would then count as the newest.
+  - Once approved, `release` checks that the APK is not debuggable and that its `versionName` equals the tag, signs it, compares the certificate with the fingerprint `CERT` in the workflow, and searches the APK for keys, private addresses and home folders.
+  - The job `publish` then creates the pre-release: tag `0.1.<run>-beta`, title "Android 0.1.<run>-beta", one APK. The tag stands on the head of `main` at the time of the approval; the built commit is in the release notes. If `publish` fails half-way, run only this job again within a day; that needs no new approval.
+  - In Obtainium, turn on "Include prereleases" (off by default), set "Filter release titles by regex" to `^Android ` (the server's releases are in the same list) and leave "Fallback to older releases" on.
+  - **To take back a version**, run `gh release delete <tag> --cleanup-tag` and merge the revert. A phone that has the bad version keeps it until the next one is out: Android installs no older version over a newer one, and Obtainium shows no update ("Hide downgrades as updates" is on by default).
+  - **If the key is lost**, put the secrets back from the owner's copy. Without a copy: create a new key, change `CERT`, register the new SHA-1 if §6.2 needs it, and on every phone remove the app, install the new version and pair again.
+  - **If the key was stolen**, delete both secrets and every release made since, then go on as without a copy.
+  - **No keystore is ever committed** (the repo is public) or cached.
   - No `applicationIdSuffix`, because the server selects the Firebase client by package.
-- **Versions.** `versionCode = 1000 + run_number`; `versionName = 0.1.<run>-beta`. A local build (versionCode 1) cannot install over a CI build.
+- **Versions.** `versionCode = 1000 + run_number`; `versionName = 0.1.<run>-beta`. A local build (versionCode 1) cannot install over a CI build. Do not rename or move `android.yml`: the run number would start again at 1.
 - **Repo hygiene.**
   - `.gitattributes` gains `android/gradlew text eol=lf`, `*.bat text eol=crlf`, `*.jar binary`.
   - `gradlew` is committed with `git add --chmod=+x`.
