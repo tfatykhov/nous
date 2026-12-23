@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.structuralEqualityPolicy
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -14,6 +15,7 @@ import us.fatykhov.nous.companion.core.SurfaceState
 import us.fatykhov.nous.companion.core.SurfaceStore
 import us.fatykhov.nous.companion.core.SyncEngine
 import us.fatykhov.nous.companion.data.AppGraph
+import java.time.ZoneId
 
 /** Everything a renderer needs, provided once per surface. */
 class SurfaceHost(val graph: AppGraph, val surfaceId: String) {
@@ -29,11 +31,14 @@ class SurfaceHost(val graph: AppGraph, val surfaceId: String) {
     @Composable fun text(v: JsonElement?, scope: Scope?): String = Functions.toDisplayString(resolve(v, scope))
 }
 
+/** The phone's zone. When it changes, everything on the screen is drawn again: the times there were written for the old one. */
+val LocalZone = staticCompositionLocalOf<ZoneId> { ZoneId.systemDefault() }
+
 /**
  * What a part takes from the store. [read] runs with every change of the store, but the part is drawn again only when the
  * result differs. Two objects whose keys only change their order count as equal.
  */
 @Composable
-fun <T> rememberShown(vararg keys: Any?, read: () -> T): T = remember(*keys) { derivedStateOf(structuralEqualityPolicy(), read) }.value
+fun <T> rememberShown(vararg keys: Any?, read: () -> T): T = remember(*keys, LocalZone.current) { derivedStateOf(structuralEqualityPolicy(), read) }.value
 
 val LocalSurfaceHost = compositionLocalOf<SurfaceHost> { error("no SurfaceHost") }

@@ -22,14 +22,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
+import java.time.ZoneId
 
 /** Shown in the inbox and Settings when the address is plain http on a build that will not use clear text. */
 const val NEEDS_HTTPS = "This app needs the https address of Nous. Remove this phone, then connect again with the https address."
@@ -62,8 +68,11 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // (a change to dark mode): read the settings again whenever that work changes state.
     val pairingWork = graph.pairing.state
     LaunchedEffect(pairingWork) { if ((configured || pairing) && !graph.settings.configured) { configured = false; pairing = false; navigate(Route.Inbox) } }
+    // A phone travels while the app's process lives on: read on every return and twice a minute, like the age of an open app.
+    val life = LocalLifecycleOwner.current
+    val zone by produceState(ZoneId.systemDefault(), life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { value = ZoneId.systemDefault(); delay(30_000) } } }
     NousThemed(t) {
-        CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }, LocalOpenPairing provides openPairing) {
+        CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }, LocalOpenPairing provides openPairing, LocalZone provides zone) {
             // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
             Column(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
                 val bar = configured && !pairing && route !is Route.Surface && !WindowInsets.isImeVisible   // the keyboard needs the room more

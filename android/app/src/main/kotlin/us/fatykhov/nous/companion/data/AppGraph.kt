@@ -100,7 +100,7 @@ class AppGraph(
     fun webBaseUrl(): String = credential.pairedFor(settings.baseUrl)?.publicBaseUrl ?: settings.baseUrl
     // The device zone, not the :core default of UTC: the web formatter uses LOCAL
     // date getters, so an offset-bearing timestamp shows the user's wall clock.
-    val functions = Functions(fmt = AndroidFormatter, opener = { url -> UrlOpener.open(appContext, url) }, zone = java.time.ZoneId.systemDefault())
+    val functions = Functions(fmt = AndroidFormatter, opener = { url -> UrlOpener.open(appContext, url) }, zone = java.time.ZoneId::systemDefault)
     val push = PushManager(appContext, settings, http)
     val lifecycle = ForegroundLifecycle(this)
     /** Pair and Unpair, on [mainScope] so they finish whatever the screen does. */
