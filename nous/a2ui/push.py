@@ -62,6 +62,8 @@ _DISMISS_TTL_SECONDS = 28 * 24 * 3600
 _SURFACE_TTL_MAX_SECONDS = 24 * 3600
 _SURFACE_TTL_MIN_SECONDS = 60
 _TEST_TTL_SECONDS = 3600
+# The wait before the one second try of a send (and of the sign-in token); tests set it to 0.
+_RETRY_DELAY_SECONDS = 10.0
 
 
 class PushNotConfigured(Exception):
@@ -285,7 +287,8 @@ class PushService:
                     (
                         await session.execute(
                             select(A2uiPushInstallation.installation_id).where(
-                                A2uiPushInstallation.agent_id == agent_id
+                                A2uiPushInstallation.agent_id == agent_id,
+                                A2uiPushInstallation.fcm_token.is_not(None),
                             )
                         )
                     ).all()
@@ -426,7 +429,8 @@ class PushService:
         priority: int = 1,
         kind: str = "",
         expires_at: datetime | None = None,
-    ) -> None:
+    ) -> int:
+        """Send a card's alert. Returns how many messages the push service accepted."""
         ttl = _SURFACE_TTL_MAX_SECONDS
         if expires_at is not None:
             remaining = (expires_at - datetime.now(UTC)).total_seconds()
@@ -442,7 +446,7 @@ class PushService:
         }
         if expires_at is not None:
             data["expires_at"] = expires_at.isoformat()
-        await self._send(data, ttl_seconds=ttl, high_priority=True)
+        return await self._send(data, ttl_seconds=ttl, high_priority=True)
 
     async def notify_dismiss(self, surface_id: str) -> None:
         """Cancel a notification whose card is no longer live.
@@ -486,36 +490,69 @@ class PushService:
         except Exception as exc:
             logger.warning("F097: FCM token mint failed for test send", exc_info=True)
             return 502, {"error": f"could not mint an FCM token: {exc}"}
-        ok, detail = await self._send_one(
+        ok, detail, _ = await self._send_one(
             token, installation_id, row.fcm_token, data, _TEST_TTL_SECONDS, True
         )
         return (200, {"ok": True}) if ok else (502, {"error": detail})
 
-    async def _send(self, data: dict[str, str], *, ttl_seconds: int, high_priority: bool) -> None:
-        """Fan out to every recipient. Best-effort: nothing here is retried."""
+    async def _send(self, data: dict[str, str], *, ttl_seconds: int, high_priority: bool) -> int:
+        """Fan out to every recipient and return how many messages the push service accepted.
+
+        A send that ended in a network error, a timeout or a 5xx, and a failed sign-in token, get one more try
+        `_RETRY_DELAY_SECONDS` later. A 429 does not.
+        """
         if not self.configured:
-            return
+            return 0
         recipients = await self._recipients()
         if not recipients:
-            return
+            return 0
         try:
             token = await self._access_token()
         except Exception:
-            logger.warning("F097: FCM token mint failed; push skipped", exc_info=True)
-            return
+            logger.warning("F097: FCM token mint failed; trying once more", exc_info=True)
+            await asyncio.sleep(_RETRY_DELAY_SECONDS)
+            try:
+                token = await self._access_token()
+            except Exception:
+                logger.warning("F097: FCM token mint failed again; push skipped", exc_info=True)
+                return 0
 
+        accepted, again = await self._round(token, recipients, data, ttl_seconds, high_priority)
+        if again:
+            await asyncio.sleep(_RETRY_DELAY_SECONDS)
+            # Read anew: a phone may have been removed or have got another token meanwhile.
+            ids = {installation_id for installation_id, _ in again}
+            again = [recipient for recipient in await self._recipients() if recipient[0] in ids]
+            accepted += (await self._round(token, again, data, ttl_seconds, high_priority))[0] if again else 0
+        return accepted
+
+    async def _round(
+        self,
+        token: str,
+        recipients: list[tuple[str, str]],
+        data: dict[str, str],
+        ttl_seconds: int,
+        high_priority: bool,
+    ) -> tuple[int, list[tuple[str, str]]]:
+        """One send to each recipient: `(accepted, the recipients whose send may be tried again)`."""
         timeout = self._settings.a2ui_push_timeout_seconds
-        try:
-            async with asyncio.timeout(timeout):
-                await asyncio.gather(
-                    *(
-                        self._send_one(token, iid, tok, data, ttl_seconds, high_priority)
-                        for iid, tok in recipients
-                    ),
-                    return_exceptions=True,
-                )
-        except TimeoutError:
+        tasks = [
+            asyncio.ensure_future(self._send_one(token, iid, tok, data, ttl_seconds, high_priority))
+            for iid, tok in recipients
+        ]
+        _, late = await asyncio.wait(tasks, timeout=timeout)
+        for task in late:
+            task.cancel()
+        if late:
             logger.warning("F097: FCM fan-out exceeded %ss", timeout)
+        accepted, again = 0, []
+        for recipient, task in zip(recipients, tasks):
+            result = None if task in late or task.exception() else task.result()
+            if result is None or (isinstance(result, tuple) and result[0] is False and result[2]):
+                again.append(recipient)
+            elif isinstance(result, tuple) and result[0]:
+                accepted += 1
+        return accepted, again
 
     async def _send_one(
         self,
@@ -525,8 +562,8 @@ class PushService:
         data: dict[str, str],
         ttl_seconds: int,
         high_priority: bool,
-    ) -> tuple[bool, str]:
-        """One FCM v1 send. "Sent" means ACCEPTED BY FCM — delivery is unobservable."""
+    ) -> tuple[bool, str, bool]:
+        """One FCM v1 send: `(accepted, detail, may_retry)`. Accepted means ACCEPTED BY FCM, not delivered."""
         assert self._client_config is not None  # `configured` was checked by the caller
         message = {
             "message": {
@@ -542,7 +579,7 @@ class PushService:
         encoded = json.dumps(message)
         if len(json.dumps(data).encode("utf-8")) > _MAX_PAYLOAD_BYTES:
             logger.warning("F097: FCM payload over %d bytes; not sent", _MAX_PAYLOAD_BYTES)
-            return False, "payload too large"
+            return False, "payload too large", False
 
         url = _FCM_ENDPOINT.format(project_id=self._client_config.project_id)
         client = self._http or httpx.AsyncClient()
@@ -557,17 +594,17 @@ class PushService:
                 timeout=10,
             )
             if response.status_code < 400:
-                return True, ""
+                return True, "", False
             detail = _fcm_error_detail(response)
             if _token_is_dead(response, detail):
                 await self._clear_token(installation_id, detail)
                 logger.info("F097: cleared dead FCM token for %s (%s)", installation_id, detail)
             else:
                 logger.warning("F097: FCM send failed (%s): %s", response.status_code, detail)
-            return False, detail
+            return False, detail, response.status_code >= 500
         except Exception as exc:
             logger.warning("F097: FCM send failed for %s", installation_id, exc_info=True)
-            return False, str(exc)
+            return False, str(exc), True
         finally:
             if self._http is None:
                 await client.aclose()

@@ -314,8 +314,8 @@ services:
       - NOUS_A2UI_ANDROID_PACKAGE=${NOUS_A2UI_ANDROID_PACKAGE:-us.fatykhov.nous.companion}
       - NOUS_A2UI_PUSH_TIMEOUT_SECONDS=${NOUS_A2UI_PUSH_TIMEOUT_SECONDS:-10}
       - NOUS_A2UI_PUSH_MAX_INSTALLATIONS=${NOUS_A2UI_PUSH_MAX_INSTALLATIONS:-10}
-      # Card pings on Telegram. Off = push only; Telegram still fires for any card push would not carry.
-      - NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=${NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED:-false}
+      # Card pings on Telegram. Off = a pushed card is announced on Telegram only when no phone accepted the push.
+      - NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=${NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED:-true}
       # Weekly spot-check card (Mondays from 09:00 UTC): a sample of finished subtasks whose own check passed.
       - NOUS_CHECK_AUDIT_ENABLED=${NOUS_CHECK_AUDIT_ENABLED:-false}
       - NOUS_CHECK_AUDIT_SIZE=${NOUS_CHECK_AUDIT_SIZE:-5}
