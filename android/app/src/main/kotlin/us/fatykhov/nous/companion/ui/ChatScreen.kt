@@ -102,7 +102,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
                 action = if (state.open) { { BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { chat().newChat() } } } else null,
             )
             if (state.open || !empty) Conversation(graph, chat, place, openCard, Modifier.weight(1f))
-            if (state.open) Composer(chat) else ChatClosed(chat, openCards, openSettings)
+            if (state.open) Composer(graph, chat) else ChatClosed(chat, openCards, openSettings)
         }
         Aloud(chat)
     }

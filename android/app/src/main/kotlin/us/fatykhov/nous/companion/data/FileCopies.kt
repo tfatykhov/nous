@@ -86,6 +86,9 @@ class FileCopies(
         }
     }
 
+    /** Takes [file], which was just uploaded as [id], as the copy of it: nothing has to come back. On the main thread, as a rename is quick. */
+    fun adopt(file: File, id: String) { folder.mkdirs(); file.renameTo(File(folder, id)) }
+
     /** Ends every download and deletes all copies. */
     fun clear() {
         val ending = copies.values.mapNotNull { it.fetching } + cleaning

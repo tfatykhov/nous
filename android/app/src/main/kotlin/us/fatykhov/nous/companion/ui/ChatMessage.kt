@@ -149,7 +149,7 @@ internal val messageGap: Dp @Composable get() = if (LocalHead.current == Head.BA
 internal fun ChatRowView(row: ChatRow, graph: AppGraph, chat: () -> Chat, place: ChatPlace, toNewest: (String) -> Unit, openCard: (String) -> Unit) {
     Column(Modifier.widthIn(max = Dimens.line).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(messageGap)) {
         row.dayAbove?.let { Day(it) }
-        if (row.entry != null) EntryRow(chat, row.entry)
+        if (row.entry != null) EntryRow(graph, chat, row.entry)
         if (row.message != null) when (row.message.role) {
             "user" -> Question(row, row.message, graph, chat)
             "new" -> NewChatLine(row.at) { row.status?.let { Quiet(it, align = TextAlign.Center) } }
@@ -196,16 +196,22 @@ internal fun NewChatLine(atMs: Long?, modifier: Modifier = Modifier, below: @Com
     }
 }
 
+/** What the owner sent: the words, then the files, as on the web. [below] is what is said about it. */
+@Composable
+internal fun YourMessage(words: String, files: List<ChatPart.File>, graph: AppGraph, modifier: Modifier = Modifier, below: (@Composable () -> Unit)? = null) {
+    if (files.isNotEmpty()) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.End) {
+        if (words.isNotEmpty()) YourWords(words)
+        files.forEachIndexed { i, one -> Box(Modifier.fillMaxWidth(0.84f)) { ReplyFile(one.file, graph, mine = true, below = files.rowAt(i - 1)) } }
+    }
+    if (files.isEmpty() || below != null) YourWords(if (files.isEmpty()) words else "", modifier, below ?: {})
+}
+
 @Composable
 private fun Question(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () -> Chat) {
     val words = message.parts.filterIsInstance<ChatPart.Text>().joinToString("\n\n") { it.text }
     val files = message.parts.filterIsInstance<ChatPart.File>()
     val odd = message.parts.any { it !is ChatPart.Text && it !is ChatPart.File }
-    if (files.isNotEmpty()) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.End) {   // the words, then the files, as on the web
-        if (words.isNotEmpty()) YourWords(words)
-        files.forEachIndexed { i, one -> Box(Modifier.fillMaxWidth(0.84f)) { ReplyFile(one.file, graph, mine = true, below = files.rowAt(i - 1)) } }
-    }
-    if (files.isEmpty() || odd || row.status != null) YourWords(if (files.isEmpty()) words else "") {
+    val said = @Composable {
         if (odd) Quiet(NEWER_APP)
         row.status?.let { Quiet(it) }
         // Its words end where the bubble ends, the button's own room lies beside it.
@@ -214,6 +220,7 @@ private fun Question(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: 
             kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp),
         ) { Text("Send again") }
     }
+    YourMessage(words, files, graph, below = said.takeIf { odd || row.status != null || row.again })
 }
 
 private const val NEWER_APP = "This needs a newer app."

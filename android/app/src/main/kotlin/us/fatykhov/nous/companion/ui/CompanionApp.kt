@@ -75,7 +75,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     LaunchedEffect(configured, route, chatState) {
         if (opened || !configured || route == Route.Chat && (chatState == ChatState.LOADING || chatState == ChatState.NOT_PAIRED)) return@LaunchedEffect
         opened = true
-        if (route == Route.Chat && noChat && graph.chat.run { messages.isEmpty() && entries.isEmpty() && draft.isEmpty() }) navigate(Route.Inbox)
+        if (route == Route.Chat && noChat && graph.chat.run { messages.isEmpty() && entries.isEmpty() && draft.isEmpty() && attached.isEmpty() }) navigate(Route.Inbox)
     }
     // Draws the screen of any route, not only of the app's own: two can stand side by side.
     val screen: @Composable (Route) -> Unit = { shown ->
