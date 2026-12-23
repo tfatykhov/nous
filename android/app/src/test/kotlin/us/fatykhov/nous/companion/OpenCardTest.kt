@@ -346,7 +346,7 @@ class OpenCardTest {
         openApp()
         button("Show by day").performScrollTo().performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasContentDescription(PairingWords.TAP_NOT_PAIRED)).fetchSemanticsNodes().isNotEmpty() }
-        button("Pair this phone").performScrollTo().performClick()
+        button("Pair this device").performScrollTo().performClick()
         rule.onNodeWithText("Code from the dashboard").assertExists()
     }
 

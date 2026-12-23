@@ -532,7 +532,7 @@ By day the app has the colours of this document. When the phone is set to dark, 
 A card that needs nothing any more is `wash` by day and has the colour of the page in the dark. Text has a contrast of at least 4.5 to 1 on every ground it stands on. The edge of a field and the lines and bars of a chart have at least 3 to 1. `LookBaseTest` measures both looks.
 
 ### Letters
-Archivo is part of the app, so it is there without a network. Code is set in the phone's own monospace font, because Red Hat Mono is not part of the app. Sizes are in sp, so they grow with the phone's text size: body text is 16, a card's title 18, the title in the bar 20, the value of a tile 22, a button 15, a hint or a time 14. Nothing is smaller than 13. `NousType` in `Theme.kt` has every style. At 200% nothing is cut: what no longer fits beside something goes below it. The bar at the top takes at most about two fifths of the height; a title too long for that scrolls inside the bar.
+Archivo is part of the app, so it is there without a network. Code is set in the device's own monospace font, because Red Hat Mono is not part of the app. Sizes are in sp, so they grow with the phone's text size: body text is 16, a card's title 18, the title in the bar 20, the value of a tile 22, a button 15, a hint or a time 14. Nothing is smaller than 13. `NousType` in `Theme.kt` has every style. At 200% nothing is cut: what no longer fits beside something goes below it. The bar at the top takes at most about two fifths of the height; a title too long for that scrolls inside the bar.
 
 ### Distances and shapes
 `Dimens` in `Theme.kt` names the five sizes that all screens share, in dp. A page keeps 16 from the edge, and its text never runs wider than 640. Two messages are 16 apart, and 24 in a window from 600 wide. A card has the 18 radius. A tile and a field have 12 (a field on the web has 8). Everything one can press is at least 48 high (in the web companion 44); only a link inside a text and a point of the memory graph can be smaller.
@@ -557,7 +557,7 @@ The chat gets 40% of the room beside the rail, at least 360 and at most 520. The
 - **Field:** its name stands above it, a hint below. A mistake takes the place of the hint and is read out.
 - **Value row:** a name at the left and its value at the right, or below it when both do not fit.
 - **Status pill:** the tints above, about 24 high. In the bar at the top, "Not connected" and "Not paired" have the warning colours instead of the light pill.
-- **Time:** the app writes "Dec 22 14:02", in the phone's own time and without a zone, because it is read on a phone and not next to server logs. Only the record of the last crash says UTC, because it is read beside them. A time inside a text from Nous stays as Nous wrote it.
+- **Time:** the app writes "Dec 22 14:02", in the device's own time and without a zone, because it is read on a phone and not next to server logs. Only the record of the last crash says UTC, because it is read beside them. A time inside a text from Nous stays as Nous wrote it.
 - **Question first:** what cannot be taken back asks in a dialog. One button says what happens ("Close for good"), the other what does not ("Keep it"). The web asks with a second tap.
 - **Notice:** a screen that only says something has what happened, what to do, and at most one filled button.
 

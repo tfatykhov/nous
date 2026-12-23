@@ -135,7 +135,7 @@ private fun MissingCard(graph: AppGraph, id: String, messageId: Long, title: Str
         Text(title, style = NousType.cardTitle, color = t.text, modifier = Modifier.semantics { heading() })
         val why = when {
             replyToCome -> null
-            refused -> "Open cards are not shown on this phone"
+            refused -> "Open cards are not shown on this device"
             connection == Connection.LIVE -> if (triedAt > 0) "This card couldn't load" else "Loading"
             connection == Connection.CONNECTING -> null
             else -> "Not connected"

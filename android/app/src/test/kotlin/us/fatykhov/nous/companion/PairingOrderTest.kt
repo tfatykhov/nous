@@ -119,7 +119,7 @@ class PairingOrderTest {
     private fun startPairing() {
         rule.runOnIdle { onPair.value = true }
         rule.onNode(hasSetTextAction()).performTextInput("K7QM2XRD")
-        rule.onNode(hasText("Pair this phone") and hasClickAction()).performClick()
+        rule.onNode(hasText("Pair this device") and hasClickAction()).performClick()
         idleMainUntil("the redeem is in flight") { arrived.count == 0L }
         rule.runOnIdle { onPair.value = false }
     }
@@ -132,7 +132,7 @@ class PairingOrderTest {
         var disconnected = 0
         settings(g) { disconnected++ }
         startPairing()
-        rule.onNodeWithText("Remove this phone").performScrollTo().assertIsNotEnabled()       // the screen offers no race
+        rule.onNodeWithText("Remove this device").performScrollTo().assertIsNotEnabled()       // the screen offers no race
         rule.runOnIdle { g.pairing.disconnect { disconnected++ } }                           // a request that arrives anyway waits
         release.countDown()
         idleMainUntil("both finished") { !g.pairing.state.busy }
@@ -169,7 +169,7 @@ class PairingOrderTest {
         heldPath = "DELETE"   // the disconnect's first call to the server
         val g = graph(paired = true)
         settings(g)
-        rule.onNodeWithText("Remove this phone").performScrollTo().performClick()
+        rule.onNodeWithText("Remove this device").performScrollTo().performClick()
         rule.onNodeWithText("Remove").performClick()
         idleMainUntil("the disconnect is in flight") { arrived.count == 0L }
         rule.onNodeWithText("Removing…").performScrollTo().assertIsNotEnabled()

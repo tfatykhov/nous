@@ -181,7 +181,7 @@ private fun WontRing(why: NoAlerts, modifier: Modifier = Modifier) = Column(modi
         NoAlerts.NOT_SENT -> "Nous cannot send notifications to it"
         NoAlerts.NOT_PAIRED -> "it is not paired"
     }
-    Text("This phone won't alert you to approvals: $reason.", style = NousType.small, color = LocalNousTheme.current.warn)
+    Text("This device won't alert you to approvals: $reason.", style = NousType.small, color = LocalNousTheme.current.warn)
     if (why == NoAlerts.BLOCKED) NousButton(
         onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) },
         kind = ButtonKind.Borderless, contentPadding = PaddingValues(0.dp),

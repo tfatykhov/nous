@@ -1011,7 +1011,7 @@ class ChatScreenTest {
         hold(talk(1L..2L), ChatState.NOT_CONNECTED)
         rule.onNodeWithText("cards may be switched off", substring = true).assertIsDisplayed()
         rule.onAllNodesWithText("No connection to Nous").assertCountEquals(0)
-        assertEquals(listOf("Nous can't check this phone"), aloud())
+        assertEquals(listOf("Nous can't check this device"), aloud())
     }
 
     @Test fun an_old_reply_is_no_news_when_the_connection_comes_late() {

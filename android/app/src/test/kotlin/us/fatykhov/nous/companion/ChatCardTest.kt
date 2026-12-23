@@ -274,7 +274,7 @@ class ChatCardTest {
         answers = { res(403, """{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}""") }
         show(place(APP))
         rule.runOnIdle { graph.engine.connect() }
-        until("the stream is refused") { says("Open cards are not shown on this phone") }
+        until("the stream is refused") { says("Open cards are not shown on this device") }
         shown(TITLE)
         notShown("Loading", "Not connected")
     }

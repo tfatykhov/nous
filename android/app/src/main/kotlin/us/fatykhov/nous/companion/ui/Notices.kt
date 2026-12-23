@@ -38,7 +38,7 @@ internal fun NotPaired(refused: Refusal, openSettings: () -> Unit) {
     Notice(
         if (unpaired) PairingWords.INBOX_UNPAIRED_TITLE else PairingWords.INBOX_NOT_PAIRED_TITLE,
         if (unpaired) PairingWords.INBOX_UNPAIRED else PairingWords.INBOX_NOT_PAIRED,
-        "Pair this phone", LocalOpenPairing.current,
+        "Pair this device", LocalOpenPairing.current,
     )
 }
 

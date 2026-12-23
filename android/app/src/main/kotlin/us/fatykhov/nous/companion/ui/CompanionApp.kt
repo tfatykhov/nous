@@ -25,7 +25,7 @@ import us.fatykhov.nous.companion.data.AppGraph
 import java.time.ZoneId
 
 /** Shown in the inbox and Settings when the address is plain http on a build that will not use clear text. */
-const val NEEDS_HTTPS = "This app needs the https address of Nous. Remove this phone, then connect again with the https address."
+const val NEEDS_HTTPS = "This app needs the https address of Nous. Remove this device, then connect again with the https address."
 
 /** Opens Settings from anywhere in the tree (a refused tap offers it); a no-op where no shell provides it. */
 val LocalOpenSettings = staticCompositionLocalOf<() -> Unit> { {} }
@@ -103,7 +103,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
 fun ActionError(message: String, refusal: Refusal?) {
     val t = LocalNousTheme.current
     Text(message, style = NousType.small, color = t.crit)
-    if (refusal != null) NousButton(onClick = LocalOpenPairing.current) { Text("Pair this phone") }
+    if (refusal != null) NousButton(onClick = LocalOpenPairing.current) { Text("Pair this device") }
 }
 
 /** Material's default field colours are for ITS scheme; on the Nous ground the typed text was near-invisible. */
