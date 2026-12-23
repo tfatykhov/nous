@@ -27,6 +27,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
@@ -435,6 +436,18 @@ class CardsScreenTest {
         words("It is ready for 214 readers.").assertExists()
         assertEquals("the risk is not an alarm", words("It is ready for 214 readers.").layout().layoutInput.style.color, words("Risk: Sending cannot be undone.").layout().layoutInput.style.color)
         words("ESCALATION").assertDoesNotExist()
+    }
+
+    /** Only the list knows since when. A card that came while the app was open has no such line, and no time is made up. */
+    @Test fun an_approval_says_since_when_it_waits_or_nothing() {
+        approval("1", "Send the December newsletter?", "Send it", summary = "It is ready for 214 readers.")
+        approval("2", "Which story should lead the page?", "Harbour at night")
+        graph.store.createdAt[gate("1")] = "2026-12-22T13:40:00+00:00"
+        show()
+        val since = rule.onNodeWithText("Waiting since", substring = true)   // fails if there are two
+        since.assertTextEquals("Waiting since Dec 22 13:40 UTC")
+        assertTrue(since.getUnclippedBoundsInRoot().top >= bounds("It is ready for 214 readers.").bottom)
+        assertTrue(since.getUnclippedBoundsInRoot().bottom <= bounds("Send it").top)
     }
 
     /** Nous fences a text that a person wrote, so that nothing in it counts as Markdown. It is no code because of that. */

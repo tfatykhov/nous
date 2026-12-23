@@ -45,6 +45,7 @@ import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.GNode
 import us.fatykhov.nous.companion.core.Graphs
 import us.fatykhov.nous.companion.core.Node
+import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.ui.Children
 import us.fatykhov.nous.companion.ui.Dimens
@@ -55,6 +56,7 @@ import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.Pill
 import us.fatykhov.nous.companion.ui.PillTone
 import us.fatykhov.nous.companion.ui.ValueRow
+import us.fatykhov.nous.companion.ui.rememberShown
 import us.fatykhov.nous.companion.ui.str
 
 @Composable
@@ -69,6 +71,7 @@ fun ApprovalPanelView(node: Node.Render) {
         CardTitle(host.text(node.props["title"], node.scope))
         if (summary.isNotEmpty()) Text(summary, style = NousType.body, color = t.text)
         if (risk.isNotEmpty()) Text("Risk: $risk", style = NousType.body, color = t.text)
+        rememberShown(host) { Words.waitingSince(host.store.createdAt[host.surfaceId]) }?.let { Text(it, style = NousType.small, color = t.muted) }
     }
 }
 
