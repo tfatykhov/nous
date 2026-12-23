@@ -63,7 +63,7 @@ internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, 
     // A card ends just before the reply to its answer is here, and that reply says more than "closed".
     val replyToCome = !here && rememberShown(graph, id) { id in graph.sending }
     when {
-        answered != null -> QuietCard(answered.title.ifBlank { "Card" }, "Nous has your answer. ${answered.at}", answer = answered.answer)
+        answered != null -> AnsweredCard(answered)
         part.state == "closed" && !replyToCome -> QuietCard(title, part.message.orEmpty())
         newerBelow -> QuietCard(title, "Shown again further down", Modifier.clip(RoundedCornerShape(Dimens.card)).clickable(onClickLabel = "go there", role = Role.Button, onClick = toNewest))
         here -> {
@@ -88,11 +88,10 @@ private fun KeepRowUnderPopUp() {
 
 /** A place where nothing is left to do. For a screen reader it is one stop. */
 @Composable
-private fun QuietCard(title: String, line: String, modifier: Modifier = Modifier, answer: String? = null) {
+private fun QuietCard(title: String, line: String, modifier: Modifier = Modifier) {
     val t = LocalNousTheme.current
-    NousCard(modifier.semantics(mergeDescendants = true) {}, quiet = true, gap = if (answer == null) 0.dp else 4.dp) {
+    NousCard(modifier.semantics(mergeDescendants = true) {}, quiet = true, gap = 0.dp) {
         Text(title, style = NousType.appRow, color = t.text)
-        if (answer != null) Text(answer, style = NousType.body, color = t.text)
         if (line.isNotEmpty()) Text(line, style = NousType.small, color = t.muted)
     }
 }

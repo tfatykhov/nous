@@ -195,7 +195,7 @@ class ChatCardTest {
         receive(question())
         show(place(ASK, title = QUESTION))
         shown("Send it")
-        rule.runOnIdle { graph.store.keepAnswered(ASK, Answered(QUESTION, "You answered: Send it.", "Dec 22 14:05 UTC")) }
+        rule.runOnIdle { graph.store.keepAnswered(ASK, Answered(QUESTION, "Send it", "2026-12-22T14:05:00+00:00")) }
         shown(QUESTION, "You answered: Send it.", "Nous has your answer. Dec 22 14:05 UTC")
         rule.onAllNodes(hasClickAction()).assertCountEquals(0)
         now(place(ASK, title = QUESTION, state = "closed", why = CLOSED))
