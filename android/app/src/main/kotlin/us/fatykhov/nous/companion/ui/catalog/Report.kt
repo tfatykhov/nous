@@ -18,6 +18,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.LayoutModifier
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -26,6 +32,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonArray
@@ -79,6 +86,13 @@ private fun rows(host: us.fatykhov.nous.companion.ui.SurfaceHost, node: Node.Ren
 @Composable
 private fun Omitted(omitted: Int?) { if (omitted != null) Text(Functions.omittedNote(omitted), style = NousType.small, color = LocalNousTheme.current.muted) }
 
+/** A sentence may break: it does not decide whether a figure has room beside another one. */
+private val mayBreak = object : LayoutModifier {
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult =
+        measurable.measure(constraints).let { p -> layout(p.width, p.height) { p.placeRelative(0, 0) } }
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int) = measurable.minIntrinsicWidth(height)
+}
+
 @Composable
 fun MetricCardView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
@@ -90,11 +104,11 @@ fun MetricCardView(node: Node.Render) {
         Column(Modifier.semantics(mergeDescendants = true) { }) {   // one stop for a screen reader
             Text(Figure.withUnit(host.text(node.props["value"], node.scope), host.text(node.props["unit"], node.scope)), style = NousType.figure, color = t.text)
             Text(label, style = NousType.pill, color = t.muted)
-            host.text(node.props["delta"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.pill, color = t.toneInk(tone)) }
+            host.text(node.props["delta"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.pill, color = t.toneInk(tone), modifier = mayBreak) }
         }
-        host.text(node.props["caption"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted) }
-        if (series != null) { if (series.ok && Chart.classify(Chart.seriesValues(series.points).map { it.v }) != us.fatykhov.nous.companion.core.Degenerate.EMPTY) SparkCanvas(label, series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true", height = 32) else Text(series.reason ?: "There is no trend to show yet.", style = NousType.small, color = t.muted) }
-        host.text(node.props["footnote"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted) }
+        host.text(node.props["caption"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted, modifier = mayBreak) }
+        if (series != null) { if (series.ok && Chart.classify(Chart.seriesValues(series.points).map { it.v }) != us.fatykhov.nous.companion.core.Degenerate.EMPTY) SparkCanvas(label, series, tone, (node.props["trendline"] as? JsonPrimitive)?.content == "true", height = 32) else Text(series.reason ?: "There is no trend to show yet.", style = NousType.small, color = t.muted, modifier = mayBreak) }
+        host.text(node.props["footnote"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted, modifier = mayBreak) }
     }
 }
 
