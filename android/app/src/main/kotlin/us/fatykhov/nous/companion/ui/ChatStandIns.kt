@@ -74,7 +74,9 @@ internal fun ChatClosed(chat: () -> Chat, openCards: () -> Unit, openSettings: (
 @Composable
 internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, newerBelow: Boolean, toNewest: () -> Unit, open: (String) -> Unit) {
     val here = rememberShown(graph, part) { part.surfaceId in graph.store.surfaces }
+    val answered = rememberShown(graph, part) { graph.store.answered[part.surfaceId] }
     when {
+        answered != null -> NousCard(quiet = true) { Text("You answered: ${answered.answer}") }
         newerBelow -> NousCard(Modifier.clickable(onClick = toNewest).semantics(mergeDescendants = true) {}, quiet = true, gap = 0.dp) { Text(part.title); Text("Shown again further down") }
         here -> CompositionLocalProvider(LocalSurfaceHost provides remember(graph, part.surfaceId) { SurfaceHost(graph, part.surfaceId) }) {
             NousCard { Render("root", null, 0, emptyList()) }

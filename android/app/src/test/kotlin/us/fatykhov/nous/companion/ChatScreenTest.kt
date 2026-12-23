@@ -49,6 +49,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Block
 import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.ChatMessage
@@ -580,6 +581,15 @@ class ChatScreenTest {
         assertTrue("small again once its row has left the screen", top("question 23") - top(MOVED) < tall / 2)
     }
 
+    @Test fun an_answer_leaves_the_text_below_in_place() {
+        receiveCard()
+        hold(talk(1L..20L) + yours(21, "q") + reply(22, card()) + talk(23L..40L))
+        open()
+        rule.runOnIdle { place.following = false; place.list.requestScrollToItem(21) }
+        staysPut("question 23") { rule.runOnIdle { graph.store.keepAnswered("s", Answered("Three rooms", "Yes", "2026-12-22T14:05:00+00:00")) } }
+        rule.onNodeWithText("You answered: Yes", substring = true).assertIsDisplayed()
+    }
+
     @Test fun at_the_end_the_old_place_is_small_at_once() {
         receiveCard()
         hold(listOf(yours(1, "q"), reply(2, card()), yours(3, "again")))
@@ -705,8 +715,8 @@ class ChatScreenTest {
             for (node in rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes()) {
                 val drawn = mutableListOf<TextLayoutResult>()
                 node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(drawn)
-                // Not hasVisualOverflow: that is also true for a short text in a wide place.
-                for (text in drawn) assertFalse("\"${text.layoutInput.text}\" is cut: ${text.size} for ${text.multiParagraph.maxIntrinsicWidth} x ${text.multiParagraph.height}", text.didOverflowHeight || (0 until text.lineCount).any { text.getLineRight(it) > text.size.width + 1 })
+                // Not hasVisualOverflow: the hook lays a text out as wide as its room, so it is also true for a short one. A centred one ends far to the right.
+                for (text in drawn) assertFalse("\"${text.layoutInput.text}\" is cut", text.didOverflowHeight || (0 until text.lineCount).any { text.getLineRight(it) - text.getLineLeft(it) > text.size.width + 1 })
             }
         }
     }
