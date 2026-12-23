@@ -337,7 +337,7 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 - The first read brings the newest page. Each further one names what the app has seen, and the server holds it for up to 20 s until something changes. So a reply grows on the screen while Nous writes it. Earlier messages load as the reader nears the top; meanwhile the screen says "Loading earlier".
 - **A page counts as a whole or not at all,** or a message could be missing without a word. A lost read goes out again after 1, 2, 4 … 30 s, and at once when the network changes.
 - What the app does not know stays visible: an unknown role as a plain message, an unknown part as "This needs a newer app."
-- **Messages are held in memory only.** On disk (`chat.json` in `noBackupFilesDir`) are the draft and what has not been sent, and in the cache the files that were looked at.
+- **Messages are held in memory only.** On disk (`chat.json` in `noBackupFilesDir`) are the draft with the uploaded files that wait with it and what has not been sent, and in the cache the files that were looked at or are being uploaded.
 - The list keeps its end in view while a reply grows. For a reader who has scrolled up it stays where it is.
 - Lines that begin with `>` are a quote in a reply, but not in a card, and not where one figure or `>=` makes it a limit ("> 100"): indented, in quieter ink, with a thin neutral line at the side. It can hold paragraphs, lists, code and up to three quotes more. A screen reader says "Quote" before it.
 - A fence in a reply stands on a panel with "Copy" above it, which copies its exact content. It is a text, in the letters of the reply, when its language is `text`, `txt`, `plain`, `plaintext`, `markdown`, `md` or `email`, or when it has no language and a line of more than 80 characters. Everything else is code, with its language named. Long lines are wrapped in both; what is aligned by tabs, drawn lines or gaps between words (not after `.`, `!`, `?` or `:`) is code that moves sideways (`Block.CodeBlock`). Cards keep their plain code block.
@@ -358,6 +358,15 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 - **Memory:** a picture is read at the size it is shown, from what the file itself says about its size; on the whole screen at most twice the pixels of the screen. A moving one rests out of view, in the background and when the device shows no animations. On Android 8 it shows its first picture.
 - **Save** puts the file into Downloads without a permission; Android 8 and 9 ask for the place on a page of their own. Then "Open" hands that one saved copy, with the right to read it, to the app for its kind: pictures, videos, audio, PDF, plain text, CSV and the Office formats. A program, a web page, an SVG or an unknown kind is only saved. On Android 8 and 9 there is no "Open".
 - When Nous no longer has a file, "No longer kept" stands in its place. After a lost connection or without room on the device, the app says so and offers "Try again".
+
+**Pictures and files from the owner** (`data/Uploads.kt`)
+
+- "Attach" beside the message field opens Android's own pages for pictures or for files; neither needs a permission. Up to five go with one message. Each has a row above the field with its name, how far it has got and Remove; a failed one says why, in the server's words, with "Try again".
+- **A file is copied first** (`cacheDir/chat-uploads`), then uploaded, since the other app's permission to read it can end at any time. When Nous has it, the copy becomes the one that the chat shows.
+- **Pictures that Nous does not read,** such as HEIC from a camera, and those above 20 MB become a JPEG on the device, the right way up (Android 9 and later). What cannot be read goes out as it is, and the server says what is wrong with it.
+- Send waits until all of them are there. What Nous has already is kept with the draft when Android ends the app; an upload that was still running is not. A refused message keeps its words and its files, and a tap brings back both. "/new" starts a new chat, and the files wait for the message after it.
+- **"Share" in another app** puts pictures, PDFs, text files and words into the message field (`Share.kt`); no message goes out before a press on Send. Only an address another app offers is taken, never a path and never one of this app's own, and the name it gives is used only as words. Without a pairing or a chat, one sentence says so and nothing is taken.
+- When the pairing ends, uploads stop and their copies go.
 
 **Sending**
 
@@ -403,7 +412,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 - When the tablet is turned, the chat, the open card and Settings keep what was typed, their scroll position and the keyboard, as long as they stay on the screen. The chat keeps draft and place also behind a card. The list of cards starts at its top again.
 - While the chat is off or not allowed for this device there is one column, so that the cards have the whole window. The app asks for the chat again on each return and once a minute; once it answers, its column appears, and what is open beside it stays as it is.
 
-**Left out on purpose:** a notification that Nous has answered, search, files, voice, and deleting messages. A micro-app appears when it is finished, not part by part.
+**Left out on purpose:** a notification that Nous has answered, search, taking a picture, voice, and deleting messages. A micro-app appears when it is finished, not part by part.
 
 ## 8. Rendering parity
 
