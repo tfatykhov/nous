@@ -374,9 +374,9 @@ internal fun wordsOn(host: SurfaceHost, id: JsonElement?, scope: Scope?): String
     return words.filter { it.isNotEmpty() }.joinToString(" ")
 }
 
-/** What the person answers with this press: the text they typed, if it goes along, else the words on the button. */
+/** What the person answers with this press: the text they typed, if it goes along and was not hidden, else the words on the button. */
 private fun answerOf(host: SurfaceHost, node: Node.Render, context: JsonObject): String {
-    val fields = host.surface?.components?.values.orEmpty().filter { it.str("component") == "TextField" }.map { it["value"] }
+    val fields = host.surface?.components?.values.orEmpty().filter { it.str("component") == "TextField" && it.str("variant") != "obscured" }.map { it["value"] }
     val typed = context.values.firstOrNull { it in fields }?.let { host.resolve(it, node.scope, pressed = false)?.stringOrNull }
     return typed?.trim()?.ifEmpty { null } ?: wordsOn(host, node.props["child"], node.scope).removeSuffix(" (recommended)").ifEmpty { "done" }
 }

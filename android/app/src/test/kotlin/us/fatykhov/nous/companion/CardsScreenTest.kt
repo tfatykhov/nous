@@ -398,6 +398,22 @@ class CardsScreenTest {
         assertEquals("Friday at seven.", presses.single().third["text"]!!.jsonPrimitive.content)
     }
 
+    /** The field showed dots, so its text may not stand on the screen or be spoken afterwards. */
+    @Test fun an_answer_typed_into_a_hidden_field_is_not_told() {
+        answering()
+        card(gate("1"), "Open the archive", 2, """{"answer":""}""",
+            """{"id":"root","component":"Column","children":["field","send"]}""",
+            """{"id":"field","component":"TextField","label":"Pass phrase","variant":"obscured","value":{"path":"/answer"}}""",
+            button("send", "Open it", "archive.open", """{"text":{"path":"/answer"}}"""))
+        show()
+        rule.onNode(hasSetTextAction()).performTextInput("tulip")
+        words("Open it").performClick()
+        awaitText("You answered:")
+        words("You answered: Open it.").assertExists()
+        rule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Nous has your answer: Open it"))).assertExists()
+        assertEquals("tulip", presses.single().third["text"]!!.jsonPrimitive.content)
+    }
+
     /** Nous refuses, or the card just stays open: nothing is kept as an answer, and the card still waits. */
     @Test fun only_an_answer_that_nous_took_is_kept() {
         answering()
