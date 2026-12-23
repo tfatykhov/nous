@@ -75,6 +75,40 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
         changed()
     }
 
+    /** What a person put into a field, for when the card is loaded again. [base] is the server's value from when typing began. */
+    private class Typed(val nonce: String, val base: JsonElement?, val value: JsonElement?, val at: Long)
+    /** By card, then by path. In memory only. */
+    private val typed = HashMap<String, HashMap<String, Typed>>()
+
+    /** A person's edit of a field: [patchLocal], and noted for a reload of the card. Never what a [secret] (obscured) field has. */
+    fun edit(surfaceId: String, path: String, value: JsonElement?, secret: Boolean): Boolean {
+        val s = _surfaces[surfaceId] ?: return false
+        val fields = typed.getOrPut(surfaceId) { HashMap() }
+        val before = fields[path]
+        if (secret) fields.remove(path)
+        else fields[path] = Typed(s.nonce, if (before != null) before.base else Pointer.get(s.dataModel, path), value, nowMs())
+        return patchLocal(surfaceId, path, value)
+    }
+
+    /** The server wrote the card: a typed text comes back where the server left the field as it was, and is forgotten where it did not. */
+    private fun restoreTyped(id: String) {
+        val s = _surfaces[id] ?: return
+        var model: JsonElement = s.dataModel
+        typed[id]?.entries?.removeAll { (path, t) ->
+            val held = Pointer.get(model, path)
+            when {
+                t.nonce.isEmpty() || t.nonce != s.nonce -> true
+                held == t.value -> false   // before the age: whoever types on after a pause still needs the base
+                held != t.base || nowMs() - t.at > TYPED_MS -> true
+                else -> { model = Pointer.set(model, path, t.value) ?: model; false }
+            }
+        }
+        _surfaces[id] = s.copy(dataModel = model)
+    }
+
+    /** Nous took a press on this card: what was typed has been sent. */
+    fun forgetTyped(surfaceId: String) { typed.remove(surfaceId) }
+
     /** Highest seq seen — the resume point, NOT the dedupe test. */
     var lastSeq: Long = 0; private set
     private var seenFloor = 0L
@@ -135,6 +169,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
                 theme = ext["com_nous_theme"]?.let { jsToString(it) } ?: "",
                 title = ext["com_nous_title"]?.let { jsToString(it) } ?: "",
             )
+            restoreTyped(id)
             awaited[id]?.gone = false
             if (id in _answeredInChat && answeredNonce[id] != _surfaces[id]?.nonce) { _answered.remove(id); _answeredInChat.remove(id) }
             observe(id, seq)
@@ -159,11 +194,13 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
             val model = if (path == null || path.isEmpty() || path == "/") (value ?: JsonObject(emptyMap()))
                 else (Pointer.set(s.dataModel, path, value) ?: JsonObject(emptyMap()))
             _surfaces[id] = s.copy(dataModel = model)
+            restoreTyped(id)
             observe(id, seq)
             changed(); return
         }
         (envelope["deleteSurface"] as? JsonObject)?.let { ds ->
             val id = ds["surfaceId"]?.stringOrNull ?: return
+            forgetTyped(id)
             awaited[id]?.let { it.gone = true; return }
             _surfaces.remove(id)
             // Nothing in flight any more; tappedAt/doneAt stay for the replacement's create.
@@ -213,6 +250,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
 
     /** Hydration-first reconnect: drop local surfaces the index no longer lists. */
     fun pruneAbsent(liveIds: Set<String>) {
+        typed.keys.retainAll(liveIds)
         for (id in _surfaces.keys.toList()) if (id !in liveIds) {
             val asked = awaited[id]
             if (asked != null) { asked.gone = true; continue }
@@ -274,10 +312,10 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     /** Everything, including transient activity — a fresh start. */
     fun reset() {
         resync(); activity.clear(); doneAt.clear(); tappedAt.clear(); stampSeen.clear()
-        _answered.clear(); _answeredInChat.clear(); awaited.clear(); createdAt.clear(); updatedAt.clear(); changed()
+        _answered.clear(); _answeredInChat.clear(); awaited.clear(); createdAt.clear(); updatedAt.clear(); typed.clear(); changed()
     }
 
-    /** control:resync / reconnect: surfaces and cursors restart; in-flight activity is KEPT (R5). */
+    /** control:resync / reconnect: surfaces and cursors restart; in-flight activity (R5) and typed text are KEPT. */
     fun resync() {
         _surfaces.clear(); lastSeq = 0; seenFloor = 0; seen = HashSet(); surfaceUpto.clear(); changed()
     }
@@ -290,4 +328,6 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
         is JsonPrimitive -> e.content   // String(x) for a number gives its JS repr; nonce/theme/title are strings in practice
         else -> e.toString()
     }
+
+    private companion object { const val TYPED_MS = 10 * 60_000L }
 }

@@ -224,7 +224,10 @@ class SyncEngine(
             val refusal = if (res.ok) null else Refusal.of(res.status, res.body)
             if (refusal != null) refusedTap(refusal).let { (words, r) -> ActionResult(false, words, refusal = r) }
             else if (!res.ok) ActionResult(false, ((p?.get("error") as? JsonObject)?.get("message")?.stringOrNull) ?: "HTTP ${res.status}")
-            else ActionResult(true, p?.get("message")?.stringOrNull ?: "", (p?.get("resolved") as? JsonPrimitive)?.let { it.content.toBooleanStrictOrNull() })
+            else {
+                store.forgetTyped(surfaceId)
+                ActionResult(true, p?.get("message")?.stringOrNull ?: "", (p?.get("resolved") as? JsonPrimitive)?.let { it.content.toBooleanStrictOrNull() })
+            }
         } catch (e: Exception) { ActionResult(false, NO_REPLY) }
     }
 

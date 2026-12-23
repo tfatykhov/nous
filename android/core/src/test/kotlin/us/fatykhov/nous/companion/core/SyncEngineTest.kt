@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
@@ -176,6 +177,29 @@ class SyncEngineTest {
         val words = "No answer from Nous. If nothing changes, try again."
         assertEquals(ActionResult(false, words), e.postAction("s1", "approval.choose", "btn", JsonObject(emptyMap())))
         assertEquals(CallResult(false, null, words), e.callAgentFunction("s1", "app.refresh", JsonObject(emptyMap())))
+    }
+
+    /** Loads the card, types into it, presses, loads it again, and says what the field has then. */
+    private suspend fun choiceAfterAPress(post: () -> Http.Response): String {
+        val store = SurfaceStore()
+        val http = object : FakeHttp(mapOf("/a2ui/surfaces" to ok("""{"latest_seq":1,"surfaces":[{"surface_id":"a"}]}"""), "/a2ui/surfaces/a" to ok(envelope("a")))) {
+            override suspend fun postJson(path: String, body: String) = post()
+        }
+        val e = SyncEngine(store, http, unconfined)
+        e.cycle()
+        assertTrue(Inputs.write(store, "a", Json.parseToJsonElement("""{"component":"TextField","value":{"path":"/formData/choice"}}""").jsonObject, null, JsonPrimitive("typed")))
+        e.postAction("a", "approval.choose", "btn", JsonObject(emptyMap()))
+        e.cycle()
+        return Pointer.get(store.surfaces["a"]!!.dataModel, "/formData/choice")!!.jsonPrimitive.content
+    }
+
+    @Test fun aRefusedOrUnansweredPressKeepsTypedText() = runTest {
+        assertEquals("typed", choiceAfterAPress { Http.Response(422, """{"error":{"message":"not now"}}""", emptyMap()) })
+        assertEquals("typed", choiceAfterAPress { throw IOException("offline") })
+    }
+
+    @Test fun anAcceptedPressForgetsTypedText() = runTest {
+        assertEquals("yes", choiceAfterAPress { ok("""{"ok":true,"message":"deferred","resolved":false}""") })
     }
 
     @Test fun surfaceIdIsEncodedLikeEncodeURIComponent() {
