@@ -128,6 +128,9 @@ export class Transport {
       const skipped: string[] = [];
       for (const { surface_id } of index.surfaces) if (!(await this.load(surface_id, current))) skipped.push(surface_id);
       if (!current()) return; // a later cycle opens its own stream
+      // The version from before may be out of date: no button of it may be pressed once the page is live again.
+      for (const id of skipped) liveIds.delete(id);
+      store.pruneAbsent(liveIds, true); // true: what was typed stays for when the card is back
       store.skipped = skipped.length;
       store.setDeliveredFloor(index.latest_seq);
       // 3. Tail the stream from the index watermark.

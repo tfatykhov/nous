@@ -746,6 +746,18 @@ describe('Transport — a card that cannot be loaded does not stop the start', (
       expect([asked('bad'), asked('a'), stream.opened.length]).toEqual([3, 1, 1]);
     });
 
+    it('and its old version is gone until then, but not what was typed on it', async () => {
+      const card = () => response(createEnvelope('bad'));
+      const { stream } = await again(card, broken, card);
+      store.edit('bad', '/formData/choice', 'half a sentence');
+      stream.state.handlers!.onError();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect([Object.keys(store.surfaces), store.skipped]).toEqual([['a'], 1]);
+      stream.state.handlers!.onOpen();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect([store.surfaces.bad?.dataModel.formData, store.skipped]).toEqual([{ choice: 'half a sentence' }, 0]);
+    });
+
     it('until it is gone', async () => {
       const { asked } = await again(broken, () => response({}, 404));
       await vi.advanceTimersByTimeAsync(300_000);
