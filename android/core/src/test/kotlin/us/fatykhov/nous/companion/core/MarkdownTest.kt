@@ -1,16 +1,47 @@
 package us.fatykhov.nous.companion.core
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import us.fatykhov.nous.companion.core.Inline.Code
 import us.fatykhov.nous.companion.core.Inline.Em
 import us.fatykhov.nous.companion.core.Inline.Link
 import us.fatykhov.nous.companion.core.Inline.Strong
 import us.fatykhov.nous.companion.core.Inline.Text
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MarkdownTest {
+    @Test fun tables_are_read_as_in_the_shared_cases() {
+        for (case in Json.parseToJsonElement(File(RepoFiles.chatCases, "tables.json").readText()).jsonArray.map { it.jsonObject }) {
+            val name = case.getValue("name").jsonPrimitive.content
+            val blocks = Markdown.parse(case.getValue("markdown").jsonPrimitive.content, tables = true, growing = case["streaming"] != null)
+            val table = case["table"] as? JsonObject
+            fun JsonElement.cells() = jsonArray.map { Markdown.parseInline(it.jsonPrimitive.content) }
+            assertEquals(listOfNotNull(table?.let {
+                Block.Table(it.getValue("header").cells(), it.getValue("alignment").jsonArray.map { a -> Block.Align.valueOf(a.jsonPrimitive.content.uppercase()) }, it.getValue("cells").jsonArray.map { row -> row.cells() })
+            }), blocks.filterIsInstance<Block.Table>(), name)
+            case["visible"]?.let { assertEquals(Markdown.parse(it.jsonPrimitive.content), blocks, name) }
+        }
+    }
+
+    @Test fun without_tables_their_lines_stay_as_written() {
+        val lines = "| a | b |\n|---|---|\n| 1 | 2 |"
+        assertEquals(listOf(Block.Paragraph(listOf(Text(lines)))), Markdown.parse(lines))
+    }
+
+    @Test fun a_growing_text_ends_with_all_its_lines() {
+        val text = "Options\n| not a table"
+        assertEquals(Markdown.parse("Options"), Markdown.parse(text, tables = true, growing = true))
+        assertEquals(Markdown.parse(text), Markdown.parse(text, tables = true))
+    }
+
     private val fixture35 = "# Heading 1\n\nThis is **bold** text and *italic* text.\n\n- List item 1\n- List item 2\n\n[Link to Google](https://google.com)"
 
     @Test fun fixture35Ast() {

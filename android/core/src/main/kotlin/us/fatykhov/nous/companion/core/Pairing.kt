@@ -145,6 +145,8 @@ object PairingWords {
     const val TAP_NOT_PAIRED = "Pair this phone to use this button."
     const val TOKEN_REJECTED = "This phone is no longer paired. Pair it again with a new code from the dashboard."
     const val NOT_CHECKED = "Nous could not check this phone. Try again."
+    const val UNCHECKED_TITLE = "Nous can't check this phone"
+    const val UNCHECKED = "The connection works, but cards may be switched off in Nous. The app tries again by itself."
     const val INBOX_NOT_PAIRED_TITLE = "This phone is not paired"
     const val INBOX_NOT_PAIRED = "Nous shows cards only to a paired phone. Pair it with a code from the dashboard."
     const val INBOX_UNPAIRED_TITLE = "This phone is no longer paired"

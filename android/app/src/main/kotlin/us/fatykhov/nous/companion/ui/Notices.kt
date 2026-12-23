@@ -48,6 +48,7 @@ internal fun NotConnected(graph: AppGraph, alerts: Boolean, openSettings: () -> 
     if (refused != null) NotPaired(refused, openSettings)
     // Not a network problem: this build will never send plain http, so retrying cannot help.
     else if (graph.needsHttps()) Notice("Use the https address", NEEDS_HTTPS, "Open Settings", openSettings)
+    else if (graph.engine.lastError == PairingWords.NOT_CHECKED) Notice(PairingWords.UNCHECKED_TITLE, PairingWords.UNCHECKED, "Try again", { graph.engine.connect() })
     else Notice(
         "Can't reach Nous",
         if (graph.engine.reached) "Nous is not answering right now. The app tries again by itself."

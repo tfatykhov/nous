@@ -98,6 +98,7 @@ import us.fatykhov.nous.companion.ui.LocalCardList
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousButton
+import us.fatykhov.nous.companion.ui.NousTheme
 import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.Spoken
 import us.fatykhov.nous.companion.ui.SurfaceHost
@@ -146,26 +147,28 @@ internal fun MarkdownBlocks(blocks: List<Block>, color: Color, base: TextStyle, 
             }
             is Block.CodeBlock ->
                 Text(b.value, style = NousType.small.copy(fontFamily = t.mono), color = t.text, modifier = Modifier.fillMaxWidth().background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp))
+            is Block.Table -> ReplyTable(b, onLink)
         }
     }
 }
 
 @Composable
 private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier = Modifier, onLink: (String) -> Unit) {
-    val t = LocalNousTheme.current
     // In a button's label a link would take the tap from the button.
     val inButton = LocalButtonInk.current != null
-    val text = buildAnnotatedString {
-        fun walk(ns: List<Inline>) { for (n in ns) when (n) {
-            is Inline.Text -> append(n.value)
-            is Inline.Strong -> withStyle(NousType.strong) { walk(n.children) }
-            is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(n.children) }
-            is Inline.Code -> withStyle(SpanStyle(fontFamily = t.mono, background = t.surfaceHover)) { append(n.value) }
-            is Inline.Link -> if (inButton) walk(n.children) else withLink(LinkAnnotation.Clickable(n.href, TextLinkStyles(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline))) { onLink(n.href) }) { walk(n.children) }
-        } }
-        walk(nodes)
-    }
-    Text(text, modifier, style = style)
+    Text(inlineText(nodes, LocalNousTheme.current, onLink.takeUnless { inButton }), modifier, style = style)
+}
+
+/** Without [onLink] a link is only its words. */
+internal fun inlineText(nodes: List<Inline>, t: NousTheme, onLink: ((String) -> Unit)?): AnnotatedString = buildAnnotatedString {
+    fun walk(ns: List<Inline>) { for (n in ns) when (n) {
+        is Inline.Text -> append(n.value)
+        is Inline.Strong -> withStyle(NousType.strong) { walk(n.children) }
+        is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(n.children) }
+        is Inline.Code -> withStyle(SpanStyle(fontFamily = t.mono, background = t.surfaceHover)) { append(n.value) }
+        is Inline.Link -> if (onLink == null) walk(n.children) else withLink(LinkAnnotation.Clickable(n.href, TextLinkStyles(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline))) { onLink(n.href) }) { walk(n.children) }
+    } }
+    walk(nodes)
 }
 
 // ------------------------------------------------------------ Layouts
