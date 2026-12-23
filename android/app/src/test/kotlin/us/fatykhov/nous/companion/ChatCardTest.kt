@@ -197,6 +197,7 @@ class ChatCardTest {
         shown("Send it")
         rule.runOnIdle { graph.store.keepAnswered(ASK, Answered(QUESTION, "Send it", "2026-12-22T14:05:00+00:00")) }
         shown(QUESTION, "You answered: Send it.", "Nous has your answer. Dec 22 14:05 UTC")
+        assertEquals("one stop", 3, rule.onNodeWithText(QUESTION).fetchSemanticsNode().config[SemanticsProperties.Text].size)
         rule.onAllNodes(hasClickAction()).assertCountEquals(0)
         now(place(ASK, title = QUESTION, state = "closed", why = CLOSED))
         shown("You answered: Send it.")
@@ -397,6 +398,29 @@ class ChatCardTest {
         until("without an answer to show it says what the message says") { says(CLOSED) }
     }
 
+    @Test fun an_answer_without_words_or_time_leaves_no_loose_end() {
+        show(place(ASK, title = QUESTION))
+        fun kept(title: String, answer: String, at: String): List<String> {
+            rule.runOnIdle { graph.store.keepAnswered(ASK, Answered(title, answer, at)) }
+            return rule.onNodeWithText("Nous has your answer.", substring = true).fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
+        }
+        assertEquals(listOf("Card", "Nous has your answer."), kept("", "", ""))
+        assertEquals(listOf(QUESTION, "You answered: Yes, please!", "Nous has your answer."), kept(QUESTION, "Yes, please!\n", "soon"))
+    }
+
+    @Test fun another_card_in_a_place_does_not_get_the_error_of_the_one_before() {
+        val other = "nous:chat:approval_gate:2"
+        answers = { res(409, """{"error":{"message":"The app has changed."}}""") }
+        receive(question())
+        receive(question(other))
+        show(place(ASK))
+        rule.onNodeWithText("Send it").performClick()
+        until("the refusal is told") { says("The app has changed.") }
+        now(place(other))
+        shown("Send it")
+        notShown("The app has changed.")
+    }
+
     /** Counts how often a Text is drawn up: only that asks for "variant", which is not there. */
     private class Counted(private val props: JsonObject) : Map<String, JsonElement> by props {
         var draws = 0
@@ -456,7 +480,10 @@ class ChatCardTest {
         }
         rule.setContent {
             NousThemed(Themes.day) {
-                LazyColumn { items(graph.chat.messages, key = { it.id }) { m -> for (part in m.parts) if (part is ChatPart.Surface) ChatCard(graph, part, m.id, false, {}, {}) } }
+                LazyColumn(state = list) {
+                    items(graph.chat.messages, key = { it.id }) { m -> for (part in m.parts) if (part is ChatPart.Surface) ChatCard(graph, part, m.id, false, {}, {}) }
+                    item { Spacer(Modifier.height(2000.dp)) }
+                }
             }
         }
         rule.runOnIdle { graph.chat.onScreen(true) }
@@ -517,6 +544,64 @@ class ChatCardTest {
         showChat(again = { if (times(fetch) == 0) "open" else "closed" })
         until("it says why") { says(CLOSED) }
         assertEquals(listOf(2, 1), listOf(times(readAgain), times(fetch)))
+    }
+
+    @Test fun a_late_fetch_does_not_bring_back_a_closed_card() {
+        val gone = CountDownLatch(1)
+        showChat(again = { if (gone.count > 0) "open" else "closed" }, card = { if (gone.count > 0) { gone.await(10, TimeUnit.SECONDS); res(200, app("one")) } else res(404) })
+        until("it is fetched") { times(fetch) == 1 }
+        // Its end comes over the stream while the older answer is on the way.
+        rule.runOnIdle { graph.store.apply(5, parsed("""{"deleteSurface":{"surfaceId":"$APP"}}""")) }
+        gone.countDown()
+        until("it says why") { says(CLOSED) }
+        later(10_000)
+        notShown("one", "Open")
+        assertFalse(rule.runOnIdle { APP in graph.store.surfaces })
+        assertEquals(listOf(2, 2), listOf(times(readAgain), times(fetch)))
+    }
+
+    @Test fun a_card_the_server_calls_open_but_will_not_give_stops_asking() {
+        showChat(again = { "open" })
+        until("it is read once more") { times(readAgain) == 2 }
+        later(60_000)
+        shown("This card couldn't load")
+        assertEquals(listOf(2, 1), listOf(times(readAgain), times(fetch)))
+    }
+
+    @Test fun a_card_scrolled_away_and_back_asks_no_second_time() {
+        showChat(again = { "open" }, card = { res(500) })
+        until("it is fetched") { times(fetch) == 1 }
+        later(10_000)
+        scrollTo(1, 500)
+        notShown(TITLE)
+        scrollTo(0)
+        later(10_000)
+        shown(TITLE, "This card couldn't load")
+        assertEquals(listOf(1, 1), listOf(times(readAgain), times(fetch)))
+    }
+
+    @Test fun an_answered_card_reads_closed_once_the_record_is_gone() {
+        receive(app("one"))
+        showChat(again = { "closed" })
+        rule.runOnIdle { graph.store.keepAnswered(APP, Answered(TITLE, "Yes", "")); delete(APP) }
+        later(10_000)
+        shown("You answered: Yes.")
+        assertEquals("nothing is missing yet", 0, times(readAgain))
+        rule.runOnIdle { graph.store.forgetAnswered() }
+        until("it says why") { says(CLOSED) }
+        assertEquals(1, times(readAgain))
+    }
+
+    @Test fun leaving_and_returning_ends_closed() {
+        receive(app("one"))
+        showChat(again = { "closed" })
+        shown("one")
+        rule.runOnIdle { graph.store.connection = Connection.RESYNCING; graph.store.pruneAbsent(emptySet()) }
+        shown("Not connected")
+        assertEquals(0, times(readAgain))
+        rule.runOnIdle { graph.store.connection = Connection.LIVE }
+        until("it says why") { says(CLOSED) }
+        assertEquals(1, times(readAgain))
     }
 
     @Test fun nothing_says_loading_for_good() {

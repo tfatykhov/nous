@@ -15,8 +15,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,10 +54,10 @@ import us.fatykhov.nous.companion.data.AppGraph
 /**
  * A card or an app at its place in the reply [messageId]: answered on this phone, closed, live in a newer reply
  * ([newerBelow]), live here, or not here yet, whichever comes first. [toNewest] goes to the reply where it is live,
- * [open] to the whole app.
+ * [open] to the whole app. A place that gets another card starts anew, without the error or the question of the one before.
  */
 @Composable
-internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, newerBelow: Boolean, toNewest: () -> Unit, open: (String) -> Unit) {
+internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, newerBelow: Boolean, toNewest: () -> Unit, open: (String) -> Unit) = key(part.surfaceId) {
     val id = part.surfaceId
     val title = part.title.ifBlank { "Card" }
     val answered = rememberShown(graph, id) { graph.store.answered[id] }
@@ -102,22 +104,25 @@ private fun MissingCard(graph: AppGraph, id: String, messageId: Long, title: Str
     val t = LocalNousTheme.current
     val connection = rememberShown(graph) { graph.store.connection }
     val refused = rememberShown(graph) { graph.engine.refused != null }
-    var tried by remember { mutableStateOf(false) }
+    // When the last try ended. Saved, so a row that leaves the list and comes back does not ask again at once.
+    var triedAt by rememberSaveable { mutableLongStateOf(0L) }
     // One try each time the card goes missing and each time the connection is back.
-    if (connection == Connection.LIVE) LaunchedEffect(graph, id, messageId) {
-        tried = false
+    if (connection != Connection.LIVE) LaunchedEffect(Unit) { triedAt = 0L }
+    else LaunchedEffect(graph, id, messageId) {
+        if (System.currentTimeMillis() - triedAt in 0..60_000) return@LaunchedEffect
+        triedAt = 0L
         graph.chat.reread(messageId)
         delay(1_000)   // a card that is replaced comes back by itself
         if (!fetchCard(graph, id)) graph.chat.reread(messageId)
         delay(5_000)
-        tried = true
+        triedAt = System.currentTimeMillis()
     }
     NousCard(gap = 0.dp) {
         Text(title, style = NousType.cardTitle, color = t.text, modifier = Modifier.semantics { heading() })
         val why = when {
             replyToCome -> null
             refused -> "Open cards are not shown on this phone"
-            connection == Connection.LIVE -> if (tried) "This card couldn't load" else "Loading"
+            connection == Connection.LIVE -> if (triedAt > 0) "This card couldn't load" else "Loading"
             connection == Connection.CONNECTING -> null
             else -> "Not connected"
         }
@@ -126,17 +131,23 @@ private fun MissingCard(graph: AppGraph, id: String, messageId: Long, title: Str
 }
 
 /**
- * Asks for this one card. False when Nous does not have it.
- * shortcut: a card that ends while its answer is on the way stays until the next connection, take the answer's place in the stream into account if that is ever seen
+ * Asks for this one card. False when the message has to say what became of it: Nous does not have the card, or the
+ * stream brought something during each of three tries, which may have been the end of this card.
  */
 private suspend fun fetchCard(graph: AppGraph, id: String): Boolean {
     try {
-        val res = graph.http.get("/a2ui/surfaces/" + encodeURIComponent(id))
-        if (res.status == 404) return false
-        if (res.ok && id !in graph.store.surfaces) {
-            graph.store.apply(null, Json.parseToJsonElement(res.body).jsonObject)
-            graph.store.setSurfaceUpto(id, res.header("X-A2UI-Upto-Seq")?.toLongOrNull() ?: 0L)
+        repeat(3) {
+            val before = graph.store.lastSeq
+            val res = graph.http.get("/a2ui/surfaces/" + encodeURIComponent(id))
+            if (res.status == 404) return false
+            if (!res.ok || id in graph.store.surfaces || graph.store.connection != Connection.LIVE) return true
+            if (graph.store.lastSeq == before) {
+                graph.store.apply(null, Json.parseToJsonElement(res.body).jsonObject)
+                graph.store.setSurfaceUpto(id, res.header("X-A2UI-Upto-Seq")?.toLongOrNull() ?: 0L)
+                return true
+            }
         }
+        return false
     } catch (_: Exception) {
         currentCoroutineContext().ensureActive()
     }
