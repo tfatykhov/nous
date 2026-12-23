@@ -76,7 +76,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
                         is Route.Surface -> key(route.id) { SurfaceScreen(graph, route.id) { navigate(Route.Inbox) } }
                     }
                 }
-                if (bar) BottomBar(route, graph.store.ordered().count { it.priority >= 2 }, navigate)
+                if (bar) BottomBar(route, graph.store.ordered().count { it.priority >= 1 }, navigate)
             }
         }
     }

@@ -12,9 +12,9 @@ import us.fatykhov.nous.companion.core.Words
 
 /** What stays of a card that was answered on this phone, in the list and where the open card was, until the person leaves. For a screen reader it is one stop. */
 @Composable
-fun AnsweredCard(a: Answered) {
+fun AnsweredCard(a: Answered, modifier: Modifier = Modifier) {
     val t = LocalNousTheme.current
-    NousCard(Modifier.semantics(mergeDescendants = true) {}, quiet = true, gap = 4.dp) {
+    NousCard(modifier.semantics(mergeDescendants = true) {}, quiet = true, gap = 4.dp) {
         Text(a.title.ifBlank { "Card" }, style = NousType.appRow, color = t.text, modifier = Modifier.semantics { heading() })
         val answer = a.answer.trim()
         if (answer.isNotEmpty()) Text("You answered: $answer" + if (answer.last() in ".!?…") "" else ".", style = NousType.body, color = t.text)   // typed text may bring its own end

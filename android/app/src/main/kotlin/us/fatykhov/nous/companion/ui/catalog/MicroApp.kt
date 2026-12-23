@@ -63,7 +63,7 @@ import us.fatykhov.nous.companion.ui.Children
 import us.fatykhov.nous.companion.ui.Dimens
 import us.fatykhov.nous.companion.ui.Hairline
 import us.fatykhov.nous.companion.ui.LocalNousTheme
-import us.fatykhov.nous.companion.ui.LocalOpenSettings
+import us.fatykhov.nous.companion.ui.LocalOpenPairing
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousButton
 import us.fatykhov.nous.companion.ui.NousType
@@ -221,7 +221,7 @@ fun AppFooterView(node: Node.Render) {
         if (pending != null && !pendingFresh) Text("\"${pending.label}\" got no update. Press it again to retry.", style = NousType.small, color = t.warn, modifier = Modifier.padding(top = 8.dp))
         SaidLine(actionErrorOf(host), t.crit)
         SaidLine(error, t.crit)
-        if (error.isNotEmpty() && refusal != null) NousButton(LocalOpenSettings.current, kind = ButtonKind.Borderless) { Text("Open Settings") }
+        if (error.isNotEmpty() && refusal != null) NousButton(LocalOpenPairing.current, kind = ButtonKind.Borderless) { Text("Pair this phone") }
     }
     if (asking && canClose) AskFirst(
         question = "Close $title for good?", text = "Nous would have to build it again.", confirm = CLOSE, keep = "Keep it",

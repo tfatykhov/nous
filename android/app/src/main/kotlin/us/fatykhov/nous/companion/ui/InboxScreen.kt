@@ -180,7 +180,7 @@ private fun AnsweredHere(id: String, a: Answered) {
     val view = remember { BringIntoViewRequester() }
     val focus = remember { FocusRequester() }
     val input = LocalInputModeManager.current; val list = LocalCardList.current
-    Box(Modifier.bringIntoViewRequester(view).focusRequester(focus).focusable().semantics(mergeDescendants = true) {}) { AnsweredCard(a) }
+    AnsweredCard(a, Modifier.bringIntoViewRequester(view).focusRequester(focus).focusable())
     LaunchedEffect(Unit) {
         if (list?.follow != id) return@LaunchedEffect   // the person has gone on
         if (input.inputMode == InputMode.Keyboard) focus.requestFocus()

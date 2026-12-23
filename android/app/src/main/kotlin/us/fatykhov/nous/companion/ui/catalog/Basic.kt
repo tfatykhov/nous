@@ -144,7 +144,7 @@ private fun InlineText(nodes: List<Inline>, style: TextStyle, modifier: Modifier
     val text = buildAnnotatedString {
         fun walk(ns: List<Inline>) { for (n in ns) when (n) {
             is Inline.Text -> append(n.value)
-            is Inline.Strong -> withStyle(SpanStyle(fontWeight = NousType.section.fontWeight)) { walk(n.children) }
+            is Inline.Strong -> withStyle(NousType.strong) { walk(n.children) }
             is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { walk(n.children) }
             is Inline.Code -> withStyle(SpanStyle(fontFamily = t.mono, background = t.surfaceHover)) { append(n.value) }
             is Inline.Link -> { val s = length; withStyle(SpanStyle(color = t.link, textDecoration = TextDecoration.Underline)) { walk(n.children) }; links.add((s until length) to n.href) }
@@ -409,7 +409,7 @@ fun ButtonView(node: Node.Render) {
     // resolved. The Inbox already hides itself on ERROR; this is the same
     // rule at the action itself (codex P1).
     // And one answer per card at a time, also when the card was left and opened again.
-    fun paused() = host.surfaceId in host.graph.sending || host.store.connection != Connection.LIVE
+    fun paused() = host.surfaceId in host.graph.sending || host.store.activity[host.surfaceId] != null || host.store.connection != Connection.LIVE
     val onClick: () -> Unit = {
         tell(null)   // the same words again would not be spoken
         val action = node.props["action"] as? JsonObject

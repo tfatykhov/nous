@@ -308,13 +308,13 @@ class OpenCardTest {
         button("Refresh").assertIsEnabled()
     }
 
-    @Test fun a_refused_action_offers_settings() {
+    @Test fun a_refused_action_offers_pairing() {
         nous.enqueue(MockResponse.Builder().code(403).body("""{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}""").build())
         openApp()
         button("Show by day").performScrollTo().performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasContentDescription(PairingWords.TAP_NOT_PAIRED)).fetchSemanticsNodes().isNotEmpty() }
-        button("Open Settings").performScrollTo().performClick()
-        assertEquals(Route.Settings, route)
+        button("Pair this phone").performScrollTo().performClick()
+        rule.onNodeWithText("Code from the dashboard").assertExists()
     }
 
     // ---------------------------------------------- without a card to show
@@ -403,7 +403,7 @@ class OpenCardTest {
     @Test fun in_the_dark_the_bar_the_card_and_what_is_left_of_it_are_dark() {
         openApp(look = DeviceConfigurationOverride.DarkMode(true))
         /** Left of the words, on the line they stand on. */
-        fun ground(text: String) = rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.let { rule.onRoot().captureToImage().toPixelMap()[it.left.toInt() - 2, it.center.y.toInt()] }
+        fun ground(text: String) = rule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.let { rule.onRoot().captureToImage().toPixelMap()[it.left.toInt() - 2, it.center.y.toInt()] }
         assertEquals(Themes.night.bar, ground("Back"))
         assertEquals(Themes.night.surface, ground("By category"))
         gone()
