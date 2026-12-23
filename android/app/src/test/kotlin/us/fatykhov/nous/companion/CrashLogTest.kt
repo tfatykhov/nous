@@ -4,6 +4,12 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+import java.util.TimeZone
 
 class CrashLogTest {
     @Test fun crashIsWrittenAndStillReachesAndroid() {
@@ -16,5 +22,21 @@ class CrashLogTest {
         Thread { throw boom }.apply { start(); join() }
         Thread.setDefaultUncaughtExceptionHandler(old)
         assertSame(boom, passedOn); assertTrue("boom" in file.readText())
+    }
+
+    @Test fun theRecordSaysItsTimeInUtcWhereverThePhoneIs() {
+        val old = Thread.getDefaultUncaughtExceptionHandler(); val zone = TimeZone.getDefault()
+        val file = File.createTempFile("crash", ".txt").apply { deleteOnExit() }
+        val from = LocalDateTime.now(ZoneOffset.UTC)
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
+            Thread.setDefaultUncaughtExceptionHandler { _, _ -> }
+            recordCrashes(file, "test")
+            Thread { error("boom") }.apply { start(); join() }
+        } finally { TimeZone.setDefault(zone); Thread.setDefaultUncaughtExceptionHandler(old) }
+        val say = DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US)
+        val minutes = listOf(from, LocalDateTime.now(ZoneOffset.UTC)).map { "test ${say.format(it.truncatedTo(ChronoUnit.MINUTES))} UTC" }   // a minute may end in between
+        val said = file.readLines().first()
+        assertTrue(said, said in minutes)
     }
 }
