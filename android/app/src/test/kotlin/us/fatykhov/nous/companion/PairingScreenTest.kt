@@ -232,18 +232,17 @@ class PairingScreenTest {
         rule.onNodeWithText("Not paired").assertExists()
     }
 
-    @Test fun an_inbox_refused_for_the_proof_says_not_paired_and_offers_settings() {
+    @Test fun an_inbox_refused_for_the_proof_says_not_paired_and_offers_pairing() {
         answers = { json(403, notPaired) }
         val g = graph()
-        var route: Route = Route.Inbox
-        rule.setContent { CompanionApp(g, route) { route = it } }
+        rule.setContent { CompanionApp(g, Route.Inbox) { } }
         g.store.connection = Connection.CONNECTING
         rule.runOnIdle { g.engine.connect() }
         waitForText(PairingWords.INBOX_NOT_PAIRED_TITLE)
         rule.onNodeWithText("Not paired").assertExists()   // the pill
         val reads = seen.size
-        rule.onNodeWithText("Open Settings").performClick()
-        assertEquals(Route.Settings, route)
+        rule.onNodeWithText("Pair this phone").performClick()
+        rule.onNode(hasSetTextAction()).assertExists()   // the code
         rule.waitForIdle()
         assertEquals("the loop stopped instead of retrying", reads, seen.size)
     }
@@ -257,7 +256,7 @@ class PairingScreenTest {
         rule.runOnIdle { g.engine.connect() }
         waitForText(PairingWords.INBOX_NOT_PAIRED_TITLE)
         assertTrue(rule.onAllNodes(hasText("This card is no longer live")).fetchSemanticsNodes().isEmpty())
-        rule.onNodeWithText("Open Settings").assertExists()
+        rule.onNodeWithText("Pair this phone").assertExists()
         assertEquals(1, org.robolectric.Shadows.shadowOf(nm).size())
     }
 
@@ -283,9 +282,9 @@ class PairingScreenTest {
         val g = graph()
         rule.setContent { CompanionApp(g, Route.Inbox) { } }
         rule.runOnIdle { g.engine.connect() }
-        waitForText("IllegalStateException: HTTP 404 for /a2ui/surfaces")
+        waitForText("HTTP 404 for /a2ui/surfaces")
         rule.runOnIdle { g.settings.baseUrl = "https://bad host"; g.engine.connect() }
-        rule.onNodeWithText("IllegalArgumentException", substring = true).assertExists()
+        rule.onNodeWithText("bad host", substring = true).assertExists()
     }
 
     // ------------------------------------------------------------- web links
