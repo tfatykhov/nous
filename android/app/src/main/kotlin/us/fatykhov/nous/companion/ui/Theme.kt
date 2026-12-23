@@ -15,13 +15,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import us.fatykhov.nous.companion.R
 import us.fatykhov.nous.companion.core.Tone
 
 /**
@@ -91,8 +95,12 @@ object Themes {
 
 /** Every text size of the app. No other file sets its own. */
 object NousType {
-    val family: FontFamily = FontFamily.SansSerif
-    private fun style(size: Int, weight: Int, line: Float, spacing: TextUnit = TextUnit.Unspecified) = TextStyle(
+    /** Archivo, a variable font in one file. Every weight is asked for by name: the file's own default is 600. */
+    @OptIn(ExperimentalTextApi::class)
+    private fun archivo(weight: Int, width: Float = 100f) =
+        Font(R.font.archivo, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight), FontVariation.width(width)))
+    val family = FontFamily(archivo(400), archivo(550), archivo(650), archivo(700))
+    private fun style(size: Int, weight: Int, line: Float, spacing: TextUnit = TextUnit.Unspecified, family: FontFamily = this.family) = TextStyle(
         fontFamily = family, fontSize = size.sp, fontWeight = FontWeight(weight), lineHeight = (size * line).sp,
         letterSpacing = spacing, fontFeatureSettings = "tnum",
     )
@@ -111,7 +119,7 @@ object NousType {
     val small = style(14, 400, 1.45f)
     val pill = style(13, 550, 1.4f)
     val count = style(13, 650, 1.4f)
-    val figure = style(22, 700, 1.25f)
+    val figure = style(22, 700, 1.25f, family = FontFamily(archivo(700, width = 82f)))
 }
 
 /** Distances: 4, 8, 12, 16, 24. These have a meaning of their own. */
