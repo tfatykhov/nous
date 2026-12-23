@@ -922,7 +922,7 @@ def _register_phase2_handlers(router: ActionRouter) -> None:
         except Exception:
             logger.warning("F092 decision.resolve: brain.review failed", exc_info=True)
             return ActionResult(ok=False, message="could not record the outcome — try again")
-        remaining = sum(1 for status in offered.values() if status == "pending") - 1
+        remaining = sum(1 for key, status in offered.items() if key != decision_id and status == "pending")
         return ActionResult(
             message=f"{outcome} recorded",
             data_patches=[(f"/decisions/{_escape_pointer(decision_id)}", outcome)],
