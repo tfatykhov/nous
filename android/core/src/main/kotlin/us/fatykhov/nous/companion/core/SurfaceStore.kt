@@ -55,6 +55,18 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     fun keepAnswered(surfaceId: String, a: Answered) { _answered[surfaceId] = a; changed() }
     fun forgetAnswered() { if (_answered.isNotEmpty()) { _answered.clear(); changed() } }
 
+    /** Cards with an answer on its way; true once Nous has taken the card away, which is mostly before the reply is here. */
+    private val awaited = HashMap<String, Boolean>()
+    /** From here until [replied] the card stays in its place: only the reply says whether this answer counted. */
+    fun awaitReply(surfaceId: String) { awaited[surfaceId] = false }
+    /** [a] only if Nous took the answer. */
+    fun replied(surfaceId: String, a: Answered? = null) {
+        val gone = awaited.remove(surfaceId) == true
+        if (a != null) _answered[surfaceId] = a
+        if (gone || a != null) { _surfaces.remove(surfaceId); activity.remove(surfaceId) }
+        changed()
+    }
+
     /** Highest seq seen — the resume point, NOT the dedupe test. */
     var lastSeq: Long = 0; private set
     private var seenFloor = 0L
@@ -115,6 +127,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
                 theme = ext["com_nous_theme"]?.let { jsToString(it) } ?: "",
                 title = ext["com_nous_title"]?.let { jsToString(it) } ?: "",
             )
+            if (id in awaited) awaited[id] = false
             observe(id, seq)
             changed(); return
         }
@@ -142,6 +155,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
         }
         (envelope["deleteSurface"] as? JsonObject)?.let { ds ->
             val id = ds["surfaceId"]?.stringOrNull ?: return
+            if (id in awaited) { awaited[id] = true; return }
             _surfaces.remove(id)
             // Nothing in flight any more; tappedAt/doneAt stay for the replacement's create.
             activity.remove(id)
@@ -191,6 +205,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     /** Hydration-first reconnect: drop local surfaces the index no longer lists. */
     fun pruneAbsent(liveIds: Set<String>) {
         for (id in _surfaces.keys.toList()) if (id !in liveIds) {
+            if (id in awaited) { awaited[id] = true; continue }
             _surfaces.remove(id); surfaceUpto.remove(id); activity.remove(id)
         }
         changed()

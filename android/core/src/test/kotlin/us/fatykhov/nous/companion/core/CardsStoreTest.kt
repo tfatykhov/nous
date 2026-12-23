@@ -49,4 +49,45 @@ class CardsStoreTest {
         assertEquals("Updated Dec 22 13:55 UTC", Words.updated(s.updatedAt["b"]))
         assertEquals("Updated Dec 22 14:05 UTC", Words.updated(s.updatedAt["arrived"]))
     }
+
+    private val answer = Answered("Send the December newsletter?", "Send it", "2026-12-22T14:05:59Z")
+    private fun gone(id: String) = j("""{"deleteSurface":{"surfaceId":"$id"}}""")
+
+    /** The stream takes an answered card away, mostly before the reply is here, and a refusal must find the card in its place. */
+    @Test fun a_card_waits_for_the_reply_to_its_answer() {
+        for ((how, takeAway) in mapOf<String, (SurfaceStore) -> Unit>("by the stream" to { it.apply(1, gone("a")) }, "by the list" to { it.pruneAbsent(emptySet()) })) {
+            val taken = store().apply { apply(null, j(card("a"))); awaitReply("a") }
+            takeAway(taken)
+            assertEquals(setOf("a"), taken.surfaces.keys, "$how: still in its place")
+            taken.replied("a", answer)
+            assertEquals(emptySet(), taken.surfaces.keys, how)
+            assertEquals(answer, taken.answered["a"], how)
+            val refused = store().apply { apply(null, j(card("a"))); awaitReply("a") }
+            takeAway(refused)
+            refused.replied("a")
+            assertEquals(emptySet(), refused.surfaces.keys, "$how: gone, and not by this answer")
+            assertEquals(emptyMap(), refused.answered, how)
+        }
+    }
+
+    @Test fun an_answer_counts_only_when_nous_took_it() {
+        val s = store().apply { apply(null, j(card("a"))) }
+        s.awaitReply("a"); s.replied("a")
+        assertEquals(setOf("a"), s.surfaces.keys, "refused, so it still waits")
+        assertEquals(emptyMap(), s.answered)
+        s.awaitReply("a"); s.replied("a", answer)
+        assertEquals(emptySet(), s.surfaces.keys, "taken, also before the stream says so")
+        s.apply(1, gone("a"))
+        assertEquals(answer, s.answered["a"])
+    }
+
+    /** Nous replaced it while the answer to the old one was on its way: that one is refused, the new one stays. */
+    @Test fun a_card_that_was_replaced_meanwhile_stays() {
+        val s = store().apply { apply(null, j(card("a"))); awaitReply("a") }
+        s.apply(1, gone("a")); s.apply(2, j(card("a")))
+        s.replied("a")
+        assertEquals(setOf("a"), s.surfaces.keys)
+        s.apply(3, gone("a"))
+        assertEquals(emptySet(), s.surfaces.keys, "nothing is awaited any more")
+    }
 }
