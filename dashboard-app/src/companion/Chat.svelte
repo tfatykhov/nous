@@ -533,6 +533,7 @@
     width: 100%;
     min-width: 0;
   }
+  :is(.bubble, .attached) + .attached { margin-top: 0.5rem; }
   .attached :global(.picture) {
     margin-left: auto;
     justify-items: end;
