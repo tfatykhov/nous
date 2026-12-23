@@ -646,6 +646,17 @@ class TestExtractReadable:
         result = self._extract("Just plain text here")
         assert "Just plain text here" in result
 
+    def test_page(self):
+        """The text of a large page comes out complete and in order."""
+        part = (
+            "<nav><a href='/{0}'>Menu {0}</a></nav><!-- part {0} -->"
+            "<script>show({0})</script><style>p {{ margin: 0 }}</style>"
+            "<h2>Part {0}</h2>\n<p>Some <b>bold</b> text &amp; a <a href='/{0}'>link</a></p>\n"
+        )
+        parts = "".join(part.format(i) for i in range(2_000))
+        html = f"<html><body><header>Top</header>{parts}<footer>End</footer></body></html>"
+        assert self._extract(html) == " ".join(f"Part {i} Some bold text & a link" for i in range(2_000))
+
 
 # ---------------------------------------------------------------------------
 # Registration tests
