@@ -35,7 +35,7 @@ def _card(title="Restart?"):
 async def build(db, settings):
     made: list[str] = []
 
-    async def make(*, switch: bool, fcm: bool):
+    async def make(*, switch: bool, fcm: bool, accepted: int = 1):
         agent = f"test-3a-notify-{uuid.uuid4().hex[:8]}"
         made.append(agent)
         config = settings.model_copy(
@@ -46,7 +46,7 @@ async def build(db, settings):
                 "a2ui_telegram_notify_enabled": switch,
             }
         )
-        push = RecordingPush(configured=fcm)
+        push = RecordingPush(configured=fcm, accepted=accepted)
         service = SurfaceService(db, config, push=push)
         pings: list[str] = []
 
@@ -127,3 +127,29 @@ def test_every_hop_forwards_telegram_ping():
     assert len(hops) >= 5  # two re-entries into push_built, two into _push_transaction, one into the inner
     for call in hops:
         assert "telegram_ping" in {k.arg for k in call.keywords}, ast.dump(call)[:80]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("switch", "accepted", "ping_arg", "expected"),
+    [
+        (False, 0, None, 1),  # the setting alone left it out, the phone accepted nothing: sent once
+        (False, 1, None, 0),
+        (False, 0, False, 0),  # the caller asked for none
+        (True, 0, None, 1),  # on: sent at once, and not a second time
+        (True, 1, None, 1),
+    ],
+)
+async def test_the_telegram_message_follows_a_push_that_accepted_nothing(build, switch, accepted, ping_arg, expected):
+    service, push, pings = await build(switch=switch, fcm=True, accepted=accepted)
+    await service.push_built(_card(), dedup_key="matrix:accepted", notify=True, telegram_ping=ping_arg)
+    await _drain(service)
+    assert len(pings) == expected and len(push.surfaces) == 1
+
+
+@pytest.mark.postgres_only
+async def test_a_card_that_does_not_notify_gets_no_follow_up(build):
+    service, push, pings = await build(switch=False, fcm=True, accepted=0)
+    await service.push_built(_card(), dedup_key="matrix:quiet", notify=False)
+    await _drain(service)
+    assert pings == [] and push.surfaces == []

@@ -28,6 +28,7 @@ import pytest_asyncio
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.a2ui import push as push_module
 from nous.a2ui.builders import approval_gate
 from nous.a2ui.push import (
     FirebaseClientConfig,
@@ -204,6 +205,12 @@ def test_an_unparseable_body_does_not_clear_the_token() -> None:
 @pytest.fixture
 def push_agent_id() -> str:
     return f"test-push-{uuid.uuid4().hex[:12]}"
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch) -> None:
+    """The wait before a second try is 10 seconds; no test waits for it."""
+    monkeypatch.setattr(push_module, "_RETRY_DELAY_SECONDS", 0)
 
 
 @pytest.fixture
@@ -727,13 +734,15 @@ async def test_the_access_token_is_minted_once_for_a_whole_fan_out(
 class RecordingPush:
     """Stands in for PushService at the SurfaceService seam."""
 
-    def __init__(self, configured: bool = True):
+    def __init__(self, configured: bool = True, accepted: int = 1):
         self.configured = configured
+        self.accepted = accepted
         self.surfaces: list[str] = []
         self.dismissed: list[str] = []
 
-    async def notify_surface(self, surface_id: str, **kwargs: Any) -> None:
+    async def notify_surface(self, surface_id: str, **kwargs: Any) -> int:
         self.surfaces.append(surface_id)
+        return self.accepted
 
     async def notify_dismiss(self, surface_id: str) -> None:
         self.dismissed.append(surface_id)
@@ -975,3 +984,240 @@ async def test_telegram_ping_off_does_not_ping_non_notifying_cards(
         update={"a2ui_telegram_notify_enabled": False}
     )
     assert await _pings(pushy_service, monkeypatch, notify=False) == []
+
+
+# ---------------------------------------------------------------------------
+# the count of accepted messages, the second try, and the Telegram follow-up
+# ---------------------------------------------------------------------------
+
+
+class _Answers:
+    """An httpx client that answers each post from a list: a status code, or an exception to raise."""
+
+    def __init__(self, *answers: int | Exception):
+        self.answers = list(answers)
+        self.posts = 0
+
+    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+        answer = self.answers[min(self.posts, len(self.answers) - 1)]
+        self.posts += 1
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer, json={"error": {"status": "X"}} if answer >= 400 else {},
+                              request=httpx.Request("POST", url))
+
+
+def _counting(push_settings, monkeypatch, *answers: int | Exception, phones: int = 1):
+    svc = PushService(None, push_settings, http=_Answers(*answers))
+    svc._token, svc._token_expiry = "tok", 2**31
+
+    async def recipients():
+        return [(f"phone-{i}", f"tok-{i}") for i in range(phones)]
+
+    monkeypatch.setattr(svc, "_recipients", recipients)
+    return svc
+
+
+async def _notify(svc: PushService) -> int:
+    return await svc.notify_surface("nous:x:y:z", title="hi")
+
+
+async def test_notify_surface_counts_the_accepted_messages(push_settings, monkeypatch) -> None:
+    svc = _counting(push_settings, monkeypatch, 200, phones=3)
+    assert await _notify(svc) == 3
+    assert svc._http.posts == 3
+
+
+async def test_no_phone_and_an_unconfigured_service_accept_nothing(push_settings, monkeypatch) -> None:
+    assert await _notify(_counting(push_settings, monkeypatch, 200, phones=0)) == 0
+    off = PushService(None, push_settings.model_copy(update={"a2ui_push_enabled": False}))
+    assert await _notify(off) == 0
+
+
+@pytest.mark.parametrize("first", [500, 503, httpx.ConnectError("down"), httpx.ReadTimeout("slow")])
+async def test_a_network_error_a_timeout_or_a_5xx_gets_one_more_try(push_settings, monkeypatch, first) -> None:
+    svc = _counting(push_settings, monkeypatch, first, 200)
+    assert await _notify(svc) == 1
+    assert svc._http.posts == 2
+
+
+async def test_a_send_that_takes_too_long_gets_one_more_try(push_settings, monkeypatch) -> None:
+    settings = push_settings.model_copy(update={"a2ui_push_timeout_seconds": 0.05})
+    svc = _counting(settings, monkeypatch, 200)
+    answer, hung = svc._http.post, []
+
+    async def post(url: str, **kwargs: Any) -> httpx.Response:
+        if not hung:
+            hung.append(url)
+            await asyncio.Event().wait()
+        return await answer(url, **kwargs)
+
+    svc._http.post = post
+    assert await _notify(svc) == 1
+    assert len(hung) == 1 and svc._http.posts == 1
+
+
+async def test_the_second_try_goes_to_the_phones_there_are_by_then(push_settings, monkeypatch) -> None:
+    svc = _counting(push_settings, monkeypatch, 503)
+    lists = [[("a", "old"), ("b", "tok-b")], [("a", "new"), ("c", "tok-c")]]
+    sent: list[tuple[str, str]] = []
+
+    async def recipients():
+        return lists.pop(0)
+
+    async def send_one(token, installation_id, fcm_token, *rest):
+        sent.append((installation_id, fcm_token))
+        return (fcm_token == "new", "", True)
+
+    monkeypatch.setattr(svc, "_recipients", recipients)
+    monkeypatch.setattr(svc, "_send_one", send_one)
+    assert await _notify(svc) == 1
+    assert sent == [("a", "old"), ("b", "tok-b"), ("a", "new")]
+
+
+async def test_what_was_accepted_counts_when_the_second_try_cannot_read_the_phones(push_settings, monkeypatch) -> None:
+    svc = _counting(push_settings, monkeypatch, 200, 503, phones=2)
+    phones = await svc._recipients()
+    reads: list[int] = []
+
+    async def recipients():
+        reads.append(1)
+        if len(reads) > 1:
+            raise RuntimeError("no database")
+        return phones
+
+    monkeypatch.setattr(svc, "_recipients", recipients)
+    assert await _notify(svc) == 1
+    assert len(reads) == 2 and svc._http.posts == 2
+
+
+async def test_a_cancelled_round_ends_its_sends(push_settings, monkeypatch) -> None:
+    svc = _counting(push_settings, monkeypatch, 200)
+    started, ended = asyncio.Event(), asyncio.Event()
+
+    async def post(url: str, **kwargs: Any) -> httpx.Response:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    svc._http.post = post
+    push = asyncio.create_task(_notify(svc))
+    await asyncio.wait_for(started.wait(), 5)
+    push.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await push
+    await asyncio.wait_for(ended.wait(), 5)
+
+
+async def test_the_second_try_is_the_last(push_settings, monkeypatch) -> None:
+    svc = _counting(push_settings, monkeypatch, 503)
+    assert await _notify(svc) == 0
+    assert svc._http.posts == 2
+
+
+@pytest.mark.parametrize("status", [429, 400])
+async def test_a_429_or_another_refusal_is_not_tried_again(push_settings, monkeypatch, status) -> None:
+    svc = _counting(push_settings, monkeypatch, status)
+    assert await _notify(svc) == 0
+    assert svc._http.posts == 1
+
+
+async def test_only_the_sends_that_failed_are_tried_again(push_settings, monkeypatch) -> None:
+    svc = _counting(push_settings, monkeypatch, 200, 503, 200, phones=2)
+    assert await _notify(svc) == 2
+    assert svc._http.posts == 3
+
+
+async def test_the_sign_in_token_gets_one_more_try(push_settings, monkeypatch) -> None:
+    svc = _counting(push_settings, monkeypatch, 200)
+    calls = 0
+    failing = 1  # how many calls raise
+
+    async def token():
+        nonlocal calls
+        calls += 1
+        if calls <= failing:
+            raise OSError("no route to google")
+        return "tok"
+
+    monkeypatch.setattr(svc, "_access_token", token)
+    assert await _notify(svc) == 1 and calls == 2
+
+    calls, failing = 0, 99
+    assert await _notify(svc) == 0 and calls == 2
+
+
+async def test_the_wait_before_the_second_try_is_the_constant(push_settings, monkeypatch) -> None:
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(push_module, "_RETRY_DELAY_SECONDS", 10.0)
+    monkeypatch.setattr(push_module.asyncio, "sleep", sleep)
+    await _notify(_counting(push_settings, monkeypatch, 503, 200))
+    assert waits == [10.0]
+
+    waits.clear()
+    svc = _counting(push_settings, monkeypatch, 200)
+    tokens: list[str | Exception] = [OSError("no route to google"), "tok"]
+
+    async def token() -> str:
+        answer = tokens.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(svc, "_access_token", token)
+    assert await _notify(svc) == 1
+    assert waits == [10.0]
+
+
+@pytest.mark.postgres_only
+async def test_the_installation_cap_counts_only_rows_with_a_token(push_service, push_settings) -> None:
+    push_service._settings = push_settings.model_copy(update={"a2ui_push_max_installations": 2})
+    await _register(push_service, "a")
+    await _register(push_service, "b")
+    assert (await push_service.register("c", fcm_token="tok-c"))[0] == 409
+
+    await push_service._clear_token("a", "UNREGISTERED")
+
+    assert (await push_service.register("c", fcm_token="tok-c"))[0] == 200
+    assert (await push_service.register("d", fcm_token="tok-d"))[0] == 409
+
+
+class _Phones:
+    """The push leg of a SurfaceService, answering with a count (or raising)."""
+
+    configured = True
+
+    def __init__(self, accepted: int | Exception):
+        self.accepted = accepted
+
+    async def notify_surface(self, surface_id: str, **kwargs: Any) -> int:
+        if isinstance(self.accepted, Exception):
+            raise self.accepted
+        return self.accepted
+
+
+@pytest.mark.parametrize(
+    ("accepted", "follow_up", "sent"),
+    [(1, True, 0), (0, True, 1), (0, False, 0), (RuntimeError("lookup failed"), True, 1)],
+)
+async def test_the_telegram_message_follows_a_push_that_accepted_nothing(
+    settings, accepted, follow_up, sent
+) -> None:
+    svc = SurfaceService(None, settings, push=_Phones(accepted))
+    pings: list[str] = []
+
+    async def record(title, surface_id, text=None):
+        pings.append(surface_id)
+
+    svc._notify_telegram = record
+    built = _approval()
+    await svc._push_card("s1", built, None, None, telegram_if_none=follow_up)
+    assert len(pings) == sent

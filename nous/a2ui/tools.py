@@ -63,12 +63,16 @@ _PUSH_SURFACE_SCHEMA = {
             "description": (
                 "Stable key for update-in-place: a recurring producer (e.g. "
                 "an hourly check) MUST pass one so it updates its existing "
-                "card instead of stacking new ones."
+                "card instead of stacking new ones. An update of the same "
+                "card does not alert again."
             ),
         },
         "notify": {
             "type": "boolean",
-            "description": ("Override the Telegram ping (default: priority >= 1 pings)."),
+            "description": (
+                "Override the alert for a new card (default: priority >= 1 alerts). false silences the phone and "
+                "Telegram."
+            ),
         },
     },
     "required": ["template", "params"],
@@ -151,7 +155,8 @@ _COMPOSE_SURFACE_SCHEMA = {
             "description": (
                 "Stable key for update-in-place. Defaults to app:<intent-slug>. "
                 "A recurring producer (Friday sailing app) MUST keep it stable "
-                "so the app updates instead of stacking."
+                "so the app updates instead of stacking. An update of the same "
+                "card does not alert again."
             ),
         },
         "priority": {
@@ -164,7 +169,10 @@ _COMPOSE_SURFACE_SCHEMA = {
         },
         "notify": {
             "type": "boolean",
-            "description": "Override the Telegram ping (default: priority >= 1 pings).",
+            "description": (
+                "Override the alert for a new card (default: priority >= 1 alerts). false silences the phone and "
+                "Telegram."
+            ),
         },
     },
     "required": ["intent"],

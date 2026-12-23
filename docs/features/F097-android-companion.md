@@ -18,7 +18,7 @@ F092 resolved Q2 as "PWA only for v1" and kept Telegram as the only push channel
 
 - **A push is a pointer to a surface, never a record.** When a surface leaves `live` by any path, the server sends a `dismiss` and the phone removes the notification (§6.4).
 - **The phone reconciles against the server.** Every hydration cancels notifications for surfaces that are no longer live (§6.6), so a lost dismiss self-heals on the next open.
-- **Duplicate alerts are accepted during the beta.** Telegram and push both fire. A "Telegram only as fallback" mode was drafted and **removed** after review: FCM *accepting* a message says nothing about delivery, and a lost or reinstalled phone would silently suppress Telegram for priority-2 approval cards (§15, DA-1).
+- **Duplicate alerts are accepted by default.** Telegram and push both fire (`NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED` is `true`). With it `false`, the Telegram message of a pushed card is sent only when the push round accepted no message: no phone registered, no sign-in token at Google, or every send failed. FCM accepting a message still says nothing about delivery, which is why the default keeps both.
 - **The cost of a second renderer is accepted and bounded:**
   - golden vectors shared by the web and native test suites (§10.1);
   - a hash lock on the web sources that have no vectors (§10.2);
@@ -188,7 +188,7 @@ The web companion keeps its public path (Traefik + oauth2-proxy with Google sign
   - creates `nous_system.a2ui_push_installations` with PK `(agent_id, installation_id)` and columns `name`, `platform`, `fcm_token`, `app_version`, `notifications_enabled`, `created_at`, `updated_at`, `last_error`;
   - adds `push_notified_at TIMESTAMPTZ NULL` to `nous_system.a2ui_surfaces`.
 - **Bounds (not access control):**
-  - at most `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` (10) per agent; a new id beyond the cap gets 409;
+  - at most `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` (10) installations that hold a push token per agent (a row with a cleared token does not count); a new id beyond the cap gets 409;
   - `name` is at most 40 characters and `app_version` at most 32, with control characters stripped;
   - the first registration of a new `installation_id` sends a Telegram tripwire: "New companion push installation: <name>".
 
@@ -217,12 +217,12 @@ Dedup replacement never dismisses.
 **Recipients and errors:**
 - Installations with a token **and** `notifications_enabled`. FCM deprioritises apps whose notifications are denied.
 - Sends fan out concurrently (`asyncio.gather`) under one overall `NOUS_A2UI_PUSH_TIMEOUT_SECONDS`. "Sent" means **accepted by FCM**; the server cannot observe delivery.
-- The token is cleared and `last_error` recorded on `UNREGISTERED`, on `SENDER_ID_MISMATCH`, and on `INVALID_ARGUMENT` **only** when the structured `BadRequest.fieldViolations` names `message.token`. Any other error is a WARNING with no retry: best-effort, like the Telegram leg. The surface is durable, so a lost push loses only the pointer.
+- The token is cleared and `last_error` recorded on `UNREGISTERED`, on `SENDER_ID_MISMATCH`, and on `INVALID_ARGUMENT` **only** when the structured `BadRequest.fieldViolations` names `message.token`. A send that ended in a network error, a timeout or a 5xx, and a failed sign-in token, get one more try ten seconds later; a 429 and any other error do not. `_send` and `notify_surface` return how many messages FCM accepted, which decides the Telegram message above.
 - Title and body are truncated at code-point boundaries, and the payload is checked against FCM's 4,096-byte data limit.
 
 ### 6.5 Delivery policy
 
-Telegram and FCM both fire, and there is no setting. Duplicate alerts are the accepted cost of the beta. A future "Telegram as fallback" would need a device **ack** (the app confirms it posted the notification, and a delayed Telegram ping fires on no ack). It must never suppress priority-2 cards. It is out of scope here.
+Telegram and FCM both fire by default; `NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=false` turns the Telegram message into the follow-up described in the first section: sent once, after the push round, when no message was accepted. A caller's `telegram_ping=False` and a card with `notify` false get none. Delivery to the phone is not observable, so a device **ack** is not part of this rule.
 
 ### 6.6 Android handling
 
@@ -251,7 +251,7 @@ Telegram and FCM both fire, and there is no setting. Duplicate alerts are the ac
 | `NOUS_A2UI_FCM_GOOGLE_SERVICES_FILE` | `""` | Firebase `google-services.json` path inside the container |
 | `NOUS_A2UI_ANDROID_PACKAGE` | `us.fatykhov.nous.companion` | Must equal the app's `applicationId` |
 | `NOUS_A2UI_PUSH_TIMEOUT_SECONDS` | `10` | Overall fan-out bound |
-| `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` | `10` | Registration cap per agent |
+| `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` | `10` | Registration cap per agent (rows with a push token) |
 
 Each gets a `docker-compose.yml` line with a real default, plus a read-only volume mount for the two files. Operator note: prod's compose file is separate and larger; add the lines there by hand and never copy the repo file over it.
 

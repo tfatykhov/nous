@@ -696,17 +696,43 @@ class SurfaceService:
             # `_push_intended` is the single definition both read, so the flag
             # can never disagree with whether a push was actually attempted.
             if self._push_intended(built, notify):
+                # The setting alone left the Telegram message out (not the caller): it is sent when the phone
+                # accepted nothing, once, after the push round and its second try.
                 self._schedule_bg(
-                    self._push.notify_surface(
+                    self._push_card(
                         surface_id,
-                        title=built.title,
-                        body=notify_text or "",
-                        priority=built.priority,
-                        kind=built.kind,
-                        expires_at=expires_at,
+                        built,
+                        expires_at,
+                        notify_text,
+                        telegram_if_none=telegram_ping is None and not wanted,
                     )
                 )
         return surface_id
+
+    async def _push_card(
+        self,
+        surface_id: str,
+        built: BuiltSurface,
+        expires_at: datetime | None,
+        notify_text: str | None,
+        *,
+        telegram_if_none: bool,
+    ) -> None:
+        """Send a new card's phone alert; with ``telegram_if_none``, its Telegram message when no phone accepted it."""
+        try:
+            accepted = await self._push.notify_surface(
+                surface_id,
+                title=built.title,
+                body=notify_text or "",
+                priority=built.priority,
+                kind=built.kind,
+                expires_at=expires_at,
+            )
+        except Exception:
+            logger.warning("F097 push round failed for %s", surface_id, exc_info=True)
+            accepted = 0
+        if telegram_if_none and accepted == 0:
+            await self._notify_telegram(built.title, surface_id, text=notify_text)
 
     def _push_intended(self, built: BuiltSurface, notify: bool | None) -> bool:
         """Would a newly created `built` be pushed to a phone?
@@ -724,9 +750,9 @@ class SurfaceService:
     def _telegram_ping_wanted(self, built: BuiltSurface, notify: bool | None) -> bool:
         """Should a notifying card also ping Telegram?
 
-        Always, unless `a2ui_telegram_notify_enabled` is off — and even then
-        Telegram stays the fallback for any card the push leg would not
-        carry, so the switch can remove a duplicate but never the only alert.
+        Always, unless `a2ui_telegram_notify_enabled` is off. Then the message
+        is sent at once only for a card the push leg would not carry; for a
+        pushed card `_push_card` sends it when no phone accepted the push.
         """
         if getattr(self._settings, "a2ui_telegram_notify_enabled", True):
             return True
