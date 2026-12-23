@@ -21,10 +21,27 @@
       "props": {
         "url": "handled",
         "description": "handled",
-        "fit": "ignored:no image loader in beta",
-        "variant": "ignored:no image loader in beta",
+        "fit": "handled",
+        "variant": "handled",
         "weight": "handled",
         "accessibility": "ignored:pr5-a11y"
+      },
+      "enums": {
+        "fit": [
+          "contain",
+          "cover",
+          "fill",
+          "none",
+          "scaleDown"
+        ],
+        "variant": [
+          "icon",
+          "avatar",
+          "smallFeature",
+          "mediumFeature",
+          "largeFeature",
+          "header"
+        ]
       }
     },
     "Icon": {
@@ -99,13 +116,13 @@
       }
     },
     "Video": {
-      "status": "unsupported",
+      "status": "ported",
       "props": {
-        "url": "ignored:android-not-ported",
-        "posterUrl": "ignored:android-not-ported",
-        "description": "ignored:android-not-ported",
-        "weight": "ignored:android-not-ported",
-        "accessibility": "ignored:android-not-ported"
+        "url": "handled",
+        "posterUrl": "handled",
+        "description": "ignored:not in the catalog",
+        "weight": "handled",
+        "accessibility": "ignored:pr5-a11y"
       }
     },
     "AudioPlayer": {

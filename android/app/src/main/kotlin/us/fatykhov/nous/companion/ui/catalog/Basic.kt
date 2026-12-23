@@ -288,18 +288,7 @@ internal fun EqualParts(most: Int, content: @Composable () -> Unit) = Layout(con
     }
 }
 
-// ----------------------------------------------------------- Image/Icon
-
-@Composable
-fun ImageView(node: Node.Render) {
-    // No image loader in the beta (no vendor deps): show the description as a labelled box.
-    val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
-    val url = host.text(node.props["url"], node.scope); if (url.isEmpty()) return
-    val desc = host.text(node.props["description"], node.scope)
-    Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp).semantics { contentDescription = desc }, contentAlignment = Alignment.Center) {
-        Text(desc.ifEmpty { "image" }, style = NousType.small, color = t.muted)
-    }
-}
+// ----------------------------------------------------------------- Icon
 
 private val ICONS = mapOf(
     "check" to "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
