@@ -498,7 +498,7 @@ State changes take 0.2s on a decelerating curve (`cubic-bezier(0.16, 1, 0.3, 1)`
 
 The Android app (F097) shows the companion's cards on a phone. It belongs to the same world: what stands above about colours, words, figures and timestamps holds for it too, except for what follows. `Theme.kt` holds every colour and text style of the app, and the sizes that all screens share. `Parts.kt` and `Buttons.kt` hold the parts that its screens share.
 
-FILL (check at the end against the committed code: the text sizes and heights inside cards, the contrast test, 200% text, the times, and the list of parts)
+FILL (check at the end against the committed code: the text sizes and heights inside cards, the contrast test, 200% text, the time in the crash record, and the list of parts)
 
 ### Colours by day and in the dark
 By day the app has the colours of this document. When the phone is set to dark, it has a second set. There is no switch in the app, and the theme that a card names changes nothing.
@@ -545,6 +545,6 @@ Archivo is part of the app, so it is there without a network. Code is set in the
 - **Field:** its name stands above it, a hint below. A mistake takes the place of the hint and is read out.
 - **Value row:** a name at the left and its value at the right, or below it when both do not fit.
 - **Status pill:** the tints above, about 24 high.
-- **Time:** the app writes "Dec 22 14:02", in the phone's own time and without a zone, because it is read on a phone and not next to server logs. A text from Nous keeps the time as Nous wrote it ("Expires 2026-12-25 14:02 UTC").
+- **Time:** the app writes "Dec 22 14:02", in the phone's own time and without a zone, because it is read on a phone and not next to server logs. Only the record of the last crash says UTC, because it is read beside them. A time inside a text from Nous stays as Nous wrote it.
 - **Question first:** what cannot be taken back asks in a dialog. One button says what happens ("Close for good"), the other what does not ("Keep it"). The web asks with a second tap.
 - **Notice:** a screen that only says something has what happened, what to do, and at most one filled button.
