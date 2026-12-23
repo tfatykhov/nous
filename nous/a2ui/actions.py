@@ -82,6 +82,8 @@ class ActionContext:
     actor: str = "unattributed"
     # The router's clock when the action arrived, before any wait (0.0 for a function call).
     received_at: float = 0.0
+    # The client's ``action.timestamp``: new for every press, equal when the same request is sent again.
+    timestamp: Any = None
 
 
 @dataclass
@@ -476,6 +478,7 @@ class ActionRouter:
             services=self,
             actor=actor,
             received_at=received_at,
+            timestamp=action.get("timestamp"),
         )
         try:
             result = await meta.fn(ctx)
@@ -978,8 +981,9 @@ def _register_intention_handlers(router: ActionRouter) -> None:
     an approve runs an outward call. There is no client-side confirmation step."""
     not_running = "continuation is not running"  # the routes' 503, as a card refusal
     not_this_card = "this button does not belong to this card"
-    # The press ``cancel`` asked to repeat, and when. In memory: after a restart the next press just asks again.
-    asked: tuple[tuple[str, UUID] | None, float] = (None, 0.0)
+    # The press ``cancel`` asked to repeat, when, and the timestamps of the presses it answered with the question.
+    # In memory: after a restart the next press just asks again.
+    asked: tuple[tuple[str, UUID] | None, float, tuple[Any, ...]] = (None, 0.0, ())
     answer_required = f"an answer is required (at most {continuation.ANSWER_MAX_CHARS} characters)"
 
     def _runner() -> Any:
@@ -1062,7 +1066,8 @@ def _register_intention_handlers(router: ActionRouter) -> None:
 
         No client asks for confirmation, so this does: the first press stops nothing and is refused with a sentence
         (every client shows a refusal under the button). The second counts for the same root on the same build of the
-        card: a replacement rotates the nonce, and the card asks anew."""
+        card: a replacement rotates the nonce, and the card asks anew. An equal ``timestamp`` is the same press and gets
+        the same answer; a press without one is judged by its arrival alone, so such a client can still cancel."""
         nonlocal asked
         runner = _runner()
         if runner is None:
@@ -1079,8 +1084,11 @@ def _register_intention_handlers(router: ActionRouter) -> None:
         if root_id is None or not isinstance(listed, dict) or str(root_id) not in listed:
             return ActionResult(ok=False, message="that intention is not on this card")
         press, since = (ctx.surface.nonce, root_id), ctx.received_at - asked[1]
-        if asked[0] != press or not CANCEL_AGAIN_MIN_SECONDS <= since <= CANCEL_AGAIN_MAX_SECONDS:
-            asked = (press, router._clock())
+        answered = asked[2] if asked[0] == press else ()
+        same_press = bool(ctx.timestamp) and ctx.timestamp in answered
+        if asked[0] != press or same_press or not CANCEL_AGAIN_MIN_SECONDS <= since <= CANCEL_AGAIN_MAX_SECONDS:
+            if not same_press:
+                asked = (press, router._clock(), (*answered, ctx.timestamp))
             return ActionResult(
                 ok=False,
                 message=f"This press stopped nothing. Press Cancel again within {CANCEL_AGAIN_MAX_SECONDS} seconds "

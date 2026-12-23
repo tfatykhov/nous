@@ -307,3 +307,36 @@ async def test_the_time_between_two_presses_is_measured_at_their_arrival(cards_e
     now += 0.5
     assert await press() == 200
     assert (await _row(env, root.id)).root_cancelled_at is not None
+
+
+@pytest.mark.postgres_only
+async def test_an_equal_timestamp_is_the_same_press(cards_env):  # noqa: F811
+    """It is answered with the question again and leaves the time of the question as it was."""
+    env = await cards_env()
+    root = await make_root(env)
+    await env.cont._active_card()
+    card = await card_row(env, ACTIVE_KEY)
+
+    async def press(at, second):
+        env.router._clock = lambda: at
+        stamp = f"2026-12-22T10:00:{second:02}.000Z"
+        context = {"rootId": str(root.id)}
+        status, body = await tap(env, card.surface_id, "intention.cancel", context, timestamp=stamp)
+        return status, body.get("error", {}).get("message", "")[:27]
+
+    asks = (422, "This press stopped nothing.")
+    assert [await press(0, 0), await press(1, 0)] == [asks, asks]
+    assert (await _row(env, root.id)).root_cancelled_at is None
+    assert await press(1.2, 1) == (200, "")
+    assert (await _row(env, root.id)).root_cancelled_at is not None
+
+
+async def test_a_sooner_press_does_not_make_an_equal_timestamp_a_new_one():
+    rid = uuid.uuid4()
+    runner = _runner(return_value=continuation.CancelOutcome(root_id=rid, cancelled_intentions=1))
+    router = _router(runner)
+    for at, stamp, ok in [(0, "a", False), (0.2, "b", False), (1, "a", False), (1.1, "b", False), (1.2, "c", True)]:
+        ctx = _ctx(router, rid)
+        ctx.timestamp = stamp
+        assert (await _press(router, ctx, at)).ok is ok
+    runner.cancel_root.assert_awaited_once()
