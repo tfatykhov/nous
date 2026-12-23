@@ -217,6 +217,7 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
         for (one in parts) key(one.index) {
             when (val part = one.value) {
                 is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = row.status.takeIf { one == parts.last() }, since)
+                is ChatPart.Chart -> ReplyChart(part.chart)
                 is ChatPart.Surface -> CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
                 is ChatPart.Unknown -> Quiet(NEWER_APP)
             }

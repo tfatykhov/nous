@@ -61,7 +61,8 @@ sealed interface ChatPart {
     data class Text(val text: String, val blocks: List<Block>) : ChatPart
     /** A card or app; [message] is the sentence to show in its place once [state] is `closed`. */
     data class Surface(val surfaceId: String, val title: String, val kind: String, val state: String, val message: String?) : ChatPart
-    /** A part of a type this app does not know. */
+    data class Chart(val chart: ChatChart) : ChatPart
+    /** A part that this app cannot show: of a type it does not know, or a chart that it cannot read. */
     data class Unknown(val type: String) : ChatPart
 }
 
@@ -528,8 +529,8 @@ class Chat(
     }
 
     private suspend fun fetch(query: String): Page? {
-        // With `tables` the server leaves a table as it was written; without, it makes a list of it.
-        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1") } ?: return null
+        // With these the server sends tables and charts as they are; without, it makes lists and tables of them.
+        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1") } ?: return null
         val body = answer.body ?: return null
         val held = messages
         return withContext(parsing) { try { Page(body, held.associateBy { it.id }, answer.at) } catch (_: Exception) { null } }?.also { pageRead = true }
@@ -646,6 +647,7 @@ private fun part(o: JsonObject, old: ChatPart?, growing: Boolean): ChatPart = wh
         ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
     }
     "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
+    "chart" -> (o["chart"] as? JsonObject)?.let(ChatChart::of)?.let(ChatPart::Chart) ?: ChatPart.Unknown(type)
     else -> ChatPart.Unknown(type)
 }.orHeld(old)
 
