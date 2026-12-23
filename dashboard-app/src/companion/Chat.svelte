@@ -86,6 +86,12 @@
   const stepsOf = (id: number) => chat.messages.find((m) => m.id === id)?.steps?.items ?? [];
   const viewed = $derived(stepsOf(watching).findLast(shows));
   const title = $derived(shows(viewed));
+  /** The place has the shape of the screen; most have this one until the first picture tells. */
+  const shape = $derived.by(() => {
+    if (viewed?.kind === 'browser') return undefined;
+    const known = stepsOf(watching).flatMap((step) => step.views ?? []).find((view) => view.width);
+    return known ? `${known.width} / ${known.height}` : '16 / 9';
+  });
   const seen = $derived(pictures(stepsOf(watching).filter((step) => shows(step) === title)));
 
   /** The large view: kept pictures, or those of a reply as they come. `at` null is the newest one. */
@@ -390,7 +396,7 @@
 {/snippet}
 
 {#snippet browser()}
-  <BrowserView {seen} screen={viewed?.kind !== 'browser'} onopen={(e) => enlarge({ reply: watching, at: null }, e.currentTarget as HTMLElement)} />
+  <BrowserView {seen} {shape} onopen={(e) => enlarge({ reply: watching, at: null }, e.currentTarget as HTMLElement)} />
 {/snippet}
 
 <div class="chat" bind:this={root}>

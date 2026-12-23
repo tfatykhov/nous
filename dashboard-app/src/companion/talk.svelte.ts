@@ -14,8 +14,8 @@ export interface Step {
   seconds: number;
   count: number;
   /** The runs of Nous's browser in this step, or of a computer it uses, and how many pictures each has: 0 until the first
-   * one of a computer is there. */
-  views?: { run: string; count: number; source?: 'computer' }[];
+   * one of a computer is there, and then with its size. */
+  views?: { run: string; count: number; source?: 'computer'; width?: number; height?: number }[];
 }
 
 export interface Part {

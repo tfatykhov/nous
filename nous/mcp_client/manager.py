@@ -146,6 +146,8 @@ CALLS_PER_SERVER = 4  # calls in flight to one server at a time
 DECODES_AT_ONCE = 2
 # The tool that shows the screen of the computer a server drives (the owner's chat keeps pictures of it).
 SCREENSHOT = "Screenshot"
+# How Windows-MCP says that it does not know a numbered element of its last Snapshot.
+LOST_ELEMENT = "Failed to find element with label"
 _BACKOFF_FIRST_SECONDS = 1.0
 _BACKOFF_MAX_SECONDS = 60.0
 _CLOSE_WAIT_SECONDS = 5.0
@@ -1379,7 +1381,8 @@ class McpClientManager:
             if screens is not None:
                 pictures = [block["source"]["data"] for block in result["content"][1:]]
                 ask = functools.partial(self._screenshot, server, screens.may_ask)
-                screens.end(service, pictures, ask, server.idle)
+                lost = result["is_error"] and LOST_ELEMENT in result["content"][0]["text"]
+                screens.end(service, pictures, ask, server.idle, lost_element=lost)
             return result
 
         return call

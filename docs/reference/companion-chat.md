@@ -201,10 +201,11 @@ Pictures are taken in replies to the app and the web page, not to Telegram: one 
 and 40 a run, only while every page and frame in the tab is on the run's allowed addresses. A run can have none.
 
 **A computer it uses** through an [external MCP server](agent-tools.md). A step of `kind` `service` then carries
-`"views": [{"run": "screen-0123456789ab", "count": 3, "source": "computer"}]`. `count` is 0 from the start of the first
-call until the first picture is there, so keep a place for it; an ended reply has no entry with 0. Pictures come after
-their step has ended too. Steps that follow each other share one entry, which moves to the newest of them; after any other
-kind of step a new one starts. These pictures are at most 1280 pixels a side, in the shape of the screen, and are kept for
+`"views": [{"run": "screen-0123456789ab", "count": 3, "source": "computer", "width": 1568, "height": 882}]`.
+`width` and `height` are those of the entry's first picture, and are not there before it. `count` is 0 from the start of
+the first call until the first picture is there, so keep a place for it; an ended reply has no entry with 0. Pictures
+come after their step has ended too. Steps that follow each other share one entry, which moves to the newest of them; after any other
+kind of step a new one starts. These pictures are at most 1568 pixels a side, in the shape of the screen, and are kept for
 7 days whatever their number.
 
 A server counts as a computer when the owner has turned on its images and allowed its tool named `Screenshot`, and the
@@ -218,8 +219,9 @@ asks that tool once by itself, beside the reply:
 - it is no call of Nous: the model, the tool-call record and the execution ledger never see it. With
   `NOUS_ACTION_GATING_ENABLED` on there are no pictures of a computer, because that check is for a call the model made.
 
-The server must not change what a later call relies on when it takes a picture. One that numbers the things on the screen
-has to keep those numbers.
+The server's `Screenshot` must not disturb its last `Snapshot`, whose element numbers later calls use: Windows-MCP keeps
+them from version 0.9.1 on; 0.9.0 and older lose them. When a call after such a picture fails because an element is not
+known ("Failed to find element with label"), Nous's server asks for no more pictures in this reply.
 
 ## Reading
 

@@ -26,7 +26,6 @@ ASK_SECONDS = 5.0  # how long one may take
 PAUSE_SECONDS = 30.0  # after one that failed: the service can still be busy with it
 PER_REPLY = 60
 KEEP_DAYS = 7
-LONG_EDGE = 1280  # as wide as the browser's pictures
 JPEG_QUALITY = 60
 _FOLDER = re.compile(r"screen-[0-9a-f]{12}")
 
@@ -52,6 +51,7 @@ class _Screen:
     row: _Row | None = None
     due: bool = False  # a call has run since the last picture
     next: float = 0.0
+    off: bool = False  # no more are asked for in this reply
     task: asyncio.Task[None] | None = None
 
 
@@ -62,7 +62,7 @@ class Screens:
 
     root: Path
     place: Callable[[str | None], str | None]
-    view: Callable[[str, int], None]
+    view: Callable[[str, int, tuple[int, int]], None]
     live: Callable[[], bool]
     may_ask: Callable[[str], bool] = lambda tool: False  # whether this turn may call the tool; the runner sets it
     _screens: dict[str, _Screen] = field(default_factory=dict)
@@ -78,11 +78,19 @@ class Screens:
             screen.row = _Row(run)
 
     def end(
-        self, service: str, pictures: list[str], ask: Callable[[], Awaitable[str | None]], idle: asyncio.Event
+        self,
+        service: str,
+        pictures: list[str],
+        ask: Callable[[], Awaitable[str | None]],
+        idle: asyncio.Event,
+        *,
+        lost_element: bool = False,
     ) -> None:
         """The call has ended with ``pictures`` (base64). ``ask`` takes one, None when there is none to be had;
-        ``idle`` is set while no call to the service runs or waits."""
+        ``idle`` is set while no call to the service runs or waits. ``lost_element``: it failed because the service
+        does not know an element any more, which a picture asked for before may have caused."""
         screen = self._screens[service]
+        screen.off = screen.off or (lost_element and screen.next > 0)
         if screen.row is None:
             return
         screen.due = not pictures
@@ -101,7 +109,7 @@ class Screens:
         self, screen: _Screen, ask: Callable[[], Awaitable[str | None]], idle: asyncio.Event
     ) -> None:
         clock = asyncio.get_running_loop().time
-        while screen.due and self._kept < PER_REPLY and self.live():
+        while screen.due and not screen.off and self._kept < PER_REPLY and self.live():
             if (early := screen.next - clock()) > 0:
                 await asyncio.sleep(early)
                 continue
@@ -115,7 +123,7 @@ class Screens:
                 screen.due = True
             except Lost:
                 logger.debug("no picture of a computer: the connection ended")
-                screen.next = float("inf")  # not again in this reply: the picture may be why
+                screen.off = True  # the picture may be why
             except Exception as exc:
                 logger.debug("no picture of a computer (%s)", type(exc).__name__)
                 screen.due, screen.next = True, clock() + PAUSE_SECONDS
@@ -129,25 +137,26 @@ class Screens:
                 if self._kept >= PER_REPLY:
                     return
                 try:
-                    await asyncio.to_thread(_write, self.root / row.run, row.count + 1, picture)
+                    size = await asyncio.to_thread(_write, self.root / row.run, row.count + 1, picture)
                 except Exception as exc:
                     logger.debug("a picture of a computer was not kept (%s)", type(exc).__name__)
                     continue
                 row.count += 1
                 self._kept += 1
-                self.view(row.run, row.count)
+                self.view(row.run, row.count, size)
 
 
-def _write(folder: Path, n: int, picture: str) -> None:
+def _write(folder: Path, n: int, picture: str) -> tuple[int, int]:
+    """Keep the picture. Its width and height."""
     from PIL import Image
 
     out = io.BytesIO()
-    # Encoded by nous.mcp_client.images, so its size and kind are known.
+    # Encoded by nous.mcp_client.images: a PNG or JPEG of at most 1568 pixels a side.
     image = Image.open(io.BytesIO(base64.b64decode(picture))).convert("RGB")
-    image.thumbnail((LONG_EDGE, LONG_EDGE))
     image.save(out, format="JPEG", quality=JPEG_QUALITY)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"view-{n:03d}.jpg").write_bytes(out.getvalue())
+    return image.size
 
 
 def new_run() -> str:

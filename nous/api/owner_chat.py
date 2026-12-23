@@ -380,8 +380,8 @@ class OwnerChat:
                 turn.new_paragraph = True
             return None
 
-        def view(run: str, count: int) -> None:
-            if turn.steps.view(run, count):
+        def view(run: str, count: int, size: tuple[int, int] | None = None) -> None:
+            if turn.steps.view(run, count, size):
                 self._note_change()
 
         if turn.origin == "telegram":

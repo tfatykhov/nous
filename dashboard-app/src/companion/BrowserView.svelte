@@ -24,7 +24,8 @@
 <script lang="ts">
   // The page or the screen that Nous sees now. It has its place before the first picture is there, and a picture stays until the
   // next one has loaded.
-  let { seen, screen, onopen }: { seen: Picture[]; screen: boolean; onopen: (e: MouseEvent) => void } = $props();
+  // `shape` is the aspect ratio of a computer's screen; without it, it is the browser.
+  let { seen, shape, onopen }: { seen: Picture[]; shape?: string; onopen: (e: MouseEvent) => void } = $props();
 
   const newest = $derived(seen.length ? pictureUrl(seen[seen.length - 1]) : '');
   /** The picture on show, last, and the one it is drawn over. */
@@ -48,13 +49,13 @@
 </script>
 
 {#if shown.length}
-  <button class="view" class:screen aria-haspopup="dialog" onclick={onopen}>
+  <button class="view" class:screen={shape} style:aspect-ratio={shape} aria-haspopup="dialog" onclick={onopen}>
     {#each shown as picture, i (picture.url)}
       <img src={picture.url} alt={i === shown.length - 1 ? picture.alt : ''} />
     {/each}
   </button>
 {:else}
-  <p class="view">{screen ? 'The screen' : 'The page'} will appear here.</p>
+  <p class="view" style:aspect-ratio={shape}>{shape ? 'The screen' : 'The page'} will appear here.</p>
 {/if}
 
 <style>
@@ -65,6 +66,7 @@
     box-sizing: border-box;
     width: 100%;
     aspect-ratio: 16 / 10;
+    max-height: 70vh;
     margin: 0;
     padding: 0;
     overflow: hidden;
@@ -79,7 +81,7 @@
   button.view { cursor: zoom-in; }
   button.view:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; }
-  /* A screen has things at every edge. */
+  /* A screen has things at every edge, and its shape can change. */
   .screen img { object-fit: contain; object-position: center; }
   @media (prefers-reduced-motion: no-preference) {
     img { animation: appear 0.2s ease-out; }

@@ -236,6 +236,39 @@ describe('while a computer is used', () => {
     expect(beside()).toBeNull();
   });
 
+  it('gives the place the shape of the screen, from the first picture on', async () => {
+    const place = () => small()!.querySelector<HTMLElement>('.view')!.style.aspectRatio;
+    await show(reply([step(0, { state: 'running' })]));
+    expect(place()).toBe('16 / 9');
+    const sized = { views: [{ run: PC, count: 1, source: 'computer' as const, width: 1568, height: 656 }] };
+    await now(reply([step(1, sized), think]));
+    expect(place()).toBe('1568 / 656');
+    await loaded();
+    expect(place()).toBe('1568 / 656');
+    await now(reply([step(1, sized), browser()]));
+    expect(place()).toBe('');
+  });
+
+  it('shows a picture in its own size on a press, only when it had to be made smaller', async () => {
+    let own = 200;
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockImplementation(() => own);
+    HTMLElement.prototype.scrollTo = () => {};
+    await show(reply([step(1), think]));
+    await loaded();
+    await fireEvent.click(small()!.querySelector('button')!);
+    const picture = () => large().querySelector<HTMLButtonElement>('.picture')!;
+    expect(picture().disabled).toBe(true);
+    own = 1568;
+    await fireEvent.load(picture().querySelector('img')!);
+    await fireEvent.click(picture());
+    expect(large().querySelector('.full')).not.toBeNull();
+    await fireEvent.click(picture());
+    expect(large().querySelector('.full')).toBeNull();
+    await fireEvent.click(large().querySelector('.ground')!);
+    expect(large().open).toBe(false);
+  });
+
   it('stands under the step on a narrow page, and shows one source at a time', async () => {
     await show(reply([browser({ state: 'done', ...views(3) }), step(0, { state: 'running' })]));
     expect(small()!.textContent).toContain('The screen will appear here.');

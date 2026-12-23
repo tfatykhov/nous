@@ -172,7 +172,8 @@ async def test_after_a_call_without_a_picture_the_server_asks_once_and_nobody_el
     [step] = await ask(w)
     assert w.computer.names == ["Click", "Screenshot"]
     [view] = step["views"]
-    assert view == {"run": view["run"], "count": 1, "source": "computer"} and view["run"].startswith("screen-")
+    assert view == {"run": view["run"], "count": 1, "source": "computer", "width": 320, "height": 200}
+    assert view["run"].startswith("screen-")
     # The turn, the ledger, the tool-call record and the model know of the click only.
     assert dispatched == opened == [CLICK]
     assert [c.kwargs["name"] for c in noted.call_args_list] == [CLICK]
@@ -237,6 +238,28 @@ async def test_a_picture_that_takes_too_long_costs_the_turn_nothing(make, monkey
     # One try, then a pause: the server can still be busy with it. The connection stays.
     assert w.computer.names.count("Screenshot") == 1 and w.computer.opened == 1
     assert step["count"] == 3 and step["state"] == "done" and "views" not in step
+
+
+@pytest.mark.parametrize("pictured", [True, False])
+async def test_after_an_element_is_lost_no_more_pictures_are_asked_for(make, pictured):
+    w = await make()
+    w.plan = [CLICK, CLICK, CLICK]
+    w.computer.with_picture = not pictured
+    original = w.computer.call_tool
+
+    async def call_tool(name, arguments):
+        answer = await original(name, arguments)
+        w.computer.with_picture = False
+        if name == "Click" and w.computer.names.count("Click") == 2:
+            text = "Error: Failed to find element with label 7: out of range"
+            return CallToolResult(content=[TextContent(type="text", text=text)], isError=True)
+        return answer
+
+    w.computer.call_tool = call_tool
+    await ask(w)
+    # Without a picture of the server's own before it, the failure is not the picture's doing.
+    expected = "Click Screenshot Click Click" if pictured else "Click Click Screenshot Click Screenshot"
+    assert w.computer.names == expected.split()
 
 
 async def test_a_picture_that_fails_ends_no_connection(make):
@@ -320,7 +343,7 @@ def test_the_row_moves_on_with_the_steps_of_the_computer():
 def keeper(tmp_path):
     seen = []
     live = [True]
-    screens = Screens(tmp_path / "views", lambda run: run or chat_screens.new_run(), lambda *v: seen.append(v),
+    screens = Screens(tmp_path / "views", lambda run: run or chat_screens.new_run(), lambda *v: seen.append(v[:2]),
                       lambda: live[0])
     screens.seen, screens.on = seen, live
     return screens
@@ -361,8 +384,7 @@ async def test_a_lost_connection_is_not_tried_again_in_this_reply(keeper):
         keeper.end("desk", [], look, idle)
         await asyncio.sleep(0.08)
     assert asked == [1]
-    for task in keeper._tasks:
-        task.cancel()
+    assert not keeper._tasks  # nothing waits on
 
 
 async def test_a_reply_has_sixty_pictures_at_most(keeper):

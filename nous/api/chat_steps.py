@@ -147,13 +147,16 @@ class Steps:
             self.running.detail = reason if len(reason) <= 120 else reason[:121].rpartition(" ")[0] or None
         return bool(self.running)
 
-    def view(self, run: str, count: int) -> bool:
+    def view(self, run: str, count: int, size: tuple[int, int] | None = None) -> bool:
         """A run has ``count`` pictures now, whether its step is still running or not. A browser run not seen before
-        belongs to the running browser step. False when there is no step for it."""
+        belongs to the running browser step. ``size``: the picture's; a row keeps its first. False when there is no
+        step for it."""
         for item in reversed(self.items):
             for seen in item.views:
                 if seen["run"] == run:
                     seen["count"] = count
+                    if size and "width" not in seen:
+                        seen["width"], seen["height"] = size
                     return True
         step = self.running
         if not step or step.kind != "browser":
