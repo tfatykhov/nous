@@ -355,7 +355,7 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 
 A card stands in the reply that brought it. It is the same live card as under "Cards", from the same stream (§7.3). The first line that fits counts:
 
-1. **Answered on this phone:** the answer, and when Nous took it, until the person leaves the screen. The phone holds it in memory only; after that line 2 fits.
+1. **Answered on this phone:** the answer, and when Nous took it, as long as the app runs. The phone holds it in memory only; after a new start line 2 fits. When Nous asks a new question under the same id, that one is shown live. In the list of cards and on an open card it goes when the person leaves the screen.
 2. **Closed:** the server's sentence, without buttons. Only the server says that a card is closed, and one that was read as closed does not open again.
 3. **In a newer message too:** "Shown again further down"; a tap goes there. So a card has its buttons in one place only.
 4. **Open:** a card whole, with its buttons. A micro-app short: its title, the time of its last update, its first two parts, "Open" for the rest, and "Close for good", which asks first.
