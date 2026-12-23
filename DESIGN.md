@@ -550,7 +550,8 @@ Archivo is part of the app, so it is there without a network. Code is set in the
 
 ### Chat
 - **Who speaks:** the owner's words stand at the right, exactly as typed, in a bubble of #dbe6ef (in the dark #1f3a58; `mine` in `Theme.kt`) with the 18 radius, at most 84% wide. Nous's reply stands on the page itself, without a bubble, and a card in it looks like any other card.
-- **What Nous is doing** stands in words below the reply, with the time since the question. There is no cursor, no moving dots and no fade: the text that grows is the sign of life.
+- **What Nous is doing** stands in words below the reply, with the time since the question. Once the reply has steps, they stand there instead: the running one strong with its reason below, up to three earlier ones quiet above it, times at the right. Words carry every state; dots and bars are only marks beside them, and a step that did not work is in the crit colour. The ring at the running step is the only thing that moves, and it stands still when the phone shows no animations. There is no cursor, no moving dots and no fade. An ended reply folds its steps into one line with "Show steps".
+- **A table in a reply** looks like the table of a card: names of the columns small and muted, a hairline between rows, figures at the right. A table wider than the text moves sideways inside itself.
 - **A card with nothing left to do** (answered, closed, or shown again further down) is a quiet card: its title and what became of it, without buttons.
 - **Field and button:** the field is a pill with 24 radius. "Message" stands in it while it is empty, and it grows to 160 before it scrolls. The one button beside it is filled as "Send" and an outline as "Stop".
 - **Lines in the middle:** a new day ("22 December") and "New chat, Dec 22 14:05".

@@ -188,6 +188,11 @@ private fun Aloud(chat: () -> Chat) {
 private data class Heard(val messages: List<ChatMessage>, val working: List<Long>, val entries: List<ChatEntry>, val state: ChatState) {
     constructor(chat: Chat) : this(chat.messages, chat.messages.filter { it.running && !chat.waitsItsTurn(it) }.map { it.id }, chat.entries, chat.state)
 
+    private val steps = messages.lastOrNull { it.running && it.steps != null }?.let { it.id to it.steps!!.items }
+    private val step = steps?.second?.last()?.takeIf { it.running }
+    /** Which step it is. Its time goes on, and its reason can come later: neither makes it a new one. */
+    private val which = step?.let { listOf(steps!!.first, steps.second.size, it.kind, steps.second.getOrNull(steps.second.size - 2)?.count) }
+
     fun since(before: Heard): String = buildList {
         if (state == ChatState.NOT_CONNECTED && before.state != state) add("No connection to Nous")
         if (state == ChatState.LIVE && before.state == ChatState.NOT_CONNECTED) add("Connected again")
@@ -202,6 +207,7 @@ private data class Heard(val messages: List<ChatMessage>, val working: List<Long
         messages.lastOrNull { it.role != "user" && it.role != "new" && !it.running && (old[it.id]?.running ?: (it.id > newest)) }
             ?.let { add(statusOf(it, open = true) ?: answered(it)) }
         if (working.any { it !in before.working }) add("Nous is working on it")
+        if (step != null && which != before.which) add(step.label)
     }.joinToString(". ")
 
     private fun answered(reply: ChatMessage): String {
@@ -216,6 +222,7 @@ internal fun Block.plain(): String = when (this) {
     is Block.Paragraph -> children.plain()
     is Block.ListBlock -> items.joinToString("\n") { it.plain() }
     is Block.CodeBlock -> value
+    is Block.Table -> (listOf(header) + cells).joinToString("\n") { row -> row.joinToString(", ") { it.plain() } }
 }
 
 private fun List<Inline>.plain(): String = joinToString("") {

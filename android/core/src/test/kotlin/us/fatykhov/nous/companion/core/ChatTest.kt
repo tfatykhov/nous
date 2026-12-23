@@ -36,12 +36,14 @@ import kotlin.test.assertTrue
 private class ChatServer(vararg answers: Pair<String, Http.Response?>) {
     private val left = MutableStateFlow(answers.asList())
     val http = ScriptedHttp { method, path ->
-        val request = "$method $path"
+        val request = asked("$method $path")
         val next = left.first { all -> all.any { it.first == request } }.first { it.first == request }
         left.value -= next
         next.second ?: throw IOException("connection lost")
     }
-    val log: List<String> get() = http.log
+    val log: List<String> get() = http.log.map(::asked)
+    /** Every read asks for tables, so that is checked here once and left out. */
+    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(9).also { assertTrue(line == "$it?tables=1" || line == "$it&tables=1", line) }
     /** What was sent, each as its text (null for a New chat) and its client_id. */
     val sent get() = http.bodies.map { Json.parseToJsonElement(it).jsonObject }.map { it["text"]?.stringOrNull to it["client_id"]?.stringOrNull }
     fun answer(request: String, with: Http.Response?) { left.value += request to with }
@@ -407,6 +409,48 @@ class ChatTest {
         val (oldBlocks, newBlocks) = listOf(old, new).map { (it[1] as ChatPart.Text).blocks }
         assertEquals(Markdown.parse("# Plan\n\nFirst.\n\nSecond."), newBlocks)
         assertEquals(listOf(true, true, false), oldBlocks.zip(newBlocks) { a, b -> a === b })
+    }
+
+    @Test fun steps_keep_the_moment_they_came_in_with() = runTest {
+        fun reply(seconds: Double, text: String, rev: String) = res(200, """{"rev":"$rev","reset":false,"more":false,"messages":[
+            {"id":4,"role":"assistant","origin":"companion","status":"running","at":"2026-01-05T09:00:00+00:00","parts":[{"type":"text","text":"$text"}],
+             "steps":{"seconds":$seconds,"items":[{"kind":"search","label":"Searching the web","detail":null,"state":"running","seconds":$seconds,"count":1}]}}]}""")
+        val server = ChatServer(LIST to reply(2.0, "a", "r1"))
+        var clock = 1_000L
+        val chat = Chat(server.http, file, backgroundScope, StandardTestDispatcher(testScheduler), { currentTime }, { true }, { clock })
+        chat.onScreen(true); runCurrent()
+        val first = chat.messages.single().steps!!
+        assertEquals(2.0 to 1_000L, first.seconds to first.at)
+
+        clock = 5_000   // the same values again, in a message that has changed
+        server.answer("$LIST?after=3&seen=r1", reply(2.0, "a b", "r2")); runCurrent()
+        assertEquals("a b", (chat.messages.single().parts.single() as ChatPart.Text).text)
+        assertSame(first, chat.messages.single().steps)
+
+        clock = 9_000   // the read waited until now
+        server.answer("$LIST?after=3&seen=r2", reply(10.0, "a b", "r3")); runCurrent()
+        assertEquals(10.0 to 9_000L, chat.messages.single().steps!!.let { it.seconds to it.at })
+    }
+
+    @Test fun steps_that_cannot_be_read_do_not_lose_the_page() = runTest {
+        for (steps in listOf("null", "7", "{}", """{"seconds":"x","items":[]}""", """{"seconds":1,"items":[]}""", """{"seconds":1,"items":[{"kind":"think"}]}""")) {
+            val chat = chat(ChatServer(LIST to res(200, sample("growing-1").replaceFirst("\"parts\"", "\"steps\": $steps, \"parts\""))))
+            chat.onScreen(true); runCurrent()
+            assertEquals(ChatState.LIVE, chat.state, steps)
+            assertTrue(chat.messages.all { it.steps == null }, steps)
+        }
+    }
+
+    @Test fun a_table_waits_while_a_reply_grows_and_is_whole_at_its_end() = runTest {
+        fun reply(status: String, rev: String) = res(200, """{"rev":"$rev","reset":false,"more":false,"messages":[
+            {"id":4,"role":"assistant","origin":"companion","status":"$status","at":"2026-01-05T09:00:00+00:00","parts":[{"type":"text","text":"Prices\n| a | b |"}]}]}""")
+        val server = ChatServer(LIST to reply("running", "r1"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        fun blocks() = (chat.messages.single().parts.single() as ChatPart.Text).blocks
+        assertEquals(Markdown.parse("Prices"), blocks())
+        server.answer("$LIST?after=3&seen=r1", reply("done", "r2")); runCurrent()
+        assertEquals(Markdown.parse("Prices\n| a | b |"), blocks())
     }
 
     @Test fun draft_and_entries_survive_a_new_Chat_object() = runTest {

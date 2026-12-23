@@ -48,6 +48,8 @@ data class ChatMessage(
     /** What a running reply does: `waiting`, `thinking`, `writing`, `tool`. */
     val activity: String?,
     val parts: List<ChatPart>,
+    /** What the reply has done, with its times; null when the server sent none. */
+    val steps: Steps? = null,
 ) {
     /** Only a running message can still change. */
     val running: Boolean get() = status == "running"
@@ -131,6 +133,8 @@ class Chat(
     private val parsing: CoroutineDispatcher = Dispatchers.Default,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val hasDeviceToken: () -> Boolean,
+    /** A clock that never jumps and goes on while the phone sleeps, for [Steps.at]. */
+    private val steadyMs: () -> Long = nowMs,
 ) {
     /** By rising id, and only what a read has brought. What a read leaves as it was stays the same object. */
     var messages: List<ChatMessage> = emptyList(); private set
@@ -522,9 +526,11 @@ class Chat(
     }
 
     private suspend fun fetch(query: String): Page? {
-        val body = ask { http.get("/conversation/messages$query") }?.body ?: return null
+        // With `tables` the server leaves a table as it was written; without, it makes a list of it.
+        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1") } ?: return null
+        val body = answer.body ?: return null
         val held = messages
-        return withContext(parsing) { try { Page(body, held.associateBy { it.id }) } catch (_: Exception) { null } }?.also { pageRead = true }
+        return withContext(parsing) { try { Page(body, held.associateBy { it.id }, answer.at) } catch (_: Exception) { null } }?.also { pageRead = true }
     }
 
     /**
@@ -535,8 +541,9 @@ class Chat(
     private suspend fun ask(request: suspend () -> Http.Response): Answer? {
         currentCoroutineContext().ensureActive()   // a listener may have ended what asks here
         val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); return null }
+        val at = steadyMs()   // a read can wait for a long time, so not when it was asked
         if (res.status >= 500) return null
-        val answer = withContext(parsing) { Answer(res) }
+        val answer = withContext(parsing) { Answer(res, at) }
         val end = when (res.status) {
             in 200..299 -> if (answer.body != null) return answer else ChatState.SIGN_IN
             401, in 300..399 -> ChatState.SIGN_IN
@@ -571,7 +578,7 @@ private const val SEND_FOR_MS = 60_000L
 private const val ROUND_MS = 300L
 private const val SECOND_TAP_MS = 500L
 
-private class Answer(res: Http.Response) {
+private class Answer(res: Http.Response, val at: Long) {
     val status = res.status
     val body = try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null }
     private val error = body?.get("error") as? JsonObject
@@ -602,16 +609,18 @@ private data class Kept(val draft: String = "", val entries: List<ChatEntry> = e
 }
 
 /** One answer to a read. Throws when anything in it cannot be read: a page counts as a whole or not at all. */
-private class Page(o: JsonObject, held: Map<Long, ChatMessage>) {
+private class Page(o: JsonObject, held: Map<Long, ChatMessage>, at: Long) {
     val rev = o.text("rev")
     val reset = o.getValue("reset").jsonPrimitive.boolean
     val more = o.getValue("more").jsonPrimitive.boolean
-    val messages = o.getValue("messages").jsonArray.map { message(it.jsonObject, held) }
+    val messages = o.getValue("messages").jsonArray.map { message(it.jsonObject, held, at) }
     init { require(!more || messages.isNotEmpty()) { "more messages, but none to read on from" } }
 }
 
-private fun message(o: JsonObject, held: Map<Long, ChatMessage>): ChatMessage {
+private fun message(o: JsonObject, held: Map<Long, ChatMessage>, at: Long): ChatMessage {
     val id = o.getValue("id").jsonPrimitive.long
+    val parts = o.getValue("parts").jsonArray
+    val running = o.text("status") == "running"
     val old = held[id]
     return ChatMessage(
         id = id,
@@ -623,14 +632,15 @@ private fun message(o: JsonObject, held: Map<Long, ChatMessage>): ChatMessage {
         session = o["session"]?.stringOrNull,
         at = o.text("at"),
         activity = (o["activity"] as? JsonObject)?.get("state")?.stringOrNull,
-        parts = o.getValue("parts").jsonArray.mapIndexed { i, part -> part(part.jsonObject, old?.parts?.getOrNull(i)) },
+        parts = parts.mapIndexed { i, part -> part(part.jsonObject, old?.parts?.getOrNull(i), growing = running && i == parts.lastIndex) },
+        steps = Steps.of(o["steps"], at)?.orHeld(old?.steps),
     ).orHeld(old)
 }
 
-private fun part(o: JsonObject, old: ChatPart?): ChatPart = when (val type = o.text("type")) {
+private fun part(o: JsonObject, old: ChatPart?, growing: Boolean): ChatPart = when (val type = o.text("type")) {
     "text" -> {
         val blocks = (old as? ChatPart.Text)?.blocks
-        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text")).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
+        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
     }
     "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
     else -> ChatPart.Unknown(type)

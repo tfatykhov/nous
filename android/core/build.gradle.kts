@@ -40,6 +40,8 @@ tasks.withType<Test>().configureEach {
         .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("catalogs")
     inputs.dir(root.dir("tests/fixtures/a2ui"))
         .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("fixtures")
+    inputs.dir(root.dir("tests/fixtures/chat"))
+        .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("chatCases")
     inputs.file(root.file("dashboard-app/src/companion/catalog/__fixtures__/f096-report-app.json"))
         .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("f096")
     maxHeapSize = "2g"

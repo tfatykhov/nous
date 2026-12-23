@@ -42,6 +42,7 @@ import us.fatykhov.nous.companion.core.ChatEntry
 import us.fatykhov.nous.companion.core.ChatMessage
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.Steps
 import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.UrlOpener
@@ -64,6 +65,8 @@ internal data class ChatRow(
     val status: String? = null,
     /** Nous is at it: the time since the question goes on. */
     val working: Boolean = false,
+    /** What the reply has done. While Nous is at it, this stands in place of [status]. */
+    val steps: Steps? = null,
     /** The reply to this question broke off without a word. */
     val again: Boolean = false,
     /** The cards of this message that live on in a newer one. */
@@ -80,14 +83,17 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
     val newest = buildMap { for (m in messages) for (p in m.parts) if (p is ChatPart.Surface) put(p.surfaceId, m.id) }
     val rows = messages.filterNot(chat::waitsItsTurn).map { m ->
         val reply = replies[m.id]
+        // Without a chat there is no news of a reply that still runs, so its times would go on for nothing.
+        val steps = m.steps.takeIf { !m.running || chat.state.open }
         val status = when (m.role) {
             "user" -> "Waits its turn".takeIf { reply != null && chat.waitsItsTurn(reply) }
             "new" -> "Nous is still finishing its last answer.".takeIf { messages.takeWhile { it.id < m.id }.takeLastWhile { it.role != "new" }.any { it.running } }
-            else -> statusOf(m, chat.state.open)
+            else -> if (m.running && steps != null) null else statusOf(m, chat.state.open)
         }
         ChatRow(
             m.id, ActivityRules.parseIsoMs(m.at), m, status = status,
             working = m.running && status != null && chat.state.open,
+            steps = steps,
             again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty(),
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
         )
@@ -208,6 +214,7 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, place: Ch
             }
         }
         if (row.status != null && parts.lastOrNull()?.value !is ChatPart.Text) Status(row.status, since, Modifier.semantics(mergeDescendants = true) {})
+        if (row.steps != null) if (message.running) StepsNow(row.steps, canStop = message.origin != "telegram") else StepsDone(row.steps)
     }
 }
 
