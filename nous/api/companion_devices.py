@@ -25,6 +25,7 @@ a new token is the only response that does.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
@@ -47,12 +48,19 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from nous.a2ui.actions import OWNER_PROOF_TEXT
+from nous.api.entry_gate import LOG_INTERVAL_SECONDS
 from nous.api.owner_guard import (
     COMPANION,
+    DEVICE_TOKEN_HEADER,
     DEVICE_TOKEN_PREFIX,
     DEVICE_TOKEN_REJECTED,
     DEVICE_TOKEN_REJECTED_CODE,
     DEVICE_TOKEN_TEXT,
+    DEVICE_TOKEN_UNCHECKED,
+    OWNER_SECRET_HEADER,
+    PROXY_SECRET_HEADER,
+    Caller,
     OwnerGuard,
     device_token_well_formed,
     json_media_type,
@@ -70,6 +78,7 @@ __all__ = [
     "NAME_MAX_CHARS",
     "NOT_VALID",
     "REDEEM_PER_MINUTE",
+    "CompanionProof",
     "Device",
     "DeviceLimitReached",
     "DeviceStore",
@@ -392,6 +401,103 @@ class DeviceStore:
                 )
 
 
+# ---- proof for the card reads and the push registration ---------------------------------------------------------
+
+
+REJECTED = {"error": {"code": DEVICE_TOKEN_REJECTED_CODE, "message": DEVICE_TOKEN_TEXT}}
+NO_PROOF = {"error": {"code": "OWNER_PROOF_REQUIRED", "message": OWNER_PROOF_TEXT}}
+# The device lookup failed. 5xx, not 403: the phone's push worker tries again on a 5xx and gives up on a 403.
+# Only while the proof is required; never DEVICE_TOKEN_REJECTED, on which the app deletes its token. No Retry-After.
+UNCHECKED = {"error": {"code": "PROOF_NOT_CHECKED", "message": "Nous could not check this device. Try again."}}
+
+
+def _client(request: Request) -> str:
+    """The kind of client by its User-Agent, a hint and never a proof: the Android app (OkHttp), a browser, or other."""
+    agent = request.headers.get("user-agent", "").lower()
+    return "app" if agent.startswith("okhttp/") else "browser" if agent.startswith("mozilla/") else "other"
+
+
+def _missing(request: Request, caller: Caller) -> str:
+    """Why ``caller`` was not granted, in fixed words."""
+    if caller.refusal == DEVICE_TOKEN_REJECTED:
+        return "a device token no paired phone holds"
+    if caller.proof == "proxy":
+        return "the proxy's secret, not JSON"
+    if caller.refusal == DEVICE_TOKEN_UNCHECKED:
+        return "a device token that was not checked"
+    if any(name in request.headers for name in (OWNER_SECRET_HEADER, PROXY_SECRET_HEADER)):
+        return "a secret that was not accepted"
+    return "a device token that was not checked" if DEVICE_TOKEN_HEADER in request.headers else "no proof header"
+
+
+class CompanionProof:
+    """The card reads, the card calls and the push registration need the ``companion`` capability: the owner's or the
+    login proxy's secret, or a paired phone's token.
+
+    While ``companion_proof_required`` is off a call without it is answered and logged; on, it is refused with 403,
+    or 503 when the device token could not be looked up.
+    The setting is read at each use. A log line holds the method, the route's template, fixed words for what was
+    missing and the kind of client, at most once in ``LOG_INTERVAL_SECONDS`` for each combination; never a header's
+    value, an address or an id."""
+
+    def __init__(self, settings: Any, guard: OwnerGuard, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._settings = settings
+        self._guard = guard
+        self._clock = clock
+        self._logged: dict[tuple[str, ...], float] = {}
+        self._revoked: set[uuid.UUID] = set()
+
+    def needed(self, path: str) -> Callable[[Callable[[Request, Caller], Awaitable[Response]]], Handler]:
+        """Decorates a handler, which is given the caller; checked before its body is read. ``path`` is the route's
+        template."""
+
+        def wrap(handler: Callable[[Request, Caller], Awaitable[Response]]) -> Handler:
+            @functools.wraps(handler)
+            async def checked(request: Request) -> Response:
+                caller = await self._guard.resolve(request, COMPANION)
+                if not caller.granted:
+                    body, status = {
+                        DEVICE_TOKEN_REJECTED: (REJECTED, 403),
+                        DEVICE_TOKEN_UNCHECKED: (UNCHECKED, 503),
+                    }.get(caller.refusal or "", (NO_PROOF, 403))
+                    if path == "/a2ui/call":  # its errors ride in its own envelope
+                        body = {"version": "v1.0", "agentFunctionResponse": {"functionCallId": "", **body}}
+                    refused = self._without(request, path, _missing(request, caller), body, status)
+                    if refused is not None:
+                        return refused
+                return await handler(request, caller)
+
+            checked.companion_proof = True  # type: ignore[attr-defined]  # the route-table tests read it
+            return checked
+
+        return wrap
+
+    def not_own(self, request: Request, path: str, caller: Caller, installation_id: str) -> Response | None:
+        """The refusal of a phone that names another phone's installation. The owner and the proxy may name any."""
+        if caller.device is None or caller.device.installation_id == installation_id.strip():
+            return None
+        return self._without(request, path, "another phone's installation", NO_PROOF, 403)
+
+    def holds(self, caller: Caller) -> bool:
+        """Whether a stream opened by ``caller`` may send its next frame."""
+        if not self._settings.companion_proof_required:
+            return True
+        return caller.granted and (caller.device is None or caller.device.id not in self._revoked)
+
+    async def end_streams(self, device: Device) -> None:
+        """A revoke hook: the device's open streams end before their next frame."""
+        self._revoked.add(device.id)
+
+    def _without(self, request: Request, path: str, missing: str, body: dict[str, Any], status: int) -> Response | None:
+        required = self._settings.companion_proof_required
+        key = ("refused" if required else "let through", request.method, path, missing, _client(request))
+        now = self._clock()
+        if now - self._logged.get(key, float("-inf")) >= LOG_INTERVAL_SECONDS:
+            self._logged[key] = now
+            logger.warning("companion proof: %s %s %s (%s; client %s)", *key)
+        return _json(body, status) if required else None
+
+
 # ---- the pairing desk -------------------------------------------------------------------------------------------
 
 
@@ -656,7 +762,7 @@ def build_device_routes(
         caller = await guard.resolve(request, COMPANION)
         if not caller.granted or caller.device is None:
             if caller.refusal == DEVICE_TOKEN_REJECTED:
-                return _json({"error": {"code": DEVICE_TOKEN_REJECTED_CODE, "message": DEVICE_TOKEN_TEXT}}, 403)
+                return _json(REJECTED, 403)
             return _json(FORBIDDEN, 403)
         await store.revoke(caller.device.id)
         return _json({"revoked": True})

@@ -17,6 +17,7 @@ from nous.api.owner_guard import (
     COMPANION,
     DEVICE_TOKEN_HEADER,
     DEVICE_TOKEN_REJECTED,
+    DEVICE_TOKEN_UNCHECKED,
     GRANTS,
     OWNER,
     OWNER_SECRET_HEADER,
@@ -293,13 +294,13 @@ async def test_a_proxy_proof_without_json_grants_no_capability() -> None:
     assert await guard.grants(_request("GET", headers=proxy), OWNER) is True
 
 
-async def test_a_store_error_is_a_refusal_and_not_a_rejected_token(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_store_error_is_an_unchecked_token_and_not_a_rejected_one(caplog: pytest.LogCaptureFixture) -> None:
     token = "nd1_" + "L" * 43  # token-shaped, so the store is asked
     caplog.set_level(logging.DEBUG)
     devices = _Devices(error=RuntimeError(f"boom {token}"))
     guard = OwnerGuard(_settings(), devices=devices)
     request = _request(headers={DEVICE_TOKEN_HEADER: token, "content-type": "application/json"})
-    assert await guard.decide(request, CARD_DECISION) == (False, None)
+    assert await guard.decide(request, CARD_DECISION) == (False, DEVICE_TOKEN_UNCHECKED)
     assert devices.calls == 1
     assert "RuntimeError" in caplog.text
     for record in caplog.records:
@@ -455,12 +456,12 @@ async def test_resolve_a_token_no_live_device_has_is_rejected() -> None:
     assert devices.calls == 1
 
 
-async def test_resolve_a_store_error_is_a_plain_refusal_logged_by_class(caplog: pytest.LogCaptureFixture) -> None:
+async def test_resolve_a_store_error_is_an_unchecked_token_logged_by_class(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     devices = _Devices(error=RuntimeError(f"boom {TOKEN}"))
     guard = OwnerGuard(_settings(), devices=devices)
     caller = await guard.resolve(_request(headers={DEVICE_TOKEN_HEADER: TOKEN, **JSON_TYPE}), CARD_DECISION)
-    assert caller == Caller(False, None, None, None)
+    assert caller == Caller(False, DEVICE_TOKEN_UNCHECKED, None, None)
     assert "RuntimeError" in caplog.text
     for record in caplog.records:
         assert TOKEN not in record.getMessage() + repr(record.args)

@@ -39,6 +39,7 @@ __all__ = [
     "DEVICE_TOKEN_PREFIX",
     "DEVICE_TOKEN_REJECTED",
     "DEVICE_TOKEN_REJECTED_CODE",
+    "DEVICE_TOKEN_UNCHECKED",
     "DEVICE_TOKEN_TEXT",
     "GRANTS",
     "OWNER",
@@ -59,6 +60,7 @@ PROXY_SECRET_HEADER = "X-Nous-Proxy-Secret"  # the name the MCP client routes re
 DEVICE_TOKEN_HEADER = "X-Nous-Device-Token"
 DEVICE_TOKEN_MAX_CHARS = 200
 DEVICE_TOKEN_REJECTED = "device_token_rejected"
+DEVICE_TOKEN_UNCHECKED = "device_token_unchecked"  # the lookup failed: a fault, not a refusal of the token
 # What a client is answered (403) when the device token it sent is held by no live device. A client shows the message
 # as it is.
 DEVICE_TOKEN_REJECTED_CODE = "DEVICE_TOKEN_REJECTED"
@@ -106,9 +108,9 @@ class Caller(NamedTuple):
     """Who a request proved to be, for one capability.
 
     ``granted``: whether it holds the capability. ``refusal``: ``DEVICE_TOKEN_REJECTED`` when a device token was
-    presented and no live device has it (or it is not token-shaped), else None. ``proof``: ``"owner"``, ``"proxy"``
-    or ``"device"`` when one matched (a proxy-only call that is not JSON keeps ``"proxy"`` and is not granted), else
-    None. ``device``: the device a token found."""
+    presented and no live device has it (or it is not token-shaped), ``DEVICE_TOKEN_UNCHECKED`` when its lookup failed,
+    else None. ``proof``: ``"owner"``, ``"proxy"`` or ``"device"`` when one matched (a proxy-only call that is not
+    JSON keeps ``"proxy"`` and is not granted), else None. ``device``: the device a token found."""
 
     granted: bool
     refusal: str | None = None
@@ -177,7 +179,7 @@ class OwnerGuard:
         a request that sent either secret header and matched neither is refused with no device lookup, even when it
         also carries a valid device token. Otherwise a device token, for a capability a device holds: one longer than
         200 characters is a plain refusal and one that is not token-shaped is ``DEVICE_TOKEN_REJECTED``, both with no
-        lookup; a store error is a plain refusal logged by its class; a token no live device has is
+        lookup; a store error is ``DEVICE_TOKEN_UNCHECKED``, logged by its class; a token no live device has is
         ``DEVICE_TOKEN_REJECTED``."""
         proof = self.proof(request)
         if proof is not None:
@@ -197,7 +199,7 @@ class OwnerGuard:
         except Exception as exc:
             # The class only: an error's text could repeat what it was given.
             logger.warning("a %s could not be checked (%s)", DEVICE_TOKEN_HEADER, type(exc).__name__)
-            return Caller(False)
+            return Caller(False, DEVICE_TOKEN_UNCHECKED)
         if not device:
             return Caller(False, DEVICE_TOKEN_REJECTED)
         return Caller(True, None, "device", device)

@@ -10,20 +10,20 @@ The helpers must be seen to be read: ``lib/api.ts`` exports exactly the three he
 their own names (no alias, no namespace import, no re-export), a write helper is only ever called (never taken as a
 value), and no source calls ``fetch``, ``navigator.sendBeacon`` or ``XMLHttpRequest`` itself. The web companion
 (``src/companion``) is scanned too: its one ``fetch`` is its transport's default ``fetchImpl``, and its writes go
-through that transport to a route whose rule is a check (its two card routes check per verb and per function)."""
+through that transport to a route whose rule is a check (its two card routes ask for the companion's proof)."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-from test_route_policy import OWNER, PER_FUNCTION, PER_VERB, PROXY_SECRET, ROUTE_RULE
+from test_route_policy import COMPANION_PROOF, OWNER, PROXY_SECRET, ROUTE_RULE
 
 SRC = Path(__file__).resolve().parents[1] / "dashboard-app" / "src"
 API = SRC / "lib" / "api.ts"
 TRANSPORT = SRC / "companion" / "transport.ts"
 CHECKED = {OWNER, PROXY_SECRET}
-COMPANION_CHECKED = CHECKED | {PER_VERB, PER_FUNCTION}
+COMPANION_CHECKED = CHECKED | {COMPANION_PROOF}
 HELPERS = {"apiGet", "apiSend", "apiRequest"}  # every function lib/api.ts exports
 WRITE_HELPERS = {"apiSend", "apiRequest"}
 

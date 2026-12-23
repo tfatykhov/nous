@@ -37,10 +37,10 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import select, text, update
+from sqlalchemy import ColumnElement, exists, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.storage.models import A2uiPushInstallation
+from nous.storage.models import A2uiDevice, A2uiPushInstallation
 
 logger = logging.getLogger(__name__)
 
@@ -313,8 +313,8 @@ class PushService:
                     )
                 )
                 await session.commit()
-                # A tripwire, not a gate: the tailnet is the access control,
-                # but a registration the operator did not make should be seen.
+                # A tripwire, not a gate: who may register is decided by companion_proof_required
+                # (nous/api/companion_devices.py), and a registration the operator did not make should be seen.
                 await self._notify_new_installation(name or installation_id[:8])
                 return 200, {"ok": True, "created": True}
 
@@ -386,23 +386,26 @@ class PushService:
             ],
         }
 
+    def _paired(self) -> ColumnElement[bool]:
+        """Whether a paired phone holds the installation."""
+        return exists().where(
+            A2uiDevice.agent_id == self._settings.agent_id,
+            A2uiDevice.installation_id == A2uiPushInstallation.installation_id,
+            A2uiDevice.revoked_at.is_(None),
+        )
+
     async def _recipients(self) -> list[tuple[str, str]]:
-        """`(installation_id, token)` for every install that can receive."""
+        """`(installation_id, token)` for every install that can receive: with proof required, a paired phone's only."""
         agent_id = self._settings.agent_id
+        query = select(A2uiPushInstallation).where(
+            A2uiPushInstallation.agent_id == agent_id,
+            A2uiPushInstallation.fcm_token.is_not(None),
+            A2uiPushInstallation.notifications_enabled.is_(True),
+        )
+        if self._settings.companion_proof_required:
+            query = query.where(self._paired())
         async with self._db.session() as session:
-            rows = (
-                (
-                    await session.execute(
-                        select(A2uiPushInstallation).where(
-                            A2uiPushInstallation.agent_id == agent_id,
-                            A2uiPushInstallation.fcm_token.is_not(None),
-                            A2uiPushInstallation.notifications_enabled.is_(True),
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
+            rows = (await session.execute(query)).scalars().all()
         return [(r.installation_id, r.fcm_token) for r in rows if r.fcm_token]
 
     async def _clear_token(self, installation_id: str, reason: str) -> None:
@@ -465,15 +468,14 @@ class PushService:
         if not self.configured:
             payload = self.client_config_payload()
             return 503, {"error": payload.get("reason", "push not configured")}
+        query = select(A2uiPushInstallation).where(
+            A2uiPushInstallation.agent_id == self._settings.agent_id,
+            A2uiPushInstallation.installation_id == installation_id,
+        )
+        if self._settings.companion_proof_required:
+            query = query.where(self._paired())
         async with self._db.session() as session:
-            row = (
-                await session.execute(
-                    select(A2uiPushInstallation).where(
-                        A2uiPushInstallation.agent_id == self._settings.agent_id,
-                        A2uiPushInstallation.installation_id == installation_id,
-                    )
-                )
-            ).scalar_one_or_none()
+            row = (await session.execute(query)).scalar_one_or_none()
         if row is None:
             return 404, {"error": "unknown installation"}
         if not row.fcm_token:

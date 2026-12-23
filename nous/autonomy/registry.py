@@ -3314,6 +3314,12 @@ SETTINGS: tuple[Setting, ...] = (
         HEARTBEAT,
         "Companion app",
         Setting(
+            "companion_proof_required",
+            "Cards need pairing or sign-in",
+            depends_on=("a2ui_enabled",),
+            advanced=False,
+        ),
+        Setting(
             "companion_chat_enabled",
             "Chat in the companion app",
             depends_on=("a2ui_enabled",),
