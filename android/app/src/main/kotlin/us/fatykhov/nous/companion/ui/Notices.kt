@@ -9,8 +9,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.Refusal
@@ -23,7 +25,10 @@ import us.fatykhov.nous.companion.data.AppGraph
 @Composable
 internal fun Outcome(text: String, color: Color, around: PaddingValues) {
     val shown = if (text.isEmpty()) Modifier.height(1.dp) else Modifier.padding(around)
-    Text(text, style = NousType.small, color = color, modifier = Modifier.fillMaxWidth().then(shown).semantics { liveRegion = LiveRegionMode.Polite })
+    Text(text, style = NousType.small, color = color, modifier = Modifier.fillMaxWidth().then(shown).clearAndSetSemantics {
+        liveRegion = LiveRegionMode.Polite
+        if (text.isNotEmpty()) this.text = AnnotatedString(text)   // an empty text would be a stop for the screen reader
+    })
 }
 
 /** The server refused the reads for the device proof: retrying cannot help, pairing can. */
@@ -53,5 +58,5 @@ internal fun NotConnected(graph: AppGraph, alerts: Boolean, openSettings: () -> 
     }
 }
 
-/** The engine puts the name of the Java class in front of what went wrong; a person has no use for it. */
-internal fun withoutClassName(error: String) = error.replace(Regex("^\\w+(Exception|Error): "), "")
+/** The name of the Java class often stands in front of what went wrong; a person has no use for it. */
+internal fun withoutClassName(error: String) = error.replace(Regex("^([\\w.$]+(Exception|Error): )+"), "")

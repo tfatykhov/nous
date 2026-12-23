@@ -97,7 +97,7 @@ class PairingTest {
         assertEquals("Ten devices are paired already. Revoke one in the dashboard, then show a new code there.", PairingWords.of(PairingError.TooManyDevices))
         assertEquals("Couldn't reach Nous. Check Tailscale and try again.", PairingWords.of(PairingError.Unreachable))
         assertTrue(PairingWords.of(PairingError.NoHttps).contains("https address"))
-        assertTrue(PairingWords.of(PairingError.Failed(500)).contains("HTTP 500"))
+        assertEquals("Pairing did not work. Try again in a moment.", PairingWords.of(PairingError.Failed(500)))
     }
 
     @Test fun a_404_with_no_json_body_means_the_server_has_no_pairing() = runTest {

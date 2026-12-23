@@ -49,7 +49,8 @@ import us.fatykhov.nous.companion.push.TokenState
 @Composable
 fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () -> Unit) {
     var details by rememberSaveable { mutableStateOf(false) }
-    if (details) ConnectionDetails(graph) { details = false } else {
+    var licences by rememberSaveable { mutableStateOf(false) }
+    if (details) ConnectionDetails(graph) { details = false } else if (licences) Licences(graph) { licences = false } else {
         BackHandler(onBack = onBack)
         Column(Modifier.fillMaxSize()) {
             TopBar("Settings", graph.store.connection, graph.engine.refused)
@@ -64,6 +65,7 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
                     // The pairing's public base URL when it gave one, else the configured address.
                     NousButton(onClick = { UrlOpener.open(graph.appContext, "${graph.webBaseUrl()}/companion") }, modifier = if (large) Modifier.fillMaxWidth() else Modifier.weight(1.1f), contentPadding = padding) { Text("Open web companion") }
                 }
+                NousButton(onClick = { licences = true }, modifier = Modifier.fillMaxWidth(), kind = ButtonKind.Borderless) { Text("Licences") }
                 Text(
                     "Version " + graph.appContext.appVersion(),
                     style = NousType.small, color = LocalNousTheme.current.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
@@ -173,6 +175,17 @@ private suspend fun sendTest(graph: AppGraph): String {
         Refusal.of(r.status, r.body) != null -> "Not sent: this phone is not paired."
         graph.push.noAlerts(rings = true) != null -> STILL_OFF
         else -> "Not sent: Nous could not send it. Try again later."
+    }
+}
+
+/** The licence of the letters has to come with them. */
+@Composable
+private fun Licences(graph: AppGraph, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val text = remember { graph.appContext.assets.open("licenses/OFL.txt").bufferedReader().use { it.readText() } }
+    Column(Modifier.fillMaxSize()) {
+        TopBar("Licences", graph.store.connection, graph.engine.refused, onBack)
+        Page { Text(text, style = NousType.small, color = LocalNousTheme.current.text) }
     }
 }
 

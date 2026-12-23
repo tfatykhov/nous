@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +20,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -29,12 +38,17 @@ import us.fatykhov.nous.companion.core.Net
 import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Endpoints
+import javax.net.ssl.SSLException
 
 /** An address that was pasted behind the "https://" that is there already. */
 private val PASTED_BEHIND = Regex("^https?://(?=https?://)")
 
 /** Android 16+ runtime permission for private / link-local / CGNAT addresses; a string so older compile targets need no constant. */
 private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+
+internal fun noAnswer(failure: Throwable?) =
+    if (failure is SSLException) "The certificate of this address was not accepted."
+    else "Nous did not answer at this address. Check that Tailscale is on and that the address is right, then try again."
 
 @Composable
 fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
@@ -74,12 +88,18 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
             Endpoints.of(url) == null || graph.needsHttps(url) -> "The address has to start with https://."
             else -> ""
         }
-        // Several lines, so that all of a long address can be read, also in large text.
-        LabelledField(
+        // Several lines, so that all of a long address can be read, also in large text. Such a field keeps Tab and Enter for
+        // itself; a hardware keyboard would never leave it.
+        val focus = LocalFocusManager.current
+        Box(Modifier.onPreviewKeyEvent {
+            val leaves = it.key == Key.Tab || it.key == Key.Enter
+            if (leaves && it.type == KeyEventType.KeyDown) focus.moveFocus(if (it.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+            leaves
+        }) { LabelledField(
             "Address of Nous", url, { url = it.filterNot(Char::isWhitespace).replace(PASTED_BEHIND, ""); error = ""; reason = "" },
             hint = "Tailscale shows it. It ends in ts.net.", error = wrong,
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), singleLine = false,
-        )
+        ) }
         LabelledField("Name of this phone", name, { name = it }, hint = "The dashboard shows this name, unless you type another one there.")
         val runProbe: () -> Unit = {
                 error = ""; reason = ""; busy = true
@@ -90,9 +110,9 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
                         val probe = runCatching { graph.http.get("/health") }
                         val res = probe.getOrNull()
                         if (res == null || !res.ok) {
-                            error = "Nous did not answer at this address. Check that Tailscale is on and that the address is right, then try again." +
+                            error = noAnswer(probe.exceptionOrNull()) +
                                 (if (needsLocalNetworkPermission(base)) " Android also does not let the app use your local network yet: allow it in Android's settings for Nous." else "")
-                            reason = res?.let { "HTTP ${it.status}" } ?: probe.exceptionOrNull()?.message.orEmpty()
+                            reason = res?.let { "HTTP ${it.status}" } ?: withoutClassName(probe.exceptionOrNull()?.message.orEmpty())
                             graph.settings.baseUrl = ""
                         } else {
                             graph.settings.deviceName = name.trim().ifEmpty { "Android" }
@@ -104,7 +124,7 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
                         }
                     } catch (e: Exception) {
                         error = "Connecting did not work. Try again."
-                        reason = e.message.orEmpty()
+                        reason = withoutClassName(e.message.orEmpty())
                     } finally { busy = false }
                 }
         }

@@ -24,7 +24,12 @@ import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
@@ -69,6 +74,8 @@ import us.fatykhov.nous.companion.push.NoAlerts
 import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.push.TokenState
 import us.fatykhov.nous.companion.ui.CompanionApp
+import us.fatykhov.nous.companion.ui.noAnswer
+import us.fatykhov.nous.companion.ui.withoutClassName
 import us.fatykhov.nous.companion.ui.Route
 import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
@@ -158,7 +165,8 @@ class ConnectScreensTest {
         assertNotNull("known to Android", (it.root as ViewRootForTest).view.accessibilityNodeProvider.createAccessibilityNodeInfo(it.id))
     }
 
-    private fun SemanticsNode.words() = config[SemanticsProperties.Text].joinToString { it.text }
+    /** Without words it has no text at all: an empty one would be a stop for the screen reader. */
+    private fun SemanticsNode.words() = config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text }.orEmpty().also { if (it.isEmpty()) assertNull(config.getOrNull(SemanticsProperties.Text)) }
 
     // ------------------------------------------------------------- the way in
 
@@ -275,6 +283,25 @@ class ConnectScreensTest {
         assertEquals(base, graph.settings.baseUrl)
         assertEquals("/health", seen.first().url.encodedPath)
         pair()
+    }
+
+    @Test fun a_hardware_keyboard_leaves_the_address_with_tab_or_enter() {
+        graph(); show()
+        for (key in listOf(Key.Tab, Key.Enter)) {
+            field("Address of Nous").requestFocus()
+            field("Address of Nous").performKeyInput { pressKey(key) }
+            field("Name of this phone").assertIsFocused()
+        }
+        field("Address of Nous").assertTextContains("https://")
+    }
+
+    @Test fun a_reason_has_no_class_name() {
+        graph()
+        assertEquals("boom", withoutClassName("IllegalStateException: boom"))
+        assertEquals("Trust anchor for certification path not found.", withoutClassName("java.security.cert.CertPathValidatorException: Trust anchor for certification path not found."))
+        assertEquals("a: b", withoutClassName("a: b"))
+        assertEquals("The certificate of this address was not accepted.", noAnswer(javax.net.ssl.SSLHandshakeException("x")))
+        assertTrue("Tailscale" in noAnswer(java.net.ConnectException("x")))
     }
 
     @Test fun a_refused_code_is_named_at_its_field() {
@@ -454,6 +481,15 @@ class ConnectScreensTest {
         rule.onNode(hasText("Last problem") and hasText("stream ended")).assertExists()
         rule.onNode(hasText("Installation") and hasText(graph.settings.installationId.take(8))).assertExists()
         rule.onNode(hasText("Service") and hasText("Not set up yet")).assertExists()
+        button("Back").performClick()
+        heading("Settings").assertExists()
+    }
+
+    @Test fun the_licence_of_the_letters_can_be_read() {
+        graph(base, paired = true); route = Route.Settings; show()
+        button("Licences").performScrollTo().performClick()
+        heading("Licences").assertExists()
+        rule.onNodeWithText("SIL OPEN FONT LICENSE Version 1.1", substring = true).assertExists()
         button("Back").performClick()
         heading("Settings").assertExists()
     }

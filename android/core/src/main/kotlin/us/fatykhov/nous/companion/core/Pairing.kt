@@ -166,7 +166,7 @@ object PairingWords {
         PairingError.NoHttps -> "Pairing needs the https address of Nous. Remove this phone, then connect again with the https address."
         PairingError.BadAddress -> "This address cannot be used for pairing. Remove this phone, then connect again with the https address of Nous."
         PairingError.Unreachable -> "Couldn't reach Nous. Check Tailscale and try again."
-        is PairingError.Failed -> "Pairing did not work (HTTP ${error.status}). Try again."
+        is PairingError.Failed -> "Pairing did not work. Try again in a moment."
     }
 }
 
