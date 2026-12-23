@@ -3,8 +3,10 @@ package us.fatykhov.nous.companion.core
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -30,5 +32,16 @@ class OddValuesTest {
     @Test fun aTextFarLongerThanAnyFigureIsProse() {
         assertTrue(Figure.isFigureValue("1".repeat(200)))
         for (long in listOf("1", "W", "1 h ")) assertFalse(Figure.isFigureValue(long.repeat(12_000)), long)
+    }
+
+    @Test fun aTextThatContainsItselfEndsAtOnce() {
+        val model = j("""{"once":"${'$'}{formatString(value: /once)}","twice":"${'$'}{formatString(value: /twice)} ${'$'}{formatString(value: /twice)}"}""")
+        for (text in listOf("\${formatString(value: /once)}", "\${formatString(value: /twice)}", "\${".repeat(10_000) + "/once" + "}".repeat(10_000)))
+            assertFailsWith<IllegalStateException>(text.take(40)) { Functions().formatString(text, EvalContext(model)) }
+    }
+
+    @Test fun textsWithinTextsAreFilledIn() {
+        val chain = (0 until 50).associate { "t$it" to JsonPrimitive("\${formatString(value: /t${it + 1})}") } + ("t50" to JsonPrimitive("end"))
+        assertEquals("end, end", Functions().formatString("\${formatString(value: /t0)}, \${formatString(value: /t0)}", EvalContext(JsonObject(chain))))
     }
 }

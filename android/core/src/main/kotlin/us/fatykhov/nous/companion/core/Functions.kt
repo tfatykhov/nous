@@ -20,8 +20,11 @@ import java.util.Locale
 /** Template scope for `{componentId, path}` children (`Scope` in pointer.ts). */
 data class Scope(val base: String, val index: Int)
 
-/** [pressed] is true only while a button press is handled. Drawing evaluates the same calls, any number of times. */
-data class EvalContext(val dataModel: JsonElement, val scope: Scope? = null, val pressed: Boolean = false)
+/**
+ * [pressed] is true only while a button press is handled. Drawing evaluates the same calls, any number of times.
+ * [depth] says how many expressions this one is inside of.
+ */
+data class EvalContext(val dataModel: JsonElement, val scope: Scope? = null, val pressed: Boolean = false, val depth: Int = 0)
 
 /** Local ValidationResult shape (no upstream schema): {valid, message?}. */
 data class ValidationResult(val valid: Boolean, val message: String? = null)
@@ -272,7 +275,9 @@ class Functions(
     private val FN = JsRegex.compile("""^(@?[A-Za-z_]\w*)\((.*)\)$""", RegexOption.DOT_MATCHES_ALL)
     private val NUM = JsRegex.compile("""^-?\d+(\.\d+)?$""")
 
-    private fun evalExpression(expr: String, ctx: EvalContext): JsonElement? {
+    private fun evalExpression(expr: String, outer: EvalContext): JsonElement? {
+        check(outer.depth < 100) { "a text contains itself" }   // ends the whole text: one that contains itself twice would double the work at each step
+        val ctx = outer.copy(depth = outer.depth + 1)
         if (expr == "") return JsonPrimitive("")
         if (expr.startsWith("\${") && expr.endsWith("}")) return evalExpression(expr.substring(2, expr.length - 1).trim(), ctx)
         if ((expr.startsWith("'") && expr.endsWith("'")) || (expr.startsWith("\"") && expr.endsWith("\""))) return JsonPrimitive(expr.substring(1, expr.length - 1))
