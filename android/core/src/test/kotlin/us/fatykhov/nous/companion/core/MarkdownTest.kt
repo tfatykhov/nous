@@ -57,6 +57,32 @@ class MarkdownTest {
         assertEquals(listOf(Block.Heading(3, listOf(Text("Markdown Rendering")))), Markdown.parse("### Markdown Rendering"))
     }
 
+    @Test fun quotes() {
+        fun p(text: String) = Block.Paragraph(listOf(Text(text)))
+        fun quote(vararg blocks: Block) = Block.Quote(blocks.toList())
+        for ((src, blocks) in listOf(
+            "> one" to listOf(quote(p("one"))),
+            ">one" to listOf(quote(p("one"))),
+            "   > one" to listOf(quote(p("one"))),
+            "    > one" to listOf(p("    > one")),
+            "He said:\n> one\n> two\nafter" to listOf(p("He said:"), quote(p("one\ntwo")), p("after")),
+            "> one\n>\n> two" to listOf(quote(p("one"), p("two"))),
+            "> one\n\n> two" to listOf(quote(p("one")), quote(p("two"))),
+            "> - a\n> - b" to listOf(quote(Block.ListBlock(false, listOf(listOf(Text("a")), listOf(Text("b")))))),
+            "> a\n> > b" to listOf(quote(p("a"), quote(p("b")))),
+            "a > b" to listOf(p("a > b")),
+            "```\n> one\n```" to listOf(Block.CodeBlock("> one")),
+            // A fence in a quote ends with the quote.
+            "> ```\n> x\nafter" to listOf(quote(Block.CodeBlock("x")), p("after")),
+            ">" to listOf(quote()),
+        )) for (tables in listOf(false, true)) assertEquals(blocks, Markdown.parse(src, tables), src)
+        assertEquals(listOf(quote(Block.Paragraph(listOf(Strong(listOf(Text("bold"))), Text(" "), Link("https://a.b", listOf(Text("link"))))))), Markdown.parse("> **bold** [link](https://a.b)"))
+        assertEquals(listOf(quote(p("| a | b |"))), Markdown.parse("> | a | b |", tables = true))
+        assertEquals(listOf(quote()), Markdown.parse("> | a | b |", tables = true, growing = true))
+        assertTrue((Markdown.parse("> | a | b |\n> |---|---|\n> | 1 | 2 |", tables = true).single() as Block.Quote).blocks.single() is Block.Table)
+        assertEquals(listOf(quote(quote(quote(quote(p("${">".repeat(99_996)}")))))), Markdown.parse(">".repeat(100_000)))
+    }
+
     @Test fun headings() {
         for (level in 1..6) assertEquals(listOf(Block.Heading(level, listOf(Text("T")))), Markdown.parse("#".repeat(level) + " T"))
         assertTrue(Markdown.parse("#NotAHeading")[0] is Block.Paragraph)

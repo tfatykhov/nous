@@ -991,6 +991,14 @@ class ChatScreenTest {
         assertEquals(listOf("Nous has answered. Here.\nWeek, Fired 42.\nDone."), aloud())
     }
 
+    @Test fun a_quote_is_said_as_one() {
+        open()
+        hold(listOf(yours(1, "q"), growing(2)))
+        aMomentLater()
+        hold(listOf(yours(1, "q"), reply(2, text("It says:\n> Be **brief**.\n\nDone."))))
+        assertEquals(listOf("Nous has answered. It says:\nQuote: Be brief.\nDone."), aloud())
+    }
+
     @Test fun a_long_reply_and_one_that_broke_off_are_said_in_short() {
         open()
         hold(listOf(yours(1, "q"), growing(2)))
