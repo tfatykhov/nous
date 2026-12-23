@@ -3,6 +3,7 @@
   // actions resolve their context bindings against the CURRENT data model at
   // click time and POST through the transport; a rejection paints inline and
   // the surface stays interactive (never a silent no-op).
+  import { setContext } from 'svelte';
   import Renderer from '../Renderer.svelte';
   import { store } from '../store.svelte';
   import { transport } from '../transport';
@@ -23,6 +24,8 @@
     depth?: number;
     ancestors?: readonly string[];
   } = $props();
+
+  setContext('inButton', true); // MarkdownInline draws no link in the label
 
   let busy = $state(false);
   let error = $state('');

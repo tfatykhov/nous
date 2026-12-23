@@ -10,6 +10,10 @@ const FIXTURE_35 =
 // Annotated so the literal narrows to the 'text' member of the union rather
 // than widening `type` to string.
 const text = (value: string): InlineNode => ({ type: 'text', value });
+const code = (value: string): InlineNode => ({ type: 'code', value });
+const strong = (...children: InlineNode[]): InlineNode => ({ type: 'strong', children });
+const em = (...children: InlineNode[]): InlineNode => ({ type: 'em', children });
+const link = (href: string, label = href): InlineNode => ({ type: 'link', href, children: [text(label)] });
 
 describe('parseMarkdown — conformance fixture 35', () => {
   const blocks = parseMarkdown(FIXTURE_35);
@@ -87,6 +91,19 @@ describe('parseMarkdown — blocks', () => {
     ]);
   });
 
+  it('shows the numbers of a list as they are written', () => {
+    const numbers = (src: string) =>
+      parseMarkdown(src).flatMap((b) => (b.type === 'list' ? b.items.map((_, k) => (b.start ?? 1) + k) : []));
+    expect(numbers('1. Stop\n\n2. Copy\n\nLater:\n\n7. Start\n8. Check')).toEqual([1, 2, 7, 8]);
+    expect(numbers('24. a\n26. b\n31. c')).toEqual([24, 26, 31]);
+    expect(numbers('3. a\n2. b\n1. c')).toEqual([3, 2, 1]);
+    expect(numbers('1. a\n   1. b\n   2. c\n2. d\n   1. e')).toEqual([1, 1, 2, 2, 1]);
+    // Only the same number on every line counts by itself.
+    expect(numbers('1. a\n1. b\n1. c')).toEqual([1, 2, 3]);
+    // Ten digits and more are no list: a browser cannot count from there, so the number would be lost.
+    expect(parseMarkdown('20261222101500. a')).toEqual([{ type: 'paragraph', children: [text('20261222101500. a')] }]);
+  });
+
   it('parses inline markup inside list items', () => {
     expect(parseMarkdown('- has **bold**')).toEqual([
       {
@@ -110,6 +127,24 @@ describe('parseMarkdown — blocks', () => {
   it('records the fence language when present', () => {
     expect(parseMarkdown('```python\nx = 1\n```')).toEqual([
       { type: 'codeblock', value: 'x = 1', lang: 'python' },
+    ]);
+  });
+
+  it('reads a fence line with a further backtick as text with code in it', () => {
+    expect(parseMarkdown('Run:\n```npm i```\nThen wait.\n\n- one')).toEqual([
+      { type: 'paragraph', children: [text('Run:\n'), code(''), code('npm i'), code(''), text('\nThen wait.')] },
+      { type: 'list', ordered: false, items: [[text('one')]] },
+    ]);
+  });
+
+  it('ends a code block at a line of backticks only, at least as many as began it', () => {
+    expect(parseMarkdown('```\na\n```bash\n```b```\n```\nc')).toEqual([
+      { type: 'codeblock', value: 'a\n```bash\n```b```' },
+      { type: 'paragraph', children: [text('c')] },
+    ]);
+    expect(parseMarkdown('````\n```bash\nnpm i\n```\n````\nafter')).toMatchObject([
+      { type: 'codeblock', value: '```bash\nnpm i\n```' },
+      { type: 'paragraph' },
     ]);
   });
 
@@ -161,6 +196,43 @@ describe('parseInline', () => {
     expect(parseInline('`unclosed')).toEqual([text('`unclosed')]);
   });
 
+  it('keeps every star beside a space or between two digits', () => {
+    for (const src of [
+      '0 9 * * 1-5',
+      '2 * 3 * 4 = 24',
+      'x ** 2 + y ** 2',
+      '*.py and *.ts',
+      '** not bold **',
+      '20* per month\n*without tax',
+      '30*20*10 cm',
+      '2**10 and 2**20',
+      'f(*args, **kwargs) calls g(*args)',
+    ]) {
+      expect(parseInline(src)).toEqual([text(src)]);
+    }
+    expect(parseInline('**2*3** and *4*')).toEqual([strong(text('2*3')), text(' and '), em(text('4'))]);
+  });
+
+  it('lets the nearest star open, and reads bold words inside italic ones', () => {
+    expect(parseInline('*.py and *.ts, *not* the docs')).toEqual([text('*.py and *.ts, '), em(text('not')), text(' the docs')]);
+    expect(parseInline('*see **this** now*')).toEqual([em(text('see '), strong(text('this')), text(' now'))]);
+    expect(parseInline('**a*** b*')).toEqual([strong(text('a')), text('* b*')]);
+  });
+
+  it('pairs code before bold text and before a link', () => {
+    expect(parseInline('**`src/**/*.py`** and *`count(*)` is slow*')).toEqual([
+      strong(code('src/**/*.py')),
+      text(' and '),
+      em(code('count(*)'), text(' is slow')),
+    ]);
+    expect(parseInline('[`a](https://a.b) is **b** and `c`')).toEqual([
+      text('['),
+      code('a](https://a.b) is **b** and '),
+      text('c`'),
+    ]);
+    expect(parseInline('[`a](https://a.b) **b**')).toEqual([link('https://a.b', '`a'), text(' '), strong(text('b'))]);
+  });
+
   it('does NOT treat underscores as emphasis (snake_case survives)', () => {
     expect(parseInline('com_nous_nonce')).toEqual([text('com_nous_nonce')]);
   });
@@ -181,7 +253,7 @@ describe('parseInline — link scheme allowlist', () => {
 
   it('renders a javascript: link as plain text, never as a link node', () => {
     const nodes = parseInline('[click](javascript:alert)');
-    expect(nodes).toEqual([text('click')]);
+    expect(nodes).toEqual([text('click'), text(' (javascript:alert)')]);
     expect(nodes.some((n) => n.type === 'link')).toBe(false);
   });
 
@@ -196,12 +268,52 @@ describe('parseInline — link scheme allowlist', () => {
     expect(parseInline('before [**bold label**](javascript:x) after')).toEqual([
       text('before '),
       { type: 'strong', children: [text('bold label')] },
-      text(' after'),
+      text(' (javascript:x) after'),
     ]);
   });
 
   it('rejects a scheme hidden behind leading whitespace', () => {
     expect(parseInline('[x](  javascript:alert)').some((n) => n.type === 'link')).toBe(false);
+  });
+});
+
+describe('parseInline — addresses', () => {
+  it('links a bare address, without the signs behind it', () => {
+    for (const end of ['.', ',', ')', ']', '}', '>', ').', '"', '!', '?!', ':', '…', ' x', '\nx']) {
+      expect(parseInline(`see https://a.b/c?d=1${end}`)).toEqual([text('see '), link('https://a.b/c?d=1'), text(end)]);
+    }
+    for (const whole of ['https://a.b/c/', 'https://a.b/?q=', 'https://a.b/c++', 'https://a.b/c_']) {
+      expect(parseInline(whole)).toEqual([link(whole)]);
+    }
+    for (const src of ['https://', 'https://...', 'HTTP://A.B', 'ftp://a.b', 'mailto:a@b.co', '`https://a.b`']) {
+      expect(parseInline(src).some((n) => n.type === 'link')).toBe(false);
+    }
+  });
+
+  it('keeps one pair of brackets in an address', () => {
+    const href = 'https://en.wikipedia.org/wiki/Foo_(bar)';
+    expect(parseInline(`[Foo](${href}) is it`)).toEqual([link(href, 'Foo'), text(' is it')]);
+    expect(parseInline(`(see ${href})`)).toEqual([text('(see '), link(href), text(')')]);
+  });
+
+  it('shows a picture as a link, and the address when there is no label', () => {
+    expect(parseInline('Oh![A cat](https://a.b/c.png)')).toEqual([text('Oh'), link('https://a.b/c.png', 'A cat')]);
+    expect(parseInline('![](https://a.b/c.png)')).toEqual([link('https://a.b/c.png')]);
+    expect(parseInline('[](https://a.b/c.png)')).toEqual([link('https://a.b/c.png')]);
+    expect(parseInline('![](/c.png)')).toEqual([text('(/c.png)')]);
+  });
+
+  it('shows the address of a link that is not opened only when it says something new', () => {
+    expect(parseInline('[code](nous/api.py)')).toEqual([text('code'), text(' (nous/api.py)')]);
+    expect(parseInline('[a.py](a.py)')).toEqual([text('a.py')]);
+    expect(parseInline('[`a.py`](a.py)')).toEqual([code('a.py')]);
+    expect(parseInline('[empty]()')).toEqual([text('empty')]);
+  });
+
+  it('puts no link inside a link', () => {
+    expect(parseInline('[**https://a.b**](https://c.d)')).toEqual([
+      { type: 'link', href: 'https://c.d', children: [strong(text('https://a.b'))] },
+    ]);
   });
 });
 
@@ -219,6 +331,10 @@ describe('reading time stays in step with the length of the text', () => {
     stars: '*a **b '.repeat(N / 7),
     'code marks': '`a '.repeat(N / 3),
     'open fence': '```\n' + 'x\n'.repeat(N / 2),
+    'stars before a word': '*'.repeat(N - 1) + 'a',
+    'bold in open italic': '*a **b** '.repeat(N / 9),
+    'stars and code': '[a](b`c) ' + '*a `x` '.repeat(N / 7),
+    'signs in an address': 'https://a' + ']'.repeat(N - 10) + 'b',
   };
   for (const [name, src] of Object.entries(texts)) {
     it(`reads 50,000 characters of ${name} within the time limit`, () => {
@@ -228,12 +344,11 @@ describe('reading time stays in step with the length of the text', () => {
     });
   }
 
-  it('links text up to 300 and address up to 2,000 characters', () => {
-    const link = (label: number, href: number) =>
-      `[${'a'.repeat(label)}](https://x/${'b'.repeat(href - 10)})`;
-    expect(parseInline(link(300, 2000)).map((n) => n.type)).toEqual(['link']);
-    expect(parseInline(link(301, 100)).map((n) => n.type)).toEqual(['text']);
-    expect(parseInline(link(5, 2001)).map((n) => n.type)).toEqual(['text']);
+  it('links text and addresses of any length, as the app does', () => {
+    const href = `https://x/${'b'.repeat(5_000)}`;
+    expect(parseInline(`[${'a'.repeat(1_000)}](${href})`)).toEqual([link(href, 'a'.repeat(1_000))]);
+    // Twice as many parts as fit into the arguments of one call.
+    expect(parseInline(`[${'`a`b'.repeat(130_000)}](x)`).length).toBe(260_001);
   });
 
   it('reads a list item and a heading that follow odd spaces as before', () => {
