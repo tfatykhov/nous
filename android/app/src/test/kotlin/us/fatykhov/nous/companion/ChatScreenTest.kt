@@ -786,6 +786,15 @@ class ChatScreenTest {
         assertRests()
     }
 
+    @Test fun going_to_the_newer_card_shows_it_also_below_a_long_text() {
+        receiveCard()
+        hold(talk(1L..20L) + reply(22, card()) + talk(23L..26L) + reply(28, lines(60), card()) + talk(29L..60L))
+        open()
+        rule.runOnIdle { place.following = false; place.list.requestScrollToItem(19) }
+        rule.onNodeWithText(MOVED).performClick()
+        rule.onNodeWithText("row a", substring = true).assertIsDisplayed()
+    }
+
     /** A screen reader can press while the list still glides. */
     @Test fun going_to_the_newer_card_while_the_list_glides_holds_its_buttons_too() {
         openWithButton(twice, at = 17)

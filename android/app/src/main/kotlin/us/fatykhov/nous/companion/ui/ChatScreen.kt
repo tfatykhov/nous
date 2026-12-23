@@ -62,6 +62,8 @@ class ChatPlace {
     val list = LazyListState(firstVisibleItemIndex = 1_000)
     /** The end stays in view while the list grows. Only the reader's own scrolling changes this, and sending. */
     var following by mutableStateOf(true)
+    /** The card that "Shown again further down" leads to, once its reply is on the screen and until the card is too. */
+    var goTo by mutableStateOf<String?>(null)
 }
 
 @Composable
@@ -146,6 +148,7 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
             list.scrollToItem(chatRows(chat()).indexOfLast { row -> row.message?.parts.orEmpty().any { it is ChatPart.Surface && it.surfaceId == card } }.coerceAtLeast(0))
             cards.movedAt = SystemClock.uptimeMillis()
             place.following = !list.canScrollForward
+            place.goTo = card
         }
     }
 

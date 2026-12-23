@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -264,7 +266,12 @@ private fun CardPlace(graph: AppGraph, part: ChatPart.Surface, messageId: Long, 
     // By all that [ChatCard] chooses by. Not with every change of height: a section that the reader folds has to get lower.
     // Compose ends the app at a minimum of more than 262,142 pixels, and a card can be taller.
     val least = remember(moved, here, answered, closed) { if (place.following) 0 else minOf(height[0], 200_000) }
-    Box(Modifier.heightIn(min = with(LocalDensity.current) { least.toDp() }).onSizeChanged { height[0] = it.height }, propagateMinConstraints = true) {
+    val view = remember { BringIntoViewRequester() }; val cards = LocalCardList.current
+    val wanted = !moved && place.goTo == part.surfaceId   // a long text can stand above it in the same reply
+    LaunchedEffect(wanted) {
+        if (wanted) try { cards.scrollTo(view); place.following = !place.list.canScrollForward } finally { place.goTo = null }
+    }
+    Box(Modifier.bringIntoViewRequester(view).heightIn(min = with(LocalDensity.current) { least.toDp() }).onSizeChanged { height[0] = it.height }, propagateMinConstraints = true) {
         ChatCard(graph, part, messageId, moved, { toNewest(part.surfaceId) }, open)
     }
 }
