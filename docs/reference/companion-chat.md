@@ -11,10 +11,13 @@ the routes are in [rest-api.md](rest-api.md) (`/conversation/*`).
 token: say that the chat is not available on this device, and keep its pairing. A POST with only the proxy's secret also
 needs `Content-Type: application/json`, even with no body (Stop, New chat): else 415 with a text in `error`.
 
-After both checks, with the switch off, every `/conversation` route answers 404 `CHAT_OFF` and no message is kept. On,
-messages are kept for a year; what is older is deleted when a message is sent, so not while the switch is off. What the
+After both checks, with the switch off, every `/conversation` route answers 404 `CHAT_OFF` and keeps no new message. On,
+messages are kept for a year; what is older is deleted by a daily sweep (at start, then every 24 hours), which also runs while the switch is off. What the
 owner writes in Telegram while it is off is another conversation and never shows up here. Other errors have the shape
 `{"error": {"code", "message"}}`; a 5xx can have any body.
+
+A reply that is running when the chat is switched off still finishes and is kept: a client reads it when the chat is on
+again. Nothing tells a client when that is: offer a button that reads again.
 
 ## The message
 
@@ -25,7 +28,7 @@ owner writes in Telegram while it is off is another conversation and never shows
 | `origin` | `telegram` or `companion`: where it was written. A reply has the origin of the message it answers. |
 | `status` | `done`, `running`, `stopped`, `failed` or `interrupted` (a reply that was cut off, for example by a restart). |
 | `reply_to` | On a reply, the `id` of the message it answers; else null. |
-| `client_id` | On a user message, the `client_id` it was sent with; null when there was none. |
+| `client_id` | On a user message and a `new` marker, the `client_id` it was sent with; null when there was none. |
 | `session` | The id of the session it belongs to; null on a `new` marker. |
 | `at` | When the message was accepted (ISO 8601 with an offset). A reply has the time of its question, also when it had to wait. |
 | `activity` | While `status` is `running`: `{"state": "waiting" \| "thinking" \| "writing" \| "tool", "tool"?: name}` (`tool` only for state `tool`); else null. |
@@ -58,11 +61,12 @@ Rules for parts:
 - The last text part of a running reply grows. Replace what you hold for the part with what you read.
 - A part of a type you do not know: show one plain line for it. A surface part without `state` counts as open.
 - Only a message with status `running` can still change. In any other message one thing can: the `state` of a card or
-  app is as it was when the page was read. While the chat is on the screen, the card stream (`/a2ui/stream`) says when
-  one is closed: `deleteSurface`. A card that is replaced gets one too, and then a `createSurface` with the same id.
-  So read a message with this card again at once (`after` = its `id` - 1, `limit` 1, no `seen`): its `state` decides for
-  every message with the card, and `message` is the sentence to show. Each time the stream starts, do the same for a
-  card you hold as `open` that `GET /a2ui/surfaces` does not list.
+  app is as it was when the page was read. Each answer also has `open_surfaces`: the ids of all cards and apps that are
+  open now, wherever they are shown. A card you hold as `open` that the newest answer of the loop does not name was
+  closed: show "This is no longer available.", or read a message with it again (`after` = its `id` - 1, `limit` 1, no
+  `seen`) for the sentence in `message`. Go by the answers of the loop only: a page of older messages can come in late.
+  A read that waits ends when a card is closed. A card that is replaced stays in the list. A card once read as `closed`
+  never opens again. The card stream (`/a2ui/stream`) is needed only to draw the open cards.
 - A card can be in several messages, once in each: `title` is as old as the message, the card shows what it is now.
 
 The text of a reply is Markdown: headings, bold, italic, code, code blocks, flat bullet and numbered lists, and links.
@@ -84,7 +88,7 @@ them:
 
 `GET /conversation/messages` with `before`, `after` (a message id), `limit` and `seen`. `limit` of 0 or below counts
 as 1; above 100 counts as 100. An id or limit that is not a whole number, or beyond 64 bits, is 400 `BAD_REQUEST`.
-Answer: `{"rev", "reset", "more", "messages"}`. Without `after` the messages are the newest page (or those below
+Answer: `{"rev", "reset", "more", "open_surfaces", "messages"}`. Without `after` the messages are the newest page (or those below
 `before`), oldest first. With `after` they are the oldest messages above it, in rising order, up to `limit`; `more`
 true means there are further ones.
 
@@ -94,7 +98,7 @@ highest id you hold is a safe place to read on from.
 The loop, while the chat is on the screen:
 
 1. First read, with no parameters: the newest page (50 messages). Keep its `rev` as `seen`. `more` true: older messages
-   exist.
+   exist. If this read fails as in step 7, wait and do it again.
 2. Next read: `seen`, and `after` = the highest `id` you hold (0 for an empty chat), or one below the lowest `id` of a
    message you hold as `running`, whichever is lower. Put each message in its place by `id`, replacing one you hold.
 3. When nothing has changed since `seen`, that read waits up to 20 seconds for a change and then answers with the same
@@ -111,8 +115,8 @@ The loop, while the chat is on the screen:
 7. Connection lost, a timeout, a server restart, or any 5xx, whatever its body: wait a moment (a second or two, growing)
    and read again with the same `seen`. After a restart no message stays `running`: a reply that was cut off reads as
    `interrupted`.
-8. Stop the loop when the chat is not on the screen. When it is again, go on at step 2 (at step 1 if you have no
-   `seen`).
+8. Stop the loop and end its read when the chat is not on the screen. When it is again, go on at step 2 (at step 1 if
+   you have no `seen`).
 
 ```
 take(page): if page.reset: held = {}
@@ -132,27 +136,27 @@ while on_screen:
 ```
 
 Older messages: `GET` with `before` = the lowest `id` you hold; `more` true means that still older ones exist. If such
-a page brings a message that is `running`, leave `seen` out of the next read once (`after` as in step 2). If a `reset`
-emptied your list after you asked for the page, throw the page away.
+a page brings a message that is `running`, end the read under way and leave `seen` out until a read succeeds (`after` as
+in step 2). If a `reset` emptied your list after you asked for the page, throw the page away.
 
 ## Sending
 
 `POST /conversation/messages` with `{"text": string, "client_id"?: string}`. `client_id` is a string of 1 to 64
-characters, without a NUL or half of a surrogate pair, that the client makes up for each message (a UUID is fine). A
-repeated send with the same `client_id` is the same message and gets the same answer, for as long as the message is
-kept. It never runs a reply again, however that one ended: to ask again, send the text with a new `client_id`.
+characters, without a NUL or half of a surrogate pair, that the client makes up for each message (a UUID is fine), never
+used before on any device. Store it with the message before the first try. A repeated send with the same `client_id` is
+the same message and gets the same answer, for as long as the message is kept. It never runs a reply again, however that
+one ended: to ask again, send the text with a new `client_id`.
 
-Send one thing at a time, New chat included: wait for the 202 of the one before, not for its reply. Otherwise two
-messages can change places, or a message sent again lands in the new chat. Stop need not wait for anything.
+Send one message or New chat at a time: wait until the one before is accepted or given up, not for its reply.
+Otherwise two messages can change places, or one sent again lands in the new chat. Stop need not wait for anything.
 
 - 202 `{"id"}`: the id of the reply being made, which is also the one to stop. It runs on the server whether or not the
   page stays open. By then the list has your message (with its `client_id`) and the reply (`reply_to` = that message).
   Do not count this id among the messages you hold: your message has a lower one, and a read with `after` = this id
   would skip it.
-- 202 `{"new": true}`: the text was `/new`; a new chat starts. The list never shows this message or its `client_id`.
+- 202 `{"new": true}`: the text was `/new` (never in the list); a new chat starts, as with `POST /conversation/new`.
 - No answer (lost connection, timeout), 429 or any 5xx: send again after a few seconds, with the same `client_id`.
   Nothing is sent twice.
-  The text `/new` is the exception: for it do as for New chat below.
 - 404 `CHAT_OFF`, 401, 403, a redirect, or a 2xx that is not JSON: as in step 6 of Reading. Keep the message and send it
   later with the same `client_id`.
 - Any other 4xx is final: do not send again; its `message` can be shown to the owner.
@@ -162,15 +166,17 @@ messages can change places, or a message sent again lands in the new chat. Stop 
 - `POST /conversation/messages/{id}/stop`: 200 `{"ok": true}`, also for a reply that is finished or unknown. 409
   `TELEGRAM_REPLY` for a reply being written for Telegram, which the app cannot stop: do not offer Stop for a reply
   whose `origin` is `telegram`.
-- `POST /conversation/new`: 202 `{"ok": true}`. It counts at once: a reply that is running or waiting still finishes, and
-  the next message starts a new session without waiting for it. No answer: read the list first. Send it again only if you
-  held messages before, the newest of them was no `new` marker, and there is none above them now.
+- `POST /conversation/new` with `{"client_id"?: string}`: 202 `{"ok": true}`. It counts at once: a reply that is running
+  or waiting still finishes, and the next message starts a new session without waiting for it. The list then has a `new`
+  marker with this `client_id`, unless the chat was empty or already ended with a marker (then the 202 is all). No
+  answer or 5xx: send it again with the same `client_id`; it counts once. Repeat it by yourself for a minute at most:
+  if none of them had arrived, a later one would begin a new chat in the middle of what went on in Telegram.
 
 ## Errors
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `BAD_REQUEST` | No text or only blanks, a `client_id` that is not 1 to 64 characters or has one that cannot be stored, or `before`, `after`, `limit` not a whole number (or beyond 64 bits). |
+| 400 | `BAD_REQUEST` | No text or only blanks, a `client_id` that is not 1 to 64 characters, has one that cannot be stored or was already used for the other kind (message or new chat), or `before`, `after`, `limit` not a whole number (or beyond 64 bits). |
 | 403 | `forbidden` (`{"error": "forbidden"}`) | No valid secret, also for a device token. |
 | 404 | `CHAT_OFF` | The chat is switched off. |
 | 409 | `TELEGRAM_REPLY` | Stop: the reply is being written for Telegram. |
@@ -179,4 +185,4 @@ messages can change places, or a message sent again lands in the new chat. Stop 
 | 422 | `TELEGRAM_ONLY` | A command only the Telegram bot runs (`/start`, `/debug`, `/identity`, `/goal`, ...). |
 | 429 | `BUSY` | Four replies with `origin` `companion` are already running or waiting (Telegram's do not count). Send again every few seconds until it is accepted, with the same `client_id`. |
 | 503 | `NOT_READ` | Reading: the messages could not be read. Read again after a moment. |
-| 503 | `NOT_SAVED` | The message could not be saved. Send again with the same `client_id`: an earlier try may have gone through. |
+| 503 | `NOT_SAVED` | The message or the new chat could not be saved. Send again with the same `client_id`: an earlier try may have gone through. |

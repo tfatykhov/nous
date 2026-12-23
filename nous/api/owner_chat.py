@@ -107,6 +107,10 @@ class Busy(Exception):
     """The app has as many replies running or waiting as it may."""
 
 
+class BadId(Exception):
+    """A ``client_id`` that cannot be used. The text says why."""
+
+
 def _clean(text: str) -> str:
     """``text`` without what neither Postgres nor an answer can hold: a NUL and half of a surrogate pair. Two halves
     that arrived one after the other become their character."""
@@ -134,7 +138,6 @@ class OwnerChat:
         self._accept = asyncio.Lock()
         self._turns: dict[int, Turn] = {}
         self._closing: set[asyncio.Task[Any]] = set()
-        self._tidied_at: float | None = None
         self._epoch = uuid4().hex[:8]
         self._count = 0
         self._changed = asyncio.Event()
@@ -221,16 +224,13 @@ class OwnerChat:
         self._listen()
         async with self._accept:
             try:
-                await self._tidy()
                 async with self._db.session() as s:
-                    if client_id is not None:
-                        known = select(ChatMessage.id).where(self._mine, ChatMessage.client_key == client_id)
-                        if (asked_id := await s.scalar(known)) is not None:
-                            # Its reply is the next row, so the index on the id finds it at once.
-                            its_reply = select(ChatMessage.id).where(
-                                self._mine, ChatMessage.id > asked_id, ChatMessage.reply_to == asked_id
-                            )
-                            return await s.scalar(its_reply.order_by(ChatMessage.id).limit(1))
+                    if (asked_id := await self._known(s, client_id, "user")) is not None:
+                        # Its reply is the next row, so the index on the id finds it at once.
+                        its_reply = select(ChatMessage.id).where(
+                            self._mine, ChatMessage.id > asked_id, ChatMessage.reply_to == asked_id
+                        )
+                        return await s.scalar(its_reply.order_by(ChatMessage.id).limit(1))
                     if (
                         origin != "telegram"
                         and sum(t.origin != "telegram" for t in self._turns.values()) >= WAITING_MAX
@@ -246,7 +246,7 @@ class OwnerChat:
                     await s.flush()
                     turn = Turn(id=reply.id, origin=origin, session_id=session_id)
                     await s.commit()
-            except Busy:
+            except (Busy, BadId):
                 raise
             except Exception as exc:
                 # The class only: a database error's text can carry the message.
@@ -255,6 +255,16 @@ class OwnerChat:
             self._turns[turn.id] = turn
         self._note_change()
         return turn
+
+    async def _known(self, s: AsyncSession, client_id: str | None, role: str) -> int | None:
+        """The id of the row that an earlier call with ``client_id`` made. ``BadId`` when that row has another role."""
+        if client_id is None:
+            return None
+        query = select(ChatMessage.id, ChatMessage.role).where(self._mine, ChatMessage.client_key == client_id)
+        found = (await s.execute(query)).first()
+        if found and found.role != role:
+            raise BadId("This client_id was already used for something else.")
+        return found.id if found else None
 
     async def _current_session(self, s: AsyncSession) -> str | None:
         """The session the next message joins, or None to start one."""
@@ -374,9 +384,10 @@ class OwnerChat:
             return False
 
     def _listen(self) -> None:
-        """Hear of each card and app pushed, once the surface service is there."""
+        """Hear of each card and app pushed or closed, once the surface service is there."""
         if not self._listening and self._surfaces:
             self._surfaces.push_listeners.append(self._shown)
+            self._surfaces.close_listeners.append(self._note_change)
             self._listening = True
 
     def _shown(self, session_id: str | None, surface_id: str, title: str, kind: str) -> None:
@@ -404,19 +415,29 @@ class OwnerChat:
         turn.stopped = self._cut(turn) or turn.stopped
         return True
 
-    async def start_new(self, origin: str) -> None:
-        """The next message starts a new session. The one so far ends once its turns are done."""
+    async def start_new(self, origin: str, client_id: str | None = None) -> None:
+        """The next message starts a new session. The one so far ends once its turns are done. A repeated
+        ``client_id`` changes nothing."""
         async with self._accept:
             try:
                 async with self._db.session() as s:
+                    if await self._known(s, client_id, "new") is not None:
+                        return
                     last = await s.execute(
                         select(ChatMessage.role).where(self._mine).order_by(ChatMessage.id.desc()).limit(1)
                     )
+                    row = ChatMessage(agent_id=self._settings.agent_id, role="new", origin=origin, client_key=client_id)
                     if last.scalar() in (None, "new"):
-                        return
+                        if client_id is None:
+                            return
+                        # Nothing to divide, so no page shows this row. It only keeps the client_id: without it a
+                        # repeat would cut off what came in between.
+                        row.status = "deleted"
                     session_id = await self._current_session(s)
-                    s.add(ChatMessage(agent_id=self._settings.agent_id, role="new", origin=origin))
+                    s.add(row)
                     await s.commit()
+            except BadId:
+                raise
             except Exception as exc:
                 logger.warning("a new chat could not be started (%s)", type(exc).__name__)
                 raise NotSaved from None
@@ -456,18 +477,17 @@ class OwnerChat:
         except Exception as exc:
             logger.warning("a session of the owner's chat did not end cleanly (%s)", type(exc).__name__)
 
-    async def _tidy(self) -> None:
-        """Delete what is past its year, once a day."""
-        if self._tidied_at is not None and time.monotonic() - self._tidied_at < 86400:
-            return
+    async def sweep(self) -> int:
+        """Delete this agent's messages past their year, hidden (`deleted`) ones too, whatever the switch says. The
+        number of rows. No lock: an insert never touches a row this old, and a page read that misses one is harmless."""
         async with self._db.session() as s:
-            await s.execute(
+            result = await s.execute(
                 delete(ChatMessage).where(
                     self._mine, ChatMessage.created_at < datetime.now(UTC) - timedelta(days=KEEP_DAYS)
                 )
             )
             await s.commit()
-        self._tidied_at = time.monotonic()
+        return result.rowcount
 
     # ---- reading ---------------------------------------------------------------------------------------------------
 
@@ -486,7 +506,9 @@ class OwnerChat:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
         ``rev`` as ``seen``, the answer waits for a change; without ``seen`` it never waits. A ``seen`` of an earlier
         run of the server never matches, so nothing is waited for: ids survive a restart. ``reset`` is always false for
-        now; true would tell the client to drop what it holds and use this page."""
+        now; true would tell the client to drop what it holds and use this page. ``open_surfaces`` names every card
+        and app that is open now, so a client learns that one was closed without reading its message again."""
+        self._listen()
         if after is not None and seen is not None:
             if seen == self._rev:
                 with contextlib.suppress(TimeoutError):
@@ -497,7 +519,7 @@ class OwnerChat:
                 await asyncio.sleep(
                     GATHER_SECONDS + (GATHER_MAX_SECONDS - GATHER_SECONDS) * min(chars / GATHER_MAX_CHARS, 1)
                 )
-        query = select(ChatMessage).where(self._mine).limit(limit + 1)
+        query = select(ChatMessage).where(self._mine, ChatMessage.status != "deleted").limit(limit + 1)
         if after is not None:
             query = query.where(ChatMessage.id > after).order_by(ChatMessage.id)
         else:
@@ -511,20 +533,20 @@ class OwnerChat:
                 # A running reply is read from memory: a card it has just made is not in its row yet.
                 parts = {row.id: list(running[row.id].parts if row.id in running else row.parts) for row in rows}
                 cards = {p["surface_id"] for shown in parts.values() for p in shown if p["type"] == "surface"}
-                states: dict[str, str] = {}
-                if cards:
-                    found = await s.execute(
-                        select(A2uiSurface.surface_id, A2uiSurface.status).where(
-                            A2uiSurface.agent_id == self._settings.agent_id, A2uiSurface.surface_id.in_(cards)
-                        )
+                found = await s.execute(
+                    select(A2uiSurface.surface_id, A2uiSurface.status).where(
+                        A2uiSurface.agent_id == self._settings.agent_id,
+                        or_(A2uiSurface.status == "live", A2uiSurface.surface_id.in_(cards)),
                     )
-                    states = {surface_id: status for surface_id, status in found}
+                )
+                states = {surface_id: status for surface_id, status in found}
         more = len(rows) > limit
         rows = rows[:limit] if after is not None else rows[:limit][::-1]
         return {
             "rev": rev,
             "reset": False,
             "more": more,
+            "open_surfaces": sorted(surface_id for surface_id, status in states.items() if status == "live"),
             "messages": [_message(row, running.get(row.id), parts[row.id], states) for row in rows],
         }
 
@@ -564,7 +586,7 @@ def _message(
         "session": row.session_id,
         "at": row.created_at.isoformat(),
         "activity": activity,
-        "client_id": row.client_key if row.role == "user" else None,
+        "client_id": row.client_key if row.role in ("user", "new") else None,
         "parts": [_shown_part(row.role, part, states) for part in parts],
     }
 
@@ -585,6 +607,24 @@ def _number(request: Request, name: str) -> int | None:
     return number
 
 
+async def _body(request: Request) -> dict[str, Any]:
+    """The JSON object that was sent, empty when there is none."""
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        body = None
+    return body if isinstance(body, dict) else {}
+
+
+def _client_id(body: dict[str, Any]) -> str | None:
+    client_id = body.get("client_id")
+    if client_id is not None and (not isinstance(client_id, str) or not 0 < len(client_id) <= 64):
+        raise BadId("client_id must be a text of up to 64 characters.")
+    if client_id is not None and _clean(client_id) != client_id:
+        raise BadId("client_id has a character that cannot be stored.")
+    return client_id
+
+
 def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
     def while_on(handler: Callable[[Request], Awaitable[JSONResponse]]) -> Callable[[Request], Awaitable[JSONResponse]]:
         async def checked(request: Request) -> JSONResponse:
@@ -594,6 +634,8 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 return await handler(request)
             except NotSaved:
                 return _refuse(503, "NOT_SAVED", "Nous could not save this. Try again.")
+            except BadId as exc:
+                return _refuse(400, "BAD_REQUEST", str(exc))
 
         return checked
 
@@ -614,22 +656,15 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
 
     async def send(request: Request) -> JSONResponse:
         """POST /conversation/messages"""
-        try:
-            body = await request.json()
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            body = None
-        text = body.get("text") if isinstance(body, dict) else None
-        client_id = body.get("client_id") if isinstance(body, dict) else None
+        body = await _body(request)
+        text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             return _refuse(400, "BAD_REQUEST", "Write a message first.")
-        if client_id is not None and (not isinstance(client_id, str) or not 0 < len(client_id) <= 64):
-            return _refuse(400, "BAD_REQUEST", "client_id must be a text of up to 64 characters.")
-        if client_id is not None and _clean(client_id) != client_id:
-            return _refuse(400, "BAD_REQUEST", "client_id has a character that cannot be stored.")
+        client_id = _client_id(body)
         if len(text) > TEXT_MAX_CHARS:
             return _refuse(413, "TOO_LONG", f"This message is too long. The limit is {TEXT_MAX_CHARS:,} characters.")
         if text.strip().lower() == "/new":
-            await chat.start_new("companion")
+            await chat.start_new("companion", client_id)
             return JSONResponse({"new": True}, status_code=202)
         if _BOT_COMMAND.match(text.strip()):
             return _refuse(422, "TELEGRAM_ONLY", "This command works in Telegram only.")
@@ -649,7 +684,8 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
 
     async def new(request: Request) -> JSONResponse:
         """POST /conversation/new"""
-        await chat.start_new("telegram" if guard.proof(request) == "owner" else "companion")
+        client_id = _client_id(await _body(request))
+        await chat.start_new("telegram" if guard.proof(request) == "owner" else "companion", client_id)
         return JSONResponse({"ok": True}, status_code=202)
 
     return [
