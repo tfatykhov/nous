@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,12 +40,15 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.then
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
@@ -106,7 +110,10 @@ class CardsScreenTest {
 
     private fun show() = rule.setContent {
         DeviceConfigurationOverride(DeviceConfigurationOverride.DarkMode(dark) then DeviceConfigurationOverride.FontScale(textSize)) { CompanionApp(graph, route) { route = it } }
-    }
+    }.also { still() }
+
+    /** Lets time pass, as when a person looks at the list before pressing. */
+    private fun still() { rule.waitForIdle(); SystemClock.sleep(600) }
 
     // ------------------------------------------------- cards as Nous sends them
 
@@ -348,6 +355,7 @@ class CardsScreenTest {
         show()
         words("Yes 1").performClick()
         awaitText("It has expired.")
+        still()
         words("Yes 2").performClick()
         await { presses.size == 2 && graph.sending.isEmpty() }
         for (words in listOf("Yes 1", "No 1", "Yes 2", "No 2")) words(words).assertIsEnabled()
@@ -361,6 +369,7 @@ class CardsScreenTest {
         show()
         words("Send it").performClick()   // Nous does not answer yet
         rule.runOnIdle { route = Route.Settings }
+        rule.waitForIdle()   // the list is gone
         nous.enqueue(MockResponse.Builder().body("""{"ok":true,"message":"recorded","resolved":true}""").build())
         await { graph.sending.isEmpty() }
         rule.runOnIdle { route = Route.Inbox }
@@ -398,6 +407,7 @@ class CardsScreenTest {
         words("Send it").performClick()
         awaitText("It has expired.")
         assertEquals(listOf("It has expired."), said())
+        still()
         words("Harbour at night").performClick()
         awaitText("You answered: Harbour at night.")
         assertEquals(listOf("Nous has your answer: Harbour at night"), said())
@@ -411,6 +421,7 @@ class CardsScreenTest {
         words("Send it").performClick()
         nous.enqueue(MockResponse.Builder().code(409).body("""{"error":{"message":"It has expired."}}""").build())
         awaitText("It has expired.")
+        still()
         words("Send it").performClick()   // Nous does not answer yet
         words("It has expired.").assertDoesNotExist()
         assertNull(rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
@@ -421,6 +432,7 @@ class CardsScreenTest {
         approval("1", "Send the December newsletter?", "Send it", "Don't send")
         lateinit var input: InputModeManager
         rule.setContent { input = LocalInputModeManager.current; CompanionApp(graph, route) { route = it } }
+        still()
         rule.runOnIdle { assertTrue(input.requestInputMode(InputMode.Keyboard)) }
         words("Send it").requestFocus()
         words("Send it").performKeyInput { pressKey(Key.Enter) }
@@ -467,6 +479,107 @@ class CardsScreenTest {
         closeAll.performClick()
         inDialog("Close all").performClick()
         awaitText("It is being built.")
+    }
+
+    // -------------------------------------------------------- a list that moves
+
+    private val moved = "This card just moved or changed. Check it and press again."
+    private fun takeAway(id: String) = rule.runOnIdle { receive("""{"deleteSurface":{"surfaceId":"${gate(id)}"}}""") }
+    private fun assertNothingSent() = rule.runOnIdle { assertEquals(emptyList<Any>(), presses + graph.sending.keys) }
+    private fun long(id: String) = approval(id, "Question $id", "Yes $id", "No $id", summary = "Words of $id. ".repeat(120))
+
+    @Test fun a_new_card_comes_last_and_moves_none() {
+        approval("1", "Send the December newsletter?", "Send it", "Don't send")
+        show()
+        val before = bounds("Send it")
+        rule.runOnIdle { card(gate("2"), "Pay the invoice?", 3, "{}", """{"id":"root","component":"ApprovalPanel","title":"Pay the invoice?"}""") }
+        assertEquals(before, bounds("Send it"))
+        assertTrue("more urgent, and still last", bounds("Pay the invoice?").top > bounds("Ask me later").bottom)
+    }
+
+    /** The card under the finger goes, and the next one takes its place with its buttons at the same spot. */
+    @Test fun a_finger_that_is_down_answers_no_other_card() {
+        answering()
+        for (id in listOf("1", "2")) approval(id, "Question $id", "Yes $id", "No $id")
+        show()
+        val place = bounds("Yes 1")
+        val at = words("Yes 1").fetchSemanticsNode().boundsInRoot.center
+        rule.onRoot().performTouchInput { down(at) }
+        takeAway("1")
+        assertEquals("the same spot", place, bounds("Yes 2"))
+        rule.onRoot().performTouchInput { up() }
+        assertNothingSent()
+    }
+
+    @Test fun a_card_that_nous_replaces_under_the_finger_is_not_answered() {
+        answering()
+        approval("1", "Send it to 214 readers?", "Send it", "Don't send")
+        show()
+        words("Send it").performTouchInput { down(center) }
+        rule.runOnIdle { approval("1", "Send it to everyone?", "Send it", "Don't send", nonce = "2") }
+        rule.onRoot().performTouchInput { up() }
+        assertNothingSent()
+    }
+
+    /** The list moves just before the finger comes down: it lands on a button it was not meant for. */
+    @Test fun a_button_that_just_moved_takes_no_answer() {
+        answering()
+        for (id in listOf("1", "2")) approval(id, "Question $id", "Yes $id", "No $id")
+        show()
+        takeAway("1")
+        words("Yes 2").performClick()
+        assertNothingSent()
+        words(moved).assertExists()
+        still()
+        words("Yes 2").performClick()
+        awaitText("You answered: Yes 2.")
+        words(moved).assertDoesNotExist()
+        assertEquals(listOf(gate("2")), presses.map { it.first })
+    }
+
+    @Test fun a_button_with_new_words_takes_no_answer_at_first() {
+        answering()
+        approval("1", "Send the December newsletter?", "Send it", "Don't send")
+        show()
+        rule.runOnIdle { receive("""{"updateComponents":{"surfaceId":"${gate("1")}","components":[${text("opt_0_l", "Delete it")}]}}""") }
+        words("Delete it").performClick()
+        assertNothingSent()
+        words(moved).assertExists()
+    }
+
+    /** The end of the list goes, so the screen cannot stay scrolled as far as it was. */
+    @Test fun buttons_that_moved_because_the_list_got_shorter_take_no_answer() {
+        answering()
+        long("1"); long("2")
+        show()
+        words("No 2").performScrollTo()
+        val before = bounds("Yes 1")
+        takeAway("2")
+        assertNotEquals("the screen went back", before, bounds("Yes 1"))
+        words("Yes 1").performClick()
+        assertNothingSent()
+    }
+
+    @Test fun after_scrolling_by_hand_a_press_counts_at_once() {
+        answering()
+        long("1"); long("2")
+        show()
+        val before = bounds("Yes 1").top
+        rule.onNode(hasScrollAction()).performTouchInput { swipeUp(bottom - 10f, (bottom - 10f - (before.value - 400f)).coerceAtLeast(10f), 1_000) }   // until it stands in the middle of the screen
+        assertTrue("scrolled", bounds("Yes 1").top < before)
+        words("Yes 1").performClick()
+        awaitText("You answered: Yes 1.")
+    }
+
+    /** The person has gone on to the next card when the reply comes. */
+    @Test fun an_answer_does_not_pull_the_list_back() {
+        long("1"); long("2")
+        show()
+        words("Yes 1").performScrollTo().performClick()   // Nous does not answer yet
+        words("No 2").performScrollTo()
+        nous.enqueue(MockResponse.Builder().body("""{"ok":true,"message":"recorded","resolved":true}""").build())
+        await { "Nous has your answer: Yes 1" in rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        words("No 2").assertIsDisplayed()
     }
 
     // ------------------------------------------------------- the parts of a card

@@ -1,7 +1,9 @@
 package us.fatykhov.nous.companion.ui
 
 import android.content.Intent
+import android.os.SystemClock
 import android.provider.Settings
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -27,6 +30,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,10 +60,17 @@ import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.data.AppGraph
 
 /** What the buttons of a card know about the list they stand in. An open card stands alone and has none. */
-internal class CardList {
+internal class CardList(val scroll: ScrollState) {
     /** What the last press did. The list says it in one place, because a place inside a card can be off the screen, and then it stays silent. */
     var news by mutableStateOf("")
+    /** When the screen last moved by itself, which moves every button. A finger that scrolls does not count. */
+    var movedAt = 0L
+    /** The card that has just been answered while the person was still there. */
+    var follow: String? = null
 }
+
+/** Brings [view] onto the screen. */
+internal suspend fun CardList?.scrollTo(view: BringIntoViewRequester) = try { view.bringIntoView() } finally { this?.movedAt = SystemClock.uptimeMillis() }
 
 internal val LocalCardList = staticCompositionLocalOf<CardList?> { null }
 
@@ -75,7 +86,16 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     val (apps, others) = rest.partition { Shell.kindOf(it.surfaceId) == "micro_app" }
     val answered = graph.store.answered
     DisposableEffect(Unit) { onDispose { graph.store.forgetAnswered() } }
-    val list = remember { CardList() }
+    val scroll = rememberScrollState()
+    val list = remember(scroll) { CardList(scroll) }
+    // The screen also moves when the list gets shorter than it was scrolled, and when the keyboard comes or goes.
+    LaunchedEffect(list) {
+        var shown = 0; var height = 0
+        snapshotFlow { Triple(scroll.value, scroll.maxValue, scroll.viewportSize) }.collect { (value, most, room) ->
+            if (shown > most || height != room) list.movedAt = SystemClock.uptimeMillis()
+            shown = value; height = room
+        }
+    }
     // While this screen is open a card keeps its place and a new one comes last, so that nothing slides under a finger.
     val places = remember { LinkedHashSet<String>() }
     places += answered.keys   // also one whose reply came after the person had left
@@ -97,14 +117,14 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
         if (conn == Connection.ERROR) {
             if (!rings) WontRing(Modifier.padding(start = Dimens.edge, end = Dimens.edge, top = Dimens.edge))
             NotConnected(graph, rings) { navigate(Route.Settings) }
-        } else Page(gap = 16.dp) {
+        } else Page(gap = 16.dp, scroll = scroll) {
             if (!rings) WontRing()
             if (whole.isNotEmpty() || answered.isNotEmpty()) Group("Needs you") {
                 CompositionLocalProvider(LocalCardList provides list) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         for (id in places) key(id) {
                             val answer = answered[id]
-                            if (answer != null) AnsweredHere(answer) else whole.firstOrNull { it.surfaceId == id }?.let { NousCard { WholeCard(graph, id, it.nonce) } }
+                            if (answer != null) AnsweredHere(id, answer) else whole.firstOrNull { it.surfaceId == id }?.let { NousCard { WholeCard(graph, id, it.nonce) } }
                         }
                     }
                 }
@@ -156,14 +176,15 @@ private fun WholeCard(graph: AppGraph, id: String, nonce: String) {
 
 /** The answered card is much shorter, so its place may have left the screen. The button that had the keyboard is gone, so the card takes it. */
 @Composable
-private fun AnsweredHere(a: Answered) {
+private fun AnsweredHere(id: String, a: Answered) {
     val view = remember { BringIntoViewRequester() }
     val focus = remember { FocusRequester() }
-    val input = LocalInputModeManager.current
+    val input = LocalInputModeManager.current; val list = LocalCardList.current
     Box(Modifier.bringIntoViewRequester(view).focusRequester(focus).focusable().semantics(mergeDescendants = true) {}) { AnsweredCard(a) }
     LaunchedEffect(Unit) {
+        if (list?.follow != id) return@LaunchedEffect   // the person has gone on
         if (input.inputMode == InputMode.Keyboard) focus.requestFocus()
-        view.bringIntoView()
+        list.scrollTo(view)
     }
 }
 

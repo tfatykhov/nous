@@ -1,6 +1,9 @@
 package us.fatykhov.nous.companion.ui.catalog
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,10 +37,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -52,6 +63,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -71,6 +83,7 @@ import us.fatykhov.nous.companion.core.stringOrNull
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.ui.ActionError
 import us.fatykhov.nous.companion.ui.ButtonKind
+import us.fatykhov.nous.companion.ui.CardList
 import us.fatykhov.nous.companion.ui.ChildSlot
 import us.fatykhov.nous.companion.ui.Children
 import us.fatykhov.nous.companion.ui.Dimens
@@ -84,6 +97,7 @@ import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.Spoken
 import us.fatykhov.nous.companion.ui.SurfaceHost
 import us.fatykhov.nous.companion.ui.rememberShown
+import us.fatykhov.nous.companion.ui.scrollTo
 import us.fatykhov.nous.companion.ui.str
 import java.time.Instant
 
@@ -324,12 +338,13 @@ private fun ButtonGroup(line: Boolean, buttons: @Composable () -> Unit) {
 
 @Composable
 private fun BelowButtons(pressed: Pressed?) {
+    val list = LocalCardList.current
     if (pressed != null && !pressed.taken) {
         val view = remember { BringIntoViewRequester() }
         Column(Modifier.padding(top = 8.dp).bringIntoViewRequester(view)) { ActionError(pressed.words, pressed.refusal) }
-        LaunchedEffect(pressed) { view.bringIntoView() }   // it may be below the edge of the screen
+        LaunchedEffect(pressed) { list.scrollTo(view) }   // it may be below the edge of the screen
     }
-    if (LocalCardList.current == null) Spoken(pressed?.words.orEmpty())
+    if (list == null) Spoken(pressed?.words.orEmpty())
 }
 
 /** The words on a button. */
@@ -346,6 +361,36 @@ private fun answerOf(host: SurfaceHost, node: Node.Render, context: JsonObject):
     return typed?.trim()?.ifEmpty { null } ?: wordsOn(host, node.props["child"], node.scope).removeSuffix(" (recommended)").ifEmpty { "done" }
 }
 
+private const val HOLD_MS = 500L
+
+/**
+ * Whether a button of the list has only just come to where it is, or to what it says. A finger that is on its way to the
+ * screen then lands on something it was not meant for, so for [HOLD_MS] the button takes no answer.
+ */
+private class Steady(private val list: CardList) {
+    private var since = SystemClock.uptimeMillis()
+    private var place: Rect? = null
+    private var at: LayoutCoordinates? = null
+    private var downAt: Long? = null
+    fun changed() { since = SystemClock.uptimeMillis() }
+    val watch = Modifier.onGloballyPositioned {
+        at = it
+        val now = Rect(it.positionInRoot() + Offset(0f, list.scroll.value.toFloat()), it.size.toSize())   // where it is in the list, however far that is scrolled
+        if (now != place) { place = now; changed() }
+    }.pointerInput(Unit) { awaitEachGesture { downAt = null; awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); downAt = SystemClock.uptimeMillis() } }
+    val onScreen get() = at?.let { it.isAttached && !it.boundsInRoot().isEmpty } == true
+    /** Counts from the moment the finger came down, not from when it is lifted. A key or a screen reader has no finger. */
+    fun tooSoon() = (downAt ?: SystemClock.uptimeMillis()) - maxOf(since, list.movedAt) < HOLD_MS
+}
+
+@Composable
+private fun rememberSteady(list: CardList, host: SurfaceHost, node: Node.Render): Steady {
+    val steady = remember(list) { Steady(list) }
+    val words = rememberShown(host, node) { wordsOn(host, node.props["child"], node.scope) }
+    remember(node.props, words) { steady.changed() }
+    return steady
+}
+
 @Composable
 fun ButtonView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
@@ -356,6 +401,7 @@ fun ButtonView(node: Node.Render) {
     val own = remember { mutableStateOf<Pressed?>(null) }
     var pressed by shared ?: own
     fun tell(p: Pressed?) { pressed = p; list?.news = p?.words.orEmpty() }
+    val steady = if (list == null) null else rememberSteady(list, host, node)
     val failures = host.functions.runChecks(node.props["checks"] as? JsonArray, host.ctx(node.scope))
     // Actions pause while not LIVE: during a reconnect backoff the snapshot on
     // screen may be stale, and an approval submitted against it would be
@@ -369,7 +415,8 @@ fun ButtonView(node: Node.Render) {
         val action = node.props["action"] as? JsonObject
         val fc = action?.get("functionCall") as? JsonObject
         val ev = action?.get("event") as? JsonObject
-        if (fc != null) {
+        if (steady?.tooSoon() == true) tell(Pressed("This card just moved or changed. Check it and press again."))
+        else if (fc != null) {
             try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { tell(Pressed("action failed")) }
         } else if (ev != null && !paused()) {   // asked again: a second finger can be faster than the drawing of the pause
             val name = ev.str("name") ?: ""
@@ -386,6 +433,7 @@ fun ButtonView(node: Node.Render) {
                 try {
                     val r = host.engine.postAction(host.surfaceId, name, node.componentId, ctxObj)
                     if (r.ok && r.resolved == true) answered = Answered(title, answer, Instant.now().toString())
+                    if (answered != null && steady?.onScreen == true) list?.follow = host.surfaceId
                     tell(Pressed(if (answered != null) "Nous has your answer: $answer" else r.message, r.ok, r.refusal))
                 } finally {
                     host.graph.sending.remove(host.surfaceId)
@@ -396,7 +444,7 @@ fun ButtonView(node: Node.Render) {
         }
     }
     val kind = when (node.props.str("variant")) { "primary" -> ButtonKind.Primary; "borderless" -> ButtonKind.Borderless; else -> ButtonKind.Default }
-    Column(if (shared == null) Modifier.weightOf(node) else Modifier) {
+    Column((if (shared == null) Modifier.weightOf(node) else Modifier).then(steady?.watch ?: Modifier)) {
         // `busy` while the action is in flight: the tap is acknowledged at once
         // instead of the button sitting unchanged until the server answers.
         // The sign for it takes its room from the sides, so that the words do not break and nothing moves.
