@@ -233,7 +233,7 @@ fun ListView(node: Node.Render) {
 /** A part of a card that stands for itself. A card inside a card would be one edge too many. */
 @Composable
 internal fun Tile(modifier: Modifier = Modifier, gap: Dp = 4.dp, content: @Composable ColumnScope.() -> Unit) = Column(
-    modifier.fillMaxWidth().background(LocalNousTheme.current.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(12.dp),
+    modifier.fillMaxWidth().background(LocalNousTheme.current.surfaceHover, RoundedCornerShape(Dimens.tile)).padding(horizontal = 12.dp, vertical = 10.dp),
     verticalArrangement = Arrangement.spacedBy(gap), content = content,
 )
 

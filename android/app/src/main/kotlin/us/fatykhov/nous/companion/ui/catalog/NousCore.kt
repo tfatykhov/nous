@@ -92,11 +92,12 @@ fun ActionReviewCardView(node: Node.Render) {
 @Composable
 fun StatTileView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
-    val ink = when (node.props.str("intent")) { "good" -> t.ok; "bad" -> t.crit; "warn" -> t.warn; else -> t.text }
+    // The colour is on the change. Without one it is on a word, as on the web: a colour alone does not reach everyone.
+    val (word, ink) = when (node.props.str("intent")) { "good" -> "good" to t.ok; "bad" -> "bad" to t.crit; "warn" -> "warning" to t.warn; else -> "" to t.muted }
     Tile(Modifier.semantics(mergeDescendants = true) {}, gap = 0.dp) {
-        Text(host.text(node.props["value"], node.scope), style = NousType.figure, color = ink)
+        Text(host.text(node.props["value"], node.scope), style = NousType.figure, color = t.text)
         Text(host.text(node.props["label"], node.scope), style = NousType.pill, color = t.muted)
-        host.text(node.props["delta"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.pill, color = t.muted) }
+        host.text(node.props["delta"], node.scope).ifEmpty { word }.takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.pill, color = ink) }
     }
 }
 

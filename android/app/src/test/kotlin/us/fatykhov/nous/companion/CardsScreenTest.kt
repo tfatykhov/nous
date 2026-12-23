@@ -89,6 +89,7 @@ import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
+import us.fatykhov.nous.companion.ui.Themes
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -683,6 +684,19 @@ class CardsScreenTest {
         rule.runOnIdle { textSize = 2f }
         assertAllTextIsWhole()
         assertTrue("what does not fit beside goes below", bounds("5").top >= bounds("€1,840").bottom)
+    }
+
+    /** A colour alone does not reach everyone, so without a change the judgement stands there as a word. */
+    @Test fun a_judgement_colours_the_change_or_a_word_and_not_the_figure() {
+        fun figure(id: String, value: String, more: String) = """{"id":"$id","component":"StatTile","value":"$value","label":"used"$more}"""
+        card("s", "Energy use", 0, "{}", """{"id":"root","component":"StatRow","children":["a","b","c"]}""",
+            figure("a", "214 kWh", ""","intent":"good","delta":"18 less""""), figure("b", "3", ""","intent":"warn""""), figure("c", "7", ""","delta":"as before""""))
+        route = Route.Surface("s")
+        show()
+        fun ink(words: String) = rule.onNodeWithText(words, useUnmergedTree = true).layout().layoutInput.style.color
+        val day = Themes.nousDefault
+        assertEquals(listOf(day.ok, day.warn, day.muted), listOf("18 less", "warning", "as before").map(::ink))
+        assertEquals(listOf(day.text, day.text, day.text), listOf("214 kWh", "3", "7").map(::ink))
     }
 
     /** It would be higher than a layout can say, and that closed the app. */
