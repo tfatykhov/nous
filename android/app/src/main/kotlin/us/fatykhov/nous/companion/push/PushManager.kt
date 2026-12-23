@@ -29,7 +29,7 @@ class PushManager(private val context: Context, private val settings: Settings, 
         const val CHANNEL_UPDATES = "updates_v1"
         const val CHANNEL_GENERAL = "general_v1"
         const val NOTIF_ID = 1
-        fun channelFor(priority: Int) = when (priority) { 2 -> CHANNEL_APPROVALS; 1 -> CHANNEL_UPDATES; else -> CHANNEL_GENERAL }
+        fun channelFor(priority: Int) = when { priority >= 2 -> CHANNEL_APPROVALS; priority == 1 -> CHANNEL_UPDATES; else -> CHANNEL_GENERAL }
     }
 
     var status by mutableStateOf("not configured"); private set

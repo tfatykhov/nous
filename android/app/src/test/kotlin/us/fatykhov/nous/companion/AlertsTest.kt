@@ -13,6 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.NousMessagingService
+import us.fatykhov.nous.companion.push.PushManager
 
 /** Which alerts reach the owner, and how often. A cancelled notification stands for one that was swiped away. */
 @RunWith(RobolectricTestRunner::class)
@@ -27,6 +28,10 @@ class AlertsTest {
     private fun later(ms: Long) = SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + ms)
 
     @Before fun configure() { app.graph.settings.baseUrl = "https://nous.invalid" }
+
+    @Test fun a_priority_above_two_is_an_approval_too() {
+        assertEquals(PushManager.CHANNEL_APPROVALS, PushManager.channelFor(3))
+    }
 
     @Test fun the_same_alert_sent_again_seconds_later_does_not_come_back() {
         push("again", "May I?")
