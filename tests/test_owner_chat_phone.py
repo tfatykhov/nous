@@ -347,6 +347,86 @@ async def test_a_message_on_its_way_when_the_permission_is_taken_back_starts_not
     assert [r.status for r in await rows_of(world) if r.role == "assistant"] == ["interrupted"]
 
 
+@pytest.mark.parametrize("taken_back", ["before the lookup", "during the lookup"])
+async def test_no_reply_runs_while_the_phone_is_checked_again(world, taken_back) -> None:
+    """The real lookup waits for the database; a reply that ran meanwhile could not be undone."""
+    device = world.devices.add(allowed=True)
+    lookup, begin, verify = asyncio.Event(), world.chat._begin, world.devices.verify
+
+    async def take_back():
+        await call(world, "PUT", f"/a2ui/devices/{device.id}/chat", {"allowed": False}, OWNER)
+
+    async def slow_verify(token):
+        found = None if taken_back == "before the lookup" else await verify(token)
+        await lookup.wait()
+        return found or await verify(token)
+
+    async def begin_late(*args, **kw):
+        if taken_back == "before the lookup":
+            await take_back()
+        turn = await begin(*args, **kw)
+        world.devices.verify = slow_verify
+        return turn
+
+    world.chat._begin = begin_late
+    send = asyncio.create_task(call(world, "POST", "/conversation/messages", {"text": "from the phone"}, phone()))
+    await until(lambda: world.devices.verify is slow_verify)
+    await asyncio.sleep(0.05)  # time for a reply that does not wait
+    if taken_back == "during the lookup":
+        await take_back()  # the lookup has read the old permission
+    lookup.set()
+    await send
+    await settled_(world)
+    assert world.runner.calls == []
+    assert [r.status for r in await rows_of(world) if r.role == "assistant"] == ["interrupted"]
+
+
+async def test_the_owner_can_stop_a_reply_whose_phone_is_still_being_checked(world) -> None:
+    world.devices.add(allowed=True)
+    lookup, begin, verify = asyncio.Event(), world.chat._begin, world.devices.verify
+
+    async def slow_verify(token):
+        await lookup.wait()
+        return await verify(token)
+
+    async def begin_then_slow(*args, **kw):
+        turn = await begin(*args, **kw)
+        world.devices.verify = slow_verify
+        return turn
+
+    world.chat._begin = begin_then_slow
+    send = asyncio.create_task(call(world, "POST", "/conversation/messages", {"text": "from the phone"}, phone()))
+    await until(lambda: world.devices.verify is slow_verify)
+    (reply,) = world.chat._turns
+    assert (await call(world, "POST", f"/conversation/messages/{reply}/stop", None, PROXY)).status_code == 200
+    lookup.set()
+    assert (await send).status_code == 202
+    await settled_(world)
+    assert world.runner.calls == []
+    assert [r.status for r in await rows_of(world) if r.role == "assistant"] == ["stopped"]
+
+
+@pytest.mark.parametrize("ended_by", ["the end of the server", "a cancelled request"])
+async def test_a_reply_that_waits_for_the_check_ends_without_having_run(world, ended_by) -> None:
+    lookup = asyncio.Event()
+    send = asyncio.create_task(world.chat.send("from the phone", None, origin="phone", recheck=lookup.wait))
+    await until(lambda: world.chat._turns)
+    if ended_by == "a cancelled request":
+        await asyncio.sleep(0)  # into the check
+        send.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await send
+    else:
+        closing = asyncio.create_task(world.chat.close())
+        await asyncio.sleep(0)
+        lookup.set()
+        await closing
+        await send
+    await settled_(world)
+    assert world.runner.calls == []
+    assert [r.status for r in await rows_of(world) if r.role == "assistant"] == ["interrupted"]
+
+
 async def test_a_phone_that_cannot_be_checked_after_its_send_gets_a_503_and_its_repeat_the_same_reply(world) -> None:
     world.devices.add(allowed=True)
     gate, begin = asyncio.Event(), world.chat._begin

@@ -232,17 +232,20 @@ class OwnerChat:
     ) -> int:
         """Start a turn for a message written in the app. The id of its reply; a repeated ``client_id`` gives the
         first one's. ``device_id``: the paired phone it came from (``origin`` ``phone``). ``recheck`` is awaited
-        once the message is kept; when it raises ``Refused``, a reply this call has made ends, never an earlier one."""
+        once the message is kept and before its reply takes a step: what a reply has done cannot be undone. When it
+        raises, a reply this call has made ends without having run, never an earlier one."""
         turn = await self._begin(origin, text, client_id, device_id)
-        if isinstance(turn, Turn):
-            turn.task = asyncio.create_task(self._drive(turn, text), name=f"owner-chat-{turn.id}")
-        if recheck is not None:
-            try:
+        try:
+            if recheck is not None:
                 await recheck()
-            except Refused:
-                if isinstance(turn, Turn):
-                    self._cut(turn)
-                raise
+        except BaseException:
+            if isinstance(turn, Turn):
+                self._cut(turn)
+            raise
+        finally:
+            if isinstance(turn, Turn):
+                # Also for a reply that is cut: its task saves its end.
+                turn.task = asyncio.create_task(self._drive(turn, text), name=f"owner-chat-{turn.id}")
         return turn.id if isinstance(turn, Turn) else turn
 
     async def _begin(self, origin: str, text: str, client_id: str | None = None, device_id: Any = None) -> Turn | int:
@@ -436,7 +439,7 @@ class OwnerChat:
         turn = self._turns.get(message_id)
         if turn is None:
             return True
-        if turn.task is None:
+        if turn.origin == "telegram":
             return False
         turn.stopped = self._cut(turn) or turn.stopped
         return True
@@ -446,7 +449,7 @@ class OwnerChat:
         and is refused) and the replies it started, running or waiting, end as ``interrupted``: ``stopped`` is only for
         the owner's Stop. What a reply did before it ended stays done."""
         for turn in list(self._turns.values()):
-            if turn.device_id == device.id and turn.task is not None:
+            if turn.device_id == device.id:
                 self._cut(turn)
         self._changed.set()  # not _note_change: nothing changed for the other readers, so their rev stays
         self._changed = asyncio.Event()
@@ -486,7 +489,7 @@ class OwnerChat:
     async def close(self) -> None:
         """End the app's turns and wait until every reply is saved, while the database is still there."""
         for turn in self._turns.values():
-            if turn.task is not None:
+            if turn.origin != "telegram":
                 self._cut(turn)
         for task in self._closing:
             task.cancel()
