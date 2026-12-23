@@ -355,7 +355,7 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 
 A card stands in the reply that brought it. It is the same live card as under "Cards", from the same stream (§7.3). The first line that fits counts:
 
-1. **Answered on this phone:** the answer, and when Nous took it.
+1. **Answered on this phone:** the answer, and when Nous took it, until the person leaves the screen. The phone holds it in memory only; after that line 2 fits.
 2. **Closed:** the server's sentence, without buttons. Only the server says that a card is closed, and one that was read as closed does not open again.
 3. **In a newer message too:** "Shown again further down"; a tap goes there. So a card has its buttons in one place only.
 4. **Open:** a card whole, with its buttons. A micro-app short: its title, the time of its last update, its first two parts, "Open" for the rest, and "Close for good", which asks first.
@@ -365,7 +365,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 
 - **No connection:** the messages stay and typing goes on; the button is off. A notice at the end of the list says so and has "Try again".
 - **The chat is switched off, or the server has none:** the messages stay, and a notice with "Check again" takes the place of the field.
-- **The server decides whether this phone may chat.** If not, the notice shows the server's sentence and the way to the cards. The messages go from the screen and from memory; the draft and what has not been sent stay. The pairing stays too, and the cards go on working.
+- **The server decides whether this phone may chat.** If not, the notice says so, in the server's words if there are any, and shows the way to the cards. The messages go from the screen and from memory; the draft and what has not been sent stay. The pairing stays too, and the cards go on working.
 - **Pair this phone, or sign in again:** the notice says which.
 - While such a notice stands in place of the field, the app does not read the chat. It starts again when the chat is opened anew or "Check again" is tapped.
 - The app opens on the chat. When it is off, missing or not for this phone, and nothing is held for it, the app opens on the cards instead. "Chat" stays in the bar at the bottom.
