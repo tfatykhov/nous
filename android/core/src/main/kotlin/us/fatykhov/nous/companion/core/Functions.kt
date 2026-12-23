@@ -20,7 +20,8 @@ import java.util.Locale
 /** Template scope for `{componentId, path}` children (`Scope` in pointer.ts). */
 data class Scope(val base: String, val index: Int)
 
-data class EvalContext(val dataModel: JsonElement, val scope: Scope? = null)
+/** [pressed] is true only while a button press is handled. Drawing evaluates the same calls, any number of times. */
+data class EvalContext(val dataModel: JsonElement, val scope: Scope? = null, val pressed: Boolean = false)
 
 /** Local ValidationResult shape (no upstream schema): {valid, message?}. */
 data class ValidationResult(val valid: Boolean, val message: String? = null)
@@ -235,7 +236,7 @@ class Functions(
             val chosen = if (args.containsKey(category)) args[category] else args["other"]
             JsonPrimitive(toDisplayString(resolveDynamic(chosen, ctx)))
         }
-        "openUrl" -> { val url = toDisplayString(arg(args, "url", ctx)); if (isSafeUrl(url)) opener.open(url); null }
+        "openUrl" -> { val url = toDisplayString(arg(args, "url", ctx)); if (ctx.pressed && isSafeUrl(url)) opener.open(url); null }
         else -> null
     }
 

@@ -260,6 +260,33 @@ class PairingScreenTest {
         assertEquals(1, org.robolectric.Shadows.shadowOf(nm).size())
     }
 
+    @Test fun an_open_card_comes_back_once_the_server_answers() {
+        answers = { json(403, notPaired) }
+        val g = graph()
+        rule.setContent { CompanionApp(g, Route.Surface("s1")) { } }
+        rule.runOnIdle { g.engine.connect() }
+        waitForText(PairingWords.INBOX_NOT_PAIRED_TITLE)
+        answers = { r ->
+            when (path(r)) {
+                "/a2ui/surfaces" -> json(200, """{"latest_seq":0,"surfaces":[{"surface_id":"s1"}]}""")
+                "/a2ui/surfaces/s1" -> json(200, """{"version":"v1.0","createSurface":{"surfaceId":"s1","catalogId":"c","components":[{"id":"root","component":"Text","text":"here again"}]}}""")
+                else -> json(200, "{}")
+            }
+        }
+        rule.runOnIdle { g.engine.connect() }
+        waitForText("here again")
+        rule.onNodeWithText(PairingWords.INBOX_NOT_PAIRED_TITLE).assertDoesNotExist()
+    }
+
+    @Test fun the_list_shows_the_newest_error_when_a_retry_fails_at_once() {
+        val g = graph()
+        rule.setContent { CompanionApp(g, Route.Inbox) { } }
+        rule.runOnIdle { g.engine.connect() }
+        waitForText("IllegalStateException: HTTP 404 for /a2ui/surfaces")
+        rule.runOnIdle { g.settings.baseUrl = "https://bad host"; g.engine.connect() }
+        rule.onNodeWithText("IllegalArgumentException", substring = true).assertExists()
+    }
+
     // ------------------------------------------------------------- web links
 
     /** Taps "Open web companion" in Settings, then "Open in web" on a card the app cannot render; the URLs they opened. */

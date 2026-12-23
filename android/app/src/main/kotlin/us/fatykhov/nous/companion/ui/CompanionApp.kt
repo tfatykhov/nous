@@ -78,7 +78,6 @@ sealed interface Route {
 
 @Composable
 fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
-    val version by rememberStoreVersion(graph.store)
     val t = Themes.nousDefault
     // `settings.configured` is a plain file-backed property, invisible to Compose: after a
     // successful Connect the base URL was saved but nothing recomposed, so the Connect screen
@@ -93,9 +92,9 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
             Box(Modifier.fillMaxSize().background(t.bg).safeDrawingPadding()) {
                 if (!configured) ConnectScreen(graph) { configured = true; navigate(Route.Inbox) }
                 else when (route) {
-                    Route.Inbox -> InboxScreen(graph, version, navigate)
+                    Route.Inbox -> InboxScreen(graph, navigate)
                     Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Inbox) }) { navigate(Route.Inbox) }
-                    is Route.Surface -> SurfaceScreen(graph, version, route.id) { navigate(Route.Inbox) }
+                    is Route.Surface -> SurfaceScreen(graph, route.id) { navigate(Route.Inbox) }
                 }
             }
         }
@@ -209,9 +208,9 @@ fun ConnectScreen(graph: AppGraph, onConnected: () -> Unit) {
 // --------------------------------------------------------------- Inbox
 
 @Composable
-fun InboxScreen(graph: AppGraph, version: Int, navigate: (Route) -> Unit) {
+fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
-    val feed = remember(version) { graph.store.ordered() }
+    val feed = graph.store.ordered()
     val conn = graph.store.connection
     // Notification reconcile moved to ForegroundLifecycle (store-driven, every hydration).
     val closeAll = remember { Shell.CloseAll { System.currentTimeMillis() } }
@@ -311,7 +310,7 @@ private fun NotConnected(graph: AppGraph, openSettings: () -> Unit) {
 // ------------------------------------------------------------- Surface
 
 @Composable
-fun SurfaceScreen(graph: AppGraph, version: Int, id: String, onBack: () -> Unit) {
+fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val s = graph.store.surfaces[id]
     val theme = Themes.byId(s?.theme)
@@ -344,7 +343,6 @@ fun SurfaceScreen(graph: AppGraph, version: Int, id: String, onBack: () -> Unit)
                 val host = remember(id) { SurfaceHost(graph, id) }
                 androidx.compose.runtime.CompositionLocalProvider(LocalSurfaceHost provides host) {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        @Suppress("UNUSED_EXPRESSION") version
                         // ERROR keeps the last snapshot visible (the web does too) but says
                         // so, and ButtonView pauses actions until the stream is back.
                         if (graph.store.connection == Connection.ERROR) Text("Not connected — this card may be out of date. Actions resume when the connection is back.", color = t.warn, fontSize = 13.sp, modifier = Modifier.padding(bottom = 12.dp))

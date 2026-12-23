@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion.data
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.security.NetworkSecurityPolicy
+import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,10 +29,15 @@ class AppGraph(
     /** Read at run time: the project generates no BuildConfig. A release build is not debuggable. */
     val debuggable = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     val credential = DeviceCredential(File(appContext.noBackupFilesDir, "device.properties"), box)
-    val store = SurfaceStore()
+    private val storeChanges = mutableIntStateOf(0)
+    /** Compose cannot watch the store. Reading it here also reads a count of its changes, so whatever shows it is drawn again. */
+    val store: SurfaceStore = SurfaceStore().apply { onChange { storeChanges.intValue++ } }
+        get() = field.also { storeChanges.intValue }
     val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val http = OkHttpTransport(settings, credential, debuggable)
-    val engine = SyncEngine(store, http, mainScope, tokenSent = ::tokenSent)
+    /** Read like the store: each time the engine changes a value that a screen shows, it changes the store right after. */
+    val engine: SyncEngine = SyncEngine(store, http, mainScope, tokenSent = ::tokenSent)
+        get() = field.also { storeChanges.intValue }
 
     /**
      * Whether the configured address is plain http on a build that will not use clear text
