@@ -64,6 +64,7 @@ import us.fatykhov.nous.companion.ui.SinceAsked
 import us.fatykhov.nous.companion.ui.Themes
 import java.io.File
 import java.time.Instant
+import java.util.TimeZone
 
 private const val AT = "2026-12-22T14:00:00+00:00"
 private const val MOVED = "Shown again further down"
@@ -192,22 +193,28 @@ class ChatScreenTest {
         rule.onNodeWithText("This needs a newer app.").assertIsDisplayed()
     }
 
-    @Test fun each_day_begins_with_its_heading() {
-        hold(talk(1L..2L, "2026-12-21T23:59:00+00:00") + talk(3L..4L, "2026-12-22T00:01:00+00:00"))
-        open()
-        val isHeading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
-        rule.onNodeWithText("21 December").assert(isHeading)
-        rule.onNodeWithText("22 December").assert(isHeading)
-        assertTrue(top("21 December") < top("question 1"))
-        assertTrue(top("answer 2") < top("22 December"))
-        assertTrue(top("22 December") < top("question 3"))
+    @Test fun each_day_of_the_phone_begins_with_its_heading() {
+        val zone = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))   // the day begins at 05:00 UTC
+            hold(talk(1L..2L, "2026-12-22T04:59:00+00:00") + talk(3L..4L, "2026-12-22T05:01:00+00:00"))
+            open()
+            val isHeading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+            rule.onNodeWithText("21 December").assert(isHeading)
+            rule.onNodeWithText("22 December").assert(isHeading)
+            assertTrue(top("21 December") < top("question 1"))
+            assertTrue(top("answer 2") < top("22 December"))
+            assertTrue(top("22 December") < top("question 3"))
+        } finally {
+            TimeZone.setDefault(zone)
+        }
     }
 
     @Test fun a_message_tapped_on_a_new_day_stands_under_that_day() {
         hold(talk(1L..2L, "2020-01-01T10:00:00+00:00"))
         open()
         rule.runOnIdle { held.draft = "typed today"; held.send() }
-        val today = java.time.format.DateTimeFormatter.ofPattern("d MMMM", java.util.Locale.US).format(java.time.LocalDate.now(java.time.ZoneOffset.UTC))
+        val today = java.time.format.DateTimeFormatter.ofPattern("d MMMM", java.util.Locale.US).format(java.time.LocalDate.now())
         assertTrue(top("answer 2") < top(today))
         assertTrue(top(today) < top("typed today"))
     }
@@ -303,7 +310,7 @@ class ChatScreenTest {
         fun talk(old: ChatMessage) = listOf(yours(1, "q"), old, newChat(3, "2026-12-22T14:05:00+00:00"), yours(4, "next"))
         hold(talk(growing(2, text("It grows"))))
         open()
-        val line = "New chat, Dec 22 14:05 UTC"
+        val line = "New chat, 14:05"
         rule.onNodeWithText(line).assert(hasText("Nous is still finishing its last answer."))
         assertTrue(top("It grows") < top(line))
         hold(talk(growing(2, text("It grows and grows"))))

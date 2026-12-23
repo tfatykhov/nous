@@ -31,11 +31,14 @@ import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Refusal
+import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.data.AppGraph
 
 // Stands in for the parts of the chat that are built beside this one. The file goes when they are in.
 
 internal val AppGraph.chat: Chat get() = TODO("chat-wiring")
+
+internal fun Words.clock(ms: Long): String = time(ms).split(" ")[2]
 
 internal fun Chat.waitsItsTurn(reply: ChatMessage): Boolean =
     reply.activity == "waiting" && messages.any { it.running && it.id < reply.id && it.session == reply.session }

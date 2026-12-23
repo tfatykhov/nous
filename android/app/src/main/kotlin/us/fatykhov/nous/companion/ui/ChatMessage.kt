@@ -45,7 +45,7 @@ import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.ui.catalog.*
 import java.time.Instant
-import java.time.ZoneOffset
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -89,18 +89,18 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
         )
     } + chat.entries.map { ChatRow(it.clientId, it.at, entry = it) }
+    val zone = ZoneId.systemDefault()   // asked each time: a phone travels
+    val days = rows.map { row -> row.at?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } }
     return rows.mapIndexed { i, row ->
-        val next = rows.getOrNull(i + 1)?.at
+        val next = days.getOrNull(i + 1)
         row.copy(
-            dayAbove = if (i == 0 && !chat.hasOlder) row.at?.let(::day) else null,
-            dayBelow = if (row.at != null && next != null && next / DAY_MS != row.at / DAY_MS) day(next) else null,
+            dayAbove = if (i == 0 && !chat.hasOlder) days[i]?.format(DAY) else null,
+            dayBelow = if (days[i] != null && next != days[i]) next?.format(DAY) else null,
         )
     }
 }
 
-private const val DAY_MS = 86_400_000L
-private val DAY = DateTimeFormatter.ofPattern("d MMMM", Locale.US).withZone(ZoneOffset.UTC)
-private fun day(ms: Long) = DAY.format(Instant.ofEpochMilli(ms))
+private val DAY = DateTimeFormatter.ofPattern("d MMMM", Locale.US)
 
 /** The chat is read, or will be as soon as there is a connection. Otherwise it is off, or the phone may not see it. */
 internal val ChatState.open get() = this == ChatState.LIVE || this == ChatState.LOADING || this == ChatState.NOT_CONNECTED
@@ -166,7 +166,7 @@ internal fun NewChatLine(atMs: Long?, modifier: Modifier = Modifier, below: @Com
         modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Quiet("New chat" + (atMs?.let { ", ${Words.time(it)}" } ?: ""), align = TextAlign.Center)
+        Quiet("New chat" + (atMs?.let { ", ${Words.clock(it)}" } ?: ""), align = TextAlign.Center)
         below()
     }
 }
