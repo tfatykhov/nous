@@ -701,7 +701,7 @@ class ChatCardTest {
         }
         rule.onNodeWithTag("modal-trigger:root").performClick()
         awayAndBack("All of it")
-        rule.onNodeWithText("✕").performClick()
+        rule.onNodeWithText("Close").performClick()
         rule.runOnIdle { windowFocused = true }
         notShown("All of it", "More", "one")
         scrollTo(1)
