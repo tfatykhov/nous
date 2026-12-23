@@ -279,7 +279,7 @@ components:
 
 **Creative North Star: "The Agent's Mind, Visible"**
 
-Two surfaces share one world. The dashboard is a nineteen-screen reading room for one expert reader; the companion is a phone-first column of cards the agent composes. Both sit on a cool chart-paper ground with white rounded cards, deep Atlantic-blue navigation, and dark ink. There is one look and no look switch. The Android app shows the companion's cards in the same world and adds a dark look that follows the phone; the last section, [Android app](#android-app), says what differs there.
+Three surfaces share one world. The dashboard is a nineteen-screen reading room for one expert reader; the companion is a phone-first column of cards the agent composes; the Android app shows the same cards on a phone. All sit on a cool chart-paper ground with white rounded cards, deep Atlantic-blue navigation, and dark ink. There is one look and no look switch; the Android app also has a dark one, which follows the phone. The last section, [Android app](#android-app), says what else differs there.
 
 Meaning is carried by plain words and colour. A turn is tinted with the colour of the frame the agent was in, the frame is named in a word, and a frame change is said in one sentence with its reason. A status is a word in a tinted pill. Nothing is encoded in an invented symbol.
 
@@ -312,7 +312,7 @@ A cool, low-chroma paper and ink, one deep navy for structure and action, and sm
 - **Companion marks** (`ok-mark`, `warn-mark`): a status tone drawn as a chart line, swatch or meter band in the companion, tuned to stay apart under red-green colour blindness.
 
 ### Neutral
-- **Chart Paper** (`chart-paper`, #eef2f3): the page ground on both surfaces.
+- **Chart Paper** (`chart-paper`, #eef2f3): the page ground on all three surfaces.
 - **Card White** (`card-white`): cards, fields, the selected pill.
 - **Wash** (`wash`): hovered rows, flat tiles inside a card, code and result blocks, the track behind a pill group.
 - **Rule** (`rule`): 1px row dividers, chart grids, tracks.
@@ -531,33 +531,15 @@ By day the app has the colours of this document. When the phone is set to dark, 
 Text has a contrast of at least 4.5 to 1 on every ground it stands on. The edge of a field and the lines and bars of a chart have at least 3 to 1. `LookBaseTest` measures both looks.
 
 ### Letters
-Archivo is part of the app, so it is there without a network. Code is set in the phone's own monospace font, because Red Hat Mono is not part of the app. Sizes are in sp, so they grow with the phone's text size. Nothing is smaller than 13. At 200% nothing is cut: what no longer fits beside something goes below it.
-
-| Style | Size | Weight | Used for |
-|---|---|---|---|
-| `headline` | 26 | 700 | a screen that only says something, Connect, Pair |
-| `figure` | 22 | 700, at 82% width | the value of a tile |
-| `screenTitle` | 20 | 650 | the title in the bar |
-| `codeField` | 20 | 550 | the pairing code |
-| `cardTitle` | 18 | 650 | the title of a card or a dialog |
-| `group` | 16 | 650 | the name of a group of cards |
-| `appRow` | 16 | 550 | the name of an app or a card in a list |
-| `body` | 16 | 400 | text |
-| `section` | 15 | 650 | the title of a section |
-| `label` | 15 | 550 | buttons, the name above a field |
-| `rowValue` | 15 | 650 | the value in a row |
-| `row` | 15 | 400 | the name in a row |
-| `small` | 14 | 400 | hints, times, notes |
-| `count` | 13 | 650 | the number in the bar at the bottom |
-| `pill` | 13 | 550 | pills |
+Archivo is part of the app, so it is there without a network. Code is set in the phone's own monospace font, because Red Hat Mono is not part of the app. Sizes are in sp, so they grow with the phone's text size: body text is 16, a card's title 18, the title in the bar 20, the value of a tile 22, a button 15, a hint or a time 14. Nothing is smaller than 13. `NousType` in `Theme.kt` has every style. At 200% nothing is cut: what no longer fits beside something goes below it.
 
 ### Distances and shapes
 `Dimens` in `Theme.kt` names the five sizes that all screens share, in dp. A page keeps 16 from the edge, and its text never runs wider than 640. There is one column, also on a tablet. A card has the 18 radius. A tile and a field have 12 (a field on the web has 8). Everything one can press is at least 48 high (in the web companion 44).
 
 ### Parts
 - **Bar at the top:** on every screen, in Atlantic, also behind the phone's status bar. It has the title and, after Connect and Pair, the state of the connection as a word on a light pill: Live, Connecting, Resyncing, Not connected, Not paired. A screen opened from another one also has "Back", and an open app a second line with the time of its last update.
-- **Bar at the bottom:** "Cards" and "Settings" in equal halves; the current one is a raised pill in the colour of a card. The number of cards that need the owner is a round badge beside "Cards" and is read out with it ("Cards, 2 need you"). The bar is not there on an open card, during Connect and Pair, and while the keyboard is open.
-- **Card:** by day it has Android's own shadow, tinted Atlantic. In the dark, and when it needs nothing any more, it has a line of 1 dp instead.
+- **Bar at the bottom:** "Cards" and "Settings" in equal halves; the current one is a pill drawn like a card. The number of cards that need the owner is a round badge beside "Cards" and is read out with it ("Cards, 2 need you"). The bar is not there on an open card, during Connect and Pair, and while the keyboard is open.
+- **Card:** by day it has Android's own shadow, tinted Atlantic from Android 9 on. In the dark, and when it needs nothing any more, it has a line of 1 dp instead.
 - **Tile:** flat `wash`, as on the web, with 12 inside. Up to three figures stand in a row, in equal columns; one that does not fit there gets a row of its own.
 - **Button:** the four kinds above, called `Primary`, `Default` (outline), `Borderless` (ghost) and `Danger` (destructive); always a full pill. A press makes it 4% smaller. A paused button is drawn at 45%; a screen reader calls it disabled, and it keeps the keyboard's focus.
 - **Field:** its name stands above it, a hint below. A mistake takes the place of the hint and is read out.
