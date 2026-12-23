@@ -20,6 +20,19 @@ PROXY_DIGEST = hashlib.sha256(PROXY_VALUE.encode()).hexdigest()
 OWNER = {"X-Nous-Owner-Secret": OWNER_VALUE}
 PROXY = {"X-Nous-Proxy-Secret": PROXY_VALUE}
 FORBIDDEN = {"error": "forbidden"}
+CHAT_PROOF = {
+    "error": {
+        "code": "OWNER_PROOF_REQUIRED",
+        "message": "This needs the owner's sign-in. Use the web companion through the login page.",
+    }
+}
+
+
+def forbidden_of(path: str) -> dict[str, object]:
+    """The answer to a call with no proof: the chat routes answer with a code, every other owner route plainly."""
+    return CHAT_PROOF if path.startswith("/conversation") else FORBIDDEN
+
+
 NOT_JSON = {"error": "Content-Type must be application/json"}
 JUDGE_SECOND_OFF = {"error": "The second judge's settings are off on this server.", "enabled": False}
 TOOL_LOADING_OFF = {"error": "Tool loading is off on this server.", "enabled": False}
@@ -167,6 +180,10 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
     ("POST", "/admin/search-weights"): (b'{"vector_weight": "x"}', 400, {"error": "vector_weight must be a number"}),
     ("POST", "/admin/said-date"): (b'{"enabled": "yes"}', 400, {"error": "enabled must be true or false"}),
     ("POST", "/undo/snapshots/abc/restore"): (b"{}", 503, {"error": "Undo journal not enabled"}),
+    # F127: the owner's chat, switched off (the default)
+    ("POST", "/conversation/messages"): (b'{"text": "hi"}', 404, None),
+    ("POST", "/conversation/messages/1/stop"): (b"{}", 404, None),
+    ("POST", "/conversation/new"): (b"{}", 404, None),
     # F114: the goal changes, with goals off (the default)
     **{
         ("POST", path): (b"{}", 503, {"error": "goals are off", "goals_enabled": False})
@@ -334,6 +351,12 @@ GOAL_ROUTE_SET = {
         if path.startswith("/goals") and "/tools/" not in path
     },
 }
+CHAT_ROUTE_SET = {
+    ("GET", "/conversation/messages"),
+    ("POST", "/conversation/messages"),
+    ("POST", "/conversation/messages/{id}/stop"),
+    ("POST", "/conversation/new"),
+}
 INTENTION_ROUTE_SET = {
     ("POST", "/intentions/proposals/{id}/decide"),
     ("POST", "/intentions/questions/answer"),
@@ -398,6 +421,7 @@ REST_ROUTE_SET = {
     ("POST", "/a2ui/devices/pairings"),
     ("GET", "/a2ui/devices"),
     ("DELETE", "/a2ui/devices/{id}"),
+    ("PUT", "/a2ui/devices/{id}/chat"),
 }
 
 
@@ -443,7 +467,7 @@ async def test_an_owner_setting_route_without_a_secret_is_403(tmp_path, method: 
     as_json = await _send(app, method, path, json={})
     not_json = await _send(app, method, path, content=b"not json")
     assert (as_json.status_code, not_json.status_code) == (403, 403)
-    assert as_json.json() == not_json.json() == FORBIDDEN
+    assert as_json.json() == not_json.json() == forbidden_of(path)
 
 
 @pytest.mark.parametrize(("method", "path"), list(OWNER_ROUTES))
@@ -458,7 +482,7 @@ async def test_with_no_digest_each_owner_route_is_403_even_with_a_header(
     probe, _status, _body = OWNER_ROUTES[(method, path)]
     app = _rest_app(tmp_path, owner=False, proxy=False)
     response = await _send(app, method, path, content=probe, headers=headers)
-    assert (response.status_code, response.json()) == (403, FORBIDDEN)
+    assert (response.status_code, response.json()) == (403, forbidden_of(path))
 
 
 @pytest.mark.parametrize(("method", "path"), list(OWNER_ROUTES))
@@ -485,7 +509,7 @@ async def test_each_owner_setting_route_against_each_proof(
     elif "X-Nous-Proxy-Secret" in headers:
         assert (response.status_code, response.json()) == (415, NOT_JSON)
     else:
-        assert (response.status_code, response.json()) == (403, FORBIDDEN)
+        assert (response.status_code, response.json()) == (403, forbidden_of(path))
 
 
 async def test_a_proxy_call_with_no_body_still_needs_the_json_media_type(tmp_path) -> None:
@@ -551,7 +575,7 @@ async def test_each_guarded_read_against_each_proof(
         if body is not None:
             assert response.json() == body
     else:
-        assert (response.status_code, response.json()) == (403, FORBIDDEN)
+        assert (response.status_code, response.json()) == (403, forbidden_of(path))
 
 
 @pytest.mark.parametrize("path", list(GUARDED_READS))
@@ -587,6 +611,14 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | JUDGE_SECOND_ROUTE_SET
         | TOOL_LOADING_ROUTE_SET
     )
+    # The chat routes also admit a phone the owner allowed: OwnerGuard.chat_route, not the owner-only guard.
+    chat_guarded = {
+        (method, route.path)
+        for route in app.routes
+        if getattr(route, "methods", None) and getattr(route.endpoint, "chat_guarded", False)
+        for method in route.methods - {"HEAD"}
+    }
+    assert chat_guarded == CHAT_ROUTE_SET
     assert len(GOAL_ROUTE_SET) == 33
     assert len(AUTONOMY_ROUTE_SET) == 17
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
@@ -647,8 +679,40 @@ def test_the_device_routes_are_mounted_only_with_the_companion_on(tmp_path) -> N
         "/a2ui/devices/redeem",
         "/a2ui/devices/unpair",
         "/a2ui/devices/{id}",
+        "/a2ui/devices/{id}/chat",
         "/a2ui/devices",
     }
+
+
+def test_the_app_ends_a_phones_chat_first_on_a_revoke_and_on_the_switch_off(tmp_path, monkeypatch) -> None:
+    from nous.api import rest
+
+    build, built = rest.build_device_routes, {}
+
+    def spy(**kwargs: object) -> list:
+        built.update(kwargs)
+        return build(**kwargs)
+
+    monkeypatch.setattr(rest, "build_device_routes", spy)
+    denied = _rest_app(tmp_path).state.owner_chat.device_denied
+    hooks = built["store"].revoke_hooks
+    assert hooks[0] == denied  # before the hooks that wait for the database
+    assert [hook.__name__ for hook in hooks[1:]] == ["drop_device_window", "drop_device_push"]
+    assert built["on_chat_denied"] == denied
+
+
+async def test_a_device_token_is_looked_up_only_with_the_companion_on(tmp_path) -> None:
+    from nous.api.rest import create_app
+    from nous.config import Settings
+
+    phone = {"X-Nous-Device-Token": "nd1_" + "A" * 43}
+    stand_in = SimpleNamespace()
+    off = Settings(_env_file=None, workspace_dir=str(tmp_path), a2ui_enabled=False)
+    app = create_app(stand_in, stand_in, SimpleNamespace(schedules=None), stand_in, stand_in, off)
+    refused = await _send(app, "GET", "/conversation/messages", headers=phone)
+    assert (refused.status_code, refused.json()) == (403, CHAT_PROOF)
+    # with it on the store is asked, which has no database here
+    assert (await _send(_rest_app(tmp_path), "GET", "/conversation/messages", headers=phone)).status_code == 503
 
 
 def _unconfigured_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:

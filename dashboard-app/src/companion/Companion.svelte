@@ -6,13 +6,15 @@
   // surface ids to 'overview'. The hashchange listener is removed with the
   // shell, so mounts (tests, HMR) never stack listeners.
   import { onMount, tick } from 'svelte';
+  import { chat } from './talk.svelte';
+  import Chat from './Chat.svelte';
   import { resolveDynamic, toDisplayString } from './functions';
   import InstallPrompt from './InstallPrompt.svelte';
   import Renderer from './Renderer.svelte';
   import { store } from './store.svelte';
   import { transport } from './transport';
 
-  type View = { view: 'feed' } | { view: 'surface'; id: string };
+  type View = { view: 'feed' } | { view: 'chat' } | { view: 'surface'; id: string };
 
   function parseHash(): View {
     const h = location.hash;
@@ -21,6 +23,7 @@
     // redirects into the latter.
     const m = /^#\/[sa]\/(.+)$/.exec(h);
     if (m) return { view: 'surface', id: decodeURIComponent(m[1]) };
+    if (h === '#/chat') return { view: 'chat' };
     return { view: 'feed' };
   }
 
@@ -253,12 +256,26 @@
       else if (listEl?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
     };
     mq?.addEventListener?.('change', onMq);
+    // The chat's switch is on the server. Asked again when the page is looked at, so turning it on needs no reload.
+    const onVisible = () => {
+      if (document.visibilityState !== 'hidden' && store.connection !== 'refused') void chat.probe();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     void transport.connect();
+    void chat.probe();
+    const again = setInterval(onVisible, 30000); // until the chat has answered once; then probe() does nothing
     return () => {
+      clearInterval(again);
+      document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('hashchange', onHash);
       mq?.removeEventListener?.('change', onMq);
       transport.stop();
     };
+  });
+
+  // A page that could not ask at its start (no connection) asks when the card stream opens.
+  $effect(() => {
+    if (store.connection === 'live') void chat.probe();
   });
 
   const feed = $derived(store.ordered());
@@ -333,6 +350,33 @@
      navy under the (white) status-bar text; it is the top safe-area inset
      tall, so 0 in a browser tab. -->
 <svelte:window onkeydown={onKeydown} />
+
+{#snippet places()}
+  <nav class="places" aria-label="Cards or chat">
+    <a href="#/" class:active={route.view !== 'chat'} aria-current={route.view !== 'chat' ? 'page' : undefined}>
+      Cards{#if route.view === 'chat' && !hasList && raised.length > 0}<span class="count" aria-hidden="true"
+          >{raised.length}</span
+        ><span class="sr">, {raised.length} from Nous</span>{/if}
+    </a>
+    <a href="#/chat" class:active={route.view === 'chat'} aria-current={route.view === 'chat' ? 'page' : undefined}>
+      Chat
+    </a>
+  </nav>
+{/snippet}
+
+{#snippet card(id: string)}
+  {@const surface = store.find(id)}
+  {#if surface}
+    <section class="surface linked" data-theme={surface.theme || null} aria-label={chipName(surface) || surface.title || chipLabel(surface)}>
+      <a
+        class="permalink"
+        href={'#/s/' + encodeURIComponent(id)}
+        aria-label={'Open ' + (chipName(surface) || chipLabel(surface)) + ' on its own'}>Open</a
+      >
+      <Renderer surfaceId={id} componentId="root" />
+    </section>
+  {/if}
+{/snippet}
 <div class="status-fill" aria-hidden="true"></div>
 <div class="app" class:wide class:with-list={wide && hasList}>
   <header class="rail" inert={drawerUp ? true : undefined}>
@@ -351,8 +395,11 @@
       {/if}
       {#if barTitle}
         <span class="bar-title" class:kind={focused && !chipName(focused)}>{barTitle}</span>
+      {:else if chat.available && !wide}
+        {@render places()}
       {:else}
         <a class="brand" href="#/">Nous <span>Companion</span></a>
+        {#if chat.available && !hasList}{@render places()}{/if}
       {/if}
       <span class="conn {store.connection}">{store.connection}</span>
     </div>
@@ -372,6 +419,9 @@
       bind:this={listEl}
     >
       <a class="chip" class:active={route.view === 'feed'} href="#/" onclick={closeDrawer}>Home</a>
+      {#if chat.available}
+        <a class="chip" class:active={route.view === 'chat'} href="#/chat" onclick={closeDrawer}>Chat</a>
+      {/if}
       {#if raised.length > 0}
         <p class="group">From Nous</p>
         {#each raised as surface (surface.surfaceId)}
@@ -418,14 +468,26 @@
     </nav>
   {/if}
 
-  <div class="shell" inert={drawerUp ? true : undefined}>
+  <div class="shell" class:chatting={route.view === 'chat'} inert={drawerUp ? true : undefined}>
     <InstallPrompt />
 
     <main>
-      {#if route.view === 'surface'}
+      {#if store.skipped > 0}
+        <p class="skipped" role="status">{store.skipped === 1 ? '1 card' : `${store.skipped} cards`} could not be loaded.</p>
+      {/if}
+      {#if store.connection === 'refused'}
+        <p class="empty" role="status">
+          Nous refused this page. Open the companion through your login page.
+        </p>
+        <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
+      {:else if route.view === 'chat'}
+        <Chat {card} />
+      {:else if route.view === 'surface'}
         {#if focused}
           <section class="surface" data-theme={focused.theme || null} aria-label={focused.surfaceId}>
-            <Renderer surfaceId={focused.surfaceId} componentId="root" />
+            {#key focused.surfaceId}
+              <Renderer surfaceId={focused.surfaceId} componentId="root" />
+            {/key}
           </section>
         {:else}
           <p class="empty">
@@ -442,14 +504,7 @@
         <!-- With a list, the composed apps are rows below; a lone surface is
              shown in full whatever it is. -->
         {#each hasList ? raised : feed as surface (surface.surfaceId)}
-          <section class="surface linked" data-theme={surface.theme || null} aria-label={surface.surfaceId}>
-            <a
-              class="permalink"
-              href={'#/s/' + encodeURIComponent(surface.surfaceId)}
-              aria-label={'Open ' + (chipName(surface) || chipLabel(surface)) + ' on its own'}
-            >Open</a>
-            <Renderer surfaceId={surface.surfaceId} componentId="root" />
-          </section>
+          {@render card(surface.surfaceId)}
         {/each}
         {#if hasList && microApps.length > 0}
           <section class="apps" aria-labelledby="apps-heading">
@@ -494,6 +549,11 @@
     padding: env(safe-area-inset-top) calc(1rem + env(safe-area-inset-right)) 0
       calc(1rem + env(safe-area-inset-left));
   }
+  @media (max-height: 480px) {
+    .rail {
+      position: static;
+    }
+  }
   .status-fill {
     position: fixed;
     top: 0;
@@ -525,6 +585,9 @@
     display: flex;
     flex-direction: column;
     gap: 1rem;
+  }
+  .shell.chatting {
+    padding-bottom: 0; /* the field stands at the very end and keeps the safe area itself */
   }
   /* Wide, with a list: the bar across the top, the list down the left. */
   .app.with-list {
@@ -560,6 +623,46 @@
     font-size: 1.05rem;
     letter-spacing: -0.01em;
   }
+  /* Cards or Chat: the white raised pill marks where you are, as in the list. */
+  .places {
+    display: flex;
+    flex: none;
+    gap: 2px;
+  }
+  .places a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 44px;
+    padding: 0 min(0.85rem, 3.5vw); /* large text on a small phone */
+    box-sizing: border-box;
+    border-radius: 999px;
+    color: var(--rail-ink);
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-decoration: none;
+    transition: background var(--transition);
+  }
+  .places a:hover {
+    background: var(--rail-lift);
+  }
+  .places a.active {
+    background: var(--tab-active-bg);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: var(--tab-active-shadow);
+  }
+  .places a:focus-visible {
+    outline: 2px solid var(--rail-focus);
+    outline-offset: 2px;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
   .brand:focus-visible,
   .conn:focus-visible,
   .menu:focus-visible {
@@ -571,7 +674,11 @@
      matters (never colour alone: the word is the state). */
   .conn {
     margin-left: auto;
-    flex: none;
+    flex: 0 1 auto; /* on the narrowest phone it gives way to the two places */
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 0.75rem;
     font-weight: 600;
     padding: 0.15rem 0.65rem;
@@ -579,10 +686,14 @@
     background: var(--rail-ink);
     color: var(--rail);
   }
+  .bar-title ~ .conn {
+    flex: none; /* a long title gives way, not the state */
+  }
   .conn.live {
     color: var(--ok);
   }
   .conn.error,
+  .conn.refused,
   .conn.resyncing {
     color: var(--warn);
   }
@@ -833,6 +944,12 @@
     outline-offset: 2px;
     border-radius: 6px;
   }
+  .skipped {
+    margin: 0;
+    color: var(--warn);
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
   .empty {
     color: var(--muted);
     text-align: center;
@@ -840,5 +957,25 @@
   }
   .empty a {
     color: var(--accent);
+  }
+  .again {
+    display: block;
+    margin: -1.5rem auto 0;
+    min-height: var(--tap-min);
+    padding: 0.45rem 1.1rem;
+    font: inherit;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--ctl-border);
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .again:hover {
+    border-color: var(--accent);
+  }
+  .again:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 </style>

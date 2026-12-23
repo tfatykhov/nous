@@ -29,11 +29,12 @@ export type BlockNode =
   | { type: 'list'; ordered: boolean; items: InlineNode[][] }
   | { type: 'codeblock'; value: string; lang?: string };
 
-const UNORDERED = /^\s*[-*+]\s+(.*)$/;
-const ORDERED = /^\s*\d+[.)]\s+(.*)$/;
-const HEADING = /^(#{1,6})\s+(.*)$/;
+// Reading time stays in step with the length of the text: `(?!\s)` keeps
+// `\s+` from scanning the same spaces again.
+const UNORDERED = /^\s*[-*+]\s+(?!\s)(.*)$/;
+const ORDERED = /^\s*\d+[.)]\s+(?!\s)(.*)$/;
+const HEADING = /^(#{1,6})\s+(?!\s)(.*)$/;
 const FENCE = /^\s*```(.*)$/;
-const LINK = /^\[([^\]]*)\]\(([^)]*)\)/;
 
 export function parseInline(src: string): InlineNode[] {
   const out: InlineNode[] = [];
@@ -45,6 +46,8 @@ export function parseInline(src: string): InlineNode[] {
     }
   };
 
+  let close = -2;
+  let paren = -2;
   let i = 0;
   while (i < src.length) {
     const rest = src.slice(i);
@@ -60,18 +63,23 @@ export function parseInline(src: string): InlineNode[] {
       }
     }
 
-    if (rest[0] === '[') {
-      const match = LINK.exec(rest);
-      if (match) {
-        flush();
-        const label = parseInline(match[1]);
-        const href = match[2].trim();
-        // Scheme gate at PARSE time: a javascript:/data: href never becomes a
-        // link node at all, so no renderer can accidentally honour it.
-        if (isSafeUrl(href)) out.push({ type: 'link', href, children: label });
-        else out.push(...label);
-        i += match[0].length;
-        continue;
+    // Link text up to 300 characters and address up to 2,000 (longer stays plain
+    // text). The nearest `]` and `)` are remembered, so no mark is searched twice.
+    if (src[i] === '[') {
+      close = close === -1 || close > i ? close : src.indexOf(']', i + 1);
+      if (close > 0 && close - i <= 301 && src[close + 1] === '(') {
+        paren = paren === -1 || paren > close + 1 ? paren : src.indexOf(')', close + 2);
+        if (paren > 0 && paren - close <= 2002) {
+          flush();
+          const label = parseInline(src.slice(i + 1, close));
+          const href = src.slice(close + 2, paren).trim();
+          // Scheme gate at PARSE time: a javascript:/data: href never becomes a
+          // link node at all, so no renderer can accidentally honour it.
+          if (isSafeUrl(href)) out.push({ type: 'link', href, children: label });
+          else out.push(...label);
+          i = paren + 1;
+          continue;
+        }
       }
     }
 

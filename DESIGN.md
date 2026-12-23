@@ -281,7 +281,7 @@ components:
 
 Three surfaces share one world. The dashboard is a nineteen-screen reading room for one expert reader; the companion is a phone-first column of cards the agent composes; the Android app shows the same cards on a phone. All sit on a cool chart-paper ground with white rounded cards, deep Atlantic-blue navigation, and dark ink. There is one look and no look switch; the Android app also has a dark one, which follows the phone. The last section, [Android app](#android-app), says what else differs there.
 
-Meaning is carried by plain words and colour. A turn is tinted with the colour of the frame the agent was in, the frame is named in a word, and a frame change is said in one sentence with its reason. A status is a word in a tinted pill. Nothing is encoded in an invented symbol.
+Meaning is carried by plain words and colour. A turn is tinted with the colour of the frame the agent was in, the frame is named in a word, and a frame change is said in one sentence with its reason. A status is a word in a tinted pill. Nothing is encoded in an invented symbol. The app icon is the one picture: a capital N whose right leg is an amber bookmark ribbon, chosen by the owner on 2026-12-22.
 
 The finish is smooth and rounded: pill controls, soft single shadows, round handles and dots. Dense data stays dense inside that finish: tables keep 13px text in rows of about 32px, numbers align in tabular figures, and the Overview keeps its timeline compact, below the cards that say what needs the reader.
 
@@ -459,6 +459,7 @@ The Graph screen draws memory as one mass in three dimensions (`lib/viz/BrainGra
 - **Surface list:** the rail's treatment: Home, then "From Nous" and "Apps" under 11px headings, 14px medium items on a 10px radius, hover lifts the ground, and the current one is the white raised pill. "Close all apps" sits at the foot; armed, it turns to the light pill and its words change.
 - **Surface:** a white 18px card with the card shadow and about 18px padding; nested cards and evidence tiles are a wash at 12px with no shadow.
 - **Tabs:** pill segments on a wash track, the active one raised.
+- **Chat:** while the chat is switched on, two words in the bar, Cards and Chat, take the product name's place on a phone; the current one is the white raised pill. The owner's messages are white cards at the right, at most 85% of the column; what Nous says is set on the page itself at a reading measure, so a card it shows is never a card inside a card. A new chat is a word between two rules. The message field stays at the foot of the page with one filled button, Send or Stop, in one width; while there is a draft and a reply runs, a quiet Stop stands beside Send; a state is a word in the line under the field or under the message.
 - **Legacy themes:** the companion also carries six legacy themes kept unchanged (`nous-dark`, `alpine-dusk`, `harbor`, `paper`, `signal`, `report`). They are not part of this world, and nothing in this document describes them.
 - **Parity:** the companion keeps its own stylesheet; `companionParity.test.ts` fails when a value it shares with the dashboard drifts.
 

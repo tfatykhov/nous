@@ -366,7 +366,7 @@ describe('Companion shell — the first screen', () => {
     seed('nous:chat:micro_app:ccc003', 0, undefined, 'Trip Plan');
     const { container } = render(Companion);
     const full = [...container.querySelectorAll('main section.surface')].map((s) => s.getAttribute('aria-label'));
-    expect(full).toEqual(['nous:sweep:decision_sweep:bbb002']);
+    expect(full).toEqual(['decisions']);
     const rows = [...container.querySelectorAll('main .apps a.app-row')];
     // the whole name, not the list's cut one
     expect(rows.map((r) => r.querySelector('.app-name')?.textContent)).toEqual([title, 'Trip Plan']);
@@ -379,7 +379,7 @@ describe('Companion shell — the first screen', () => {
     seed('nous:future:some_new_ask:bbb002');
     const { container } = render(Companion);
     const full = [...container.querySelectorAll('main section.surface')].map((s) => s.getAttribute('aria-label'));
-    expect(full).toEqual(['nous:future:some_new_ask:bbb002']);
+    expect(full).toEqual(['some_new_ask']);
   });
 
   it('a lone app is shown in full: there is no list to open it from', () => {
@@ -441,6 +441,52 @@ describe('Companion shell — #/a/ route alias', () => {
     const sections = container.querySelectorAll('section.surface');
     expect(sections.length).toBe(1);
     expect(sections[0].getAttribute('aria-label')).toBe('nous:chat:micro_app:aaa001');
+  });
+});
+
+describe('Companion shell — one card never inherits another card\'s state', () => {
+  function seedApp(surfaceId: string, extra: Record<string, unknown>[] = []) {
+    store.apply(null, {
+      version: 'v1.0',
+      createSurface: {
+        surfaceId,
+        catalogId: 'nous-core',
+        // Every app uses the same part ids (compose.py).
+        components: [
+          { id: 'root', component: 'Column', children: ['footer', ...extra.map((e) => e.id)] },
+          { id: 'footer', component: 'AppFooter', refineOptions: [], showRefresh: true },
+          ...extra,
+        ],
+        dataModel: {},
+        metadata: { extensions: { com_nous_nonce: 'n-' + surfaceId } },
+      },
+    } as never);
+  }
+
+  it('an armed "sure? close" does not follow the person to the next app', async () => {
+    seedApp('nous:chat:micro_app:aaa001');
+    seedApp('nous:chat:micro_app:bbb002');
+    location.hash = '#/s/nous%3Achat%3Amicro_app%3Aaaa001';
+    const { getByText, queryByText } = render(Companion);
+    await fireEvent.click(getByText('close'));
+    expect(getByText('sure? close')).toBeTruthy();
+
+    location.hash = '#/s/nous%3Achat%3Amicro_app%3Abbb002';
+    await settle();
+    expect(queryByText('sure? close')).toBeNull();
+    expect(getByText('close')).toBeTruthy();
+  });
+
+  it('a card replaced under the same id keeps its elements (typed text, scroll, video survive)', async () => {
+    seedApp('nous:chat:micro_app:aaa001');
+    location.hash = '#/s/nous%3Achat%3Amicro_app%3Aaaa001';
+    const { container } = render(Companion);
+    const before = container.querySelector('.app-footer');
+    expect(before).not.toBeNull();
+
+    seedApp('nous:chat:micro_app:aaa001'); // same-id createSurface = replacement
+    await settle();
+    expect(container.querySelector('.app-footer')).toBe(before);
   });
 });
 
@@ -1028,6 +1074,19 @@ describe('Companion shell — the Atlantic-blue bar on chart paper (PR 6)', () =
     expect(conn?.classList.contains('live')).toBe(true);
   });
 
+  it('says how many cards could not be loaded, and nothing when none', async () => {
+    seed('nous:chat:micro_app:aaa001');
+    const { container } = render(Companion);
+    expect(container.querySelectorAll('.conn')).toHaveLength(1);
+    store.skipped = 1;
+    await tick();
+    expect(container.querySelector('.skipped')?.textContent).toBe('1 card could not be loaded.');
+    store.skipped = 2;
+    await tick();
+    expect(container.querySelector('.skipped')?.textContent).toBe('2 cards could not be loaded.');
+    store.skipped = 0;
+  });
+
   it('the permalink is the word "Open", not a glyph, and its name starts with that word', () => {
     seed('nous:chat:micro_app:aaa001');
     const { container } = render(Companion);
@@ -1080,5 +1139,35 @@ describe('Companion shell — the status bar of an installed app stays on navy (
     seed('nous:chat:micro_app:aaa001');
     const { container } = render(Companion);
     expect(container.querySelector('.status-fill')?.getAttribute('aria-hidden')).toBe('true');
+  });
+});
+
+describe('Companion shell — refused by the server', () => {
+  const SENTENCE = 'Nous refused this page. Open the companion through your login page.';
+
+  it('says one sentence in place of the empty feed text, with the state as a word', () => {
+    store.connection = 'refused';
+    const { container } = render(Companion);
+    const text = container.querySelector('main [role="status"]')?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(text).toBe(SENTENCE);
+    expect(container.querySelector('main button')?.textContent).toBe('Try again');
+    expect(container.querySelector('main [role="status"]')).not.toBeNull();
+    expect(container.querySelector('.conn')?.textContent).toBe('refused');
+  });
+
+  it('says it for a direct link too, not "Surface not found"', () => {
+    location.hash = '#/s/gone';
+    store.connection = 'refused';
+    const { container } = render(Companion);
+    const text = container.querySelector('main [role="status"]')?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(text).toBe(SENTENCE);
+    expect(container.querySelector('main button')?.textContent).toBe('Try again');
+  });
+
+  it('hides cards that are still in the store', () => {
+    seed('nous:chat:micro_app:aaa001');
+    store.connection = 'refused';
+    const { container } = render(Companion);
+    expect(container.querySelector('main .surface')).toBeNull();
   });
 });

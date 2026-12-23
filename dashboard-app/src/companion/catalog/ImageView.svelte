@@ -3,11 +3,14 @@
   // needs renaming); `variant` is a size hint, mapped to a box per the
   // catalog's enum. `description` is accessibility text — when the agent
   // omits it the image is treated as decorative (alt="") rather than being
-  // given a junk label.
+  // given a junk label. An address on another host shows a button first
+  // (RemoteGate): nothing is requested from it until the press.
   import { store } from '../store.svelte';
   import { flexGrow, resolveDynamic, toDisplayString } from '../functions';
   import type { Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
+  import { foreignHost } from '../remote';
+  import RemoteGate from './RemoteGate.svelte';
 
   let {
     surfaceId,
@@ -34,17 +37,25 @@
   const description = $derived(toDisplayString(resolveDynamic(comp.description, ctx)));
   const fit = $derived(OBJECT_FIT[comp.fit as string] ?? 'fill');
   const variant = $derived(typeof comp.variant === 'string' ? comp.variant : 'mediumFeature');
+  const host = $derived(url ? foreignHost(url) : null);
 </script>
 
 {#if url}
-  <img
-    class="img {variant}"
-    src={url}
-    alt={description}
-    style:object-fit={fit}
-    style:flex-grow={flexGrow(comp.weight)}
-    loading="lazy"
-  />
+  <RemoteGate what="picture" hosts={host ? [host] : []} key={url} size={variant} about={description} grow={flexGrow(comp.weight)}>
+    {#snippet children(focusAfterPress)}
+      <img
+        class="img {variant}"
+        src={url}
+        alt={description}
+        tabindex="-1"
+        style:object-fit={fit}
+        style:flex-grow={flexGrow(comp.weight)}
+        loading="lazy"
+        referrerpolicy="no-referrer"
+        {@attach focusAfterPress}
+      />
+    {/snippet}
+  </RemoteGate>
 {/if}
 
 <style>

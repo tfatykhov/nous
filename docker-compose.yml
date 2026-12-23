@@ -50,8 +50,9 @@ services:
     # Reap orphaned children (git, chrome, sleep ...): python as PID 1 never does, and they piled up as zombies.
     init: true
     # Time to stop before Docker kills the process: at shutdown Nous lets requests in flight finish (an outside
-    # judge's request can take up to 15 s), which Docker's default of 10 s would cut off.
-    stop_grace_period: 30s
+    # judge's request can take up to 15 s), and ends the ones still open 15 s into the stop (GRACEFUL_SHUTDOWN_SECONDS
+    # in nous/main.py), so its own shutdown, with up to 5 s for turns that were ended, has time to run.
+    stop_grace_period: 60s
     # F100 browser_task: the egress filter (iptables owner match on the nous-browser user) needs NET_ADMIN.
     # Without it the browser task refuses to start.
     cap_add:
@@ -314,8 +315,8 @@ services:
       - NOUS_A2UI_ANDROID_PACKAGE=${NOUS_A2UI_ANDROID_PACKAGE:-us.fatykhov.nous.companion}
       - NOUS_A2UI_PUSH_TIMEOUT_SECONDS=${NOUS_A2UI_PUSH_TIMEOUT_SECONDS:-10}
       - NOUS_A2UI_PUSH_MAX_INSTALLATIONS=${NOUS_A2UI_PUSH_MAX_INSTALLATIONS:-10}
-      # Card pings on Telegram. Off = push only; Telegram still fires for any card push would not carry.
-      - NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=${NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED:-false}
+      # Card pings on Telegram. Off = a pushed card is announced on Telegram only when no phone accepted the push.
+      - NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=${NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED:-true}
       # Weekly spot-check card (Mondays from 09:00 UTC): a sample of finished subtasks whose own check passed.
       - NOUS_CHECK_AUDIT_ENABLED=${NOUS_CHECK_AUDIT_ENABLED:-false}
       - NOUS_CHECK_AUDIT_SIZE=${NOUS_CHECK_AUDIT_SIZE:-5}

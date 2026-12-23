@@ -42,6 +42,7 @@ from nous.storage.migrator import run_migrations
 
 if TYPE_CHECKING:
     from nous.a2ui.service import SurfaceService
+    from nous.api.owner_chat import OwnerChat
     from nous.cognitive.ledger_store import LedgerStore
     from nous.heart.result_reconciler import TerminalSubtaskReconciler
 
@@ -53,6 +54,9 @@ _RETENTION_SWEEP_INTERVAL_SECONDS = 86400
 _EXECUTION_LEDGER_RETRY_SECONDS = 60
 # F108: seconds shutdown waits for the work-view writer's pending rows before the pool closes.
 _WORK_VIEW_DRAIN_SECONDS = 5.0
+# Seconds into a stop at which uvicorn ends the requests still open (a live stream, a waiting read), so the server's
+# own shutdown below has time to run. docker-compose.yml's stop_grace_period leaves room for this and the shutdown.
+GRACEFUL_SHUTDOWN_SECONDS = 15
 
 
 async def _execution_ledger_maintenance_loop(
@@ -407,6 +411,25 @@ async def _promise_gate_log_retention_loop(settings: Settings, database: Databas
         except Exception:
             # WARNING, not DEBUG: a sweep that keeps failing lets the log grow without bound.
             logger.warning("F111: promise_gate_log retention sweep failed", exc_info=True)
+
+
+async def _owner_chat_retention_loop(owner_chat: OwnerChat) -> None:
+    """F127: delete the owner chat's messages past a year, at startup and then daily, the switch on or off."""
+    first = True
+    while True:
+        try:
+            if first:
+                first = False
+            else:
+                await asyncio.sleep(_RETENTION_SWEEP_INTERVAL_SECONDS)
+            logger.info("F127: chat retention sweep deleted %d message(s)", await owner_chat.sweep())
+        except asyncio.CancelledError:
+            if cancel_requested():
+                break
+            logger.exception("F127: chat retention sweep was cancelled from within; the loop continues")
+        except Exception as exc:
+            # WARNING, by class only: the error text of the database may quote what it holds.
+            logger.warning("F127: chat retention sweep failed (%s)", type(exc).__name__)
 
 
 async def _a2ui_sweep_loop(settings: Settings, surface_service: SurfaceService) -> None:
@@ -2635,9 +2658,18 @@ async def shutdown_components(components: dict) -> None:
         except (asyncio.CancelledError, Exception):
             pass
     _runner = components.get("runner")
-    _ledger_tasks = [t for t in getattr(_runner, "_ledger_pending_tasks", ()) if not t.done()]
-    if _ledger_tasks:
-        await asyncio.wait(_ledger_tasks, timeout=5)
+    # Turns that a stop cut off: a turn is waited for until its post_turn task exists, and then that task, so the
+    # list is read again after each wait.
+    try:
+        async with asyncio.timeout(5):
+            while _ledger_tasks := [
+                t
+                for t in (*getattr(_runner, "_ledger_pending_tasks", ()), *getattr(_runner, "_turns_pending", ()))
+                if not t.done()
+            ]:
+                await asyncio.wait(_ledger_tasks)
+    except TimeoutError:
+        pass
 
     # F091: stop the retrieval-log retention sweep and unregister the sink so a
     # restarted process never writes through a logger bound to a closed pool.
@@ -2815,6 +2847,10 @@ def build_app(settings: Settings) -> Starlette:
         # Armed only once startup is done: a slow startup is not a stall.
         watchdog = start_event_loop_watchdog(settings)
         app.state.entry_notice_task = _start_entry_notice(app, settings)
+        # The migrations ran in create_components; the first sweep runs in this task, not before the app serves.
+        app.state.chat_retention_task = asyncio.create_task(
+            _owner_chat_retention_loop(app.state.owner_chat), name="owner-chat-retention"
+        )
         try:
             yield
         finally:
@@ -2822,9 +2858,11 @@ def build_app(settings: Settings) -> Starlette:
             # process-global and must not outlive the app it guards.
             await stop_event_loop_watchdog(watchdog)
             await _stop_task(app.state.entry_notice_task)
+            await _stop_task(app.state.chat_retention_task)  # before the database closes
             await _entry_notice_at_shutdown(app, settings)
 
         # Shutdown (reverse order)
+        await app.state.owner_chat.close()  # F127: its turns use every component below
         # MCP session manager cleanup (F25)
         mcp_manager = getattr(app.state, "mcp_manager", None)
         if mcp_manager:
@@ -2889,6 +2927,7 @@ def build_app(settings: Settings) -> Starlette:
                         brain=components["brain"],
                         heart=components["heart"],
                         settings=settings,
+                        guest_session=app.state.owner_chat.guest_session,
                     )
                     app.state.mcp_manager = _mcp_manager
                 await _mcp_manager.handle_request(scope, receive, send)
@@ -2969,6 +3008,7 @@ def main() -> None:
         host=settings.host,
         port=settings.port,
         log_level=settings.log_level,
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
     )
 
 

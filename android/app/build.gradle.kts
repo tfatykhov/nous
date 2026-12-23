@@ -1,5 +1,3 @@
-import java.util.Base64
-
 // `:app` — Nous Companion for Android (spec §7). Compose UI over `:core`.
 // Compiled and tested in CI (Temurin 21 + Android SDK); this module is
 // excluded from the build on a machine without an SDK.
@@ -8,10 +6,6 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
-
-// `java` is the JavaPluginExtension throughout an AGP script, so the JDK
-// class is imported by name above instead of qualified inline.
-fun decodeBase64(s: String): ByteArray = Base64.getDecoder().decode(s)
 
 android {
     namespace = "us.fatykhov.nous.companion"
@@ -23,32 +17,15 @@ android {
         targetSdk = 37
         // 1000 + CI run number, so a local build (versionCode 1) never installs over a CI build.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.plus(1000)) ?: 1
+        // The release tag in android.yml is the same text; its job `release` compares the two.
         versionName = System.getenv("GITHUB_RUN_NUMBER")?.let { "0.1.$it-beta" } ?: "0.1.0-local"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // Beta signing key from CI secrets when present (spec §11); never committed.
-    val betaKeystoreB64 = System.getenv("ANDROID_BETA_KEYSTORE_B64")
-    val betaKeystorePassword = System.getenv("ANDROID_BETA_KEYSTORE_PASSWORD")
-    if (!betaKeystoreB64.isNullOrEmpty() && !betaKeystorePassword.isNullOrEmpty()) {
-        val ks = layout.buildDirectory.file("beta.jks").get().asFile
-        ks.parentFile.mkdirs()
-        ks.writeBytes(decodeBase64(betaKeystoreB64))
-        signingConfigs {
-            getByName("debug") {
-                storeFile = ks
-                storePassword = betaKeystorePassword
-                keyAlias = "beta"
-                keyPassword = betaKeystorePassword
-            }
-        }
-    }
-
     buildTypes {
         debug { isMinifyEnabled = false }
-        // beta: no R8 (spec §7.1). Signed with the `debug` signing config, which is the
-        // beta key when the secrets are present (above) and the local debug key otherwise,
-        // so the release build installs as an update over the debug build of the same key.
+        // beta: no R8 (spec §7.1). Signed with this machine's debug key, so the APK installs
+        // as it is; android.yml signs the one it publishes with the beta key (spec §11).
         // It is not debuggable, and it uses the main network config: https, system CAs only.
         release {
             isMinifyEnabled = false

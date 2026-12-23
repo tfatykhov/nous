@@ -1303,6 +1303,34 @@ describe('activity indicator', () => {
     expect(store.doneAt[SURFACE]).toBeGreaterThan(0);
   });
 
+  it('a call that returns after the footer was pointed at another card ends its own card\'s record, not the new card\'s', async () => {
+    const OTHER = 'microapp-other-surface';
+    for (const press of ['Go', 'refresh']) {
+      seedSurface({});
+      store.apply(null, {
+        version: 'v1.0',
+        createSurface: { surfaceId: OTHER, catalogId: 'nous-core', components: [], dataModel: {}, metadata: { extensions: { com_nous_nonce: 'n2' } } },
+      } as never);
+      let finish!: (v: { ok: boolean; message: string }) => void;
+      const hang = () => new Promise((resolve) => (finish = resolve as never));
+      vi.spyOn(transport, 'postAction').mockImplementation(hang as never);
+      vi.spyOn(transport, 'callAgentFunction').mockImplementation(hang as never);
+      const comp = { id: 'footer', component: 'AppFooter', refineOptions: [], showRefresh: true, agentActions: [{ id: 'a', label: 'Go' }] };
+      const view = render(AppFooterView, { props: { surfaceId: SURFACE, comp } });
+      await fireEvent.click(view.getByText(press));
+      await tick();
+      expect(store.activity[SURFACE]).toBeDefined();
+
+      // The person opens another card: the same footer now names OTHER.
+      await view.rerender({ surfaceId: OTHER, comp });
+      finish({ ok: false, message: 'nope' });
+      await settle();
+      expect(store.activity[SURFACE]).toBeUndefined();
+      view.unmount();
+      vi.restoreAllMocks();
+    }
+  });
+
   it('the pressed control is identified by id, so two same-label controls never both spin', async () => {
     vi.spyOn(transport, 'postAction').mockResolvedValue({ ok: true, message: '' } as never);
     let finish!: (v: { ok: boolean; message: string; value?: unknown }) => void;
@@ -1386,5 +1414,26 @@ describe('activity indicator', () => {
     store.endActivity(SURFACE, true);
     await tick();
     expect(section.classList.contains('dim')).toBe(false);
+  });
+});
+
+describe('AppHeaderView age after the page was hidden', () => {
+  it('refreshes the age as soon as the page is visible again, not at the next 30s tick', async () => {
+    const t0 = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(t0);
+    seedSurface({ meta: { composedAt: new Date(t0 - 5 * 60_000).toISOString() } });
+    const { container } = render(AppHeaderView, {
+      props: {
+        surfaceId: SURFACE,
+        comp: { id: 'header', component: 'AppHeader', title: 'T', composedAt: { path: '/meta/composedAt' } },
+      },
+    });
+    expect(container.querySelector('.stamp')!.textContent).toContain('5m ago');
+
+    // The phone slept for two hours; the timer did not run.
+    now.mockReturnValue(t0 + 2 * 3600_000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await tick();
+    expect(container.querySelector('.stamp')!.textContent).toContain('2h ago');
   });
 });

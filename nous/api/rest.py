@@ -48,7 +48,7 @@ import os
 import re
 from typing import Any, Literal
 from urllib.parse import quote
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -68,6 +68,7 @@ from nous.api.goal_routes import build_goal_routes
 from nous.api.intention_routes import build_intention_routes
 from nous.api.judge_second_routes import build_judge_second_routes
 from nous.api.models import Attachment
+from nous.api.owner_chat import OwnerChat, build_owner_chat_routes
 from nous.api.owner_guard import CARD_DECISION, OwnerGuard, device_caller_key
 from nous.api.runner import AgentRunner
 from nous.api.tool_loading_routes import build_tool_loading_routes
@@ -81,7 +82,6 @@ from nous.goals.review_service import GoalReviewService
 from nous.goals.store import GoalStore
 from nous.heart import Heart
 from nous.heart.facts import StaleFactError
-from nous.heart.result_inbox import derive_channel
 from nous.observability.context_view import RingContextView
 from nous.observability.model_calls import QUIET_PURPOSES
 from nous.observability.retrieval_logger import RETRIEVAL_PATHS as _RETRIEVAL_PATHS
@@ -141,9 +141,10 @@ def create_app(
 
     # The owner routes require the owner's or the proxy's secret (nous/api/owner_guard.py). A paired companion
     # device's token is looked up in the device store (nous/api/companion_devices.py), which reads the database only
-    # when a call carries a device token.
+    # when a call carries a device token. Only while the companion is on: its device routes, revoke among them, are
+    # mounted only then.
     devices = DeviceStore(database, settings.agent_id)
-    owner_guard = OwnerGuard(settings, devices=devices)
+    owner_guard = OwnerGuard(settings, devices=devices if settings.a2ui_enabled else None)
     if not owner_guard.configured:
         logger.warning(
             "Neither NOUS_OWNER_ROUTE_SECRET_SHA256 nor NOUS_MCP_CLIENT_UI_SECRET_SHA256 is set to a SHA-256 digest, "
@@ -153,6 +154,10 @@ def create_app(
     # (nous/api/entry_gate.py). main.py wraps the /mcp mount with the same gate, from app.state.
     entry_gate = EntryGate(settings, owner_guard)
     entry_gate.startup_report()
+    # F127: the owner's one chat. The components are lazy proxies here, so nothing of them is read while building.
+    owner_chat = OwnerChat(
+        database=database, settings=settings, runner=runner, guard=owner_guard, surfaces=surface_service
+    )
 
     def _context_view() -> Any | None:
         """F108: what the context endpoints read: the view main.py built (the model-call table while
@@ -185,6 +190,13 @@ def create_app(
         clen = request.headers.get("content-length")
         return bool(clen and clen.isdigit() and int(clen) > max_body)
 
+    def _kept_text(message: Any, attachments: list[Attachment]) -> str:
+        """What the owner's chat keeps of a message: their text, and the names of what they attached."""
+        lines = [str(message)] if message else []
+        if attachments:
+            lines.append("Attached: " + ", ".join(a.filename for a in attachments))
+        return "\n".join(lines)
+
     async def chat(request: Request) -> JSONResponse:
         """POST /chat - Send a message, get a response."""
         if settings.attachments_enabled and _body_too_large(request):
@@ -199,10 +211,13 @@ def create_app(
         attachments = _parse_attachments(body) if settings.attachments_enabled else []
         if not message and not attachments:
             return JSONResponse({"error": "Missing required field: message"}, status_code=400)
+        kept = _kept_text(message, attachments)
         if not message:
             message = settings.attachments_default_prompt
 
-        session_id = body.get("session_id") or str(uuid4())
+        session_id, channel, turn = await owner_chat.admit(request, body, kept)
+        if turn is not None:
+            turn.activity = "thinking"  # no event will say so, and a card goes only to a reply that has begun
 
         try:
             debug = body.get("debug", False)
@@ -212,7 +227,6 @@ def create_app(
             user_display_name = body.get("user_display_name")
             # F098: the channel outlives the session (Telegram rolls sessions
             # after 30 min idle); background results are routed by it.
-            channel = derive_channel(body, settings.telegram_chat_id)
             response_text, turn_context, usage = await runner.run_turn(
                 session_id, message, platform=platform,
                 user_id=user_id, user_display_name=user_display_name,
@@ -243,10 +257,15 @@ def create_app(
                     "recalled_episode_ids": list(turn_context.recalled_episode_ids),
                     "recalled_procedure_ids": list(turn_context.recalled_procedure_ids),
                 }
+            if turn is not None:
+                await owner_chat.finish(turn, "done", response_text)
             return JSONResponse(result)
         except Exception as e:
             logger.error("Chat error: %s", e)
             return JSONResponse({"error": str(e)}, status_code=500)
+        finally:
+            if turn is not None:
+                await owner_chat.finish(turn, "failed")  # does nothing once the reply is done
 
     async def chat_stream(request: Request) -> StreamingResponse:
         """POST /chat/stream - SSE streaming chat."""
@@ -262,24 +281,26 @@ def create_app(
         attachments = _parse_attachments(body) if settings.attachments_enabled else []
         if not message and not attachments:
             return JSONResponse({"error": "Missing required field: message"}, status_code=400)
+        kept = _kept_text(message, attachments)
         if not message:
             message = settings.attachments_default_prompt
 
-        session_id = body.get("session_id") or str(uuid4())
         platform = body.get("platform")
         # 007.4: Extract optional user identity
         user_id = body.get("user_id")
         user_display_name = body.get("user_display_name")
 
-        channel = derive_channel(body, settings.telegram_chat_id)  # F098
-
         async def event_generator():
+            # Inside the generator, so a reply that was never started cannot stay open.
+            session_id, channel, turn = await owner_chat.admit(request, body, kept)  # F098: the channel
             stream = runner.stream_chat(
                 session_id, message, platform=platform,
                 user_id=user_id, user_display_name=user_display_name,
                 attachments=attachments or None,
                 **({"channel": channel} if channel else {}),
             )
+            if turn is not None:
+                stream = owner_chat.follow(turn, stream)
             aiter = stream.__aiter__()
             ping_interval = settings.sse_ping_interval
             pending: asyncio.Task | None = None
@@ -337,6 +358,9 @@ def create_app(
                 # Ensure stream_chat generator is closed on client disconnect
                 # so its finally block (post_turn cleanup) runs deterministically.
                 await stream.aclose()
+                if turn is not None:
+                    # A wrapper that never ran does not run its own finally.
+                    await owner_chat.finish(turn, "interrupted")
 
         return StreamingResponse(
             event_generator(),
@@ -351,6 +375,8 @@ def create_app(
         """DELETE /chat/{session_id} - End a conversation."""
         session_id = request.path_params["session_id"]
         entry_gate.note_session(request, session_id)
+        if not await owner_chat.may_end(request, session_id):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
         try:
             await runner.end_conversation(session_id)
             return JSONResponse({"status": "ended", "session_id": session_id})
@@ -4709,6 +4735,8 @@ def create_app(
     routes.extend(
         build_tool_loading_routes(database=database, settings=settings, dispatcher=dispatcher, guard=owner_guard)
     )
+    # F127: the owner's one chat. Always mounted: with companion_chat_enabled off the routes answer 404.
+    routes.extend(build_owner_chat_routes(owner_chat, owner_guard))
     # F111: the owner's /drop and /done of a commitment.
     routes.extend(
         build_commitment_routes(
@@ -4736,9 +4764,18 @@ def create_app(
                     lambda session: push.deregister(device.installation_id, session=session),
                 )
 
-        devices.revoke_hooks.extend([drop_device_window, drop_device_push])
+        # First: a revoked phone's waiting chat reads and running replies end, before the hooks that wait for
+        # the database. The same when the owner switches its chat permission off (on_chat_denied).
+        devices.revoke_hooks.extend([owner_chat.device_denied, drop_device_window, drop_device_push])
         routes.extend(
-            build_device_routes(store=devices, desk=PairingDesk(), guard=owner_guard, settings=settings, bus=bus)
+            build_device_routes(
+                store=devices,
+                desk=PairingDesk(),
+                guard=owner_guard,
+                settings=settings,
+                bus=bus,
+                on_chat_denied=owner_chat.device_denied,
+            )
         )
     if service_store is not None and sandbox_services is not None:
         from nous.api.service_credential_routes import build_service_credential_routes
@@ -4804,4 +4841,5 @@ def create_app(
         kwargs["lifespan"] = lifespan
     app = Starlette(**kwargs)
     app.state.entry_gate = entry_gate
+    app.state.owner_chat = owner_chat
     return app

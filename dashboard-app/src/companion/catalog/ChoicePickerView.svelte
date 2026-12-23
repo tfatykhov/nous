@@ -17,7 +17,7 @@
     toDisplayString,
     type CheckRule,
   } from '../functions';
-  import { absolute, getPointer, setPointer, type Scope } from '../pointer';
+  import { absolute, getPointer, type Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
 
   let {
@@ -76,8 +76,7 @@
   });
 
   function commit(next: string[]) {
-    const surface = store.surfaces[surfaceId];
-    if (surface && boundPath) setPointer(surface.dataModel, boundPath, next);
+    if (boundPath) store.edit(surfaceId, boundPath, next);
   }
 
   function choose(value: string, checked: boolean) {

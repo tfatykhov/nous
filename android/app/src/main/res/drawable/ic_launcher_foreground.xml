@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The design canvas mark: a ring and a core, in the Nous accent. -->
+<!-- The capital N whose right leg is a bookmark ribbon. The same drawing as dashboard-app/assets/icon-source/nous-mark.svg:
+     change both. The N runs 1 unit under the ribbon, so that no background shows at the join. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#7c6af7" android:strokeWidth="5" android:fillColor="#00000000"
-        android:pathData="M54,54m-27,0a27,27 0 1,1 54,0a27,27 0 1,1 -54,0" />
-    <path android:fillColor="#7c6af7"
-        android:pathData="M54,54m-10,0a10,10 0 1,1 20,0a10,10 0 1,1 -20,0" />
+    <path android:fillColor="#eef2f3"
+        android:pathData="M34 33H47L63 53H64V74H63L47 54V74H34Z" />
+    <path android:fillColor="#f2b84b"
+        android:pathData="M63 33H76V78L69.5 68L63 78Z" />
 </vector>

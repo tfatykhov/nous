@@ -441,6 +441,65 @@ describe('MemoryGraphView', () => {
     expect(dm.nodes.length).toBe(2);
   });
 
+  it('a result that lands after the graph was pointed at another card merges into the card that was tapped', async () => {
+    const OTHER = 'other-surface';
+    let finish!: (v: unknown) => void;
+    vi.spyOn(transport, 'callAgentFunction').mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)) as never,
+    );
+    const view = renderGraph();
+    store.apply(null, {
+      version: 'v1.0',
+      createSurface: {
+        surfaceId: OTHER,
+        catalogId: 'nous-core',
+        components: [],
+        dataModel: { nodes: [{ id: FOCUS, type: 'fact' }], edges: [] },
+        metadata: { extensions: { com_nous_nonce: 'n2' } },
+      },
+    } as never);
+    const comp = { id: 'g', component: 'MemoryGraph', nodes: { path: '/nodes' }, edges: { path: '/edges' }, focusNodeId: FOCUS };
+
+    await fireEvent.click(view.container.querySelector('g.node')!);
+    await view.rerender({ surfaceId: OTHER, comp });
+    finish({ ok: true, message: '', value: { nodes: [{ id: NEIGHBOR, type: 'decision' }], edges: [] } });
+    await settle();
+
+    expect((store.surfaces[SURFACE].dataModel as { nodes: unknown[] }).nodes.length).toBe(2);
+    expect((store.surfaces[OTHER].dataModel as { nodes: unknown[] }).nodes.length).toBe(1);
+  });
+
+  it('after the card\'s data was replaced (reconnect) a point opened before can be opened again', async () => {
+    const spy = vi.spyOn(transport, 'callAgentFunction').mockResolvedValue({
+      ok: true,
+      message: '',
+      value: { nodes: [{ id: NEIGHBOR, type: 'decision', label: 'a neighbor' }], edges: [] },
+    });
+    const { container } = renderGraph();
+    await fireEvent.click(container.querySelector('g.node')!);
+    await settle();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // Reconnect: the snapshot brings back the seed data, neighbours gone.
+    store.apply(null, {
+      version: 'v1.0',
+      createSurface: {
+        surfaceId: SURFACE,
+        catalogId: 'nous-core',
+        components: [],
+        dataModel: { nodes: [{ id: FOCUS, type: 'fact', label: 'focus fact' }], edges: [], focus: FOCUS },
+        metadata: { extensions: { com_nous_nonce: 'test-nonce' } },
+      },
+    } as never);
+    await tick();
+    expect((store.surfaces[SURFACE].dataModel as { nodes: unknown[] }).nodes.length).toBe(1);
+
+    await fireEvent.click(container.querySelector('g.node')!);
+    await settle();
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect((store.surfaces[SURFACE].dataModel as { nodes: unknown[] }).nodes.length).toBe(2);
+  });
+
   it('paints the error inline when the call fails', async () => {
     vi.spyOn(transport, 'callAgentFunction').mockResolvedValue({
       ok: false,

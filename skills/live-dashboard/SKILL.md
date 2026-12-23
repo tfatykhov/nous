@@ -486,13 +486,16 @@ first reach for.
 **Images** — the `Image` component is real and registered in the renderer.
 Props: `url` (DynamicString, so bind it), `description` (alt text; omit and the
 image is treated as decorative), `fit` (object-fit), `variant`
-(`icon|avatar|smallFeature|mediumFeature|largeFeature|header`). `src` is passed
-through unfiltered and there is no CSP, so any https URL renders.
+(`icon|avatar|smallFeature|mediumFeature|largeFeature|header`). Your own files
+(`/dashboard/v2/...`, see below) and `data:` URLs show at once. An image from
+another host shows only a button that names the host and loads after a press,
+again each time the app is opened, so mirror it when it should show at once.
 
 **Video** — the `Video` component plays a video in the companion. Props: `url`
 (DynamicString) and an optional `posterUrl` (an image URL; without one the
-first frame shows). Unlike `Image`, the renderer filters `url`: it accepts
-exactly these, and nothing else:
+first frame shows). A video or poster from another host, YouTube and Vimeo
+included, waits for a press as an image does. Unlike `Image`, the renderer
+filters `url`: it accepts exactly these, and nothing else:
 - a file you saved under `companion-assets/`, written root-relative:
   `/dashboard/v2/<app>/<name>.mp4` or `.webm` (no `..`, no `//`);
 - a direct `https:` link whose path ends `.mp4` or `.webm` (any host, no

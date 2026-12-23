@@ -300,10 +300,20 @@ async function cacheFirst(request) {
   return response;
 }
 
+function html(response) {
+  return /text\/html/i.test(response.headers?.get('content-type') ?? '');
+}
+
 async function networkFirst(request, fallback = fromCache) {
   try {
     const response = await fetch(request);
-    if (response.ok) {
+    // A login page in between answers 200 too: it is never kept, neither for the shell nor for a card.
+    const login =
+      response.redirected ||
+      (html(response) &&
+        (new URL(request.url).pathname.startsWith('/a2ui/') ||
+          requiredAssets(await response.clone().text()).length === 0));
+    if (response.ok && !login) {
       const cache = await caches.open(CACHE);
       cache.put(request, response.clone());
     }

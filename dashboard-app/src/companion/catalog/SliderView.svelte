@@ -17,7 +17,7 @@
     toDisplayString,
     type CheckRule,
   } from '../functions';
-  import { absolute, getPointer, setPointer, type Scope } from '../pointer';
+  import { absolute, getPointer, type Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
 
   let {
@@ -52,11 +52,8 @@
   }
 
   function write(v: number | string) {
-    const surface = store.surfaces[surfaceId];
     const value = Number(v);
-    if (surface && boundPath && Number.isFinite(value)) {
-      setPointer(surface.dataModel, boundPath, value);
-    }
+    if (boundPath && Number.isFinite(value)) store.edit(surfaceId, boundPath, value);
   }
 </script>
 

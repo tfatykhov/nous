@@ -635,7 +635,9 @@ class AgentRunner:
         # run_turn coroutine has interleaved during one of cognitive's
         # internal awaits. abort_if was only a point-in-time check; the
         # lock makes the mutation block ACTUALLY exclusive.
-        self._session_locks: dict[str, asyncio.Lock] = {}
+        # Weak: a lock lives as long as a turn or a close holds it or waits for it, so a turn that waits while its
+        # session ends and one that arrives after it still share one lock.
+        self._session_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
         # F035.4: Context visibility
         self._context_logger: Any | None = None
@@ -665,6 +667,9 @@ class AgentRunner:
         # to tasks - the F091 _pending_tasks lesson).
         self._ledger_store: LedgerStore | None = None
         self._ledger_pending_tasks: set[asyncio.Task] = set()
+        # stream_chat turns between their start and the moment their post_turn is a task in the set above: a stop
+        # waits for these too, so a turn cut by it still gets its post_turn.
+        self._turns_pending: weakref.WeakSet[asyncio.Future] = weakref.WeakSet()
         # F099 2e: the owner's cancel, as an in-process view (``set_cancelled_roots``); nothing is cancelled until
         # the continuation runner installs one.
         self._root_cancelled: Callable[[UUID], bool] = _no_cancelled_roots
@@ -2284,7 +2289,7 @@ class AgentRunner:
 
     def _get_session_lock(self, session_id: str) -> asyncio.Lock:
         """Per-session lock for serializing run_turn / stream_chat against
-        end_conversation. Created on first use; popped on successful close.
+        end_conversation. Created on first use; gone once nobody holds it or waits for it.
         """
         lock = self._session_locks.get(session_id)
         if lock is None:
@@ -2353,6 +2358,7 @@ class AgentRunner:
         forked._ledgers = self._ledgers
         forked._ledger_store = self._ledger_store  # harness Phase 1b
         forked._ledger_pending_tasks = self._ledger_pending_tasks
+        forked._turns_pending = self._turns_pending
         # Phase 2.8: compensation wiring -- copied now, and propagated by the
         # setters if it is wired after this fork exists.
         forked._snap_store = self._snap_store
@@ -3044,10 +3050,6 @@ class AgentRunner:
                 self._cache_break_detectors.pop(session_id, None)
             await self._delete_conversation_state(session_id)
 
-        # Lock released — safe to pop the lock entry itself. Aborted closes
-        # (early return False above) intentionally retain the lock entry so
-        # the resumed run_turn keeps using the same mutex object.
-        self._session_locks.pop(session_id, None)
         return True
 
     # ------------------------------------------------------------------
@@ -3957,6 +3959,9 @@ class AgentRunner:
             _f071_exclude = _build_exclude_ids(self._settings, turn_context)
             if _f071_exclude is not None:
                 CURRENT_TURN_EXCLUDE_IDS.set(_f071_exclude)
+            _turn_open = asyncio.get_running_loop().create_future()
+            self._turns_pending.add(_turn_open)
+            _turn_open.add_done_callback(self._turns_pending.discard)
             try:
                 for turn in range(self._settings.max_turns):
                     # Unified block accumulator: keyed by block_index, preserves
@@ -4794,8 +4799,14 @@ class AgentRunner:
                     error=error,
                     thinking_blocks=all_thinking_blocks,
                 )
+                _post = asyncio.ensure_future(
+                    self._cognitive.post_turn(_agent_id, session_id, turn_result, turn_context)
+                )
+                self._ledger_pending_tasks.add(_post)  # a strong reference, and what a stop waits for
+                _post.add_done_callback(self._ledger_pending_tasks.discard)
+                _turn_open.set_result(None)
                 try:
-                    await asyncio.shield(self._cognitive.post_turn(_agent_id, session_id, turn_result, turn_context))
+                    await asyncio.shield(_post)
                 except (asyncio.CancelledError, Exception):
                     logger.warning("post_turn cleanup interrupted for session %s", session_id)
                 self._check_safety_net(turn_context, all_tool_results)
@@ -6358,6 +6369,16 @@ class AgentRunner:
     # ------------------------------------------------------------------
 
     # Platform-specific formatting instructions
+    _COMPANION_FORMAT_INSTRUCTIONS = """## Output Formatting (companion app)
+You are answering in the chat of the companion app. Format accordingly:
+
+- Shown: headings, **bold**, *italic*, `code`, code blocks, bullet and numbered lists, and links as [text](https://...).
+- Not shown: tables, lists inside lists, quotes, rules, strikethrough, images and HTML. Use a list instead.
+- An app or card you make in this turn is shown inside your reply. Do not paste a link to it.
+- Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
+  An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.
+"""
+
     _TELEGRAM_FORMAT_INSTRUCTIONS = """## Output Formatting (Telegram)
 You are responding in Telegram. Format accordingly:
 
@@ -6402,6 +6423,11 @@ Rules:
         Runner-appended sections (frame instructions, ledger, corrections)
         go into the dynamic tier. Otherwise returns a flat string (legacy).
         """
+        platform_instructions = {
+            "telegram": self._TELEGRAM_FORMAT_INSTRUCTIONS,
+            "companion": self._COMPANION_FORMAT_INSTRUCTIONS,
+        }.get(platform if isinstance(platform, str) else "")  # a caller's body can hold anything
+
         # F036: 3-tier split path
         if self._settings.cache_split_system_prompt and turn_context.sections_by_tier:
             tiers = dict(turn_context.sections_by_tier)  # copy to avoid mutation
@@ -6419,8 +6445,8 @@ Rules:
                     dynamic_extras.append(ledger_section)
             if corrections:
                 dynamic_extras.append("[Previous Turn Corrections]\n" + "\n".join(corrections))
-            if platform == "telegram":
-                dynamic_extras.append(self._TELEGRAM_FORMAT_INSTRUCTIONS)
+            if platform_instructions:
+                dynamic_extras.append(platform_instructions)
 
             # Append runner extras to dynamic tier
             if dynamic_extras:
@@ -6444,8 +6470,8 @@ Rules:
                 parts.append(ledger_section)
         if corrections:
             parts.append("[Previous Turn Corrections]\n" + "\n".join(corrections))
-        if platform == "telegram":
-            parts.append(self._TELEGRAM_FORMAT_INSTRUCTIONS)
+        if platform_instructions:
+            parts.append(platform_instructions)
 
         return "\n\n".join(parts)
 

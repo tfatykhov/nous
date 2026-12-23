@@ -19,20 +19,25 @@ neutralize it; two pin the behavior itself.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 
 from nous.a2ui import service as service_module
 from nous.a2ui.actions import EXPIRED_UNANSWERED_ACTIONS, is_expired_unanswered
 from nous.a2ui.builders import approval_gate, heartbeat_findings
 from nous.a2ui.dsl import BuiltSurface
 from nous.a2ui.service import SurfaceService, _pointer_set
-from nous.storage.models import A2uiAction, A2uiOutbox, A2uiSurface
+from nous.api.anthropic_client import StreamEvent
+from nous.api.owner_chat import OwnerChat
+from nous.api.owner_guard import OwnerGuard
+from nous.config import Settings
+from nous.storage.models import A2uiAction, A2uiOutbox, A2uiSurface, ChatMessage
 
 # ---------------------------------------------------------------------------
 # _pointer_set — pure, runs on every backend
@@ -380,6 +385,148 @@ class TestPush:
         assert seq > 0
         assert envelope["createSurface"]["surfaceId"] == surface_id
         service.unsubscribe(queue)
+
+
+@pytest.mark.postgres_only
+class TestPushListeners:
+    async def test_a_push_calls_its_listeners_once_and_the_row_is_readable_then(
+        self, service: SurfaceService, db, a2ui_agent_id: str
+    ) -> None:
+        calls: list[tuple] = []
+        reads: list[asyncio.Task] = []
+
+        def listener(*args: Any) -> None:
+            calls.append(args)
+            reads.append(asyncio.get_running_loop().create_task(_surfaces(db, a2ui_agent_id)))
+
+        service.push_listeners.append(listener)
+
+        surface_id = await service.push_built(approval_gate(APPROVAL_PARAMS), session_id="s1")
+
+        assert calls == [("s1", surface_id, APPROVAL_PARAMS["title"], "approval_gate")]
+        assert [row.surface_id for row in await reads[0]] == [surface_id]
+
+    async def test_a_listener_that_raises_does_not_fail_the_push_or_stop_the_next(
+        self, service: SurfaceService
+    ) -> None:
+        later: list[str] = []
+
+        def broken(*_args: Any) -> None:
+            raise RuntimeError("boom")
+
+        service.push_listeners += [broken, lambda _sid, surface_id, *_rest: later.append(surface_id)]
+
+        surface_id = await service.push_built(approval_gate(APPROVAL_PARAMS))
+
+        assert later == [surface_id]
+
+    async def test_a_push_that_replaces_a_live_card_calls_the_listeners_with_the_same_id(
+        self, service: SurfaceService
+    ) -> None:
+        seen: list[str] = []
+        service.push_listeners.append(lambda _sid, surface_id, *_rest: seen.append(surface_id))
+        built = heartbeat_findings({"findings": [{"fingerprint": "aaa111", "message": "one"}]})
+
+        first = await service.push_built(built, dedup_key="heartbeat:findings")
+        second = await service.push_built(built, dedup_key="heartbeat:findings")
+
+        assert second == first
+        assert seen == [first, first]
+
+    async def test_a_refused_push_calls_no_listener(self, service: SurfaceService) -> None:
+        called: list[tuple] = []
+        service.push_listeners.append(lambda *args: called.append(args))
+        service._blocked_push_sessions["closed"] = asyncio.get_running_loop().time() + 60
+
+        with pytest.raises(PermissionError):
+            await service.push_built(approval_gate(APPROVAL_PARAMS), session_id="closed")
+
+        assert called == []
+
+
+@pytest.mark.postgres_only
+async def test_a_card_pushed_in_the_middle_of_a_reply_is_shown_there_with_its_state(
+    service: SurfaceService, db, a2ui_settings, a2ui_agent_id: str
+) -> None:
+    class Runner:
+        async def stream_chat(self, session_id, _text, **_kwargs):
+            yield StreamEvent(type="text_delta", text="before")
+            await service.push_built(approval_gate(APPROVAL_PARAMS), session_id=session_id)
+            yield StreamEvent(type="text_delta", text="after")
+            yield StreamEvent(type="done")
+
+        async def end_conversation(self, _session_id) -> None:
+            pass
+
+    chat = OwnerChat(
+        database=db, settings=a2ui_settings, runner=Runner(), guard=OwnerGuard(a2ui_settings), surfaces=service
+    )
+    try:
+        reply = await chat.send("hi", None)
+        for _ in range(300):
+            if not chat._turns:
+                break
+            await asyncio.sleep(0.01)
+        assert not chat._turns, "the reply did not finish"
+
+        parts = next(m for m in (await chat.page())["messages"] if m["id"] == reply)["parts"]
+        assert [p["type"] for p in parts] == ["text", "surface", "text"]
+        assert parts[1]["state"] == "open"
+
+        await service.resolve(parts[1]["surface_id"])
+
+        parts = next(m for m in (await chat.page())["messages"] if m["id"] == reply)["parts"]
+        assert (parts[1]["state"], parts[1]["message"]) == ("closed", "This was answered or closed.")
+        async with db.session() as session:
+            stored = (await session.get(ChatMessage, reply)).parts
+        assert "state" not in stored[1]
+    finally:
+        for turn in list(chat._turns.values()):
+            if turn.task:
+                turn.task.cancel()
+        async with db.session() as session:
+            await session.execute(delete(ChatMessage).where(ChatMessage.agent_id == a2ui_agent_id))
+            await session.commit()
+
+
+FINDING = heartbeat_findings({"findings": [{"fingerprint": "fa"}]})
+# what happens to a card: how its row differs from a new one, and the call that does it
+ENDS: dict[str, tuple[dict[str, Any], Any]] = {
+    "answered": ({}, lambda s, card: s.resolve(card)),
+    "withdrawn": ({}, lambda s, card: s.close(card)),
+    "all its findings settled": ({"data_model": {"findings": {"fa": "resolve"}}}, lambda s, _: s.expire_sweep()),
+    "expired": ({"expires_at": datetime(2026, 1, 1, tzinfo=UTC)}, lambda s, _: s.expire_sweep()),
+    "over the limit of live apps": ({"kind": "micro_app"}, lambda s, _: s._reconcile_cap()),
+    "the server started": ({}, lambda s, _: s.invalidate_heartbeat_surfaces()),
+    "replaced": ({}, lambda s, _: s.push_built(FINDING, dedup_key="heartbeat:findings")),
+}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("happens", ENDS)
+async def test_a_waiting_read_of_the_chat_hears_of_every_way_a_card_ends(
+    service: SurfaceService, db, a2ui_settings, happens: str
+) -> None:
+    row, end = ENDS[happens]
+    a2ui_settings.a2ui_max_live_apps = 0
+    chat = OwnerChat(
+        database=db, settings=a2ui_settings, runner=None, guard=OwnerGuard(a2ui_settings), surfaces=service
+    )
+    other = await service.push_built(approval_gate(APPROVAL_PARAMS))
+    card = await service.push_built(FINDING, dedup_key="heartbeat:findings")
+    async with db.session() as session:
+        await session.execute(update(A2uiSurface).where(A2uiSurface.surface_id == card).values(title="T", **row))
+        await session.commit()
+    before = await chat.page()
+    assert before["open_surfaces"] == sorted([other, card])
+    waiting = asyncio.create_task(chat.page(after=0, seen=before["rev"]))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+
+    await end(service, card)
+
+    page = await asyncio.wait_for(waiting, 5)
+    assert page["open_surfaces"] == (sorted([other, card]) if happens == "replaced" else [other])
 
 
 # ---------------------------------------------------------------------------
@@ -1245,6 +1392,19 @@ async def test_startup_invalidation_expires_only_heartbeat_surfaces(
         ).scalars().all()
     assert [a.action_name for a in audit] == ["invalidated"]
     assert audit[0].actor == "system:restart"
+
+
+async def test_a_close_listener_that_fails_keeps_no_one_else_from_hearing() -> None:
+    service = SurfaceService(None, Settings(_env_file=None))
+    heard: list[str] = []
+
+    def broken() -> None:
+        raise RuntimeError("no")
+
+    service.close_listeners += [broken, lambda: heard.append("closed")]
+    stream = service.subscribe()
+    service._broadcast(1, {"deleteSurface": {"surfaceId": "x"}})
+    assert heard == ["closed"] and stream.qsize() == 1
 
 
 @pytest.mark.postgres_only

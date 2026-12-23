@@ -3314,6 +3314,12 @@ SETTINGS: tuple[Setting, ...] = (
         HEARTBEAT,
         "Companion app",
         Setting(
+            "companion_chat_enabled",
+            "Chat in the companion app",
+            depends_on=("a2ui_enabled",),
+            advanced=False,
+        ),
+        Setting(
             "a2ui_compose_timeout_seconds",
             "Time to compose one app screen",
             "seconds",

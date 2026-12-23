@@ -400,7 +400,7 @@ async def test_the_real_stale_scan_trips_s1_only_when_it_may_touch_tier1(db, exc
 async def test_two_runs_leave_one_row_per_day_and_change_nothing(db):
     agent = _agent()
     await _learn(db, agent, source="user_direct")
-    now = datetime.now(UTC)
+    now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)  # +5 minutes stays on today's date
 
     await _run(db, agent, now=now)
     first = await _rows_of(db, agent)

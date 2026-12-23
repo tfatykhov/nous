@@ -24,6 +24,7 @@ nous/
 │   ├── events.py               # Event bus (async pub/sub)
 │   ├── utils.py                # Shared utilities
 │   ├── tool_markup.py          # Strips tool-call markup a model leaked into a stored value (</content><parameter ...>), used by the memory write paths and scripts/ops/clean_tool_markup.py
+│   ├── tables_to_lists.py      # F127: turns the Markdown tables of a text into lists, for clients that draw no table (the companion chat)
 │   ├── loop_watchdog.py        # Event-loop stall watchdog (stack dump + exit)
 │   ├── log_redaction.py        # Logging setup for both entry points: keeps the bot token and the API key out of the logs
 │   ├── cancellation.py         # cancel_requested(): a task's own cancellation, as opposed to one that came out of something it awaited
@@ -235,13 +236,14 @@ nous/
 │   └── api/                    # External interfaces
 │       ├── rest.py             # Starlette REST API (the route list in `create_app`; see `docs/reference/rest-api.md`)
 │       ├── commitment_routes.py # F111: POST /commitments/{id}/drop|done, the owner's /drop and /done
-│       ├── companion_devices.py # Companion devices paired by a code: DeviceStore (nous_system.a2ui_devices, migration 115: each device's token as a SHA-256 only, revoke hooks), PairingDesk (the one open code, in memory), clean_name, and the /a2ui/devices routes (pairings, list, revoke, redeem, unpair)
+│       ├── companion_devices.py # Companion devices paired by a code: DeviceStore (nous_system.a2ui_devices, migration 115: each device's token as a SHA-256 only, revoke hooks), PairingDesk (the one open code, in memory), clean_name, and the /a2ui/devices routes (pairings, list, revoke, redeem, unpair, and the owner's per-phone chat permission, migration 161)
 │       ├── goal_routes.py # F114 PR 2: the owner's /goals routes (list, options, one goal, a new draft, one POST per owner action; F115 per-goal tools: GET, PUT and DELETE /goals/{ref}/tools; a goal that may run any command: POST /goals `commands`, POST /goals/{ref}/commands, POST /goals/{ref}/contained, GET /goals/commands; the default goal prompt: GET, PUT and DELETE /goals/prompt), every one behind the owner guard; a goal's actions are the store's own rules
 │       ├── autonomy_routes.py # F115: the owner's /autonomy routes (the limits, the entries, the record of changes, the tools and their settings for background work), every one behind the owner guard
 │       ├── judge_second_routes.py # F118 PR 3: the owner's /dashboard/outside-judge/second routes (read, change, save and remove the key, check), every one behind the owner guard, the body bounded and typed strictly; imports nothing of the judge (the manager is passed in); with NOUS_OUTSIDE_JUDGE_SETTINGS_ENABLED off the read answers {"enabled": false} and the changes 409
 │       ├── tool_loading_routes.py # F120: the owner's GET and PUT /dashboard/tool-loading (the setting, the per-kind numbers in Watch only and in On from tool_loading_watch joined to model_call_log and from tool_call_log, the tool table), both behind the owner guard
 │       ├── mcp_client_routes.py # F112 PR 2a: the owner's /integrations/mcp routes (list, probe, add, change, refresh, remove MCP servers; PR 2c: store, replace and remove a server's key, never returned; PR 2d: OAuth start, callback page, paste fallback, sign-in state, sign-out), behind the proxy's X-Nous-Proxy-Secret; mounted only with NOUS_MCP_CLIENT_ENABLED
 │       ├── intention_routes.py # F099 Phase 2d/2e: the owner-action routes (decide, answer, list, cancel), thin over ContinuationRunner; the POSTs require the owner's or the proxy's secret
+│       ├── owner_chat.py # F127: the owner's one chat shared by Telegram and the companion app (heart.chat_messages, migration 160): OwnerChat (turns, session choice, paged and waiting reads) and the four /conversation routes; format in `docs/reference/companion-chat.md`
 │       ├── owner_guard.py # Owner routes require the owner's or the proxy's secret: the check and the route wrapper (OwnerGuard), and which proof grants which capability
 │       ├── entry_gate.py # The chat routes and the inbound MCP server require the owner's or the proxy's secret (on /mcp, the owner's secret or the MCP key) under NOUS_OWNER_ENTRY_MODE (off, warn, enforce): the route and mount wrappers, the count by session class and the daily notice
 │       ├── intention_dashboard.py # F099 Phase 3c: GET /dashboard/intentions queries (the tree and the metrics), read-only, Postgres-only

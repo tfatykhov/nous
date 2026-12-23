@@ -182,6 +182,63 @@ describe('SurfaceStore — pruneAbsent / reset / ordered', () => {
   });
 });
 
+describe('SurfaceStore — what was typed outlives a reload of the page', () => {
+  const card = (nonce: string, model = {}) =>
+    createSurface('s1', { dataModel: { ...model }, metadata: { extensions: { com_nous_nonce: nonce } } });
+  const typedIn = () => {
+    const store = new SurfaceStore();
+    store.apply(null, card('n1'));
+    store.edit('s1', '/answer', 'half a sentence');
+    return store;
+  };
+  /** The page is loaded again and gets the card with this nonce. */
+  const model = (nonce = 'n1') => {
+    const store = new SurfaceStore();
+    store.pruneAbsent(new Set(['s1']));
+    store.apply(null, card(nonce));
+    return store.surfaces.s1.dataModel;
+  };
+  beforeEach(() => sessionStorage.clear());
+
+  it('comes back on the same card, not on a replaced one, and not after that', () => {
+    typedIn();
+    expect(model()).toEqual({ answer: 'half a sentence' });
+    expect(model('n2')).toEqual({});
+    expect(model()).toEqual({});
+  });
+
+  it('is there when a new login made the page let the cards go', () => {
+    typedIn().resync();
+    expect(model()).toEqual({ answer: 'half a sentence' });
+  });
+
+  it('never holds what an obscured field had', () => {
+    const store = typedIn();
+    store.edit('s1', '/pin', 'hush 1');
+    store.edit('s1', '/pin', 'hush 2', true);
+    store.edit('s1', '/pin', 'hush 3'); // the same place by a plain field: it stays secret
+    expect(JSON.stringify({ ...sessionStorage })).not.toContain('hush');
+    expect(model()).toEqual({ answer: 'half a sentence' });
+    store.apply(null, card('n1')); // the card alone is loaded again: the page still knows it
+    expect(store.surfaces.s1.dataModel.pin).toBe('hush 3');
+  });
+
+  it.each<[string, (s: SurfaceStore) => void]>([
+    ['sent', (s) => s.clearTyped('s1')],
+    ['closed', (s) => s.apply(null, { deleteSurface: { surfaceId: 's1' } })],
+    ['no longer listed', () => new SurfaceStore().pruneAbsent(new Set())],
+  ])('is gone when the card was %s', (_, end) => {
+    end(typedIn());
+    expect(sessionStorage).toHaveLength(0);
+  });
+
+  it('stays when the list came from a part of the offline copy', () => {
+    typedIn();
+    new SurfaceStore().pruneAbsent(new Set(), true);
+    expect(model()).toEqual({ answer: 'half a sentence' });
+  });
+});
+
 describe('SurfaceStore — per-surface snapshot watermarks', () => {
   it('setSurfaceUpto suppresses covered envelopes without moving the stream cursor', () => {
     // codex P1: raising lastSeq from a per-surface upto opened the stream

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
+import textwrap
+import zipfile
 from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
@@ -167,3 +171,40 @@ def test_migrations_099_to_106_are_applied_again_as_the_application_role() -> No
     # agent_turn_log, which the drop of 100 above removed: without its record deleted they would never come back
     redo = "DELETE FROM nous_system.schema_migrations WHERE version IN ('102', '103', '104', '105', '106')"
     assert redo in step, step
+
+
+def test_the_android_release_stops_when_the_apk_holds_something_private(tmp_path: Path) -> None:
+    # The step runs only after a merge to main, so a pattern that stopped working would go unnoticed.
+    text = (WORKFLOWS / "android.yml").read_text(encoding="utf-8")
+    script = textwrap.dedent(text.split("        shell: python\n        run: |\n", 1)[1].split("\n      - ", 1)[0])
+    apk = tmp_path / "nous-companion.apk"
+
+    def search(data: bytes, name: str = "classes.dex") -> subprocess.CompletedProcess[str]:
+        with zipfile.ZipFile(apk, "w") as archive:
+            archive.writestr(name, data)
+        return run()
+
+    def run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-"], input=script, cwd=tmp_path, capture_output=True, text=True)
+
+    private = {
+        "a Google API key": "AIza" + "x" * 35,
+        "a Firebase app id": "1:123456789012:android:0a1b2c3d",
+        "a private IP address": "10.1.2.3",
+        "a Tailscale address": "100.64.1.2",
+        "a ts.net host name": "box.example.ts.net",
+        "a home folder": "/home/somebody/app",
+        "a private key": "BEGIN " + "PRIVATE KEY",
+    }
+    planted = "\n".join(private.values())
+    # 8-bit as in code, 16-bit as in Android's XML, at an even and at an odd place
+    for data in (planted.encode(), planted.encode("utf-16-le"), b"x" + planted.encode("utf-16-le")):
+        result = search(data)
+        assert result.returncode == 1, result.stderr
+        assert result.stderr.strip() == "The APK contains " + ", ".join(sorted(private))  # and no value
+
+    harmless = search(b"10.0.2.2 .ts.net 172.32.0.1 100.128.0.1 BEGIN TRANSACTION")
+    assert harmless.returncode == 0, harmless.stderr
+    assert search(b"x.ts.net", name="assets/PublicSuffixDatabase.list").returncode == 0
+    apk.write_bytes(b"not an archive")
+    assert run().returncode != 0

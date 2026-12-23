@@ -84,7 +84,7 @@ Annotated map of the main modules: [docs/reference/project-structure.md](docs/re
 
 ### Database
 
-- Four schemas: `brain`, `heart`, `nous_system`, `scoring` (102 tables total: brain 29, heart 21, nous_system 50, scoring 2 — ground truth is the expected set in `tests/test_database.py::test_all_tables_exist`)
+- Four schemas: `brain`, `heart`, `nous_system`, `scoring` (103 tables total: brain 29, heart 22, nous_system 50, scoring 2 — ground truth is the expected set in `tests/test_database.py::test_all_tables_exist`)
 - `scoring.task_scores` (migration 087) is in a schema of its own because a schema's owner can drop its tables and the app role owns the other three: `scoring` is meant to be owned by a separate database role (not created by the migration), so the app can read the scores but not write them; until that role exists the app role owns the schema. Only the scoring job (`python -m nous.observability.task_score_job`, meant to run as a separate service under that role) writes it, and no agent tool touches it; beside it `scoring.scorer_heartbeat` (migration 088) is the job's one-row-per-agent liveness record
 - `nous_system.execution_ledger` (migration 074, harness Phase 1b) is the durable record of side-effecting tool calls; it assumes one Nous process per (database, agent_id)
 - All tables are agent-scoped (`agent_id` column) for multi-agent readiness
@@ -141,6 +141,7 @@ Detailed reference lives in `docs/reference/` so it is read only when a task nee
 | [REST API](docs/reference/rest-api.md) | Documented endpoints (`nous/api/rest.py` is the full list) | Adding or changing an endpoint or dashboard route |
 | [Agent tools](docs/reference/agent-tools.md) | Documented agent tools and their frame access (the `dispatcher.register()` calls are the full list) | Adding or changing a tool |
 | [Repository rules](docs/reference/repository-rules.md) | The default-branch ruleset (`scripts/ops/main-ruleset.json`), the agent's GitHub account and `NOUS_PR_LOGINS` | Changing the ruleset, `.github/CODEOWNERS`, the `Protected paths` check or the name of a required CI job |
+| [Companion chat](docs/reference/companion-chat.md) | The message format and the reading, sending and stop rules of the `/conversation` routes | Writing or changing a client of the companion chat, or `nous/api/owner_chat.py` |
 | [Database roles](docs/reference/database-roles.md) | The Postgres roles of a deployment, the run order of `scripts/ops/db_roles.sql`, its checks and the rollback | Touching `scripts/ops/`, the compose database logins (`NOUS_APP_DB_*`, `NOUS_SCORER_DB_*`) or what a migration may contain |
 
 **Keep them in sync:** a new setting, shipped feature, module, endpoint or tool gets its row in the matching reference doc in the same PR, not in this file. Feature status also goes in `docs/features/INDEX.md`. Older specs that say "update the CLAUDE.md env table" mean `docs/reference/environment-variables.md`.

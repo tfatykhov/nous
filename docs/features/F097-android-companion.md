@@ -18,7 +18,7 @@ F092 resolved Q2 as "PWA only for v1" and kept Telegram as the only push channel
 
 - **A push is a pointer to a surface, never a record.** When a surface leaves `live` by any path, the server sends a `dismiss` and the phone removes the notification (§6.4).
 - **The phone reconciles against the server.** Every hydration cancels notifications for surfaces that are no longer live (§6.6), so a lost dismiss self-heals on the next open.
-- **Duplicate alerts are accepted during the beta.** Telegram and push both fire. A "Telegram only as fallback" mode was drafted and **removed** after review: FCM *accepting* a message says nothing about delivery, and a lost or reinstalled phone would silently suppress Telegram for priority-2 approval cards (§15, DA-1).
+- **Duplicate alerts are accepted by default.** Telegram and push both fire (`NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED` is `true`). With it `false`, the Telegram message of a pushed card is sent only when the push round accepted no message: no phone registered, no sign-in token at Google, or every send failed. FCM accepting a message still says nothing about delivery, which is why the default keeps both.
 - **The cost of a second renderer is accepted and bounded:**
   - golden vectors shared by the web and native test suites (§10.1);
   - a hash lock on the web sources that have no vectors (§10.2);
@@ -189,7 +189,7 @@ The web companion keeps its public path (Traefik + oauth2-proxy with Google sign
   - creates `nous_system.a2ui_push_installations` with PK `(agent_id, installation_id)` and columns `name`, `platform`, `fcm_token`, `app_version`, `notifications_enabled`, `created_at`, `updated_at`, `last_error`;
   - adds `push_notified_at TIMESTAMPTZ NULL` to `nous_system.a2ui_surfaces`.
 - **Bounds (not access control):**
-  - at most `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` (10) per agent; a new id beyond the cap gets 409;
+  - at most `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` (10) installations that hold a push token per agent (a row with a cleared token does not count); a new id beyond the cap gets 409;
   - `name` is at most 40 characters and `app_version` at most 32, with control characters stripped;
   - the first registration of a new `installation_id` sends a Telegram tripwire: "New companion push installation: <name>".
 
@@ -218,12 +218,12 @@ Dedup replacement never dismisses.
 **Recipients and errors:**
 - Installations with a token **and** `notifications_enabled`. FCM deprioritises apps whose notifications are denied.
 - Sends fan out concurrently (`asyncio.gather`) under one overall `NOUS_A2UI_PUSH_TIMEOUT_SECONDS`. "Sent" means **accepted by FCM**; the server cannot observe delivery.
-- The token is cleared and `last_error` recorded on `UNREGISTERED`, on `SENDER_ID_MISMATCH`, and on `INVALID_ARGUMENT` **only** when the structured `BadRequest.fieldViolations` names `message.token`. Any other error is a WARNING with no retry: best-effort, like the Telegram leg. The surface is durable, so a lost push loses only the pointer.
+- The token is cleared and `last_error` recorded on `UNREGISTERED`, on `SENDER_ID_MISMATCH`, and on `INVALID_ARGUMENT` **only** when the structured `BadRequest.fieldViolations` names `message.token`. A send that ended in a network error, a timeout or a 5xx, and a failed sign-in token, get one more try ten seconds later; a 429 and any other error do not. `_send` and `notify_surface` return how many messages FCM accepted, which decides the Telegram message above.
 - Title and body are truncated at code-point boundaries, and the payload is checked against FCM's 4,096-byte data limit.
 
 ### 6.5 Delivery policy
 
-Telegram and FCM both fire, and there is no setting. Duplicate alerts are the accepted cost of the beta. A future "Telegram as fallback" would need a device **ack** (the app confirms it posted the notification, and a delayed Telegram ping fires on no ack). It must never suppress priority-2 cards. It is out of scope here.
+Telegram and FCM both fire by default; `NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=false` turns the Telegram message into the follow-up described in the first section: sent once, after the push round, when no message was accepted. A caller's `telegram_ping=False` and a card with `notify` false get none. Delivery to the phone is not observable, so a device **ack** is not part of this rule.
 
 ### 6.6 Android handling
 
@@ -253,7 +253,7 @@ Telegram and FCM both fire, and there is no setting. Duplicate alerts are the ac
 | `NOUS_A2UI_FCM_GOOGLE_SERVICES_FILE` | `""` | Firebase `google-services.json` path inside the container |
 | `NOUS_A2UI_ANDROID_PACKAGE` | `us.fatykhov.nous.companion` | Must equal the app's `applicationId` |
 | `NOUS_A2UI_PUSH_TIMEOUT_SECONDS` | `10` | Overall fan-out bound |
-| `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` | `10` | Registration cap per agent |
+| `NOUS_A2UI_PUSH_MAX_INSTALLATIONS` | `10` | Registration cap per agent (rows with a push token) |
 
 Each gets a `docker-compose.yml` line with a real default, plus a read-only volume mount for the two files. Operator note: prod's compose file is separate and larger; add the lines there by hand and never copy the repo file over it.
 
@@ -417,16 +417,23 @@ No production behaviour change. Test-only additions:
 - **`.github/workflows/android.yml`.**
   - Triggers on `android/**`, `nous/a2ui/catalogs/**`, `tests/fixtures/a2ui/**`, `dashboard-app/src/companion/**` and itself.
   - Uses `actions/setup-java` (Temurin 21) and `gradle/actions/setup-gradle`, with `working-directory: android`.
-  - Runs `:core:test :app:testDebugUnitTest :app:recordRoborazziDebug :app:lintDebug :app:assembleDebug :app:assembleRelease`.
-  - Uploads the debug APK (`nous-companion-debug-apk`), the release APK (`nous-companion-apk`) and `app/build/outputs/roborazzi/**`, and caches Robolectric's android-all jars.
-  - The release APK is the one to install: not debuggable, https only, system certificates only.
+  - Runs `:core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease`.
+  - Uploads the debug APK (`nous-companion-debug-apk`), the release APK (`nous-companion-apk`) and the test and lint results, and caches Robolectric's android-all jars.
+  - The release APK is the one that gets published: not debuggable, https only, system certificates only.
   - The catalog ratchet lives in `ci.yml` (§8.3), so required CI enforces it; this workflow is path-filtered.
-- **Signing.**
-  - A beta keystore is generated once with `keytool` and stored as the secrets `ANDROID_BETA_KEYSTORE_B64` and `ANDROID_BETA_KEYSTORE_PASSWORD`. When present, it is the `debug` signingConfig, which the `release` build type uses too, so each build of either type installs as an update over the other and keeps the app's data.
-  - Without the secrets (fork PRs), a random key is used.
-  - **No keystore is ever committed** (the repo is public), and none goes into `actions/cache` (evicted after 7 idle days, which rotates the key silently).
+- **Signing and releases.** Every build of `main` that the owner approves becomes a GitHub pre-release, which a phone installs with [Obtainium](https://github.com/ImranR98/Obtainium).
+  - Gradle signs both build types with the debug key of the machine it runs on. Such a build does not install over a published one.
+  - The beta key is in the GitHub environment `android-release` (branch `main` only, the owner as required reviewer), as the secrets `ANDROID_BETA_KEYSTORE_B64` (a PKCS12 key store, alias `beta`) and `ANDROID_BETA_KEYSTORE_PASSWORD`.
+  - After `core` and `app`, the job `release` waits for the owner's approval, and a newer version replaces one that still waits. Approve only the newest run (its page shows the number), and do not start an older run again once a newer one waits or is out: Obtainium goes by the release date, so the older version would then count as the newest.
+  - Once approved, `release` checks that the APK is not debuggable and that its `versionName` equals the tag, signs it, compares the certificate with the fingerprint `CERT` in the workflow, and searches the APK for keys, private addresses and home folders.
+  - The job `publish` then creates the pre-release: tag `0.1.<run>-beta`, title "Android 0.1.<run>-beta", one APK. The tag stands on the head of `main` at the time of the approval; the built commit is in the release notes. If `publish` fails half-way, run only this job again within a day; that needs no new approval.
+  - In Obtainium, turn on "Include prereleases" (off by default), set "Filter release titles by regex" to `^Android ` (the server's releases are in the same list) and leave "Fallback to older releases" on.
+  - **To take back a version**, run `gh release delete <tag> --cleanup-tag` and merge the revert. A phone that has the bad version keeps it until the next one is out: Android installs no older version over a newer one, and Obtainium shows no update ("Hide downgrades as updates" is on by default).
+  - **If the key is lost**, put the secrets back from the owner's copy. Without a copy: create a new key, change `CERT`, register the new SHA-1 if §6.2 needs it, and on every phone remove the app, install the new version and pair again.
+  - **If the key was stolen**, delete both secrets and every release made since, then go on as without a copy.
+  - **No keystore is ever committed** (the repo is public) or cached.
   - No `applicationIdSuffix`, because the server selects the Firebase client by package.
-- **Versions.** `versionCode = 1000 + run_number`; `versionName = 0.1.<run>-beta`. A local build (versionCode 1) cannot install over a CI build.
+- **Versions.** `versionCode = 1000 + run_number`; `versionName = 0.1.<run>-beta`. A local build (versionCode 1) cannot install over a CI build. Do not rename or move `android.yml`: the run number would start again at 1.
 - **Repo hygiene.**
   - `.gitattributes` gains `android/gradlew text eol=lf`, `*.bat text eol=crlf`, `*.jar binary`.
   - `gradlew` is committed with `git add --chmod=+x`.

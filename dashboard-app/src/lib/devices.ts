@@ -13,6 +13,8 @@ export interface Device {
   created_at: string | null;
   last_seen_at: string | null;
   revoked_at: string | null;
+  /** Whether the owner has allowed this phone to use the owner's chat. Absent from an older server: no switch then. */
+  chat_allowed?: boolean;
 }
 
 /** The pairing the server holds: none since it started (null), the open code, or how the last one ended. */
@@ -29,6 +31,8 @@ export interface DeviceList {
   pairing: Pairing;
   /** Whether redeeming a code is held back; an answer without it is read as not held back. */
   redeem?: { limited: boolean };
+  /** Whether the chat itself is switched on (NOUS_COMPANION_CHAT_ENABLED); a phone's permission is kept either way. */
+  chat?: { enabled: boolean };
 }
 
 /** A code just made: shown once, valid for `expires_in` seconds. */
@@ -48,6 +52,9 @@ export const openPairing = (name: string) =>
   timed((signal) => apiRequest<OpenedPairing>(`${BASE}/pairings`, 'POST', name ? { name } : {}, signal));
 export const revokeDevice = (id: string) =>
   timed((signal) => apiRequest<{ revoked: boolean }>(devicePath(id), 'DELETE', undefined, signal));
+/** Allow or forbid a phone to use the owner's chat. */
+export const setDeviceChat = (id: string, allowed: boolean) =>
+  timed((signal) => apiRequest<{ id: string; chat_allowed: boolean }>(`${devicePath(id)}/chat`, 'PUT', { allowed }, signal));
 
 /** A read of the list with what was true when it STARTED: how many codes had been made (a read that started before the
  * code on screen was made says nothing about that code, even when it answers after it) and the time it was asked (the
@@ -66,7 +73,7 @@ export const INTRO_TEXT =
 export const NAME_HINT = 'Leave it empty to use the name the phone reports.';
 /** The longest name the server keeps. */
 export const NAME_MAX = 60;
-export const CODE_HELP = 'Type this code in the app under Settings, Pair this device. It works once.';
+export const CODE_HELP = 'Type this code in the app. It works once.';
 export const REPLACED_TEXT = 'The earlier code no longer works.';
 export const FORBIDDEN_TEXT = 'Sign in through the login page to manage devices.';
 /** A 404 of the routes: an older server, or one with the companion off. */
@@ -77,6 +84,19 @@ export const NO_ANSWER_TEXT = 'No answer came back. Check the list before trying
 export const LIMITED_TEXT = 'Pairing is being held back for a minute because of too many tries.';
 export const EMPTY_TEXT = 'No device is paired.';
 export const REVOKE_TEXT = 'This device will stop working with Nous until it is paired again.';
+/** Chat with Nous, per device. Pairing never switches it on. The switched-on and revoked sentences name the device. */
+export const CHAT_LABEL = 'Chat with Nous';
+export const CHAT_EXPLAIN_TEXT = 'Chat with Nous lets a device read your conversation, Telegram included, and write to Nous.';
+/** Asked before the switch goes on; switching it off asks nothing, because it is the safe direction. */
+export const CHAT_CONFIRM_TEXT = 'Anyone who unlocks this device can then read your conversation, give Nous tasks and approve them.';
+export const CHAT_SAVING_TEXT = 'Saving…';
+export const CHAT_ON_ALL_OFF_TEXT = 'Switched on, but chat is still off for all devices.';
+/** The sentence above the list while the chat as a whole is off; the first words link to that setting. */
+export const CHAT_ALL_OFF_LINK = 'Chat in the companion app';
+export const CHAT_ALL_OFF_REST = ' is switched off for all devices.';
+export const chatOnText = (name: string) => `You can now open Chat on ${name}.`;
+export const CHAT_OFF_TEXT = 'This device can no longer read or write the chat.';
+export const goneText = (name: string) => `${name} was already revoked.`;
 /** How many wrong tries close a code. */
 export const PAIRING_TRIES = 5;
 
@@ -168,16 +188,40 @@ export function lastSeenWords(iso: string | null, now: number = Date.now()): str
   return `${days} days ago`;
 }
 
-/** A device's line: "Paired on Nov 12. Last seen today." or "Paired on Nov 12. Not seen yet." */
-export function deviceLine(d: Device, now: number = Date.now()): string {
+/** "Last seen today." or "Not seen yet." Directly above the chat switch: a phone paired again can be listed twice (its
+ * old row stays live until revoked), and this tells the two apart. */
+export function seenLine(d: Device, now: number = Date.now(), exact = false): string {
+  if (exact) return d.last_seen_at ? `Last seen ${exactTime(d.last_seen_at, now)}.` : 'Not seen yet.';
   const seen = lastSeenWords(d.last_seen_at, now);
-  return `Paired on ${localDayText(d.created_at, now)}. ${seen ? `Last seen ${seen}.` : 'Not seen yet.'}`;
+  return seen ? `Last seen ${seen}.` : 'Not seen yet.';
+}
+
+/** A moment in UTC, "Dec 22 14:05 UTC" ("Dec 31, 2025 23:59 UTC" in another year): for two devices with one name. */
+export function exactTime(iso: string | null, now: number = Date.now()): string {
+  const at = iso ? new Date(iso) : null;
+  if (!at || Number.isNaN(at.getTime())) return '—';
+  const year = at.getUTCFullYear() === new Date(now).getUTCFullYear() ? '' : `, ${at.getUTCFullYear()}`;
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${MONTHS[at.getUTCMonth()]} ${at.getUTCDate()}${year} ${two(at.getUTCHours())}:${two(at.getUTCMinutes())} UTC`;
+}
+
+/** A device's line: "Paired on Nov 12. Last seen today." or "Paired on Nov 12. Not seen yet." With `exact`, the times
+ * are exact: "Paired on Dec 22 14:05 UTC. Last seen Dec 22 17:31 UTC." */
+export function deviceLine(d: Device, now: number = Date.now(), exact = false): string {
+  return `Paired on ${exact ? exactTime(d.created_at, now) : localDayText(d.created_at, now)}. ${seenLine(d, now, exact)}`;
+}
+
+/** The ids of the live devices that share their name with another live one (a name is compared trimmed, in lower case). */
+export function sharedNames(devices: Device[]): Set<string> {
+  const key = (d: Device) => d.name.trim().toLowerCase();
+  const live = devices.filter((d) => !d.revoked_at);
+  return new Set(live.filter((d) => live.some((o) => o !== d && key(o) === key(d))).map((d) => d.id));
 }
 
 export const revokedLine = (d: Device, now: number = Date.now()) => `Revoked on ${localDayText(d.revoked_at, now)}`;
 
-/** Which request failed: the list, a new code, or a revoke. */
-export type Doing = 'see' | 'pair' | 'revoke';
+/** Which request failed: the list, a new code, a revoke, or the chat switch. */
+export type Doing = 'see' | 'pair' | 'revoke' | 'chat';
 
 /** A refused or failed request in words: the server's own sentence when it sent one, never an object or a stack. A
  * 404 of the list or of a new code means the routes are not there; a revoke's 404 is the server's "no such device". */
@@ -186,7 +230,7 @@ export function problemText(err: unknown, doing: Doing): string {
   const status = e?.status;
   if (status === undefined) return doing === 'see' ? UNREACHABLE_TEXT : NO_ANSWER_TEXT;
   if (status === 403) return FORBIDDEN_TEXT;
-  if (status === 404 && doing !== 'revoke') return UNSUPPORTED_TEXT;
+  if (status === 404 && doing !== 'revoke' && doing !== 'chat') return UNSUPPORTED_TEXT;
   if (status === 415) return 'The request was not sent as JSON, so it was refused.';
   const api = (e?.body as { error?: unknown } | undefined)?.error;
   if (typeof api === 'string' && api.trim()) {

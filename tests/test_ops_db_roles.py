@@ -440,6 +440,7 @@ READER_VERIFY_LABELS = (
     "reader cannot read the review observations",
     "reader cannot read the review dispatches",
     "reader cannot read the review turns",
+    "reader cannot read the chat messages",
     "reader cannot INSERT",
     "reader cannot read a server file",
     "reader cannot run a program",
@@ -544,6 +545,7 @@ def test_a_check_waits_only_for_a_migration_after_106_that_exists():
         "reader cannot read the review observations": "150",
         "reader cannot read the review dispatches": "150",
         "reader cannot read the review turns": "152",
+        "reader cannot read the chat messages": "160",
     }
     body = VERIFY.split("FOR c IN", 1)[1].split("AS t(label, run_as", 1)[0]
     migrations = {path.name.split("_", 1)[0] for path in (OPS.parents[1] / "sql" / "migrations").glob("*.sql")}

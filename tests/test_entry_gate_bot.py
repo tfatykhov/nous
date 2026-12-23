@@ -9,7 +9,16 @@ import logging
 import httpx
 import pytest
 
-from nous.telegram_bot import CHAT_REFUSED, NousTelegramBot
+from nous.telegram_bot import (
+    CHAT_INTERRUPTED,
+    CHAT_NO_ANSWER,
+    CHAT_NOT_ANSWERED,
+    CHAT_NOT_REACHED,
+    CHAT_NOT_SHOWN,
+    CHAT_REFUSED,
+    CHAT_TIMED_OUT,
+    NousTelegramBot,
+)
 
 SECRET = "s" * 64
 SECRET_HEADER = "x-nous-owner-secret"
@@ -111,7 +120,8 @@ async def test_a_403_on_new_is_answered_in_the_same_fixed_words() -> None:
     bot = _bot(api)
     bot._sessions[42] = "old-session"
     await bot._handle_update(_message("/new"))
-    assert api.requests == [("DELETE", "/chat/old-session", SECRET)]
+    # the new-chat route is asked first; its 404 here sends /new on to the DELETE
+    assert api.requests == [("POST", "/conversation/new", SECRET), ("DELETE", "/chat/old-session", SECRET)]
     assert _sent(bot) == [CHAT_REFUSED]
 
 
@@ -137,11 +147,11 @@ async def test_a_refused_chat_is_logged_once_per_process_with_no_secret(caplog: 
         assert SECRET not in record.getMessage() + repr(record.args)
 
 
-async def test_another_error_is_still_reported_as_before() -> None:
+async def test_another_error_is_reported_in_fixed_words() -> None:
     api = _Api({("POST", "/chat"): (500, {"error": "Chat error"})})
     bot = _bot(api)
     await bot._handle_update(_message("/debug"))
-    assert len(_sent(bot)) == 1 and "Chat error" in _sent(bot)[0]
+    assert _sent(bot) == [CHAT_NOT_ANSWERED]
 
 
 async def test_identity_still_works_with_no_secret() -> None:
@@ -155,3 +165,199 @@ async def test_identity_still_works_with_no_secret() -> None:
 def test_the_refusal_names_the_setting_and_echoes_nothing() -> None:
     assert "NOUS_OWNER_ROUTE_SECRET" in CHAT_REFUSED
     assert json.dumps(REFUSED_BODY) not in CHAT_REFUSED
+
+
+NEW_ROUTE = ("POST", "/conversation/new")
+NEW_FAILED = "⚠️ Could not start a new session. Send /new again."
+
+
+async def test_new_202_forgets_the_session_and_does_not_delete() -> None:
+    api = _Api({NEW_ROUTE: (202, {})})
+    bot = _bot(api)
+    bot._sessions[42] = "old-session"
+    bot._session_last_active[42] = 1.0
+    await bot._handle_update(_message("/new"))
+    assert api.requests == [("POST", "/conversation/new", SECRET)]
+    assert _sent(bot) == ["🔄 New session started."]
+    assert 42 not in bot._sessions and 42 not in bot._session_last_active
+
+
+@pytest.mark.parametrize("remembered", [True, False])
+async def test_new_404_ends_the_remembered_session(remembered: bool) -> None:
+    api = _Api({NEW_ROUTE: (404, {}), **OK_ANSWERS})
+    bot = _bot(api)
+    if remembered:
+        bot._sessions[42] = "old-session"
+    await bot._handle_update(_message("/new"))
+    expected = [("POST", "/conversation/new", SECRET)]
+    if remembered:
+        expected.append(("DELETE", "/chat/old-session", SECRET))
+    assert api.requests == expected
+    assert _sent(bot) == ["🔄 New session started."]
+
+
+async def test_new_403_ends_the_remembered_session() -> None:
+    api = _Api({NEW_ROUTE: (403, REFUSED_BODY), **OK_ANSWERS})
+    bot = _bot(api)
+    bot._sessions[42] = "old-session"
+    await bot._handle_update(_message("/new"))
+    assert [m for m, _p, _h in api.requests] == ["POST", "DELETE"]
+    assert _sent(bot) == ["🔄 New session started."]
+
+
+@pytest.mark.parametrize("status", [503, 0])
+async def test_new_503_or_unreachable_says_so_and_keeps_the_session(status: int) -> None:
+    api = _Api({NEW_ROUTE: (503, {})})
+    bot = _bot(api)
+    if status == 0:
+
+        def unreachable(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+        bot._http = httpx.AsyncClient(transport=httpx.MockTransport(unreachable))
+    bot._sessions[42] = "old-session"
+    bot._session_last_active[42] = 1.0
+    await bot._handle_update(_message("/new"))
+    assert _sent(bot) == [NEW_FAILED]
+    assert bot._sessions[42] == "old-session" and bot._session_last_active[42] == 1.0
+    assert all(m != "DELETE" for m, _p, _h in api.requests)
+
+
+async def test_new_does_not_wait_longer_for_the_route_than_the_delete_did() -> None:
+    limits = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        limits.append(request.extensions["timeout"]["read"])
+        return httpx.Response(202, json={})
+
+    bot = _bot(_Api())
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    await bot._handle_update(_message("/new"))
+    assert limits == [10]
+
+
+async def test_new_never_calls_the_route_for_others() -> None:
+    api = _Api(OK_ANSWERS)
+    # a group chat the owner id belongs to is not private: chat id differs from user id
+    group = _bot(api)
+    group.owner_chat_id = -100
+    group.allowed_users = {42}
+    msg = _message("/new")
+    msg["message"]["chat"]["id"] = -100
+    await group._handle_update(msg)
+    # another user in the owner's chat
+    other = _bot(api)
+    other.allowed_users = None
+    msg = _message("/new")
+    msg["message"]["from"]["id"] = 7
+    await other._handle_update(msg)
+    # no secret
+    await _bot(api, secret=None)._handle_update(_message("/new"))
+    assert all(p != "/conversation/new" for _m, p, _h in api.requests)
+    assert _sent(group) == ["🔄 New session started."] and _sent(other) == ["🔄 New session started."]
+
+
+class _BrokenStream(httpx.AsyncByteStream):
+    """A body that gives ``first`` and then fails as a server that went away would."""
+
+    def __init__(self, first: bytes, error: Exception) -> None:
+        self.first, self.error = first, error
+
+    async def __aiter__(self):
+        if self.first:
+            yield self.first
+        raise self.error
+
+
+def _failing_bot(error: Exception, first: bytes = b"") -> NousTelegramBot:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if first or request.url.path == "/chat/stream" and isinstance(error, httpx.RemoteProtocolError):
+            return httpx.Response(200, stream=_BrokenStream(first, error))
+        raise error
+
+    bot = _bot(_Api())
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return bot
+
+
+CUT = httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+SOME_TEXT = b'data: {"type": "text_delta", "text": "partial answer"}\n\n'
+
+
+async def test_stream_cut_after_text_keeps_the_text_and_says_so() -> None:
+    bot = _failing_bot(CUT, SOME_TEXT)
+    await bot._chat_streaming(42, "hello")
+    sent = _sent(bot)
+    assert "partial answer" in sent[0] and CHAT_INTERRUPTED in sent
+    assert not any("peer closed" in t or "Error" in t for t in sent)
+
+
+async def test_stream_cut_before_text_says_no_answer() -> None:
+    bot = _failing_bot(CUT)
+    await bot._chat_streaming(42, "hello")
+    assert _sent(bot) == [CHAT_NO_ANSWER]
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("All connection attempts failed"), httpx.ConnectTimeout("slow")])
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_server_down_says_the_message_did_not_arrive(error: Exception, streaming: bool) -> None:
+    bot = _failing_bot(error)
+    await (bot._chat_streaming(42, "hello") if streaming else bot._chat(42, "hello"))
+    assert _sent(bot) == [CHAT_NOT_REACHED]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_read_timeout_says_it_timed_out_in_fixed_words(streaming: bool) -> None:
+    bot = _failing_bot(httpx.ReadTimeout("secret detail"))
+    await (bot._chat_streaming(42, "hello") if streaming else bot._chat(42, "hello"))
+    assert _sent(bot) == [CHAT_TIMED_OUT]
+
+
+async def test_chat_cut_without_a_body_says_no_answer() -> None:
+    bot = _failing_bot(CUT)
+    await bot._chat(42, "hello")
+    assert _sent(bot) == [CHAT_NO_ANSWER]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_other_errors_never_show_their_text(streaming: bool, caplog: pytest.LogCaptureFixture) -> None:
+    bot = _failing_bot(KeyError("hunter2"))
+    with caplog.at_level(logging.ERROR):
+        await (bot._chat_streaming(42, "hello") if streaming else bot._chat(42, "hello"))
+    assert _sent(bot) == [CHAT_NOT_ANSWERED] and "KeyError" in caplog.text and "hunter2" not in caplog.text
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_a_server_error_status_is_answered_in_fixed_words(streaming: bool) -> None:
+    api = _Api({("POST", "/chat"): (500, {"error": "hunter2"}), ("POST", "/chat/stream"): (500, "hunter2")})
+    bot = _bot(api)
+    await (bot._chat_streaming(42, "hello") if streaming else bot._chat(42, "hello"))
+    assert _sent(bot) == [CHAT_NOT_ANSWERED]
+
+
+async def test_a_stream_error_event_is_answered_in_fixed_words() -> None:
+    body = 'data: {"type": "error", "text": "hunter2"}\n\n'
+    bot = _bot(_Api({("POST", "/chat/stream"): (200, body)}))
+    await bot._chat_streaming(42, "hello")
+    assert _sent(bot) == [CHAT_NOT_ANSWERED]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError])
+async def test_a_failed_call_to_telegram_never_says_that_the_message_did_not_arrive(streaming: bool, error) -> None:
+    """The answer is shown with the same HTTP client, so its failure must not read as Nous's."""
+    bot = _bot(_Api(OK_ANSWERS))
+    told, failed = [], []
+
+    async def tg(method, params=None, **_kw):
+        if method in ("sendMessage", "editMessageText") and not failed:
+            failed.append(method)
+            raise error("telegram is away", request=httpx.Request("POST", "https://api.telegram.org/botX/sendMessage"))
+        told.append((params or {}).get("text"))
+        return {"message_id": 1}
+
+    bot._tg = tg
+    await (bot._chat_streaming(42, "hello") if streaming else bot._chat(42, "hello"))
+    said = [text for text in told if text]
+    assert not failed or CHAT_NOT_SHOWN in said
+    assert not {CHAT_NOT_REACHED, CHAT_NO_ANSWER, CHAT_TIMED_OUT} & set(said)

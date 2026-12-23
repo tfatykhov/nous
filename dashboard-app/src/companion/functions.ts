@@ -21,6 +21,8 @@ export interface ValidationResult {
 export interface EvalContext {
   dataModel: Record<string, unknown>;
   scope: Scope | null;
+  /** Set only by a Button's press: the one place openUrl may run. */
+  press?: boolean;
 }
 
 type FunctionCall = { call: string; args?: Record<string, unknown>; catalogId?: string };
@@ -218,6 +220,7 @@ export function callFunction(
       return toDisplayString(resolveDynamic(chosen, ctx));
     }
     case 'openUrl': {
+      if (!ctx.press) return undefined;
       const url = toDisplayString(resolveArg(args, 'url', ctx));
       openUrlSafe(url);
       return undefined;
