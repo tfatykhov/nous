@@ -20,7 +20,7 @@ import kotlin.coroutines.resumeWithException
  * `:core.Http` over OkHttp (spec §7.3). Four clients: the stream (45 s read
  * = 3× the 15 s keepalive, no call timeout), `/a2ui/call` (200 s: refine
  * runs up to three 60 s compose rounds), a read of the chat that waits for
- * news (30 s: with `seen` the server answers after 20 s at the latest) and
+ * news (30 s: with `seen` the server answers after 22 s at the latest) and
  * everything else (15 s). The stream never sends `Last-Event-ID` (R2) and
  * returns on any failure.
  *
