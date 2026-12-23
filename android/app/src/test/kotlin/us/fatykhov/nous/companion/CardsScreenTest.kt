@@ -15,14 +15,19 @@ import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.then
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
@@ -105,6 +110,9 @@ class CardsScreenTest {
         """{"id":"field","component":"TextField","label":"Your answer","variant":"longText","value":{"path":"/answer"}}""",
         button("send", "Send answer", "intention.answer", """{"questionId":"$id","text":{"path":"/answer"}}""", "primary"))
 
+    private fun app(id: String, title: String, composedAt: String = "2026-12-22T14:02:00Z") = card(
+        "nous:refine:micro_app:$id", title, 0, """{"meta":{"composedAt":"$composedAt"}}""", text("root", "Inside of $title"))
+
     // -------------------------------------------------------- what stands there
 
     private fun words(words: String) = rule.onNodeWithText(words)
@@ -127,6 +135,53 @@ class CardsScreenTest {
                 assertFalse("broken inside a word: $text", text[end - 1].isLetterOrDigit() && text[end].isLetterOrDigit())
             }
         }
+    }
+
+    // ----------------------------------------------------------------- the list
+
+    @Test fun needs_you_is_priority_2_and_the_rest_are_rows() {
+        val intentions = "nous:continuation:intention_active:1"
+        app("1", "Lisbon trip budget")
+        card(intentions, "Active intentions", 0, "{}", text("root", "Cancel stops everything under that intention."))
+        graph.store.updatedAt[intentions] = "2026-12-22T14:04:00Z"
+        approval("1", "Send the December newsletter?", "Send it", "Don't send", summary = "It is ready for 214 readers.")
+        app("2", "Energy use", composedAt = "2026-12-20T18:30:00Z")
+        show()
+        val down = listOf("Needs you", "Send the December newsletter?", "It is ready for 214 readers.", "Don't send", "Also from Nous", "Active intentions", "Apps", "Lisbon trip budget", "Energy use")
+        assertEquals(down, down.sortedBy { bounds(it).top })
+        listOf("Needs you", "Also from Nous", "Apps").forEach { words(it).assert(isHeading) }
+        listOf("Updated Dec 22 14:04 UTC", "Updated Dec 22 14:02 UTC", "Updated Dec 20 18:30 UTC").forEach { words(it).assertHasClickAction() }
+        words("Inside of Energy use").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Cards, 1 needs you").assertExists()
+    }
+
+    @Test fun a_row_is_one_stop_and_its_time_goes_below_when_the_text_is_large() {
+        app("1", "Lisbon trip budget")
+        show()
+        val name = "Lisbon trip budget"; val time = "Updated Dec 22 14:02 UTC"
+        fun part(words: String) = rule.onNodeWithText(words, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        words(name).assertHeightIsAtLeast(48.dp)
+        assertEquals("one stop", listOf(name, time), words(name).fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text })
+        assertTrue("side by side", part(time).left > part(name).right)
+        rule.runOnIdle { textSize = 2f }
+        assertTrue("below", part(time).top >= part(name).bottom)
+        assertAllTextIsWhole()
+        words(name).performClick()
+        rule.runOnIdle { assertEquals(Route.Surface("nous:refine:micro_app:1"), route) }
+    }
+
+    @Test fun a_group_without_cards_is_not_there_and_an_empty_list_says_so() {
+        show()
+        val nothing = rule.onNodeWithText("Nothing needs you right now", substring = true)
+        nothing.assertExists()
+        listOf("Needs you", "Also from Nous", "Apps").forEach { words(it).assertDoesNotExist() }
+        rule.runOnIdle { graph.store.connection = Connection.CONNECTING }
+        nothing.assertDoesNotExist()
+        words("Connecting…").assertExists()
+        rule.runOnIdle { graph.store.connection = Connection.LIVE; app("1", "Energy use") }
+        words("Apps").assertExists()
+        listOf("Needs you", "Also from Nous", "Connecting…").forEach { words(it).assertDoesNotExist() }
+        nothing.assertDoesNotExist()
     }
 
     // ------------------------------------------------------- the parts of a card
