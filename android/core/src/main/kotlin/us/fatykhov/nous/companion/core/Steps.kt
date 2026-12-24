@@ -68,7 +68,7 @@ private const val COMPUTER = "Nous's computer"
 data class Views(val run: String, val count: Int, val computer: Boolean, val width: Int? = null, val height: Int? = null) {
     companion object {
         /** It becomes part of an address and the name of a file. */
-        private val RUN = Regex("[A-Za-z0-9_-]{1,64}")
+        private val RUN = JsRegex.compile("[A-Za-z0-9_-]{1,64}")
 
         fun of(json: JsonElement): Views? {
             val o = json as? JsonObject ?: return null
