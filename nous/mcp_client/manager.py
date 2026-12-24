@@ -75,6 +75,7 @@ from typing import Any, Protocol
 import httpx
 
 from nous.api.call_outcome import ArtifactAccess, current_outcome
+from nous.api.chat_screens import ASK_SECONDS, GaveWay, Lost
 from nous.api.tool_classes import (
     McpIdentity,
     forget_mcp_tool,
@@ -143,6 +144,10 @@ CALLS_PER_SERVER = 4  # calls in flight to one server at a time
 # Results whose images are being decoded at a time, over every server: one decode of the largest image taken holds
 # up to about 190 MB at its peak (images.PIXELS_MAX), and four calls a server could otherwise each run one.
 DECODES_AT_ONCE = 2
+# The tool that shows the screen of the computer a server drives (the owner's chat keeps pictures of it).
+SCREENSHOT = "Screenshot"
+# How Windows-MCP says that it does not know a numbered element of its last Snapshot.
+LOST_ELEMENT = "Failed to find element with label"
 _BACKOFF_FIRST_SECONDS = 1.0
 _BACKOFF_MAX_SECONDS = 60.0
 _CLOSE_WAIT_SECONDS = 5.0
@@ -526,6 +531,10 @@ class _Server:
         self.background = background  # the row's switch, AND the host's NOUS_MCP_CLIENT_BACKGROUND_SERVERS when set
         self.closed = False
         self.semaphore = asyncio.Semaphore(CALLS_PER_SERVER)
+        self.calls = 0  # of Nous, running or waiting for a slot
+        self.idle = asyncio.Event()  # set while there are none
+        self.idle.set()
+        self.pictures: set[asyncio.Task[str]] = set()  # those asked for here, not by Nous: one a reply at most
         self._connect = connect
         self._allow = allow
         self._on_error = on_error
@@ -561,6 +570,18 @@ class _Server:
         if self.closed:  # closed while the connect was in flight: nothing is sent on it
             raise ClientClosed()
         return conn
+
+    def begin_call(self) -> None:
+        """A call of Nous starts: the pictures being taken give way."""
+        self.calls += 1
+        self.idle.clear()
+        for picture in self.pictures:
+            picture.cancel()
+
+    def end_call(self) -> None:
+        self.calls -= 1
+        if not self.calls:
+            self.idle.set()
 
     def close(self) -> None:
         """No new connection from now on, and the current one ends."""
@@ -686,6 +707,7 @@ class McpClientManager:
         self._servers: dict[str, _Server] = {}
         self._registered: dict[str, str] = {}  # tool name -> server name
         self._sources: dict[str, str] = {}  # tool name -> the server's own name of the tool its handler calls
+        self._screenshots: dict[str, str] = {}  # server name -> the tool name its Screenshot tool registered as
         self._closed = False
         self._lock = asyncio.Lock()  # one start or reload at a time
         self._cap_reloads: set[asyncio.Task[None]] = set()  # reloads the tool cap's hook started, held until done
@@ -992,6 +1014,7 @@ class McpClientManager:
                 forget_mcp_tool(name)
             self._registered.clear()
             self._sources.clear()
+            self._screenshots.clear()
             entries = sorted(
                 (
                     (verdict.config.name, tool)
@@ -1016,6 +1039,8 @@ class McpClientManager:
                     )
                     self._registered[name] = server_name
                     self._sources[name] = raw
+                    if raw == SCREENSHOT and tool.operation is None:
+                        self._screenshots[server_name] = name
             except Exception:
                 logger.warning(
                     "MCP client: %s stopped after registering %d tool(s): %s",
@@ -1311,6 +1336,7 @@ class McpClientManager:
             forget_mcp_tool(name)
         self._registered.clear()
         self._sources.clear()
+        self._screenshots.clear()
         tasks: set[asyncio.Task[Any]] = set()
         for server in self._servers.values():
             server.close()
@@ -1341,9 +1367,77 @@ class McpClientManager:
         self, server: _Server, raw_name: str, name: str, file_tool: ToolVerdict | None = None
     ) -> Callable[..., Awaitable[dict[str, Any]]]:
         async def call(**arguments: Any) -> dict[str, Any]:
-            return await self._call(server, raw_name, name, arguments, file_tool)
+            outcome, service = current_outcome(), server.config.name
+            screens = outcome.screens if outcome is not None else None
+            if screens is not None and not self._may_picture(server, screens.may_ask):
+                screens = None
+            if screens is not None:
+                screens.begin(service)
+            server.begin_call()
+            try:
+                result = await self._call(server, raw_name, name, arguments, file_tool)
+            finally:
+                server.end_call()
+            if screens is not None:
+                pictures = [block["source"]["data"] for block in result["content"][1:]]
+                ask = functools.partial(self._screenshot, server, screens.may_ask)
+                lost = result["is_error"] and LOST_ELEMENT in result["content"][0]["text"]
+                screens.end(service, pictures, ask, server.idle, lost_element=lost)
+            return result
 
         return call
+
+    def _may_picture(self, server: _Server, may_ask: Callable[[str], bool]) -> bool:
+        """Whether the owner's chat keeps pictures of the computer ``server`` drives: the owner turned on the server's
+        images and allowed its Screenshot tool, and this turn may call it."""
+        tool = self._screenshots.get(server.config.name)
+        return server.config.images and tool is not None and may_ask(tool)
+
+    async def _screenshot(self, server: _Server, may_ask: Callable[[str], bool]) -> str | None:
+        """The screen of the computer ``server`` drives, as base64, for the owner's eyes only: no call of Nous, so it
+        returns to nobody else and leaves no record. Asked for on the open connection while no call of Nous runs, it
+        opens none, ends none and is not tried again here. None when this turn may not ask or nothing is connected."""
+        if self._closed or server.closed or not server.connected or not self._may_picture(server, may_ask):
+            return None
+        picture = asyncio.ensure_future(self._take_picture(server))
+        server.pictures.add(picture)
+        try:
+            await asyncio.wait({picture})
+            if picture.cancelled():
+                raise GaveWay()
+            return picture.result()
+        finally:
+            picture.cancel()  # nothing when it is done
+            server.pictures.discard(picture)
+
+    async def _take_picture(self, server: _Server) -> str:
+        conn = server.current()
+        assert conn is not None
+        images: list[OutsideImage] = []
+        async with asyncio.timeout(ASK_SECONDS):
+            try:
+                raw = await _unless_ended(conn.stop, lambda: conn.session.call_tool(SCREENSHOT, {}))
+            except ConnectionEnded:
+                raise Lost() from None
+            await self._decoded(raw, server.withheld, 1, images, links=False)
+        if not images:
+            raise LookupError("the answer has no picture")
+        return images[0].data
+
+    async def _decoded(
+        self, raw: Any, withheld: tuple[str, ...], take: int, images: list[OutsideImage], *, links: bool
+    ) -> tuple[str, bool]:
+        """``flatten_result`` of a result with images, in a thread."""
+        # The slot is the thread's, not the caller's: a call cancelled while its images are decoded (a client
+        # that went away, the runner's tool timeout) leaves the thread running, since a thread cannot be
+        # stopped, and the slot is given back when the thread ends. The decode is shielded so that it is never
+        # dropped between the slot being taken and the thread starting.
+        await self._decoding.acquire()
+        decode = asyncio.ensure_future(
+            asyncio.to_thread(flatten_result, raw, self._max_chars, withheld, take, images, resource_links=links)
+        )
+        decode.add_done_callback(self._decode_ended)
+        return await asyncio.shield(decode)
 
     async def _call(
         self, server: _Server, raw_name: str, name: str, arguments: dict[str, Any], file_tool: ToolVerdict | None = None
@@ -1539,16 +1633,7 @@ class McpClientManager:
             getattr(item, "type", None) == "image" for item in getattr(raw, "content", None) or []
         )
         if decodes:
-            # The slot is the thread's, not the caller's: a call cancelled while its images are decoded (a client
-            # that went away, the runner's tool timeout) leaves the thread running, since a thread cannot be
-            # stopped, and the slot is given back when the thread ends. The decode is shielded so that it is never
-            # dropped between the slot being taken and the thread starting.
-            await self._decoding.acquire()
-            decode = asyncio.ensure_future(
-                asyncio.to_thread(flatten_result, raw, self._max_chars, withheld, take, images, resource_links=links)
-            )
-            decode.add_done_callback(self._decode_ended)
-            text, is_error = await asyncio.shield(decode)
+            text, is_error = await self._decoded(raw, withheld, take, images, links=links)
         elif uploaded or result_chars(raw, resource_links=links) > OFF_LOOP_RESULT_CHARS:
             # The copy cut reads the file's base64 three times: off the loop too.
             text, is_error = await asyncio.to_thread(

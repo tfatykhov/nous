@@ -806,6 +806,10 @@ class ToolDispatcher:
             args = {k: v for k, v in args.items() if not k.startswith("_")}
             if name == "send_file" and ctx.chat_delivery is not None:
                 args["_chat_delivery"] = ctx.chat_delivery
+            if name == "browser_task" and ctx.chat_delivery is not None:
+                args["_on_view"] = ctx.chat_delivery.view
+            if name.startswith(MCP_TOOL_PREFIX) and ctx.chat_delivery is not None and outcome is not None:
+                outcome.screens = ctx.chat_delivery.screens
             if name in self._BACKGROUND_AWARE_TOOLS:
                 # compose_surface derives origin from it: a heartbeat or
                 # scheduled turn composes origin="agent" apps (F092.1 push

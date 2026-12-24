@@ -2608,3 +2608,157 @@ class TestNavigationFetchResolvesOnlyThroughTheProxy:
             assert "Second page body" in await session.active_page.inner_text("body")
         assert _QuietHandler.paths.count("/second.html") == 1
         assert host in opened
+
+
+# ---------------------------------------------------------------------------
+# Pictures of the run for the owner's chat
+# ---------------------------------------------------------------------------
+
+
+class ViewedExecutor(FakeExecutor):
+    """A fake page that can be pictured. ``take`` is what a picture does: a value, an exception or a wait in seconds."""
+
+    def __init__(self, take: Any = b"jpeg", behaviour: dict[str, Any] | None = None) -> None:
+        super().__init__(behaviour)
+        self.take = take
+        self.taken = 0
+
+    async def view(self) -> bytes | None:
+        self.taken += 1
+        if isinstance(self.take, Exception):
+            raise self.take
+        if isinstance(self.take, float):
+            await asyncio.sleep(self.take)
+            return b"late"
+        return self.take
+
+
+class TestViews:
+    async def _run(self, tmp_path: Path, executor: Any, script: list[Any], **kw: Any) -> tuple[Any, FakeApi, list]:
+        api, seen = FakeApi(script), []
+
+        @asynccontextmanager
+        async def factory(allowlist: DomainAllowlist, artifacts_dir: Path):
+            artifacts_dir.mkdir(parents=True)
+            yield executor
+
+        options = {
+            "settings": _settings(tmp_path),
+            "browser_factory": factory,
+            "on_view": lambda run, count: seen.append((run, count)),
+            "call_api": api,
+            **kw,
+        }
+        result = await run_browser_task("g", ["example.com"], "https://example.com/", max_steps=100, **options)
+        return result, api, seen
+
+    def _script(self, *names: str) -> list[dict]:
+        return [_response(*(_tool_use(name, {"x": i}, idx=i) for i, name in enumerate(names)))] + [
+            _response(_text("Done."), stop_reason="end_turn")
+        ]
+
+    async def test_without_a_listener_nothing_is_pictured(self, tmp_path: Path) -> None:
+        executor = ViewedExecutor()
+        result, _, _ = await self._run(tmp_path, executor, self._script("find"), on_view=None)
+        assert result.status == "completed" and executor.taken == 0
+
+    async def test_quick_actions_share_one_last_picture(self, tmp_path: Path) -> None:
+        executor = ViewedExecutor()
+        result, _, seen = await self._run(tmp_path, executor, self._script("find", "scroll", "find"))
+        folder = tmp_path / "browser-task" / result.run_id
+        assert seen[-1] == (result.run_id, len(seen)) and 1 <= len(seen) <= 2
+        assert sorted(p.name for p in folder.glob("view-*")) == [f"view-{n:03d}.jpg" for n in range(1, len(seen) + 1)]
+        assert [name for name, _ in executor.calls] == ["navigate", "find", "scroll", "find"]
+
+    async def test_at_most_forty_and_the_last_is_of_the_end(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(loop, "VIEW_EVERY_SECONDS", 0.0)
+
+        async def think(payload: dict) -> dict:
+            await asyncio.sleep(0.02)
+            n = len(payload["messages"])
+            return _response(_tool_use("find", idx=n)) if n < 120 else _response(_text("x"), stop_reason="end_turn")
+
+        executor = ViewedExecutor()
+        api = {"call_api": think}
+        seen: list = []
+
+        @asynccontextmanager
+        async def factory(allowlist: DomainAllowlist, artifacts_dir: Path):
+            artifacts_dir.mkdir(parents=True)
+            yield executor
+
+        settings = _settings(tmp_path, browser_task_max_steps=100)
+        await run_browser_task(
+            "g", ["example.com"], max_steps=100, settings=settings, browser_factory=factory,
+            on_view=lambda run, count: seen.append((count, len(executor.calls))), **api,
+        )  # fmt: skip
+        assert [count for count, _ in seen] == list(range(1, 41))
+        assert len(executor.calls) == 60 and seen[-1][1] == 60 and seen[-2][1] < 60
+
+    @pytest.mark.parametrize("take", [RuntimeError("no"), 30.0, None], ids=["fails", "hangs", "off the list"])
+    async def test_a_picture_that_does_not_come_changes_nothing(self, tmp_path: Path, take: Any, monkeypatch) -> None:
+        monkeypatch.setattr(loop, "VIEW_TIMEOUT_MS", 300)
+        (tmp_path / "a").mkdir()
+        (tmp_path / "b").mkdir()
+        plain, api, _ = await self._run(tmp_path / "a", FakeExecutor(), self._script("find", "scroll"), on_view=None)
+        started = time.monotonic()
+        result, watched, seen = await self._run(tmp_path / "b", ViewedExecutor(take), self._script("find", "scroll"))
+        assert time.monotonic() - started < 2 and seen == []
+        assert (result.status, result.summary, result.steps) == (plain.status, plain.summary, plain.steps)
+        assert watched.payloads == api.payloads and "view-" not in result.render()
+
+    async def test_an_action_waits_a_fifth_of_a_second_at_most(self, tmp_path: Path) -> None:
+        views = loop._Views(ViewedExecutor(30.0), tmp_path, lambda *_: None)
+        await views.execute("find", {})
+        await asyncio.sleep(0.05)
+        started = time.monotonic()
+        await views.execute("find", {})
+        assert 0.15 < time.monotonic() - started < 0.4
+        views.cancel()
+
+    async def test_a_timeout_leaves_no_picture_task(self, tmp_path: Path) -> None:
+        async def never(_payload: dict) -> dict:
+            await asyncio.sleep(30)
+            return {}
+
+        settings = _settings(tmp_path, browser_task_timeout_seconds=1)
+        result, _, _ = await self._run(tmp_path, ViewedExecutor(30.0), [], call_api=never, settings=settings)
+        await asyncio.sleep(0)
+        assert result.status == "timeout"
+        assert not [t for t in asyncio.all_tasks() if "_Views" in repr(t.get_coro())]
+
+
+@needs_chromium
+class TestViewsInChromium:
+    async def test_a_picture_only_of_an_allowed_page_and_it_blanks_nothing(self, browser, site, tmp_path) -> None:
+        executor, session = browser
+        url, port = site
+        assert await executor.view() is None  # the blank first tab
+        await executor.execute("navigate", {"url": f"{url}/second.html"})
+        picture = await executor.view()
+        assert picture is not None and picture[:3] == b"\xff\xd8\xff"
+        page = session.active_page
+        await page.evaluate("document.body.append(Object.assign(document.createElement('iframe'), {id: 'f'}))")
+        assert await executor.view() is not None  # a frame of the page itself
+        # A page off the list is neither pictured nor blanked here: the next call reports that it left.
+        session.allowlist = DomainAllowlist(["example.com"])
+        assert await executor.view() is None
+        assert page.url == f"{url}/second.html"
+        with pytest.raises(BrowserActionError, match="left the domain allowlist"):
+            await executor.execute("get_page_text", {})
+
+    async def test_a_page_that_leaves_while_it_is_pictured_is_dropped(self, browser, site, monkeypatch) -> None:
+        executor, session = browser
+        await executor.execute("navigate", {"url": f"{site[0]}/second.html"})
+        page = session.active_page
+        shoot = page.screenshot
+
+        async def slow(**kw: Any) -> bytes:
+            data = await shoot(**kw)
+            session.allowlist = DomainAllowlist(["example.com"])
+            return data
+
+        monkeypatch.setattr(page, "screenshot", slow)
+        assert await executor.view() is None

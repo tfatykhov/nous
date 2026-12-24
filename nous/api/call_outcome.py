@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from typing import Any, BinaryIO
 from uuid import UUID
 
+from nous.api.chat_screens import Screens
+
 
 @dataclass(frozen=True)
 class ArtifactAccess:
@@ -91,6 +93,8 @@ class CallOutcome:
     resource_link_tool: str | None = None
     artifact_access: ArtifactAccess | None = None
     telegram_delivery: TelegramDelivery | None = None
+    # The owner's chat turn this call runs in keeps pictures of a computer the call uses. Set by the dispatcher.
+    screens: Screens | None = None
 
 
 @dataclass(frozen=True)

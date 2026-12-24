@@ -25,23 +25,26 @@ import json
 import logging
 import os
 import re
+import stat
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import unquote
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import String, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from nous.api import chat_chart, chat_files
+from nous.api import chat_chart, chat_files, chat_screens
 from nous.api.anthropic_client import StreamEvent
+from nous.api.chat_screens import Screens
 from nous.api.chat_steps import Steps, activity_name, interrupted
 from nous.api.execution_context import ChatDelivery
 from nous.api.models import Attachment
@@ -71,6 +74,11 @@ ID_MAX = 2**63 - 1
 _BOT_COMMAND = re.compile(
     r"/(start|debug|identity|goal|approve|reject|answer|cancel_intention|drop|done)(@\w+)?(\s|$)", re.IGNORECASE
 )
+
+# The id of a run with pictures (a browser run, or a row of a computer's) and the number of one of them, as an address
+# names them.
+_RUN = re.compile(r"(screen-)?[0-9a-f]{12}")
+_VIEW = re.compile(r"[1-9][0-9]?")
 
 
 @dataclass
@@ -451,7 +459,14 @@ class OwnerChat:
                 turn.new_paragraph = True
             return None
 
-        return ChatDelivery(turn.origin != "telegram", save)
+        def view(run: str, count: int, size: tuple[int, int] | None = None) -> None:
+            if turn.steps.view(run, count, size):
+                self._note_change()
+
+        if turn.origin == "telegram":
+            return ChatDelivery(False, save)
+        screens = Screens(self._screens, turn.steps.computer, view, lambda: not turn.finished)
+        return ChatDelivery(True, save, view, screens)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
         """Only an admitted chat turn supplies this tool. POST /chat has no event stream to follow."""
@@ -688,6 +703,7 @@ class OwnerChat:
             await self.files.sweep(before)
         except Exception as exc:
             logger.warning("Could not sweep chat files (%s)", type(exc).__name__)
+        await asyncio.to_thread(chat_screens.sweep, self._screens)
         async with self._db.session() as s:
             await s.execute(
                 delete(OwnerUpdate).where(
@@ -732,6 +748,7 @@ class OwnerChat:
         tables: bool = False,
         charts: bool = False,
         files: bool = False,
+        views: bool = False,
         updates: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
@@ -791,10 +808,48 @@ class OwnerChat:
             "more": more,
             "open_surfaces": sorted(surface_id for surface_id, status in states.items() if status == "live"),
             "messages": [
-                _message(row, running.get(row.id), parts[row.id], states, tables, charts, files, updates)
+                _message(row, running.get(row.id), parts[row.id], states, tables, charts, files, views, updates)
                 for row in rows
             ],
         }
+
+    @property
+    def _screens(self) -> Path:
+        return self.files.root / "screens"
+
+    async def view(self, run_id: str, n: str) -> Response:
+        """One picture of a run that a step of this chat names."""
+        if not _RUN.fullmatch(run_id) or not _VIEW.fullmatch(n):
+            return Response(status_code=404)
+        found = [turn.steps.snapshot() for turn in self._turns.values()]
+        # shortcut: reads a year of one owner's replies without an index, add one when this takes long
+        query = select(ChatMessage.steps).where(self._mine, cast(ChatMessage.steps, String).contains(run_id))
+        async with self._db.session() as s:
+            found += await s.scalars(query)
+        kept = [
+            v["count"]
+            for steps in found
+            if steps
+            for step in steps["items"]
+            for v in step.get("views", ())
+            if v["run"] == run_id
+        ]
+        if int(n) > max(kept, default=0):
+            return Response(status_code=404)
+        runs = self._screens if run_id.startswith("screen-") else Path(self._settings.workspace_dir) / "browser-task"
+        path = runs / run_id / f"view-{int(n):03d}.jpg"
+        try:
+            info = await asyncio.to_thread(path.lstat)
+        except (FileNotFoundError, NotADirectoryError):
+            return Response(status_code=410)  # `prune_runs` or `chat_screens.sweep` has deleted the run
+        if not stat.S_ISREG(info.st_mode):
+            return Response(status_code=404)
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none'",
+            "Cache-Control": "private, max-age=86400, immutable",
+        }
+        return FileResponse(path, stat_result=info, headers=headers, media_type="image/jpeg")
 
 
 def _surface(part: dict[str, Any], status: str | None) -> dict[str, Any]:
@@ -832,6 +887,7 @@ def _message(
     tables: bool,
     charts: bool,
     files: bool,
+    views: bool,
     updates: bool = False,
 ) -> dict[str, Any]:
     status, activity = row.status, None
@@ -842,6 +898,8 @@ def _message(
             steps = interrupted(steps)
         else:
             activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
+    if steps and not views:
+        steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
     shown = [_shown_part(row.role, part, states, tables, charts, files) for part in parts]
     if not updates:
         shown = [part for part in shown if part["type"] != "about"]
@@ -1040,6 +1098,9 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
     async def file(request: Request) -> Response:
         return await chat.files.serve(request.path_params["id"], request.query_params.get("download") == "1")
 
+    async def view(request: Request) -> Response:
+        return await chat.view(request.path_params["run_id"], request.path_params["n"])
+
     async def read(request: Request) -> JSONResponse:
         """GET /conversation/messages"""
         try:
@@ -1058,6 +1119,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 tables=request.query_params.get("tables") == "1",
                 charts=request.query_params.get("charts") == "1",
                 files=request.query_params.get("files") == "1",
+                views=request.query_params.get("views") == "1",
                 updates=request.query_params.get("updates") == "1",
                 recheck=lambda: recheck(request, "/conversation/messages"),
             )
@@ -1131,6 +1193,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
     return [
         guard.chat_route("/conversation/files", while_on(upload), methods=["POST"]),
         guard.chat_route("/conversation/files/{id}", while_on(file), methods=["GET"]),
+        guard.chat_route("/conversation/views/{run_id}/{n}", while_on(view), methods=["GET"]),
         guard.chat_route("/updates", while_on(updates), methods=["GET"]),
         guard.chat_route("/updates/read", while_on(mark_read), methods=["POST"]),
         guard.chat_route("/updates/{id}", while_on(detail), methods=["GET"]),
