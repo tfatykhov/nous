@@ -162,9 +162,27 @@ describe('VideoView', () => {
     expect(container.querySelector('video')!.getAttribute('poster')).toBe('https://img.example.org/p.jpg');
   });
 
-  it('an embed names the video provider', () => {
-    const { container } = renderVideo({ url: 'https://youtu.be/dQw4w9WgXcQ' });
-    expect(container.querySelector('button')!.textContent!.trim()).toBe('Play video from YouTube');
+  it('only loads a local preview and falls back to the same button on an older server', async () => {
+    const { container } = renderVideo({ url: 'https://youtu.be/Abcd1234_ef?t=7', title: 'Sky' });
+    const button = container.querySelector('button')!;
+    expect(button.getAttribute('aria-label')).toBe('Play video from YouTube: Sky');
+    const img = button.querySelector('img')!;
+    expect(img.getAttribute('src')).toBe('/companion/previews/youtube-Abcd1234_ef');
+    expect(img.getAttribute('loading')).toBe('lazy');
+    expect(container.querySelector('iframe, video')).toBeNull();
+    await fireEvent.error(img);
+    expect(button.classList.contains('preview')).toBe(false);
+    expect(button.textContent!.trim()).toBe('Play video from YouTube');
+    await fireEvent.click(button);
+    expect(container.querySelector('iframe')!.src).toBe('https://www.youtube-nocookie.com/embed/Abcd1234_ef');
+  });
+
+  it('leaves all thirty Vimeo previews to native lazy loading', () => {
+    for (let i = 1; i <= 30; i++) {
+      const { container } = renderVideo({ url: 'https://vimeo.com/' + i });
+      expect(container.querySelector('img[loading="lazy"]')?.getAttribute('src')).toBe('/companion/previews/vimeo-' + i);
+      expect(container.querySelector('iframe')).toBeNull();
+    }
   });
 
   it('uses the actual host for a direct clip even when the host also serves embeds', () => {

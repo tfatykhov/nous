@@ -28,7 +28,7 @@
 
 <script lang="ts">
   import { tick } from 'svelte';
-  import IconView from './catalog/IconView.svelte';
+  import PlaySign from './PlaySign.svelte';
   import LargeView from './LargeView.svelte';
 
   let { file }: { file: FilePart } = $props();
@@ -96,10 +96,7 @@
           onerror={() => failed = true}></video>
         {#if file.preview && !started}
           <button class="play" aria-label={'Play ' + label} onclick={play}>
-            <span class="sign">
-              <IconView surfaceId="" comp={{ id: 'play', component: 'Icon', name: { svgPath: 'M5 0 23 12 5 24Z' } }} />
-            </span>
-            {#if duration}<span class="time">{duration.clock}</span>{/if}
+            <PlaySign label={duration?.clock} />
           </button>
         {/if}
       </div>
@@ -156,20 +153,7 @@
     color: var(--surface);
     cursor: pointer;
   }
-  .sign { display: grid; place-items: center; width: 48px; height: 48px; background: var(--text); border-radius: 50%; }
-  .play:hover .sign { background: var(--muted); }
   .play:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .play .time {
-    position: absolute;
-    right: 0.5rem;
-    bottom: 0.5rem;
-    background: var(--text);
-    border-radius: var(--radius-sm);
-    padding: 0.125rem 0.375rem;
-    font-size: 0.875rem;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
   video {
     display: block;
     width: 100%;

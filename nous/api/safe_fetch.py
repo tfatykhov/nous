@@ -182,9 +182,9 @@ def _check_url(url: str) -> tuple[_Target | None, str]:
             try:
                 addresses = list(dict.fromkeys(_resolve_host(host)))
             except OSError:
-                return None, _REFUSED_ADDRESS
+                return None, _DNS_FAILED
             if not addresses:
-                return None, _REFUSED_ADDRESS
+                return None, _DNS_FAILED
             is_ip = False
             for address in addresses:
                 if not is_public_address(ipaddress.ip_address(address.split("%", 1)[0])):
@@ -205,7 +205,7 @@ async def check_url(url: str) -> tuple[_Target | None, str]:
     try:
         return await asyncio.wait_for(asyncio.to_thread(_check_url, url), RESOLVE_TIMEOUT_SECONDS)
     except TimeoutError:
-        return None, _REFUSED_ADDRESS
+        return None, _DNS_FAILED
 
 
 def _is_url_safe(url: str) -> tuple[bool, str]:
@@ -217,8 +217,19 @@ def _is_url_safe(url: str) -> tuple[bool, str]:
     return target is not None, error
 
 
+class _DNSFailure(str):
+    """Identical public refusal for missing and private hosts, with a shorter cache lifetime on DNS failure."""
+
+
+_DNS_FAILED = _DNSFailure(_REFUSED_ADDRESS)
+
+
 class FetchRefused(Exception):
     """A fetch that was not made or not completed; the message is one plain sentence for the model."""
+
+
+class FetchUnavailable(FetchRefused):
+    """Temporary network failure. A caller caching a refusal can retry this one sooner."""
 
 
 _SSL_CONTEXT: ssl.SSLContext | None = None
@@ -311,15 +322,17 @@ async def fetch_checked(
         async with asyncio.timeout(deadline):
             return await _fetch_hops(url, max_redirects, timeout, max_bytes)
     except TimeoutError:
-        raise FetchRefused(f"The fetch took longer than {deadline:g} seconds.") from None
+        raise FetchUnavailable(f"The fetch took longer than {deadline:g} seconds.") from None
     except httpx.TimeoutException:
-        raise FetchRefused(f"Fetch timed out for: {url}") from None
+        raise FetchUnavailable(f"Fetch timed out for: {url}") from None
     except httpx.TransportError:
-        raise FetchRefused(f"Could not connect to {url}") from None
+        raise FetchUnavailable(f"Could not connect to {url}") from None
 
 
 async def _fetch_hops(url: str, max_redirects: int, timeout: float, max_bytes: int) -> tuple[httpx.Response, str]:
     target, error = await check_url(url)
+    if error is _DNS_FAILED:
+        raise FetchUnavailable(f"Blocked: {error}")
     if target is None:
         raise FetchRefused(error if error.startswith("URL must") else f"Blocked: {error}")
     current_url = url
@@ -327,6 +340,8 @@ async def _fetch_hops(url: str, max_redirects: int, timeout: float, max_bytes: i
         response = await _get_pinned(target, timeout=timeout, max_bytes=max_bytes)
         if response.status_code not in (301, 302, 303, 307, 308):
             return response, current_url
+        if max_redirects == 0:
+            raise FetchRefused("Redirects are not allowed.")
         location = response.headers.get("location", "")
         if not location:
             return response, current_url

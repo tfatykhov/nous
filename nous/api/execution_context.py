@@ -114,6 +114,7 @@ class ChatDelivery:
     view: Callable[[str, int], None] | None = field(default=None, repr=False, compare=False)
     # Keeps the pictures of a computer that Nous uses through a connected service. None: none are taken.
     screens: Screens | None = field(default=None, repr=False, compare=False)
+    picture: Callable[[str], Awaitable[bool]] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

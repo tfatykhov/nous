@@ -320,6 +320,13 @@ def register_web_tools(
         )
 
     async def _fetch(url: str, max_chars: int | None = None) -> dict[str, Any]:
+        from nous.api.call_outcome import current_outcome
+
+        call = current_outcome()
+        if call and call.picture:
+            if await call.picture(url):
+                return _mcp_response("Picture preview saved.")
+            return _tool_error("No picture preview.")
         return await _web_fetch(url, max_chars, _settings=settings, _bus=bus)
 
     fetch_schema = _WEB_FETCH_SCHEMA

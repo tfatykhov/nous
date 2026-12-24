@@ -4698,6 +4698,25 @@ class AgentRunner:
                                 started_at=call_started,
                             )
 
+                        if (
+                            tool_name == "show_web_media"
+                            and not is_error
+                            and dispatch_input.get("kind") == "picture"
+                            and _ctx.chat_delivery is not None
+                            and _ctx.chat_delivery.picture is not None
+                        ):
+                            await self._picture_fetch(
+                                _ctx,
+                                dispatch_input["url"],
+                                offered_names,
+                                ledger,
+                                _stream_call_context,
+                                user_message,
+                                _stream_turn_id,
+                                _stream_turn_number,
+                                next(call_indexes),
+                            )
+
                         # Its input only when it worked: the owner's chat names the file of a send_file.
                         yield StreamEvent(
                             type="tool_end",
@@ -4872,6 +4891,79 @@ class AgentRunner:
     # Tool loop
     # ------------------------------------------------------------------
 
+    async def _picture_fetch(
+        self,
+        ctx: ExecutionContext,
+        url: str,
+        offered_names: frozenset[str],
+        ledger: ExecutionLedger | None,
+        call_context: CallContext,
+        user_message: str,
+        turn_id: UUID,
+        turn_number: int | None,
+        call_index: int,
+    ) -> None:
+        """The optional download is a web_fetch in this turn. Its result never enters the model transcript."""
+        args = {"url": url}
+        started = datetime.now(UTC)
+        start = time.monotonic()
+        entry_id = refused_by = None
+        status, text = "error", "No picture preview."
+        try:
+            refusal = self._authorize_tool_call(ctx, "web_fetch", offered_names, ctx.session_id, args)
+            if not refusal and ("web_fetch" not in offered_names or not self._registered_for_turn(ctx, "web_fetch")):
+                refusal = Refusal("Web fetch is unavailable this turn.", "offered_set")
+            if not refusal and self._action_gate and ledger:
+                with self._gate_call_context(call_context):
+                    gate = await self._action_gate.check("web_fetch", args, ledger, user_message=user_message)
+                if not gate.approved and self._settings.action_gating_mode == "enforce":
+                    refusal = Refusal("Picture fetch blocked by ActionGate.", "action_gate")
+            if refusal:
+                refused_by, text = refusal.code, refusal.text
+                status = "gated" if refused_by == "action_gate" else "refused"
+                await self._ledger_blocked(ctx, "web_fetch", args, ledger.current_turn if ledger else None, refused_by)
+            else:
+                result = await self._dispatch_with_ledger(
+                    ctx,
+                    "web_fetch",
+                    args,
+                    session_id=ctx.session_id,
+                    ledger=ledger,
+                    keys_this_turn=set(),
+                    dag_node_id=None,
+                    turn_number=turn_number,
+                    is_background=ctx.is_background,
+                    turn_id=turn_id,
+                    picture=True,
+                )
+                entry_id, text = result.ledger_entry_id, result.text
+                status = "error" if result.is_error else "ran"
+        except Exception:
+            # A failed check or dispatch leaves the original link usable.
+            pass
+        if ledger:
+            record_status = "blocked" if refused_by else "success" if status == "ran" else "error"
+            ledger.record("web_fetch", args, text, record_status)
+        if self._tool_call_recorder:
+            self._note_tool_call(
+                ctx,
+                turn_id=turn_id,
+                turn_number=turn_number,
+                call_index=call_index,
+                name_called="web_fetch",
+                name="web_fetch",
+                tool_input=args,
+                reason="Picture preview",
+                outcome=status,
+                result_text=text,
+                is_error=status != "ran",
+                refused_by=refused_by,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                ledger_entry_id=entry_id,
+                session_id=ctx.session_id,
+                started_at=started,
+            )
+
     async def _dispatch_with_ledger(
         self,
         ctx: ExecutionContext,
@@ -4889,6 +4981,7 @@ class AgentRunner:
         goal_commands: bool = False,
         owner_send: bool = False,
         received: ReceivedCall | None = None,
+        picture: bool = False,
     ) -> Dispatched:
         """Everything between "this call may run" and "its text": the F064.1 ping and activity heartbeat, the
         durable ledger row (a keyed send claimed first, or suppressed), the write-path lock and compensation
@@ -4942,6 +5035,8 @@ class AgentRunner:
             _snap_blocked2: str | None = None
             _snapshotted2 = False
             outcome = CallOutcome(telegram_delivery=delivery)
+            if picture and ctx.chat_delivery:
+                outcome.picture = ctx.chat_delivery.picture
             try:
                 _write_lock2 = outcome.write_lock = await self._acquire_write_lock(tool_name, tool_input)
                 _snapshotted2 = await self._capture_compensation_snapshot(

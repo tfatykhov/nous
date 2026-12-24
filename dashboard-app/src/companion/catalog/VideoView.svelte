@@ -4,7 +4,7 @@
   // nothing — and this view only renders that verdict. Every src comes from
   // the verdict, never from `url` itself, and the iframe attributes are fixed
   // here, never taken from input. A video, embed or poster on another host
-  // waits behind a button (RemoteGate); nothing is requested until the press. A non-empty rejected url shows a quiet
+  // waits behind a button (RemoteGate); only a local preview loads before the press. A non-empty rejected url shows a quiet
   // placeholder that never echoes it; an empty url renders nothing (as Image).
   import { store } from '../store.svelte';
   import { flexGrow, resolveDynamic, toDisplayString } from '../functions';
@@ -45,7 +45,8 @@
   {#if source.kind === 'none'}
     <span class="ph">Video unavailable</span>
   {:else}
-    <RemoteGate what="video" {hosts} provider={source.kind === 'embed' ? source.provider : undefined}
+    <RemoteGate what="video" {hosts} embed={source.kind === 'embed' ? source : undefined}
+      about={toDisplayString(resolveDynamic(comp.title, ctx))}
       key={source.src + '|' + posterSrc} size="video" grow={flexGrow(comp.weight)}>
       {#snippet children(focusAfterPress)}
         {#if source.kind === 'video'}

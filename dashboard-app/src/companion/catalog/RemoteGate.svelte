@@ -5,13 +5,15 @@
   // component only, so a new address asks again and a reload asks again.
   // After a press the content takes focus, since the button that had it is gone.
   import { untrack } from 'svelte';
+  import PlaySign from '../PlaySign.svelte';
+  import type { VideoSource } from '../video';
   import type { Attachment } from 'svelte/attachments';
   import type { Snippet } from 'svelte';
 
   let {
     what,
     hosts,
-    provider,
+    embed,
     key,
     size,
     about = '',
@@ -20,7 +22,7 @@
   }: {
     what: 'picture' | 'video';
     hosts: readonly string[];
-    provider?: 'youtube' | 'vimeo';
+    embed?: Extract<VideoSource, { kind: 'embed' }>;
     key: string;
     /** The content's own size class, so the button holds the space it will fill. */
     size: string;
@@ -32,6 +34,12 @@
 
   let shownFor = $state('');
   const shown = $derived(hosts.length === 0 || shownFor === key);
+  // The canonical embed source contains only the classified provider id and a fixed query.
+  const provider = $derived(embed?.provider);
+  const preview = $derived(embed
+    ? '/companion/previews/' + embed.provider + '-' + new URL(embed.src).pathname.split('/').at(-1)
+    : null);
+  let missing = $state<string | null>(null);
   const site = $derived(provider === 'youtube' ? 'YouTube' : provider === 'vimeo' ? 'Vimeo' : hosts.join(' and '));
   const label = $derived(what === 'video' ? `Play video from ${site}` : `Show picture from ${site}`);
   const small = $derived(size === 'icon' || size === 'avatar' || size === 'smallFeature');
@@ -53,12 +61,21 @@
     type="button"
     class="gate {size}"
     class:small
+    class:preview={preview && preview !== missing}
     style:flex-grow={grow}
     aria-label={about ? `${label}: ${about}` : label}
     title={small ? label : undefined}
     onclick={press}
   >
-    {small ? 'Show' : label}
+    {#if preview && preview !== missing}
+      {#key preview}
+        <img src={preview} alt="" loading="lazy" referrerpolicy="no-referrer"
+          onerror={(event) => missing = event.currentTarget.getAttribute('src')} />
+      {/key}
+      <PlaySign label={site} />
+    {:else}
+      {small ? 'Show' : label}
+    {/if}
   </button>
 {/if}
 
@@ -119,8 +136,23 @@
   .gate.largeFeature {
     max-height: 340px;
   }
-  .gate.video {
-    width: 100%;
+  /* Older card themes set --tap-min to auto. Keep a full touch target even when the JPEG is missing. */
+  .gate.video, .gate.picture { width: 100%; min-height: 44px; }
+  .gate.preview {
+    position: relative;
+    display: grid;
+    place-items: center;
     aspect-ratio: 16 / 9;
+    padding: 0;
+    overflow: hidden;
+    isolation: isolate;
+  }
+  .preview img {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
 </style>
