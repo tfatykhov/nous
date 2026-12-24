@@ -2843,6 +2843,7 @@ class SleepHandler:
             recovered_full = 0
             recovered_summary_only = 0
             skipped_no_data = 0
+            unusable: list[UUID] = []  # looked at by Loop A, the owner's chat included, and nothing found
             extracted = 0
             closed = 0
             marked_abandoned = 0
@@ -2878,8 +2879,10 @@ class SleepHandler:
                 # summary fallback, or skip.
                 source: str | None = None
                 source_kind: str | None = None
+                chat: str | None = ""
                 if not transcript or len(transcript) < min_transcript:
-                    transcript = await self._chat_transcript(ep_id, ep_session_id) or transcript
+                    chat = await self._chat_transcript(ep_id, ep_session_id)
+                    transcript = chat or transcript
                 if transcript and len(transcript) >= min_transcript:
                     source = transcript
                     source_kind = "transcript"
@@ -2888,6 +2891,8 @@ class SleepHandler:
                     source_kind = "summary"
                 else:
                     skipped_no_data += 1
+                    if chat is not None:
+                        unusable.append(ep_id)
                     continue
 
                 try:
@@ -2989,7 +2994,8 @@ class SleepHandler:
 
             # Loop B — F060.2 mark abandoned. Targets rows with no usable
             # content (exactly what Loop A skips) AND age >= mark_age_days. Cheap SQL UPDATE; can clear
-            # a large legacy backlog quickly.
+            # a large legacy backlog quickly. An episode of the owner's chat waits until Loop A has looked at it: its
+            # text may be in the stored messages.
             if mark_enabled and not self._interrupted:
                 unrecoverable = """
                     SELECT id FROM heart.episodes
@@ -2999,6 +3005,10 @@ class SleepHandler:
                       AND started_at < now() - make_interval(days => :days)
                       AND (transcript IS NULL OR length(transcript) < :min_t)
                       AND (NOT :fallback OR summary IS NULL OR length(summary) < :min_s)
+                      AND (id = ANY(CAST(:unusable AS uuid[])) OR NOT EXISTS (
+                        SELECT 1 FROM heart.chat_messages m
+                        WHERE m.agent_id = :agent_id AND m.session_id = episodes.session_id
+                      ))
                     ORDER BY started_at ASC
                     LIMIT :lim
                 """
@@ -3019,6 +3029,7 @@ class SleepHandler:
                             "min_t": min_transcript,
                             "min_s": min_summary,
                             "fallback": fallback_enabled,
+                            "unusable": unusable,
                             "lim": mark_max,
                         },
                     )
@@ -3062,14 +3073,14 @@ class SleepHandler:
 
     async def _chat_transcript(self, episode_id: UUID, session_id: str | None) -> str | None:
         """F127: the transcript of an open episode of the owner's chat, from the stored messages, and kept on the
-        episode. None for any other session, whose messages are stored nowhere."""
+        episode. Empty for any other session, whose messages are stored nowhere; None when it could not be read."""
         if not session_id:
-            return None
+            return ""
         try:
             turns = await self._heart.chat_transcript.turns(session_id)
             lines = transcript_lines(turns, self._settings.transcript_message_max_chars)
             if not lines:
-                return None
+                return ""
             transcript = "\n\n".join(lines)
             async with self._heart.db.session() as session:
                 await session.execute(

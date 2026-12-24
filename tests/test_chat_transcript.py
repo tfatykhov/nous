@@ -10,6 +10,7 @@ import asyncio
 import base64
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
 from types import SimpleNamespace
@@ -469,6 +470,8 @@ def stored(name: str, asked: int, ended: int) -> ChatTurn:
         pytest.param([stored("a", -90, -80), stored("b", -5, 10), stored("c", 20, 30)], id="saved in the middle of b"),
         pytest.param([stored("a", -90, -80), stored("b", -5, -5), stored("c", 20, 30)], id="and b was cut off"),
         pytest.param([stored("a", -90, -80), stored("b", -5, 10), stored("c", -1, 30)], id="and c was waiting"),
+        pytest.param([stored("a", -90, -80), stored("b", -5, -3), stored("c", -4, -4)], id="c waiting, both cut off"),
+        pytest.param([stored("b", -90, -80), stored("b", -5, -3), stored("c", -4, -4)], id="b said twice"),
     ],
 )
 async def test_only_what_came_after_a_compaction_is_added(turns):
@@ -478,6 +481,24 @@ async def test_only_what_came_after_a_compaction_is_added(turns):
     AgentRunner._add_chat_turns(conversation, turns, SAVED)
 
     assert said(conversation.messages) == [*kept, ("assistant", "re b"), ("user", "c"), ("assistant", "re c")]
+
+
+async def test_a_question_with_a_file_is_found_in_the_saved_state():
+    """The state has the files first and then the text, the stored message the other way round."""
+    label = "[Attached image: bed.png \u2014 saved at /w/bed.png]"
+    asked = [{"type": "text", "text": label}, {"type": "text", "text": "Look"}]
+    conversation = Conversation(session_id="s", messages=[Message(role="user", content=asked)])
+    parts = ({"type": "about", "text": "About: Beds"}, {"type": "text", "text": "Look"}, sent("bed.png", b"one"))
+    turns = [replace(stored("b", -5, -3), user=f"About: Beds\n\nLook\n\n{label}", parts=parts), stored("c", -4, -4)]
+
+    AgentRunner._add_chat_turns(conversation, turns, SAVED)
+
+    assert said(conversation.messages) == [
+        ("user", asked),
+        ("assistant", "re b"),
+        ("user", "c"),
+        ("assistant", "re c"),
+    ]
 
 
 async def test_a_compaction_that_nothing_followed_gets_its_reply():
@@ -520,6 +541,32 @@ async def test_the_sleep_takes_a_missing_transcript_from_the_chat(world):
     assert episode.structured_summary["title"] == "Garden plan"
     assert stats["episodes_recovered_full_transcript"] == 1
     assert (await p.episode("not-a-chat")).transcript is None
+
+
+async def test_the_sleep_retires_a_chat_only_after_it_has_looked_at_it(world, monkeypatch):
+    """One conversation a night. Every one of them is recovered or retired in the end."""
+    p = await world()
+    monkeypatch.setattr(p.settings, "abandoned_recovery_max_per_cycle", 1)
+    for n, session in enumerate(("first", "waiting", "short", "not-a-chat")):
+        await open_episode(p, session, ago_hours=24 * 20 - n)
+    for session in ("first", "waiting"):
+        await put(p, session, "Which soil do tomatoes like?", "Loose soil with much compost.", ago=24 * 3600 * 19)
+    await put(p, "short", "Hi", "Hello", ago=24 * 3600 * 19)
+    sleep = SleepHandler(p.brain, p.heart, p.settings, p.bus, llm_client=None)
+    sleep._episode_summarizer = p.summarizer
+
+    async def night() -> list[str | None]:
+        assert await sleep._phase_recover_abandoned_episodes({})
+        return [(await p.episode(session)).outcome for session in ("first", "waiting", "short", "not-a-chat")]
+
+    assert await night() == ["partial", None, None, "abandoned"]
+    assert await night() == ["partial", "partial", None, "abandoned"]
+    assert (await p.episode("waiting")).structured_summary["title"] == "Garden plan"
+    read = p.heart.chat_transcript.turns
+    p.heart.chat_transcript.turns = AsyncMock(side_effect=RuntimeError("no database"))
+    assert (await night())[2] is None  # not read is not looked at
+    p.heart.chat_transcript.turns = read
+    assert await night() == ["partial", "partial", "abandoned", "abandoned"]
 
 
 async def test_the_reader_does_not_scan_a_year_of_messages(world, monkeypatch):
@@ -637,6 +684,56 @@ async def set_episode(p: Process, session_id: str, **values) -> None:
             .values(**values)
         )
         await s.commit()
+
+
+EXACT_DAYS = ("temporal_extraction_enabled", "temporal_intervals_enabled", "temporal_exact_day_dates_enabled")
+
+
+async def test_a_repair_from_the_chat_writes_the_evidence_for_dates_anew(world, monkeypatch):
+    p = await world()
+    for name in EXACT_DAYS:
+        monkeypatch.setattr(p.settings, name, True)
+    moved = "I moved to Valencia on April 9, 2025, not April 14."
+    await put(p, "s", "Which soil do tomatoes like?", "Loose soil.", ago=900)
+    await put(p, "s", moved, "Noted.", ago=600)
+    held = [f"User: {moved}", "Assistant: Noted."]
+    await open_episode(p, "s")
+    await set_episode(p, "s", active=False, ended_at=datetime.now(UTC), transcript="\n\n".join(held))
+    episode = await p.episode("s")
+    await p.heart.facts.record_start_evidence(episode.id, held)
+
+    async def evidence() -> list:
+        async with p.db.session() as s:
+            return [await p.heart.facts._pointers(episode.id, k, s) for k in ("start_evidence", "move_assertion")]
+
+    assert await evidence() == [[moved], [moved]]
+    extractor = SimpleNamespace(extract_and_store=AsyncMock(return_value=[]))
+
+    # Switched off, nothing could be written anew.
+    monkeypatch.setattr(p.settings, EXACT_DAYS[2], False)
+    report = await repair(p.heart, p.summarizer, extractor, "s", apply=True)
+    assert report["result"] == "skipped: evidence for dates points into its transcript"
+    monkeypatch.setattr(p.settings, EXACT_DAYS[2], True)
+
+    assert (await repair(p.heart, p.summarizer, extractor, "s", apply=True))["result"] == "repaired"
+    assert (await p.episode("s")).transcript.startswith("User: Which soil")
+    assert await evidence() == [[moved], [moved]]
+
+
+async def test_a_repair_from_the_turn_log_leaves_an_episode_with_evidence_alone(world, monkeypatch):
+    p = await world()
+    for name in EXACT_DAYS:
+        monkeypatch.setattr(p.settings, name, True)
+    held = ["User: I moved to Valencia on April 9, 2025, not April 14.", "Assistant: Noted."]
+    await open_episode(p, "s", ago_hours=60)
+    await set_episode(p, "s", active=False, ended_at=datetime.now(UTC), transcript="\n\n".join(held))
+    await p.heart.facts.record_start_evidence((await p.episode("s")).id, held)
+    await log_turn(p, "s", "Which soil?", "Loose soil.", ago_hours=59)
+
+    report = await repair(p.heart, p.summarizer, None, "s", apply=True)
+
+    assert report["result"] == "skipped: evidence for dates points into its transcript"
+    assert (await p.episode("s")).transcript == "\n\n".join(held) and p.model.prompts == []
 
 
 LONG = "Tomatoes like loose soil. " + "Mix in compost and wait. " * 80 + "Never water at noon."
