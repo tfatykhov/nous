@@ -8,6 +8,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
@@ -35,7 +37,6 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
-import androidx.core.graphics.Insets
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
@@ -109,7 +110,7 @@ class LiveViewTest {
     private lateinit var graph: AppGraph
     private var route by mutableStateOf<Route>(Route.Chat)
     private var window by mutableStateOf(DpSize.Unspecified)
-    private var keyboard by mutableStateOf(false)
+    private lateinit var focus: FocusManager
 
     @Before fun paired() {
         ctx.applicationInfo.flags = ctx.applicationInfo.flags or ApplicationInfo.FLAG_DEBUGGABLE
@@ -123,8 +124,8 @@ class LiveViewTest {
     private fun step(kind: String, state: String, views: String = "") = """{"kind":"$kind","label":"Using it","detail":"To read the prices","state":"$state","seconds":4,"count":1${if (views.isEmpty()) "" else ""","views":[$views]"""}}"""
     private fun says(vararg items: String, ends: String = "running") { steps = items.joinToString(","); status = ends; rev++ }
     private fun start(at: Route = Route.Chat) { route = at; rule.setContent {
-        val covered = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, if (keyboard) 300 else 0)).setVisible(WindowInsetsCompat.Type.ime(), keyboard).build()
-        DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(covered)) {
+        focus = LocalFocusManager.current
+        DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(WindowInsetsCompat.Builder().build())) {
             if (window == DpSize.Unspecified) CompanionApp(graph, route) { route = it } else DeviceConfigurationOverride(DeviceConfigurationOverride.WindowSize(window)) { CompanionApp(graph, route) { route = it } }
         }
     } }
@@ -300,14 +301,14 @@ class LiveViewTest {
     @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun while_the_owner_types_the_column_neither_comes_nor_goes() {
         alone()
         val full = chatWidth; val field = rule.onNode(hasSetTextAction())
-        keyboard = true; field.performTextInput("And the")
+        field.performTextInput("And the")   // no keyboard on the screen: the tablet has one of its own
         says(step("browser", "running", seenOnce))
         wait("under its step") { there("What Nous sees now") }
         rule.waitForIdle(); assertEquals(full, chatWidth)
-        keyboard = false
+        rule.runOnIdle { focus.clearFocus() }   // the draft stays
         wait("the column") { besideTheChat() }
         val narrow = chatWidth
-        keyboard = true; field.performTextInput(" red one")
+        field.performTextInput(" red one")
         says(step("browser", "done", seenOnce), ends = "done")
         val end = System.currentTimeMillis() + 4_500
         wait("longer than the 3 seconds") { System.currentTimeMillis() > end }
