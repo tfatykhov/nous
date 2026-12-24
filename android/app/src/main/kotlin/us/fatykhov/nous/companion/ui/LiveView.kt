@@ -9,6 +9,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -120,7 +121,7 @@ private val ROOM = Room(1_600, 1_600)
 
 /** Under its step. */
 @Composable
-internal fun LiveUnderStep(graph: AppGraph, live: LiveView, modifier: Modifier) = Column(modifier) {
+internal fun LiveUnderStep(graph: AppGraph, live: LiveView, modifier: Modifier) = Column(modifier, Arrangement.spacedBy(4.dp)) {
     LivePicture(graph, live, Modifier.width(280.dp))
     Text("What Nous sees now", style = NousType.small, color = LocalNousTheme.current.muted)
 }
