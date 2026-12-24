@@ -29,6 +29,8 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -271,6 +273,32 @@ class LiveViewTest {
         begins = 200; rev++
         wait("another conversation") { !there(doing) && there("Which glaze?") }
         rule.runOnIdle { assertEquals(null, graph.details) }
+    }
+
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun after_the_panel_the_column_stands_where_it_was() {
+        graph.store.connection = Connection.LIVE
+        fun id(n: Int) = "nous:agent:approval_gate:g$n"
+        for (n in 1..6) graph.store.apply(null, Json.parseToJsonElement("""{"createSurface":{"surfaceId":"${id(n)}","catalogId":"c","dataModel":{},
+            "components":[{"id":"root","component":"Column","children":[${(1..30).joinToString { "\"t$it\"" }}]}${(1..30).joinToString("") { """,{"id":"t$it","component":"Text","text":"Line $it of $n"}""" }}],
+            "metadata":{"extensions":{"com_nous_title":"Card $n","com_nous_priority":2}}}}""").jsonObject)
+        says(step("think", "running"))
+        start(Route.Inbox)
+        wait("the cards") { there("Line 1 of 1") && there("Using it") }
+        fun top(words: String) = rule.onNodeWithText(words).getUnclippedBoundsInRoot().top
+        fun away(words: String) {
+            rule.onNodeWithText(words).performScrollTo(); rule.waitForIdle(); val top = top(words)
+            details(); wait("the panel") { there(doing) && !there(words) }
+            rule.onNodeWithText("Close").performClick(); wait("back") { there(words) && !there(doing) }
+            assertEquals(words, top, top(words)); rule.onNodeWithText(words).assertIsDisplayed()
+        }
+        away("Line 20 of 4")
+        rule.runOnIdle { route = Route.Surface(id(5)) }; wait("one card") { !there("Line 20 of 4") && there("Line 1 of 5") }
+        away("Line 30 of 5")
+        details(); wait("the panel") { there(doing) }
+        rule.runOnIdle { graph.store.apply(null, Json.parseToJsonElement("""{"deleteSurface":{"surfaceId":"${id(5)}"}}""").jsonObject) }
+        rule.onNodeWithText("Close").performClick(); wait("it was closed meanwhile") { !there(doing) && !there("Line 1 of 5") }
+        rule.onNodeWithText("Cards").performClick(); wait("the cards") { there("Line 1 of 1") }
+        rule.onNodeWithText("Line 1 of 1").assertIsDisplayed()
     }
 
     @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun the_picture_beside_the_chat_leads_to_the_panel_and_another_reply_replaces_it() {
