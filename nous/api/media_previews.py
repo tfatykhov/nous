@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import json
 import logging
 import re
@@ -20,7 +19,7 @@ from uuid import uuid4
 from starlette.responses import Response
 
 from nous.api import chat_files, safe_fetch
-from nous.mcp_client.images import JPEG_SCANS_MAX, LONG_EDGE, PIXELS_MAX, PNG_PROFILES_MAX, scale_greyscale
+from nous.api.attachments import preview_jpeg
 
 VIDEO = re.compile(r"youtube-[A-Za-z0-9_-]{11}|vimeo-[0-9]{1,12}")
 PICTURE = re.compile(r"picture-[0-9a-f]{32}")
@@ -34,34 +33,6 @@ logging.getLogger("uvicorn.access").addFilter(lambda record: "/companion/preview
 logging.getLogger("httpx").addFilter(
     lambda record: not _fetching.get() and "/companion/previews/" not in record.getMessage()
 )
-
-
-def _jpeg(data: bytes, edge: int) -> tuple[bytes, int, int]:
-    from PIL import Image, ImageOps
-
-    if data.startswith(b"\xff\xd8") and data.count(b"\xff\xda") > JPEG_SCANS_MAX:
-        raise ValueError
-    if data.startswith(b"\x89PNG") and data.count(b"iCCP") > PNG_PROFILES_MAX:
-        raise ValueError
-    with Image.open(io.BytesIO(data), formats=list(chat_files.IMAGES)) as source:
-        if source.width * source.height > PIXELS_MAX:
-            raise ValueError
-        if source.format == "JPEG":
-            longer = max(source.size)
-            if longer > edge:
-                source.draft(None, (max(1, source.width * edge // longer), max(1, source.height * edge // longer)))
-        source.load()  # first frame only
-        image = scale_greyscale(source, Image)
-        ImageOps.exif_transpose(image, in_place=True)
-        if image.mode == "P" or "transparency" in image.info:
-            image = image.convert("RGBA")
-        image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-        image = image.convert("RGBA")
-        clean = Image.new("RGB", image.size, "white")
-        clean.paste(image, mask=image.getchannel("A"))
-        out = io.BytesIO()
-        clean.save(out, format="JPEG", quality=85)
-        return out.getvalue(), clean.width, clean.height
 
 
 async def _provider(url: str, limit: int = VIDEO_BYTES) -> bytes | None:
@@ -139,8 +110,8 @@ class MediaPreviews:
         with self._writes:
             self._trim(CACHE_BYTES, before)
 
-    def _store(self, key: str, raw: bytes, edge: int) -> tuple[bytes, int, int]:
-        data, width, height = _jpeg(raw, edge)
+    def _store(self, key: str, raw: bytes) -> tuple[bytes, int, int]:
+        data, width, height = preview_jpeg(raw, video=not key.startswith("picture-"))
         with self._writes:
             self.files.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.root.mkdir(mode=0o700, exist_ok=True)
@@ -164,7 +135,7 @@ class MediaPreviews:
                 response, _ = await safe_fetch.fetch_checked(url, timeout=10, deadline=10, max_bytes=10_000_000)
                 if response.status_code == 200:
                     key = "picture-" + uuid4().hex
-                    _, width, height = await asyncio.to_thread(self._store, key, response.content, LONG_EDGE)
+                    _, width, height = await asyncio.to_thread(self._store, key, response.content)
                     return {"key": key, "width": width, "height": height}
         except Exception:
             pass  # Untrusted decoders and an unavailable volume both leave the link usable.
@@ -193,7 +164,7 @@ class MediaPreviews:
                 async with asyncio.timeout(8):
                     raw = await _video_bytes(key)
                 if raw:
-                    data, _, _ = await asyncio.to_thread(self._store, key, raw, 1280)
+                    data, _, _ = await asyncio.to_thread(self._store, key, raw)
                     return data
         except (safe_fetch.FetchUnavailable, TimeoutError):
             retry = 60
