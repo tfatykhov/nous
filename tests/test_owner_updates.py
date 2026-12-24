@@ -38,6 +38,8 @@ pytestmark = pytest.mark.postgres_only
 async def feed(db):
     w = World(db)
     cfg = w.settings
+    # drain() waits for every task. Only the quiet-hours tests should schedule a morning wake-up.
+    cfg.heartbeat_quiet_start = cfg.heartbeat_quiet_end
     cfg.telegram_bot_token = None
     cfg.intentions_enabled = cfg.continuation_enabled = True
     updates = OwnerUpdates(db, cfg)
