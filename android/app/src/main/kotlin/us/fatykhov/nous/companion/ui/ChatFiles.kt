@@ -25,12 +25,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.layout.ContentScale
@@ -43,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.ChatFile
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.data.AppGraph
@@ -72,7 +77,7 @@ internal fun ReplyFile(file: ChatFile, graph: AppGraph, mine: Boolean = false, b
                 if (shown) VideoStill(file, look.picture, mine, play)
                 FileRow(saveable, file.info, graph, mine, below || shown) { if (!shown) PlayButton("Play video: ${file.description}", play) }
             }
-            ChatFile.Kind.FILE -> FileRow(saveable, file.info, graph, mine, below)
+            ChatFile.Kind.FILE -> if (file.isSound) SoundRow(file, saveable, graph, mine, below) else FileRow(saveable, file.info, graph, mine, below)
         }
         if (!file.caption.isNullOrEmpty()) Text(file.caption!!, style = NousType.small, color = LocalNousTheme.current.muted)
     }
@@ -140,12 +145,40 @@ private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph, mi
 /** Whether part [i] is a file that ends with a line. */
 internal fun List<ChatPart>.rowAt(i: Int) = (getOrNull(i) as? ChatPart.File)?.file?.let { it.kind != ChatFile.Kind.IMAGE && it.caption.isNullOrEmpty() } == true
 
+/** An audio file plays where it stands: the row of a file with Play before its name and, once it was opened, the line of its time below. */
+@Composable
+private fun SoundRow(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: Boolean, below: Boolean) {
+    val sound = remember(graph, saveable) { graph.sounds.of(saveable.source) }
+    val player = sound.player
+    val loading = graph.sounds.now === sound && player.state == VideoPlayer.State.WAITING
+    val broken = player.state == VideoPlayer.State.BROKEN; val gone = sound.trouble == Trouble.GONE
+    val stops = loading || player.playing
+    val coming = graph.copies.coming[saveable.source.key]
+    val info = when {
+        broken || sound.trouble != null -> file.info
+        player.length > 0 -> "${clock(player.position)} of ${clock(player.length)}"
+        loading -> if (coming == null || coming == 0L) "Loading" else "${ChatFile.size(coming)} loaded"
+        else -> file.info
+    }
+    FileRow(saveable, info, graph, mine, below, gone, under = {
+        if (broken || sound.trouble != null) Text(
+            if (broken) "This audio cannot be played here." else if (sound.trouble == Trouble.NO_ROOM) NO_ROOM else "This audio could not be loaded.",
+            Modifier.padding(bottom = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = LocalNousTheme.current.text,
+        ) else if (player.length > 0) PositionLine(player, "Position in ${file.description}")
+    }) { if (!broken) PlayButton("${if (stops) "Pause" else "Play"} audio: ${file.description}", { if (stops) graph.sounds.pause(sound) else graph.sounds.play(sound) }, stops) }
+    if (player.playing) LaunchedEffect(player) { while (true) { player.tell(); delay(200) } }
+}
+
+/** While a sound plays, the screen stays on: with it off the app is left, and the sound ends. */
+@Composable
+internal fun AwakeForSound(graph: AppGraph) { if (graph.sounds.now?.player?.playing == true) Box(Modifier.keepScreenOn()) }
+
 /** The name with its end always in view, what it is, and the way to Downloads. */
 @Composable
-private fun FileRow(file: Saveable, info: String, graph: AppGraph, mine: Boolean, below: Boolean, first: @Composable () -> Unit = {}) {
+private fun FileRow(file: Saveable, info: String, graph: AppGraph, mine: Boolean, below: Boolean, lost: Boolean = false, under: @Composable () -> Unit = {}, first: @Composable () -> Unit = {}) {
     val t = LocalNousTheme.current
     val save = graph.downloads[file.source]
-    val gone = (save as? Save.Failed)?.trouble == Trouble.GONE
+    val gone = lost || (save as? Save.Failed)?.trouble == Trouble.GONE
     Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
         if (!below) Hairline()
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -157,6 +190,7 @@ private fun FileRow(file: Saveable, info: String, graph: AppGraph, mine: Boolean
             }
             if (!gone) SaveButton(file, graph)
         }
+        if (!gone) under()
         SaveWords(file, graph)
         Hairline()
     }
@@ -198,15 +232,18 @@ internal fun TextButton(label: String, onClick: () -> Unit) = TextButton(label, 
 internal fun TextButton(label: String, enabled: Boolean = true, spoken: String = label, onClick: () -> Unit) =
     NousButton(onClick, Modifier.semantics { contentDescription = spoken }, enabled = enabled, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) { Text(label) }
 
-/** A round button with the triangle everybody knows. */
+/** A round button with the triangle everybody knows, or the two bars while it [stops] what plays. */
 @Composable
-internal fun PlayButton(spoken: String, onClick: () -> Unit) {
+internal fun PlayButton(spoken: String, onClick: () -> Unit, stops: Boolean = false) {
     val t = LocalNousTheme.current
     Box(
         Modifier.size(Dimens.touch).clip(CircleShape).background(t.accent).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
-    ) { Triangle(t.onAccent) }
+    ) { if (stops) Bars(t.onAccent) else Triangle(t.onAccent) }
 }
+
+@Composable
+private fun Bars(ink: Color) = Canvas(Modifier.size(18.dp)) { for (x in listOf(0.14f, 0.58f)) drawRect(ink, Offset(size.width * x, 0f), Size(size.width * 0.28f, size.height)) }
 
 @Composable
 private fun Triangle(ink: Color) =

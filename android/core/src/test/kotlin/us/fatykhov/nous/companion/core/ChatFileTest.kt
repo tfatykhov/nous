@@ -57,6 +57,15 @@ class ChatFileTest {
         for (name in listOf("app.apk", "page.html", "drawing.svg", "x.zip", "noending", "", "report.pdf")) assertNull(opened(name), name)
     }
 
+    @Test fun a_sound_is_known_by_its_type_or_as_an_old_file_by_its_ending() {
+        fun sound(name: String, type: String = "application/octet-stream", kind: ChatFile.Kind = ChatFile.Kind.FILE) = ChatFile(kind, id, name, type, 1, null, null, null).isSound
+        for (type in listOf("mpeg", "mp4", "wav", "ogg", "flac")) assertEquals(true, sound("noending", "audio/$type"), type)
+        for (name in listOf("a.mp3", "a.M4A", "a.wav", "a.ogg", "a.flac")) assertEquals(true, sound(name), name)
+        for (name in listOf("a.txt", "a.apk", "mp3", "a.mp3.exe", "")) assertEquals(false, sound(name), name)
+        for (type in listOf("application/pdf", "text/plain")) assertEquals(false, sound("a.mp3", type), "the server has looked into it")
+        assertEquals(false, sound("a.mp3", "video/mp4", ChatFile.Kind.VIDEO))
+    }
+
     @Test fun a_size_reads_as_on_the_web() {
         assertEquals(listOf("0 bytes", "1 byte", "999 bytes", "1 KB", "1.5 KB", "1000 KB", "1 MB", "52.4 MB"),
             listOf(0L, 1L, 999L, 1_000L, 1_549L, 999_999L, 1_000_000L, 52_428_800L).map(ChatFile::size))

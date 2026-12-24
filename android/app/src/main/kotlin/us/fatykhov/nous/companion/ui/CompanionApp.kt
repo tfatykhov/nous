@@ -116,6 +116,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
                 else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }
                 else screen(shown)
             }
+            AwakeForSound(graph)
             graph.viewing?.let { Viewer(graph, it) }
             graph.watching?.let { WebVideo(graph, it) }
             graph.seeing?.let { SeenViewer(graph, it) }
