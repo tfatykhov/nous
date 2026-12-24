@@ -33,6 +33,7 @@ import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.data.VideoPlayer
 import us.fatykhov.nous.companion.data.Viewing
+import us.fatykhov.nous.companion.data.Watching
 import us.fatykhov.nous.companion.ui.Dimens
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
@@ -94,7 +95,7 @@ fun VideoView(node: Node.Render) {
     val posterUrl = host.text(node.props["posterUrl"], node.scope)
     val media = remember(url, base) { CardMedia.video(url, base) }
     if (media == null) { Text("Video unavailable", style = NousType.small, color = t.muted); return }
-    if (media is CardMedia.Page) { TextOnButton("Open on ${media.name}", "Open the video on ${media.name}") { UrlOpener.open(graph.appContext, media.url) }; return }
+    if (media is CardMedia.Page) { TextOnButton("Play video from ${media.host}", null) { graph.watching = Watching(media, media.name) }; return }
     media as CardMedia.File
     val poster = remember(posterUrl, base) { CardMedia.picture(posterUrl, base) }
     val hosts = listOfNotNull(media.host, poster?.host).distinct()

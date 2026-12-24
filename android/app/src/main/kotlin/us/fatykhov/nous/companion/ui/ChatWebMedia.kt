@@ -30,6 +30,7 @@ import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.data.VideoPlayer
 import us.fatykhov.nous.companion.data.Viewing
+import us.fatykhov.nous.companion.data.Watching
 import us.fatykhov.nous.companion.ui.catalog.TextOnButton
 
 /** A picture or video from the web. Nothing is asked for before a press on the button, which names the host that is asked. [key] is its place in the chat. */
@@ -39,7 +40,7 @@ internal fun ReplyWebMedia(media: ChatPart.WebMedia, key: String, graph: AppGrap
     Text(media.title, style = NousType.rowValue, color = LocalNousTheme.current.text)
     when (val found = remember(media, base) { if (media.video) CardMedia.video(media.url, base) else CardMedia.picture(media.url, base) }) {
         null -> OpenSite(media, graph)
-        is CardMedia.Page -> TextOnButton("Open on ${found.name}", "Open on ${found.name}: ${media.title}") { UrlOpener.open(graph.appContext, found.url) }
+        is CardMedia.Page -> "Play video from ${found.host}".let { label -> TextOnButton(label, "$label: ${media.title}") { graph.watching = Watching(found, media.title) } }
         is CardMedia.File -> {
             val file = remember(found, media) { saveable(found, media) }
             val once = key to media.url

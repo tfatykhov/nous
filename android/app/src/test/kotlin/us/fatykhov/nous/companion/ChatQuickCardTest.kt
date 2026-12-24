@@ -29,6 +29,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.MockResponse
@@ -236,15 +237,20 @@ class ChatQuickCardTest {
     }
 
     @Test fun every_shared_address_names_what_its_button_contacts() {
-        val words = Json.parseToJsonElement(File("../../tests/fixtures/chat/web-media.json").readText()).jsonArray.map { it.jsonObject.getValue("part").jsonObject }
-            .map { ChatPart.WebMedia(it["kind"] == JsonPrimitive("video"), (it["title"] as JsonPrimitive).content, (it["url"] as JsonPrimitive).content) }
-        var one by mutableStateOf(words[0])
+        val words = Json.parseToJsonElement(File("../../tests/fixtures/chat/web-media.json").readText()).jsonArray.map { it.jsonObject }
+        val items = words.map { it.getValue("part").jsonObject }.map { ChatPart.WebMedia(it["kind"] == JsonPrimitive("video"), (it["title"] as JsonPrimitive).content, (it["url"] as JsonPrimitive).content) }
+        var one by mutableStateOf(items[0])
         rule.setContent { NousThemed(Themes.day) { ReplyWebMedia(one, "3/0", graph) } }
-        val buttons = listOf("Show picture from images.example.org", "Open on YouTube", "Open on Vimeo", "Play video from video.example.org", "Play video from video.example.org", "Open video.example.org")
-        for ((media, button) in words zip buttons) {
+        for ((media, case) in items zip words) {
+            val host = (case.getValue("host") as JsonPrimitive).contentOrNull
+            val button = if (host == null) "Open video.example.org" else if (media.video) "Play video from $host" else "Show picture from $host"
             rule.runOnIdle { one = media }; rule.waitForIdle()
             rule.onNodeWithText(media.title).assertIsDisplayed(); rule.onNodeWithText(button).assertIsDisplayed()
-            if (button.startsWith("Open")) { rule.onNodeWithText(button).performClick(); assertEquals(if ("YouTube" in button) "https://www.youtube.com/watch?v=Abcd1234_ef" else media.url, opened()) }
+            if (host == null) { rule.onNodeWithText(button).performClick(); assertEquals(media.url, opened()) }
+            if (host == "www.youtube-nocookie.com" || host == "player.vimeo.com") {
+                assertNull(graph.watching); rule.onNodeWithText(button).performClick()
+                rule.runOnIdle { assertEquals(case.getValue("src"), JsonPrimitive(graph.watching!!.page.player)); graph.watching = null }
+            }
         }
         rule.runOnIdle { one = ChatPart.WebMedia(false, "Odd", "https://me:pw@a.example/b.png") }; rule.waitForIdle()
         rule.onNodeWithText("Cannot be shown here.").assertIsDisplayed(); assertNull(opened())

@@ -29,8 +29,8 @@ class CardMediaTest {
     @Test fun a_page_is_built_from_its_id_alone() {
         for (raw in listOf("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10s", "https://youtube.com/watch?v=dQw4w9WgXcQ", "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
             "https://youtu.be/dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ?si=abc", "https://www.youtube.com/shorts/dQw4w9WgXcQ"))
-            assertEquals(raw, CardMedia.Page("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube"), video(raw))
-        for (raw in listOf("https://vimeo.com/76979871", "https://www.vimeo.com/76979871/")) assertEquals(raw, CardMedia.Page("https://vimeo.com/76979871", "Vimeo"), video(raw))
+            assertEquals(raw, CardMedia.Page("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube", "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"), video(raw))
+        for (raw in listOf("https://vimeo.com/76979871", "https://www.vimeo.com/76979871/")) assertEquals(raw, CardMedia.Page("https://vimeo.com/76979871", "Vimeo", "https://player.vimeo.com/video/76979871?dnt=1"), video(raw))
     }
 
     @Test fun anything_else_is_nothing() {
