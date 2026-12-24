@@ -645,14 +645,14 @@ async def test_the_turn_log_fills_the_start_of_a_transcript_without_facts(world,
     await open_episode(p, "s", ago_hours=60)
     ended = datetime.now(UTC) - timedelta(hours=50)
     await set_episode(p, "s", active=False, ended_at=ended, outcome="success", transcript=held)
-    await log_turn(p, "s", "Which soil?", LONG, ago_hours=60)
+    await log_turn(p, "s", f"Which soil? {LONG}", LONG, ago_hours=60)
     await log_turn(p, "s", "check", "a background turn", ago_hours=59, context_kind="background")
     await log_turn(p, "s", "help", "a helper's turn", ago_hours=59, parent_session_id="other")
     await log_turn(p, "s", "Are you there?", None, ago_hours=58)
     await log_turn(p, "s", "How deep?", f"Let me see. {LONG}", ago_hours=51)
 
     dry = await repair(p.heart, p.summarizer, None, "s", apply=False)
-    assert (dry["source"], dry["turns"], dry["missing_turns"], dry["shortened_turns"]) == ("turn log", 3, 2, 1)
+    assert (dry["source"], dry["turns"], dry["missing_turns"], dry["shortened_texts"]) == ("turn log", 3, 2, 2)
     assert p.model.prompts == [] and (await p.episode("s")).transcript == held
 
     done = await repair(p.heart, p.summarizer, None, "s", apply=True)
@@ -660,8 +660,10 @@ async def test_the_turn_log_fills_the_start_of_a_transcript_without_facts(world,
     assert done["result"] == "repaired" and done["chunks"] > 0 and "facts" not in done
     after = await p.episode("s")
     start, _, rest = after.transcript.partition("\n\nUser: Are you there?")
-    assert start.startswith("User: Which soil?\n\nAssistant: Tomatoes like loose soil.")
-    assert "[shortened: the middle of this message was not kept]" in start and start.endswith("Never water at noon.")
+    assert start.startswith("User: Which soil? Tomatoes like loose soil.")
+    assert start.count("[shortened: the middle of this message was not kept]") == 2 and start.endswith(
+        "Never water at noon."
+    )
     assert rest == f"\n\nAssistant: [no reply]\n\n{held}"  # what was stored stays whole
     assert (after.title, after.outcome, after.ended_at) == ("Garden plan", "success", ended)
     assert len(p.model.prompts) == 1

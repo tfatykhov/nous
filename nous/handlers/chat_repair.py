@@ -136,7 +136,7 @@ async def repair(
     whole = "\n\n".join(filter(None, (part, old)) if from_log else transcript_lines(turns, max_chars))
     report |= {
         "missing_turns": len(missing),
-        "shortened_turns": sum(_SHORTENED in turn.user + turn.assistant for turn in missing),
+        "shortened_texts": sum((turn.user + turn.assistant).count(_SHORTENED) for turn in missing),
         "chars_before": len(old),
         "chars_after": len(whole),
     }
