@@ -54,6 +54,8 @@ import androidx.compose.material3.VerticalDragHandleDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,10 +63,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -73,6 +77,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -102,6 +107,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Refusal
@@ -176,18 +182,30 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     val t = LocalNousTheme.current
     val layout = windowLayout(graph.settings)
     val wide = !alone && layout != WindowLayout.PHONE
-    val two = !alone && chat && layout == WindowLayout.TWO_PANES
+    val own = !alone && chat && layout == WindowLayout.TWO_PANES
+    // Where the owner wants one column and the window has room for two, the chat lends the second to what Nous sees. While they type
+    // it neither comes nor goes: the field and its buttons stay where they are.
+    var held by remember { mutableStateOf<LiveView?>(null) }
+    val typing = rememberShown(graph) { graph.chat.draft.isNotEmpty() } && WindowInsets.isImeVisible
+    val lends = !alone && chat && !own && route == Route.Chat && roomFor() == WindowLayout.TWO_PANES
+    val lent = if (!lends || typing && held == null) null else live?.takeIf { it.mayStandBeside } ?: held?.takeIf { typing }
+    SideEffect { held = lent }
+    val two = own || lent != null
     val opened = if (alone) null else route as? Route.Opened
     val beside = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
-    val watching = live?.takeIf { two && beside == Route.Inbox && it.mayStandBeside }
+    val busy = remember { Busy() }
+    LaunchedEffect(busy) { snapshotFlow { busy.touched }.collectLatest { if (it > 0) { delay(BUSY_MS); busy.recent = false } } }
+    var beheld by remember { mutableStateOf(false) }   // what stands there already is not sent away by a touch on it
+    val watching = lent ?: live?.takeIf { own && beside == Route.Inbox && it.mayStandBeside && (beheld || !busy.now) }
+    SideEffect { beheld = watching != null }
     val waiting = graph.store.ordered().count(::needsYou)
     if (!alone && !chat && layout == WindowLayout.TWO_PANES && route != Route.Chat && graph.store.connection == Connection.LIVE) AskForTheChat(graph)
     // Until the first answer nothing is known, and the bar would change its items at every start. A server without updates says nothing of them.
     val unread = rememberShown(graph, chat) { if (chat) graph.updates.unread ?: 0.takeIf { graph.chat.state != ChatState.LIVE } else null }
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-        val marked = if (watching != null) null else if (two && route is Route.Report) Route.Updates else opened?.from ?: route
-        if (wide) Rail(graph, marked, two, chatAlone = route == Route.Chat, waiting, unread) { if (two && it == Route.Inbox) live?.toStep(); navigate(it) }
+        val marked = if (own && watching != null) null else if (own && route is Route.Report) Route.Updates else opened?.from ?: route
+        if (wide) Rail(graph, marked, own, chatAlone = route == Route.Chat, waiting, unread) { if (own && it == Route.Inbox) live?.toStep(); navigate(it) }
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
             if (!alone && chat && !two && (route == Route.Updates || route is Route.Report)) AskForTheChat(graph, again = false)
@@ -211,8 +229,8 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
                     if (two) VerticalDivider(thickness = 1.dp, color = t.border)
                     if (beside != Route.Chat) Pane(
                         if (two && (opened != null || watching != null)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
-                        line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low),
-                    ) { if (watching != null) LiveScreen(graph, watching) else screen(beside) }
+                        line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low).then(if (own && watching == null) busy.watch else Modifier),
+                    ) { if (watching != null) LiveScreen(graph, watching) { held = null; watching.hide() } else screen(beside) }
                 }
                     // After the panes, so that it lies above them, and in the middle of what the keyboard leaves.
                     if (two) PaneHandle(
@@ -229,6 +247,25 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
         }
     }
 }
+
+/** Whether the owner is at the pane beside the chat: a field in it has the focus, or it was touched or scrolled just now. Then nothing takes its place. */
+@Stable
+private class Busy {
+    var touched by mutableIntStateOf(0)
+    var recent by mutableStateOf(false)
+    private var focus by mutableStateOf(false)
+    val now get() = recent || focus
+    /** It only looks on: whatever is touched gets the touch as always. */
+    val watch = Modifier.onFocusChanged { focus = it.hasFocus }.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent(PointerEventPass.Initial).let { e ->
+                if (e.type == PointerEventType.Scroll || e.changes.any { it.pressed || it.previousPressed }) { recent = true; touched++ }
+            }
+        }
+    }
+}
+
+private const val BUSY_MS = 30_000L
 
 /** What lies below gets the touches too, after this one: a list can be scrolled with a finger that began on the handle. */
 private object SharesTouches : ModifierNodeElement<SharesTouches.Node>() {

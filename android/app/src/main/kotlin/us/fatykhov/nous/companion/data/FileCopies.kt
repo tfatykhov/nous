@@ -72,11 +72,8 @@ class FileCopies(
     private val places = Semaphore(4)
     /** The bytes that have come, for each file on its way. */
     val coming = mutableStateMapOf<String, Long>()
-    /** What an app that was ended left half done goes first, and what Nous saw as long ago as its server keeps it. */
-    private var cleaning: Job = scope.launch(Dispatchers.IO) {
-        val old = System.currentTimeMillis() - SEEN_MS
-        folder.listFiles { f -> f.name.endsWith(PART) || f.name.startsWith(SEEN) && f.lastModified() < old }?.forEach { it.delete() }
-    }
+    /** What an app that was ended left half done goes first. */
+    private var cleaning: Job = scope.launch(Dispatchers.IO) { folder.listFiles { f -> f.name.endsWith(PART) }?.forEach { it.delete() } }
 
     /**
      * Runs [block] with the copy, fetched first when there is none, and keeps it until the block ends. Several can ask for the same
@@ -99,6 +96,16 @@ class FileCopies(
 
     /** Takes [file], which was just uploaded as [id], as the copy of it: nothing has to come back. On the main thread, as a rename is quick. */
     fun adopt(file: File, id: String) { folder.mkdirs(); file.renameTo(File(folder, id)) }
+
+    /** What Nous saw goes when its server no longer keeps it. Asked each time the app comes to the front: it can run for weeks. */
+    fun expire() {
+        val before = cleaning
+        cleaning = scope.launch(Dispatchers.IO) {
+            before.join()
+            val old = System.currentTimeMillis() - SEEN_MS
+            folder.listFiles { f -> f.name.startsWith(SEEN) && !f.name.endsWith(PART) && f.lastModified() < old }?.forEach { it.delete() }
+        }
+    }
 
     /** Ends every download and deletes all copies. */
     fun clear() {

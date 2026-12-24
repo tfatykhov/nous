@@ -84,8 +84,11 @@ data class Sight(val run: String, val n: Int, val computer: Boolean) {
     val of: String get() = if (computer) COMPUTER else BROWSER
 }
 
+/** The most pictures of one run that are offered, the newest ones. The server alone says how many there are. */
+private const val MOST = 200
+
 /** The pictures of these steps in the order they were taken. */
-fun List<Step>.sights(): List<Sight> = flatMap { it.views }.flatMap { v -> (1..v.count).map { Sight(v.run, it, v.computer) } }
+fun List<Step>.sights(): List<Sight> = flatMap { it.views }.flatMap { v -> (maxOf(1, v.count - MOST + 1)..v.count).map { Sight(v.run, it, v.computer) } }
 
 /** What Nous sees in [reply] now: its last step with pictures says what it is. [ratio] is the shape of the place, which is there before the first picture. */
 data class Live(val reply: Long, val computer: Boolean, val reason: String?, val ratio: Float, val sights: List<Sight>) {

@@ -43,4 +43,10 @@ class StepsTest {
         assertEquals(1.25f, Live.of(reply(step("service", """[{"run":"screen-1","count":1,"source":"computer","width":1500,"height":1200}]""")))!!.ratio)
         assertEquals(null, Live.of(reply(step("service", "[]"))))
     }
+
+    @Test fun of_a_very_long_run_the_newest_pictures_are_offered() {
+        val sights = Live.of(reply(step("browser", "[{\"run\":\"ab\",\"count\":${Int.MAX_VALUE}}]")))!!.sights
+        assertEquals(200, sights.size); assertEquals(Int.MAX_VALUE, sights.last().n)
+        assertEquals((1..200).toList(), Live.of(reply(step("browser", "[{\"run\":\"ab\",\"count\":200}]")))!!.sights.map { it.n })
+    }
 }

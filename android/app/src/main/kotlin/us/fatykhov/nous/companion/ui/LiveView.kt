@@ -128,8 +128,8 @@ internal fun LiveUnderStep(graph: AppGraph, live: LiveView, modifier: Modifier) 
 
 /** Beside the chat, with the reason of the step below it. */
 @Composable
-internal fun LiveScreen(graph: AppGraph, live: LiveView) = Column(Modifier.fillMaxSize()) {
-    TopBar(live.now.title, onBack = live::hide)
+internal fun LiveScreen(graph: AppGraph, live: LiveView, hide: () -> Unit) = Column(Modifier.fillMaxSize()) {
+    TopBar(live.now.title, onBack = hide)
     Page(gap = 12.dp) {
         val high = LocalWindowInfo.current.containerDpSize.height * 0.7f
         BoxWithConstraints(Modifier.fillMaxWidth()) { LivePicture(graph, live, Modifier.width(min(maxWidth, high * live.now.ratio))) }
