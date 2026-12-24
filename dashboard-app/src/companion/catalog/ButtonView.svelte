@@ -70,13 +70,15 @@
     let problem = '';
     try {
       const result = await transport.postAction(id, action.event.name, comp.id, resolved);
-      if (store.visibleActivity(id, Date.now())?.token === token) {
-        if (result.ok) store.endActivityIf(id, token, true);
-        else problem = result.message || 'The action failed.';
-      } else if (!result.ok) error = result.message || 'action failed';
-      else {
+      if (surfaceId !== id || store.activity[id]?.token !== token) return;
+      if (result.ok) {
+        // The response confirms the press. The card tracks its own updates.
         notice = result.message || 'Done';
         store.noticeOwner[noticeGroup] = comp.id;
+      } else if (store.visibleActivity(id, Date.now())) {
+        problem = result.message || 'The action failed.';
+      } else {
+        error = result.message || 'action failed';
       }
     } finally {
       store.endActivityIf(id, token, false, problem);

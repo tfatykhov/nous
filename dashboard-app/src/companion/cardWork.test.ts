@@ -108,11 +108,10 @@ describe('work on a card', () => {
     expect(view.querySelector('.working')).toBeNull();
     await vi.advanceTimersByTimeAsync(1001);
     expect(view.querySelector('.working')?.textContent).toContain('Send reminder');
-    store.endActivityIf('a', token, true);
+    expect(view.querySelector('.elapsed')?.textContent).toBe('2s');
+    store.endActivityIf('a', token, false);
     await tick();
-    expect(view.querySelector('.done')?.textContent).toContain('Send reminder, 2s');
-    expect(view.querySelector('[role=status]')?.textContent).toBe('Updated');
-    await vi.advanceTimersByTimeAsync(DONE_FLASH_MS);
+    expect(view.querySelector('[role=status]')?.textContent).toBe('');
     expect(view.querySelector('.work-bar')).toBeNull();
   });
 
