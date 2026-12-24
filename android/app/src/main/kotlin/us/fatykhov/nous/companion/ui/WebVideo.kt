@@ -165,6 +165,7 @@ private fun playerOf(context: Context, page: CardMedia.Page, look: PlayerLook, l
         override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult) = true.also { result.cancel() }
         override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult) = true.also { result.cancel() }
         override fun onJsPrompt(view: WebView, url: String, message: String, preset: String?, result: JsPromptResult) = true.also { result.cancel() }
+        override fun onJsBeforeUnload(view: WebView, url: String, message: String, result: JsResult) = true.also { result.confirm() }
         override fun onShowCustomView(view: View, callback: CustomViewCallback) = look.fill(view, callback::onCustomViewHidden)
         override fun onHideCustomView() = look.small()
     }

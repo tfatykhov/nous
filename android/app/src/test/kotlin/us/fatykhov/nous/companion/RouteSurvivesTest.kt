@@ -75,12 +75,14 @@ class RouteSurvivesTest {
         }
     }
 
-    @Test fun a_video_of_another_site_stays_on_a_rebuilt_screen_and_ends_with_what_a_new_intent_brings() {
+    @Test fun a_video_of_another_site_ends_with_its_screen_and_with_what_a_new_intent_brings() {
         val video = Watching(CardMedia.video("https://vimeo.com/1234567", "https://nous.invalid") as CardMedia.Page, "Tides in a minute")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { app.graph.watching = video }
-            scenario.recreate()
             rule.onNodeWithText("Tides in a minute").assertExists()
+            scenario.recreate()
+            rule.onNodeWithText("Tides in a minute").assertDoesNotExist()
+            scenario.onActivity { app.graph.watching = video }
             scenario.onActivity { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it, Intent(app, MainActivity::class.java)) }
             rule.onNodeWithText("Tides in a minute").assertExists()   // only brought back to the front
             scenario.tapNotification()

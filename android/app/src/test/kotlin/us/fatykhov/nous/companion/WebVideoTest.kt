@@ -152,7 +152,7 @@ class WebVideoTest {
         val web = open("https://vimeo.com/1234567"); val seen = shadowOf(web)
         val hidden = Class.forName("android.webkit.JsResult\$ResultReceiver")
         val answer = JsPromptResult::class.java.getConstructor(hidden).newInstance(ReflectionHelpers.createNullProxy(hidden))
-        seen.webChromeClient!!.run { assertTrue(onJsAlert(web, vimeo, "x", answer)); assertTrue(onJsConfirm(web, vimeo, "x", answer)); assertTrue(onJsPrompt(web, vimeo, "x", null, answer)) }
+        seen.webChromeClient!!.run { assertTrue(onJsAlert(web, vimeo, "x", answer)); assertTrue(onJsConfirm(web, vimeo, "x", answer)); assertTrue(onJsPrompt(web, vimeo, "x", null, answer)); assertTrue(onJsBeforeUnload(web, vimeo, "x", answer)) }
         rule.runOnIdle { assertTrue(seen.webViewClient!!.shouldOverrideUrlLoading(web, asks("https://consent.example/"))) }
         rule.onNodeWithText("This video could not be loaded.").assertIsDisplayed()
     }

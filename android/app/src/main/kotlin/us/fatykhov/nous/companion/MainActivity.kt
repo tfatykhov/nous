@@ -21,8 +21,8 @@ class MainActivity : ComponentActivity() {
         // The navy bar lies under the status bar by day and in the dark, so its icons are always light. Below, they follow the page.
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
         // A rebuilt screen shows what was open. The intent is still the one that started the app and may name another card.
-        // A video of another site starts only after a press, so a new screen does not go on with one.
-        if (savedInstanceState == null) (application as NousApp).graph.run { watching = null; takeShared(this, intent) }
+        // A video of another site is asked for only after a press, so neither a new screen nor a rebuilt one goes on with it.
+        (application as NousApp).graph.run { watching = null; if (savedInstanceState == null) takeShared(this, intent) }
         route = if (savedInstanceState == null) routeFor(intent, Route.Inbox) else routeOf(savedInstanceState.getString("route"), savedInstanceState.getString("from"))
         setContent { CompanionApp((application as NousApp).graph, route) { route = it } }
     }
