@@ -308,7 +308,10 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   the received values using a local monotonic clock while the reply and the relevant step are running. A change in
   progress wakes a read. The clock alone does not. Only the last item can be running.
 - Show the server's `label` as text. The stable `kind` groups related tools. Adjacent successful calls of one kind
-  share a line, a total duration and a `count`. The optional `detail` is the latest redacted reason, up to 120
+  share a line, a total duration and a `count`. A step of `kind` `service` names the connected service as the owner
+  named it in Settings: “Using homeassistant”, “Used homeassistant, 3 times”. Calls to different services never share a
+  line. A tool that no service has registered, and a reply saved before the names, say “a connected service”.
+  The optional `detail` is the latest redacted reason, up to 120
   characters. Never infer a reason from a tool name or show an argument.
 - Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
   alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
