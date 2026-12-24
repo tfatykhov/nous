@@ -253,7 +253,7 @@ private data class Heard(val messages: List<ChatMessage>, val working: List<Long
     }.joinToString(". ")
 
     private fun answered(reply: ChatMessage): String {
-        val words = reply.parts.flatMap { part -> when (part) { is ChatPart.Text -> part.blocks.map { it.plain() }; is ChatPart.Chart -> listOf(part.chart.sentence); is ChatPart.File -> listOf(part.file.spoken); is ChatPart.Card -> listOf(part.card.title); is ChatPart.WebMedia -> listOf(part.title); else -> emptyList() } }.joinToString("\n")
+        val words = reply.parts.flatMap { part -> when (part) { is ChatPart.Text -> part.blocks.map { it.plain() }; is ChatPart.Chart -> listOf(part.chart.sentence); is ChatPart.File -> listOf(part.file.spoken); is ChatPart.Card -> listOf("Quick question: ${part.card.title}"); is ChatPart.WebMedia -> listOf(part.title); else -> emptyList() } }.joinToString("\n")
         return if (words.length < 300) "Nous has answered. $words" else "Nous has answered."
     }
 }

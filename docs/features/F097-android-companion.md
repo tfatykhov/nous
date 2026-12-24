@@ -410,7 +410,7 @@ What work in the background has brought, by the contract of [Updates](../referen
 
 A small question in a reply, by the contract of [Quick questions](../reference/companion-chat.md#quick-questions) (`cards=1`): a title, up to four fields and one to four buttons. `QuickCard.kt` in the core reads it, `Chat.kt` holds its form and sends its answer.
 
-- **An answer is a message and never an approval.** It goes to the chat's own message call only. The question stands nowhere but in its reply, raises no notification and does not count as "Needs you".
+- **An answer is a message and never an approval.** It goes to the chat's own message call only. The question stands nowhere but in its reply, raises no notification and does not count as "Needs you". So it also looks different from an approval: "Quick question" above its title, one thin line around it, no filled button.
 - **All its words are plain text,** without Markdown or links. A card with a kind of field this app does not know reads "This needs a newer app."
 - **One try for each press.** Meanwhile every button of a quick question waits. When Nous is busy or does not answer, the form keeps its values and says so below the buttons, and the next press sends it again. Without a needed value nothing goes out, and the field says what is missing. The draft in the message field stays as it is.
 - **A press just after the card moved or changed does not count,** as with the approvals.

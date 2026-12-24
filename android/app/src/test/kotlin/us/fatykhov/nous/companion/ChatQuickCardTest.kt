@@ -112,7 +112,7 @@ class ChatQuickCardTest {
         val part = cases[0].getValue("part").jsonObject
         open(reply(3, JsonObject(part + ("title" to JsonPrimitive("**When** [here](https://a.example)")))))
         rule.runOnIdle { held.draft = "half a thought" }
-        rule.onNodeWithText("**When** [here](https://a.example)").assertIsDisplayed()
+        rule.onNodeWithText("**When** [here](https://a.example)").assertIsDisplayed().assertTextContains("Quick question")   // one stop for a screen reader
         press("Tuesday")
         rule.onNodeWithText("Tuesday").assertIsNotEnabled(); rule.onNodeWithText("Thursday").assertIsNotEnabled()
         press("Thursday")
@@ -120,7 +120,7 @@ class ChatQuickCardTest {
         taken.complete(Http.Response(202, """{"id":9}""", emptyMap())); wait("Answered: Tuesday")
         rule.onNodeWithText("Answered: Tuesday").assertIsDisplayed()
         rule.onNodeWithText("**When** [here](https://a.example)").assertIsDisplayed()
-        assertEquals(0, count("Thursday")); assertEquals("half a thought", held.draft)
+        assertEquals(0, count("Thursday")); assertEquals(0, count("Quick question")); assertEquals("half a thought", held.draft)
         assertTrue("nothing was approved", graph.sending.isEmpty() && graph.store.answered.isEmpty())
     }
 
