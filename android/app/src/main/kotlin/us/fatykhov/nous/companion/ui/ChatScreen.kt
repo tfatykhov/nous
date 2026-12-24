@@ -121,7 +121,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
             if (state.open || !empty) Conversation(graph, chat, place, openCard, Modifier.weight(1f))
             if (state.open) Composer(graph, chat, place = place) { openEarlier(it) } else ChatClosed(chat, openCards, openSettings)
         }
-        Aloud(chat)
+        if (!LocalCovered.current) Aloud(chat)
     }
 }
 
@@ -224,7 +224,7 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
 
 /** Tells the screen reader what has happened, each thing once. The messages themselves stay silent, or growing text would never stop talking. */
 @Composable
-private fun Aloud(chat: () -> Chat) {
+internal fun Aloud(chat: () -> Chat) {
     var said by remember { mutableStateOf("") }
     LaunchedEffect(chat) {
         var before = Heard(chat())

@@ -5,24 +5,30 @@ import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.WindowSize
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -58,6 +64,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.DeviceToken
 import us.fatykhov.nous.companion.core.Paired
@@ -82,6 +89,8 @@ class LiveViewTest {
     /** What stands above it in the conversation. */
     @Volatile private var earlier = ""
     @Volatile private var rev = 1
+    /** The first message of the current conversation. */
+    @Volatile private var begins = 1
     @Volatile private var gone = false
     @Volatile private var broken = false
     @Volatile private var slow = 0L
@@ -97,7 +106,7 @@ class LiveViewTest {
                         if (gone) MockResponse.Builder().code(410).build() else if (broken) MockResponse.Builder().code(503).build() else MockResponse.Builder().code(200).headersDelay(slow, TimeUnit.MILLISECONDS).setHeader("Content-Type", "image/jpeg").body(Buffer().write(jpeg)).build()
                     }
                     path.startsWith("/conversation/messages") -> MockResponse.Builder().code(200).body(
-                        """{"rev":"r$rev","reset":false,"more":false,"messages":[$earlier
+                        """{"rev":"r$rev","start":$begins,"reset":false,"more":false,"messages":[$earlier
                            {"id":101,"role":"user","origin":"app","status":"done","parts":[{"type":"text","text":"Look"}],"at":"2026-12-23T12:00:00+00:00"},
                            {"id":102,"role":"assistant","origin":"app","status":"$status","reply_to":101,"parts":[],"at":"2026-12-23T12:00:01+00:00","steps":{"seconds":9,"items":[$steps]}}]}""",
                     ).apply { if ("seen=" in path) headersDelay(200, TimeUnit.MILLISECONDS) }.build()
@@ -133,7 +142,7 @@ class LiveViewTest {
     private fun there(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     private fun named(text: String) = rule.onAllNodesWithContentDescription(text).fetchSemanticsNodes().isNotEmpty()
 
-    @Test fun on_a_phone_it_stands_under_its_step_and_the_pictures_stay_there_afterwards() {
+    @Test fun on_a_phone_it_stands_under_the_line_and_the_pictures_are_in_the_panel_afterwards() {
         says(step("browser", "running"))
         start()
         wait("its place") { there("The page will appear here.") && there("What Nous sees now") }
@@ -150,8 +159,8 @@ class LiveViewTest {
         wait("the one before") { there("Picture 3 of 4") }
         rule.onNodeWithText("Close").performClick()
         says(step("browser", "done", """{"run":"0123456789ab","count":4}"""), ends = "done")
-        wait("the reply has ended") { there("Show steps") && !there("What Nous sees now") }
-        rule.onNodeWithText("Show steps").performClick()
+        wait("the reply has ended") { there("Details") && !there("What Nous sees now") }
+        rule.onNodeWithText("Details").performClick()
         wait("its pictures") { there("Show 4 pictures") }
         gone = true
         rule.onNodeWithText("Show 4 pictures").performClick()
@@ -166,7 +175,7 @@ class LiveViewTest {
         assertFalse(there("What Nous sees now"))
         rule.onNodeWithContentDescription("Nous's computer, picture 1").getUnclippedBoundsInRoot().run { assertEquals(16 / 9f, width / height, 0.02f); assertTrue(left.value > 400) }
         rule.onNodeWithText("Cards").performClick()
-        wait("the cards, and it stands under its step") { there("What Nous sees now") && !there("Hide") }
+        wait("the cards, and it stands under the line") { there("What Nous sees now") && !there("Hide") }
     }
 
     @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun from_settings_the_cards_are_the_cards() {
@@ -214,6 +223,85 @@ class LiveViewTest {
         rule.waitForIdle(); assertFalse(named("Nous's browser, picture 2") || there("What Nous sees now"))
     }
 
+    // ------------------------------------------ the panel of the steps
+
+    private val doing = "What Nous is doing"
+    private fun details() = rule.onNodeWithText("Details").performClick()
+
+    @Test fun on_a_phone_the_panel_covers_the_chat_and_back_closes_only_the_panel() {
+        says(step("browser", "running", """{"run":"0123456789ab","count":1}"""))
+        start()
+        wait("the picture") { named("Nous's browser, picture 1") }
+        details()
+        wait("the panel, with the picture and the reason") { there(doing) && there("Nous's browser") && there("To read the prices") }
+        assertFalse("the picture has one place", there("What Nous sees now"))
+        rule.onNodeWithText(doing).assert(hasAnyAncestor(isDialog()))
+        says(step("browser", "done", """{"run":"0123456789ab","count":1}"""), ends = "done")
+        wait("it stays for the end") { there("What Nous did") && there("Thinking and writing") && there("Show 1 picture") }
+        rule.runOnUiThread { ShadowDialog.getLatestDialog().let { (it as ComponentDialog).onBackPressedDispatcher.onBackPressed() } }
+        wait("the chat") { !there("What Nous did") && there("Details") }
+        assertEquals(Route.Chat, route)
+    }
+
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun on_a_tablet_the_panel_takes_the_column_and_gives_it_back() {
+        question { rule.onNodeWithText("Which glaze?").performTouchInput { click() } }   // beside the chat stands a card
+        rule.mainClock.advanceTimeBy(31_000)
+        wait("the picture beside the chat") { there("Hide") }
+        val chat = chatWidth
+        rule.onNodeWithText("Hide").performClick()
+        wait("the card") { there("Which glaze?") }
+        details()
+        wait("the panel, with the picture that was hidden") { there(doing) && named("Nous's browser, picture 1") }
+        assertFalse(there("Which glaze?") || there("What Nous sees now")); assertEquals(chat, chatWidth)
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        wait("the card again") { there("Which glaze?") && !there(doing) }
+        assertEquals(Route.Inbox, route); assertFalse("still hidden", named("Nous's browser, picture 1"))
+        details(); wait("the panel") { there(doing) }
+        rule.onNodeWithText("Cards").performClick()
+        wait("the cards are wanted") { there("Which glaze?") && !there(doing) }
+        details(); wait("the panel") { there(doing) }
+        begins = 200; rev++
+        wait("another conversation") { !there(doing) && there("Which glaze?") }
+        rule.runOnIdle { assertEquals(null, graph.details) }
+    }
+
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun the_picture_beside_the_chat_leads_to_the_panel_and_another_reply_replaces_it() {
+        earlier = """{"id":99,"role":"user","origin":"app","status":"done","parts":[{"type":"text","text":"First"}],"at":"2026-12-23T11:00:00+00:00"},
+            {"id":100,"role":"assistant","origin":"app","status":"done","reply_to":99,"parts":[{"type":"text","text":"Done."}],"at":"2026-12-23T11:00:01+00:00","steps":{"seconds":9,"items":[{"kind":"read","label":"Read the list","state":"done","seconds":4,"count":1}]}},"""
+        says(step("browser", "running", """{"run":"0123456789ab","count":1}"""))
+        start(Route.Inbox)
+        wait("the picture beside the chat") { besideTheChat() }
+        rule.onAllNodesWithText("Details").let { it.assertCountEquals(3); it[2].performClick() }
+        wait("the panel") { there(doing) && named("Nous's browser, picture 1") && !there("Hide") }
+        rule.onAllNodesWithText("Details")[0].performClick()
+        wait("the steps of the first reply, and the picture in the chat") { there("What Nous did") && there("Read the list") && there("What Nous sees now") }
+        rule.onAllNodesWithText("Details")[0].performClick()
+        wait("the picture beside the chat again") { besideTheChat() && !there("What Nous did") }
+    }
+
+    @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun the_chat_alone_lends_its_column_to_the_panel() {
+        alone()
+        val full = chatWidth
+        details()
+        wait("beside the chat") { there(doing) && chatWidth < full }
+        rule.onNodeWithText(doing).assert(hasAnyAncestor(isDialog()).not())
+        rule.onNodeWithText("Close").performClick()
+        wait("the whole width") { !there(doing) && chatWidth == full }
+    }
+
+    @Test @Config(qualifiers = "w840dp-h1300dp-mdpi") fun in_one_column_the_panel_stands_at_the_right_over_the_chat() {
+        says(step("think", "running"))
+        start()
+        wait("the line") { there("Using it") }
+        details()
+        wait("the panel") { there(doing) }
+        assertEquals(436f, rule.onNodeWithText(doing).getUnclippedBoundsInRoot().left.value, 1f)
+        rule.onNode(isDialog()).performTouchInput { click(Offset(600f, 900f)) }
+        rule.waitForIdle(); assertTrue("a tap in it", there(doing))
+        rule.onNode(isDialog()).performTouchInput { click(Offset(100f, 900f)) }
+        wait("a tap beside it closes it") { !there(doing) }
+    }
+
     // ------------------------------------------ while the owner is at the cards
 
     /** A question with a field stands beside the chat, then Nous begins to use its browser. */
@@ -224,10 +312,10 @@ class LiveViewTest {
             "metadata":{"extensions":{"com_nous_title":"Glaze","com_nous_priority":2}}}}""").jsonObject)
         says(step("think", "running"))
         start(Route.Inbox)
-        wait("the question") { there("Which glaze?") && there("Nous is working") }
+        wait("the question") { there("Which glaze?") && there("Using it") }
         first()
         says(step("browser", "running", """{"run":"0123456789ab","count":1}"""))
-        wait("under its step") { there("What Nous sees now") && named("Nous's browser, picture 1") }
+        wait("under the line") { there("What Nous sees now") && named("Nous's browser, picture 1") }
         assertTrue(there("Which glaze?") && !there("Hide"))
     }
 
@@ -292,10 +380,10 @@ class LiveViewTest {
         assertTrue(atTheEnd())
         says(step("browser", "running", seenOnce))
         wait("the column") { besideTheChat() && chatWidth < full }
-        rule.waitForIdle(); assertTrue(atTheEnd() && there("Nous is working"))
+        rule.waitForIdle(); assertTrue(atTheEnd() && there("Using it"))
         rule.onNodeWithText("Hide").performClick()
         wait("the whole width") { chatWidth == full }
-        rule.waitForIdle(); assertTrue(atTheEnd() && there("Nous is working") && !there("What Nous sees now"))
+        rule.waitForIdle(); assertTrue(atTheEnd() && there("Using it") && !there("What Nous sees now"))
     }
 
     @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun while_the_owner_types_the_column_neither_comes_nor_goes() {
@@ -303,7 +391,7 @@ class LiveViewTest {
         val full = chatWidth; val field = rule.onNode(hasSetTextAction())
         field.performTextInput("And the")   // no keyboard on the screen: the tablet has one of its own
         says(step("browser", "running", seenOnce))
-        wait("under its step") { there("What Nous sees now") }
+        wait("under the line") { there("What Nous sees now") }
         rule.waitForIdle(); assertEquals(full, chatWidth)
         rule.runOnIdle { focus.clearFocus() }   // the draft stays
         wait("the column") { besideTheChat() }
@@ -321,7 +409,7 @@ class LiveViewTest {
         window = DpSize(824.dp, 1318.dp)
         alone()
         says(step("browser", "running", seenOnce))
-        wait("under its step") { there("What Nous sees now") && named("Nous's browser, picture 1") }
+        wait("under the line") { there("What Nous sees now") && named("Nous's browser, picture 1") }
         assertFalse(there("Hide"))
         window = DpSize(1318.dp, 824.dp)
         wait("sideways the column") { besideTheChat() }

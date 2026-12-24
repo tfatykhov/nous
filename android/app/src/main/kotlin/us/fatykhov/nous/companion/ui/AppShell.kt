@@ -1,6 +1,7 @@
 package us.fatykhov.nous.companion.ui
 
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -150,6 +151,9 @@ val LocalHead = staticCompositionLocalOf { Head.BAR }
 /** The card that stands open beside the chat, or null. The chat marks its place. */
 val LocalShownBeside = compositionLocalOf<String?> { null }
 
+/** The steps lie over the chat, in a window of their own that speaks for it. */
+internal val LocalCovered = compositionLocalOf { false }
+
 /** How wide a page may get. Beside the chat it has a little more than alone. */
 internal val LocalLine = staticCompositionLocalOf { Dimens.line }
 
@@ -170,7 +174,7 @@ private fun AskForTheChat(graph: AppGraph, again: Boolean = true) {
 
 /**
  * What stands around the screens: on a phone the bar below them; in a wider window the rail at their side, and where there is room
- * for it the chat at the left with the rest beside it: the open card, Settings, what Nous sees now, else the cards. Without a [chat] there is one pane.
+ * for it the chat at the left with the rest beside it: the steps of a reply, the open card, Settings, what Nous sees now, else the cards. Without a [chat] there is one pane.
  * The list of earlier conversations takes the chat's place there, with the one that is read beside it.
  * [screen] draws the screen of a route. [alone]: Connect and Pair lead nowhere else and stand as on a phone.
  *
@@ -194,22 +198,29 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     SideEffect { held = lent }
     // The conversation of old takes the whole window: its list stands where the chat stood, also where the owner wants one column.
     val reading = !alone && chat && route is Route.Earlier && roomFor() == WindowLayout.TWO_PANES
-    val two = own || lent != null || reading
+    // The steps of one reply, while it is there to be read and the owner stays where they opened them: beside the chat where two columns fit, else over it.
+    val asked = graph.details
+    val from = remember(asked) { route }
+    val steps = rememberShown(graph, asked) { asked?.let { d -> (if (d.past) graph.earlier.reader.rows else graph.chat.shown).find { it.id == d.reply } }?.takeIf { it.steps != null && graph.chat.state.open } }.takeIf { !alone && route == from }
+    LaunchedEffect(asked, steps == null) { if (steps == null) graph.details = null }
+    val stepsBeside = steps != null && !asked!!.past && chat && (own || route == Route.Chat && roomFor() == WindowLayout.TWO_PANES)
+    val two = own || lent != null || reading || stepsBeside
     val opened = if (alone) null else route as? Route.Opened
     val beside = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
     val busy = remember { Busy() }
     LaunchedEffect(busy) { snapshotFlow { busy.touched }.collectLatest { if (it > 0) { delay(BUSY_MS); busy.recent = false } } }
     var beheld by remember { mutableStateOf(false) }   // what stands there already is not sent away by a touch on it
-    val watching = lent ?: live?.takeIf { own && beside == Route.Inbox && it.mayStandBeside && (beheld || !busy.now) }
-    SideEffect { beheld = watching != null }
+    val seen = lent ?: live?.takeIf { own && beside == Route.Inbox && it.mayStandBeside && (beheld || !busy.now) }
+    SideEffect { beheld = seen != null }
+    val watching = seen.takeIf { !stepsBeside }
     val waiting = graph.store.ordered().count(::needsYou)
     if (!alone && !chat && layout == WindowLayout.TWO_PANES && route != Route.Chat && graph.store.connection == Connection.LIVE) AskForTheChat(graph)
     // Until the first answer nothing is known, and the bar would change its items at every start. A server without updates says nothing of them.
     val unread = rememberShown(graph, chat) { if (chat) graph.updates.unread ?: 0.takeIf { graph.chat.state != ChatState.LIVE } else null }
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-        val marked = if (own && watching != null) null else if (own && route is Route.Report) Route.Updates else (opened?.from ?: route).let { if (it is Route.Earlier) Route.Chat else it }
-        if (wide) Rail(graph, marked, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { if (own && it == Route.Inbox) live?.toStep(); navigate(it) }
+        val marked = if (own && (watching != null || stepsBeside)) null else if (own && route is Route.Report) Route.Updates else (opened?.from ?: route).let { if (it is Route.Earlier) Route.Chat else it }
+        if (wide) Rail(graph, marked, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { if (own && it == Route.Inbox) { live?.toChat(); graph.details = null }; navigate(it) }
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
             // Without a chat too, or "Check again" there would ask nothing; where two panes fit, the line above does it then.
@@ -230,12 +241,12 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
                     if (two || route == Route.Chat) Pane(
                         if (wide) Head.PANE else Head.BAR, if (two) chatPane else room, shownBeside = (opened as? Route.Surface)?.id,
                         modifier = (if (two) Modifier.width(chatPane).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier.weight(1f)).then(low).onFocusChanged { inTheChat = it.hasFocus },
-                    ) { CompositionLocalProvider(LocalLive provides live?.let { LiveInChat(it, beside = watching != null) }) { screen(if (reading) Route.Earlier() else Route.Chat) } }
+                    ) { CompositionLocalProvider(LocalCovered provides (steps != null && !stepsBeside), LocalLive provides live?.let { LiveInChat(it, beside = watching != null || steps?.id == it.now.reply) }) { screen(if (reading) Route.Earlier() else Route.Chat) } }
                     if (two) VerticalDivider(thickness = 1.dp, color = t.border)
                     if (beside != Route.Chat) Pane(
-                        if (two && (opened != null || watching != null)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
-                        line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low).then(if (own && watching == null) busy.watch else Modifier),
-                    ) { if (watching != null) LiveScreen(graph, watching) { held = null; watching.hide() } else screen(beside) }
+                        if (two && (opened != null || watching != null || stepsBeside)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
+                        line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low).then(if (own && seen == null && !stepsBeside) busy.watch else Modifier),
+                    ) { if (stepsBeside) { BackHandler { graph.details = null }; StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null } } else if (watching != null) LiveScreen(graph, watching) { held = null; watching.hide() } else screen(beside) }
                 }
                     // After the panes, so that it lies above them, and in the middle of what the keyboard leaves.
                     if (two && !reading) PaneHandle(
@@ -250,6 +261,10 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
                 if (bar) BottomBar(route, waiting, unread, navigate)
             }
         }
+    }
+    if (steps != null && !stepsBeside) StepsSheet({ graph.details = null }) {
+        StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null }
+        if (!asked!!.past) Aloud { graph.chat }
     }
 }
 

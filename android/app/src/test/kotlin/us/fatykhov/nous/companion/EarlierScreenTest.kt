@@ -7,13 +7,16 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -25,6 +28,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import java.net.InetAddress
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.Collections
+import java.util.concurrent.TimeUnit
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -46,12 +55,6 @@ import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
-import java.net.InetAddress
-import java.time.LocalDate
-import java.time.LocalTime
-import java.time.ZoneId
-import java.util.Collections
-import java.util.concurrent.TimeUnit
 
 /** The current conversation alone in the chat, and the ones before it in "Earlier", against a real socket. */
 @RunWith(RobolectricTestRunner::class)
@@ -72,7 +75,7 @@ class EarlierScreenTest {
         message(2, "assistant", "old", text("Here is a plan."),
             """{"type":"surface","surface_id":"nous:chat:approval:1","title":"Order the seeds","kind":"approval","state":"open"}""",
             """{"type":"surface","surface_id":"nous:chat:approval:2","title":"Order the pots","kind":"approval","state":"closed","message":"You approved this."}""",
-            """{"type":"card","id":"q1","title":"Which day?","text":null,"fields":[],"buttons":[{"id":"a","label":"Monday"}],"open_until":"2099-01-01T00:00:00+00:00","state":"open"}"""),
+            """{"type":"card","id":"q1","title":"Which day?","text":null,"fields":[],"buttons":[{"id":"a","label":"Monday"}],"open_until":"2099-01-01T00:00:00+00:00","state":"open"}""").replace("\"steps\":null", """"steps":{"seconds":9,"items":[{"kind":"read","label":"Read the notes","state":"done","seconds":4,"count":1}]}"""),
     )
     private val conversations = listOf(
         """{"session":"old","first":1,"at":"${at(today)}","messages":2,"title":"The garden","telegram":false}""",
@@ -148,6 +151,21 @@ class EarlierScreenTest {
         wait("the draft") { there("half a thought") }
         assertEquals(listOf(3L, 4L), graph.chat.messages.map { it.id })
         assertEquals("reading sends nothing", emptyList<String>(), posts())
+    }
+
+    @Test fun its_steps_open_over_it_and_close_with_it() = stepsOver()
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun its_steps_open_over_it_in_a_wide_window_too() = stepsOver()
+    private fun stepsOver() {
+        start(Route.Earlier("old"))
+        wait("its messages") { there("Here is a plan.") }
+        press("Details")
+        wait("the steps, in a window of their own") { there("Read the notes") && there("What Nous did") }
+        rule.onNodeWithText("What Nous did").assert(hasAnyAncestor(isDialog()))
+        press("Close")
+        rule.waitForIdle(); assertFalse(there("Read the notes")); assertEquals(Route.Earlier("old"), route)
+        press("Details"); rule.waitForIdle(); assertTrue(there("Read the notes"))
+        rule.runOnIdle { route = Route.Earlier("older") }
+        wait("another conversation") { there("Line 101") && !there("Read the notes") }
     }
 
     @Test fun a_long_conversation_opens_at_its_first_message_and_goes_on() {

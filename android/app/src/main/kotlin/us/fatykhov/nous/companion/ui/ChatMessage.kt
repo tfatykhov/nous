@@ -24,11 +24,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,11 +40,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.About
 import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.Chat
-import us.fatykhov.nous.companion.core.ChatButton
 import us.fatykhov.nous.companion.core.ChatEntry
 import us.fatykhov.nous.companion.core.ChatMessage
 import us.fatykhov.nous.companion.core.ChatPart
@@ -55,6 +50,7 @@ import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Steps
 import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Details
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.ui.catalog.*
 import java.time.Instant
@@ -79,8 +75,6 @@ internal data class ChatRow(
     val steps: Steps? = null,
     /** The newest reply, and it has ended: the still sign stands at its end until the owner writes again. */
     val sign: Boolean = false,
-    /** This is the reply that Stop ends, while the button is Stop and not Send. */
-    val canStop: Boolean = false,
     /** The reply to this question broke off without a word. */
     val again: Boolean = false,
     /** The cards of this message that live on in a newer one. */
@@ -97,7 +91,6 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
     val messages = chat.shown
     val replies = messages.associateBy { it.replyTo }
     val newest = buildMap { for (m in messages) for (p in m.parts) if (p is ChatPart.Surface) put(p.surfaceId, m.id) }
-    val written = chat.beingWritten()
     val shown = messages.filterNot(chat::waitsItsTurn)
     val last = shown.lastOrNull { it.role != "new" && it.role != "result" }.takeIf { chat.entries.all { it.text == null } }
     val rows = shown.map { m ->
@@ -112,7 +105,7 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
         ChatRow(
             m.id, ActivityRules.parseIsoMs(m.at), m, status = status,
             working = m.running && status != null && chat.state.open,
-            steps = steps, canStop = m === written,
+            steps = steps,
             sign = m === last && m.role != "user" && !m.running,
             again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty() && m.parts.none { it is ChatPart.File },   // only words can be sent again
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
@@ -281,10 +274,12 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
         }
         if (ended != null && parts.lastOrNull()?.value !is ChatPart.Text) End(ended, alone, copy)
         // One place from the first word to the last step, so that the sign stays the same one.
+        val open = rememberShown(graph, message.id) { graph.details?.reply == message.id }
+        val details = { graph.details = if (open) null else Details(message.id, row.past) }
         if (row.working || message.running && row.steps != null) Working(
-            row.status.orEmpty(), row.at, row.steps, writing = message.activity == "writing", canStop = row.canStop && rememberShown(chat) { chat().button == ChatButton.STOP }, sign,
-            LocalLive.current?.takeIf { it.view.now.reply == message.id }, graph,
-        ) else if (row.steps != null) StepsDone(row.steps, sign, graph, words)
+            row.status.orEmpty(), row.at, row.steps, writing = message.activity == "writing", sign,
+            LocalLive.current?.takeIf { it.view.now.reply == message.id }, graph, open, details,
+        ) else if (row.steps != null) StepsDone(row.steps, sign, words, open, details)
         else if (ended == null && (alone != null || copy != null)) End(null, alone, copy)
     }
 }
@@ -342,25 +337,6 @@ internal fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, s
             }
         }
     }
-}
-
-/** A line of its own, so that nothing else is drawn again as the time goes on. */
-@Composable
-internal fun SinceAsked(at: Long, nowMs: () -> Long = System::currentTimeMillis) {
-    var seconds by remember(at) { mutableLongStateOf((nowMs() - at) / 1_000) }
-    LaunchedEffect(at) {
-        while (true) {
-            seconds = (nowMs() - at) / 1_000
-            delay(10_000 - (nowMs() - at).mod(10_000L))
-        }
-    }
-    val time = when {
-        seconds < 10 -> return
-        seconds < 60 -> "${seconds / 10}0 seconds"
-        seconds < 120 -> "1 minute"
-        else -> "${seconds / 60} minutes"
-    }
-    Quiet("$time since you asked")
 }
 
 /**
