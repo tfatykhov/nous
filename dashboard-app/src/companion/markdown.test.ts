@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ALIGNED, parseInline, parseMarkdown, type BlockNode, type InlineNode } from './markdown';
+import { ALIGNED, parseInline, parseMarkdown, replyText, type BlockNode, type InlineNode } from './markdown';
 
 // Inlined rather than imported across the repo root: this is the exact `text`
 // value of the `markdown_content` component in
@@ -491,5 +491,24 @@ describe('reading time stays in step with the length of the text', () => {
       { type: 'list', ordered: false, items: [[text('x')]] },
     ]);
     expect(parseMarkdown('#   a')).toEqual([{ type: 'heading', level: 1, children: [text('a')] }]);
+  });
+});
+
+describe('replyText', () => {
+  it('preserves reading order and tabs, plain words, drafts and web links', () => {
+    const words = replyText([
+      { type: 'text', text: '# First\n\n> Use [this](https://example.org) **today**.' },
+      { type: 'web_media', kind: 'picture', title: 'Route', url: 'https://example.org/map' },
+      { type: 'text', text: '| Stop | Time |\n| --- | --- |\n| *Park* | 10:00 |' },
+      { type: 'text', text: '```text\nKeep **these** marks.\n```' },
+      { type: 'web_media', kind: 'video', title: 'Walk', url: 'https://example.org/walk.webm' },
+    ]);
+    expect(words).toBe('First\n\nUse this (https://example.org) today.\n\nRoute\nhttps://example.org/map\n\nStop\tTime\nPark\t10:00\n\nKeep **these** marks.\n\nWalk\nhttps://example.org/walk.webm');
+  });
+
+  it('skips empty text, cards, charts, attachments and unknown parts', () => {
+    const skipped = ['file', 'image', 'video', 'card', 'surface', 'chart', 'other'].map(type => ({ type, text: 'skip', title: 'skip' }));
+    expect(replyText([...skipped, { type: 'text', text: '   ' }])).toBe('');
+    expect(replyText([{ type: 'text', text: 'A' }, ...skipped, { type: 'text', text: 'B' }])).toBe('A\n\nB');
   });
 });

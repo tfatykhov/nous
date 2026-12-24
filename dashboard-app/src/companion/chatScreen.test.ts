@@ -897,6 +897,66 @@ describe('the still sign at the end of the newest reply', () => {
   });
 });
 
+describe('Copy under a whole reply', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it('appears before Show steps and copies only the reply once', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const { container } = await show([message({ steps: replies[0].steps, parts: [
+      { type: 'text', text: 'The **path** is open.' },
+      fixture('web-media.json')[1].part,
+    ] })]);
+    const copy = button('Copy reply');
+    const toggle = button('Show steps');
+    expect(copy.parentElement).toBe(toggle.parentElement);
+    expect(copy.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await fireEvent.click(toggle);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await fireEvent.click(copy);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('The path is open.\n\nTides in a minute\nhttps://youtu.be/Abcd1234_ef');
+    expect(copy.textContent).toBe('Copied');
+    const announcements = container.querySelectorAll('[role=status]');
+    expect([...announcements].map(n => n.textContent)).toEqual(['Copied']);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(copy.textContent).toBe('Copy');
+    expect(announcements[0].textContent).toBe('');
+  });
+
+  it('includes older, stopped and failed replies and excludes empty replies and other roles', async () => {
+    await show([
+      message({ status: 'stopped' }), message({ status: 'failed' }), message({ status: 'interrupted' }),
+      message({ role: 'user' }), message({ parts: [] }), message({ parts: [fixture('cards.json')[0].part] }),
+      message({ role: 'result', parts: [{ type: 'text', text: 'Finished', update: 18 }] }),
+      running(), message(),
+    ]);
+    const copies = screen.getAllByRole('button', { name: 'Copy reply' });
+    expect(copies).toHaveLength(4);
+    expect(copies[0].closest('.meta')).toBeTruthy();
+    expect(copies[3].parentElement?.querySelector('svg.still')).toBeTruthy();
+    chat.messages.at(-2)!.status = 'done';
+    await tick();
+    expect(screen.getAllByRole('button', { name: 'Copy reply' })).toHaveLength(5);
+  });
+
+  it('selects the whole plain reply when writing fails without disturbing the quote', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('disabled'));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const { container } = await show([message({ parts: [{ type: 'text', text: '> **Rain** today.\n\nTake a coat.' }] })]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await fireEvent.click(button('Copy reply'));
+    await tick();
+    expect(getSelection()?.toString()).toBe('Rain today.\n\nTake a coat.');
+    expect(container.querySelector('blockquote strong')?.textContent).toBe('Rain');
+    expect(container.querySelector('.fallback')?.textContent).toContain('Selected. Copy it with the keyboard or the menu.');
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(container.querySelector('.fallback')).toBeNull();
+  });
+});
+
 describe('Copy on a block of a reply', () => {
   const draft = 'Hello Alex,\n\nthe **plan** for next week <b>stands</b>.';
   const reply = () => show([message({ parts: [{ type: 'text', text: '```text\n' + draft + '\n```\n\n```bash\nnpm test\n```' }] })]);

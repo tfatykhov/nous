@@ -98,6 +98,10 @@ examples](../../tests/fixtures/chat/tables.json). A numbered list starts with th
 can still occur (nested lists): show them as written, never drop them. The text of a `user` message is not
 Markdown: show it as it was typed.
 
+**Copy reply** sits before Show steps or beside the time on a finished reply. Join its plain text and web media
+titles and addresses in order with blank lines. Separate table cells with tabs. Omit steps, times, files, charts
+and cards. Hide Copy when nothing remains.
+
 **Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
 A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the
