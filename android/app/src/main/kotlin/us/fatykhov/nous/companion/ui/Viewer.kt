@@ -106,7 +106,7 @@ internal fun SeenViewer(graph: AppGraph, seeing: Seeing) {
 }
 
 @Composable
-private fun OnDark(title: String, close: () -> Unit, action: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
+internal fun OnDark(title: String, close: () -> Unit, action: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // Its window has a status bar of its own, whose clock would be dark by day.
         (LocalView.current.parent as? DialogWindowProvider)?.window?.let { SideEffect { WindowCompat.getInsetsController(it, it.decorView).run { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false } } }
