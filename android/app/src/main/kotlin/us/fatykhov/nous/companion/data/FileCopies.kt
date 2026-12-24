@@ -41,7 +41,7 @@ class FileTrouble(val trouble: Trouble) : Exception(trouble.name)
 /** Begins the name of each copy of what Nous saw. */
 private const val SEEN = "seen-"
 
-/** Where a file comes from. [key] is the name of its copy. Only what belongs to the chat is asked for with the device token. */
+/** Where a file comes from. [key] is the name of its copy. Only what Nous itself keeps is asked for with the device token. */
 class FileSource private constructor(val key: String, internal val path: String?, internal val url: HttpUrl?, internal val size: Long?) {
     companion object {
         fun of(file: ChatFile) = FileSource(file.id, "/conversation/files/${file.id}", null, file.size)
@@ -49,6 +49,8 @@ class FileSource private constructor(val key: String, internal val path: String?
         fun still(file: ChatFile) = if (file.preview) FileSource("${file.id}-still", "/conversation/files/${file.id}?preview=1", null, null) else null
         /** A picture of what Nous saw. */
         fun of(sight: Sight) = FileSource("$SEEN${sight.run}-${sight.n}", "/conversation/views/${sight.run}/${sight.n}", null, null)
+        /** The small picture of something in the web, as Nous keeps it. [key] is a checked one, never an address. */
+        fun preview(key: String) = FileSource(key, "/companion/previews/$key", null, null)
         fun of(card: CardMedia.File) = FileSource("card-" + card.url.toString().encodeUtf8().sha256().hex(), null, card.url, null)
     }
 }

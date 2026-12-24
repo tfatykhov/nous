@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -92,18 +93,23 @@ internal fun BoxWithConstraintsScope.roomOf(w: Int, h: Int): DpSize {
 /** A picture out of the video, in the room a picture would have, with the sign to play and how long it is. */
 @Composable
 private fun VideoStill(file: ChatFile, picture: Drawable?, mine: Boolean, play: () -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth(), if (mine) Alignment.TopEnd else Alignment.TopStart) {
-    val t = LocalNousTheme.current; val night = Themes.night
     val length = file.seconds?.let { clock(it * 1_000L) }
+    PlayStill(Modifier.minimumInteractiveComponentSize().size(roomOf(file)), picture, "Play video: ${file.description}" + length?.let { ", $it" }.orEmpty(), length, onClick = play)
+}
+
+/** The picture of a video as its button. In the [corner] stands how long it is, or who shows it. */
+@Composable
+internal fun PlayStill(modifier: Modifier, picture: Drawable?, spoken: String, corner: String?, scale: ContentScale = ContentScale.Fit, onClick: () -> Unit) {
+    val t = LocalNousTheme.current; val night = Themes.night
     Box(
-        Modifier.minimumInteractiveComponentSize().size(roomOf(file)).clip(RoundedCornerShape(Dimens.tile)).background(t.surfaceHover)
-            .clickable(role = Role.Button, onClick = play).semantics { contentDescription = "Play video: ${file.description}" + length?.let { ", $it" }.orEmpty() },
+        modifier.clip(RoundedCornerShape(Dimens.tile)).background(t.surfaceHover).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
     ) {
-        if (picture != null) PictureView(picture, null, Modifier.fillMaxSize())
+        if (picture != null) PictureView(picture, null, Modifier.fillMaxSize(), scale)
         Box(Modifier.size(Dimens.touch).background(t.accent, CircleShape), contentAlignment = Alignment.Center) { Triangle(t.onAccent) }
         // On any picture, by day too: light words on their own dark ground.
-        if (length != null) Text(
-            length, Modifier.align(Alignment.BottomEnd).padding(8.dp).background(night.bg.copy(alpha = 0.8f), CircleShape).padding(horizontal = 10.dp, vertical = 3.dp).clearAndSetSemantics { },
+        if (corner != null) Text(
+            corner, Modifier.align(Alignment.BottomEnd).padding(8.dp).background(night.bg.copy(alpha = 0.8f), CircleShape).padding(horizontal = 10.dp, vertical = 3.dp).clearAndSetSemantics { },
             style = NousType.pill, color = night.text,
         )
     }

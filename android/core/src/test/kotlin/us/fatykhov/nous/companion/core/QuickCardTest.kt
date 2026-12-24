@@ -200,4 +200,12 @@ class QuickCardTest {
             assertEquals(ChatPart.Unknown("web_media"), part(o.with("kind" to JsonPrimitive("sound")), null, growing = false))
         }
     }
+
+    @Test fun a_preview_counts_with_a_key_of_nous_and_a_size_only() {
+        fun read(preview: String, kind: String = "picture") = (part(Json.parseToJsonElement("""{"type":"web_media","kind":"$kind","title":"a","url":"https://a.b/c.jpg","preview":$preview}""").jsonObject, null, growing = false) as ChatPart.WebMedia).preview
+        val key = "picture-" + "b".repeat(32); val good = """{"key":"$key","width":640,"height":480}"""
+        assertEquals(ChatPart.Preview(key, 640, 480), read(good)); assertEquals(null, read(good, "video"))
+        for (odd in listOf("true", "null", "{}", """{"key":"../bad","width":640,"height":480}""", """{"key":"$key/x","width":640,"height":480}""", """{"key":"youtube-Abcd1234_ef","width":640,"height":480}""",
+            """{"key":"$key","width":0,"height":480}""", """{"key":"$key","width":640,"height":1569}""", """{"key":"$key","width":640}""", """{"key":"$key","width":64.5,"height":480}""")) assertEquals(null, read(odd), odd)
+    }
 }

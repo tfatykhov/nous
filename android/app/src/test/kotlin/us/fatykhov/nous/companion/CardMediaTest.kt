@@ -33,6 +33,11 @@ class CardMediaTest {
         for (raw in listOf("https://vimeo.com/76979871", "https://www.vimeo.com/76979871/")) assertEquals(raw, CardMedia.Page("https://vimeo.com/76979871", "Vimeo", "https://player.vimeo.com/video/76979871?dnt=1"), video(raw))
     }
 
+    @Test fun nous_calls_its_picture_of_a_video_by_the_site_and_the_id() {
+        assertEquals("youtube-Abcd1234_-f", (video("https://youtu.be/Abcd1234_-f?t=7") as CardMedia.Page).preview)
+        assertEquals("vimeo-76979871", (video("https://www.vimeo.com/76979871/") as CardMedia.Page).preview)
+    }
+
     @Test fun anything_else_is_nothing() {
         for (raw in listOf("http://youtu.be/dQw4w9WgXcQ", "javascript:alert(1)", "data:video/mp4;base64,AAAA", "blob:https://x/1", "//youtu.be/dQw4w9WgXcQ",
             "https://youtube.com.evil.com/watch?v=dQw4w9WgXcQ", "https://evil.com/watch?v=dQw4w9WgXcQ", "https://user:pw@youtu.be/dQw4w9WgXcQ",

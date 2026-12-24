@@ -437,8 +437,12 @@ A small question in a reply, by the contract of [Quick questions](../reference/c
 
 By the contract of [Pictures and videos from the web](../reference/companion-chat.md#pictures-and-videos-from-the-web) (`media=1`).
 
-- **Nothing is asked for before a press,** not even a small picture, also at the address of Nous itself. The button names the host that the app contacts: "Show picture from images.example.org". The press counts for this one item until the app starts anew.
-- **The request carries nothing of this device:** neither its token nor a cookie. A redirect is not followed. What cannot be shown offers "Open <host>", which leaves the app.
+- **No other site is asked for anything before a press.** The button names the host that the app then contacts: "Show picture from images.example.org". The press counts for this one item until the app starts anew.
+- **What shows before the press comes from Nous,** by `GET /companion/previews/{key}` with the device token, like a file of the chat. The key is a checked one: of a picture as the server gave it, of a video its site and id, never an address.
+  - A video of YouTube or Vimeo, in a reply or on a card, is a button in 16:9 with its picture, the sign to play and the name of the site. It is asked for once the button is in view.
+  - A picture that Nous keeps stands in the reply at its own shape. A tap opens this same copy large, and "Open images.example.org" below it leaves the app.
+  - Without a picture the button with words stands there. The app does not ask Nous for that one again until it comes back to the front.
+- **The request to the other host carries nothing of this device:** neither its token nor a cookie. A redirect is not followed. What cannot be shown offers "Open <host>", which leaves the app.
 - A picture then stands in the reply, and a tap opens it large. MP4 and WebM play in the app's own player on the whole screen. YouTube and Vimeo play in their own player on the whole screen, by the rules below.
 
 **Videos of YouTube and Vimeo** (`ui/WebVideo.kt`). The button names the site ("Play video from YouTube"), and `data/CardMedia.kt` builds its address from the id of the video alone.
@@ -490,7 +494,7 @@ Everything the web renders:
 
 AudioPlayer is unimplemented on both.
 
-**Pictures and videos in cards.** `data/CardMedia.kt` decides what an address may become, by the rules of the web's `video.ts` and `remote.ts`: a file below `/dashboard/v2/` of the paired server, or an https file elsewhere. Another address is asked only after a press that names its host, for each card and host, and again after a new start of the app. No address of a card ever gets the device token, Nous's own included, and no redirect is followed: then "Cannot be shown here." stands there with a link that opens outside. A YouTube or Vimeo video plays like one in a reply. An SVG shows its description. A copy of such a file counts for an hour, because its address can get a new content.
+**Pictures and videos in cards.** `data/CardMedia.kt` decides what an address may become, by the rules of the web's `video.ts` and `remote.ts`: a file below `/dashboard/v2/` of the paired server, or an https file elsewhere. Another address is asked only after a press that names its host, for each card and host, and again after a new start of the app. No address of a card ever gets the device token, Nous's own included, and no redirect is followed: then "Cannot be shown here." stands there with a link that opens outside. A YouTube or Vimeo video looks and plays like one in a reply. An SVG shows its description. A copy of such a file counts for an hour, because its address can get a new content.
 
 ### 8.2 Fallback
 

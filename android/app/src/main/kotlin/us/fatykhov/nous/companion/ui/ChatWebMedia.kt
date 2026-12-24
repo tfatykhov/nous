@@ -1,30 +1,42 @@
 package us.fatykhov.nous.companion.ui
 
+import android.graphics.drawable.Drawable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.CardMedia
 import us.fatykhov.nous.companion.data.FileSource
+import us.fatykhov.nous.companion.data.Room
 import us.fatykhov.nous.companion.data.Saveable
 import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.UrlOpener
@@ -33,14 +45,24 @@ import us.fatykhov.nous.companion.data.Viewing
 import us.fatykhov.nous.companion.data.Watching
 import us.fatykhov.nous.companion.ui.catalog.TextOnButton
 
-/** A picture or video from the web. Nothing is asked for before a press on the button, which names the host that is asked. [key] is its place in the chat. */
+/** A picture or video from the web. Its host is asked for nothing before a press on the button, which names it. [key] is its place in the chat. */
 @Composable
 internal fun ReplyWebMedia(media: ChatPart.WebMedia, key: String, graph: AppGraph) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
     val base = graph.settings.baseUrl
     Text(media.title, style = NousType.rowValue, color = LocalNousTheme.current.text)
+    val preview = media.preview
+    if (preview != null) {
+        val file = remember(preview, media.title) { Saveable(FileSource.preview(preview.key), "${media.title}.jpg", "image/jpeg", "image/jpeg") }
+        val look = rememberPreview(graph, file.source, stillRoom())
+        if (look != null) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) { PictureButton(roomOf(preview.width, preview.height), look.picture, media, file, graph) }
+            OpenSite(media, graph, quiet = true)
+            return@Column
+        }
+    }
     when (val found = remember(media, base) { if (media.video) CardMedia.video(media.url, base) else CardMedia.picture(media.url, base) }) {
         null -> OpenSite(media, graph)
-        is CardMedia.Page -> "Play video from ${found.name}".let { label -> TextOnButton(label, "$label: ${media.title}") { graph.watching = Watching(found, media.title) } }
+        is CardMedia.Page -> PlayPage(found, media.title, graph)
         is CardMedia.File -> {
             val file = remember(found, media) { saveable(found, media) }
             val once = key to media.url
@@ -63,19 +85,12 @@ private fun saveable(found: CardMedia.File, media: ChatPart.WebMedia): Saveable 
 
 @Composable
 private fun WebPicture(media: ChatPart.WebMedia, file: Saveable, graph: AppGraph) {
-    val t = LocalNousTheme.current; val shape = RoundedCornerShape(Dimens.tile)
+    val t = LocalNousTheme.current
     val look = rememberLook(graph, file.source, stillRoom())
     val picture = look.picture; val trouble = look.trouble
     when {
-        picture != null -> BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val room = roomOf(picture.intrinsicWidth, picture.intrinsicHeight)
-            Box(
-                Modifier.minimumInteractiveComponentSize().size(room).clip(shape)
-                    .clickable(onClickLabel = "Open the picture", role = Role.Image) { graph.view(Viewing(file, media.title)) }
-                    .semantics { contentDescription = "Picture: ${media.title}" },
-            ) { PictureView(picture, null, Modifier.fillMaxSize()) }
-        }
-        trouble == null -> Box(Modifier.fillMaxWidth().height(120.dp).background(t.surfaceHover, shape).semantics { contentDescription = "Loading" })
+        picture != null -> BoxWithConstraints(Modifier.fillMaxWidth()) { PictureButton(roomOf(picture.intrinsicWidth, picture.intrinsicHeight), picture, media, file, graph) }
+        trouble == null -> Box(Modifier.fillMaxWidth().height(120.dp).background(t.surfaceHover, RoundedCornerShape(Dimens.tile)).semantics { contentDescription = "Loading" })
         else -> Column {
             Text(if (trouble == Trouble.NOT_HERE) "Cannot be shown here." else if (trouble == Trouble.NO_ROOM) NO_ROOM else "This picture could not be loaded.", style = NousType.small, color = t.muted)
             if (trouble != Trouble.NOT_HERE) TextButton("Try again", look::again)
@@ -84,10 +99,47 @@ private fun WebPicture(media: ChatPart.WebMedia, file: Saveable, graph: AppGraph
     }
 }
 
-/** The way out, for what this app does not show. */
+/** A tap opens it large. Its room is there before it comes. */
 @Composable
-private fun OpenSite(media: ChatPart.WebMedia, graph: AppGraph) {
+private fun PictureButton(room: DpSize, picture: Drawable?, media: ChatPart.WebMedia, file: Saveable, graph: AppGraph) = Box(
+    Modifier.minimumInteractiveComponentSize().size(room).clip(RoundedCornerShape(Dimens.tile)).background(LocalNousTheme.current.surfaceHover)
+        .clickable(onClickLabel = "Open the picture", role = Role.Image) { graph.view(Viewing(file, media.title)) }
+        .semantics { contentDescription = "Picture: ${media.title}" },
+) { if (picture != null) PictureView(picture, null, Modifier.fillMaxSize()) }
+
+/** A picture that Nous keeps of something in the web, or null when none comes: then the button without one takes its place. */
+@Composable
+private fun rememberPreview(graph: AppGraph, source: FileSource, room: Room): Look? {
+    if (remember(source.key) { source.key in graph.withoutPreview }) return null
+    val look = rememberLook(graph, source, room)
+    val trouble = look.trouble ?: return look
+    if (trouble == Trouble.GONE || trouble == Trouble.NOT_HERE) SideEffect { graph.withoutPreview += source.key }
+    return null
+}
+
+/** The button for a video of YouTube or Vimeo. Its picture comes from Nous, once the button is in view. The site is asked after the press. */
+@Composable
+internal fun PlayPage(page: CardMedia.Page, title: String, graph: AppGraph) {
+    val label = "Play video from ${page.name}"; val spoken = if (title.isEmpty()) label else "$label: $title"
+    val play = { graph.watching = Watching(page, title.ifEmpty { page.name }) }
+    val source = remember(page) { FileSource.preview(page.preview) }
+    val room = with(LocalDensity.current) { remember(density) { Room(560.dp.roundToPx(), 315.dp.roundToPx(), cover = true) } }
+    var near by remember(source.key) { mutableStateOf(source.key in graph.withoutPreview || graph.pictures.kept(source, room) != null) }
+    val look = if (near) rememberPreview(graph, source, room) else null
+    if (near && look == null) { TextOnButton(label, spoken, play); return }
+    PlayStill(
+        Modifier.widthIn(max = 560.dp).fillMaxWidth().aspectRatio(16 / 9f).onVisibilityChanged(minFractionVisible = 0f, viewportBounds = LocalCardList.current?.view) { if (it) near = true },
+        look?.picture, spoken, page.name, ContentScale.Crop, play,
+    )
+}
+
+/** The way out: for what this app does not show, or [quiet] below what it does. */
+@Composable
+private fun OpenSite(media: ChatPart.WebMedia, graph: AppGraph, quiet: Boolean = false) {
     val site = remember(media, graph.settings.baseUrl) { CardMedia.site(media.url, graph.settings.baseUrl) }
     if (site == null) Text("Cannot be shown here.", style = NousType.small, color = LocalNousTheme.current.muted)
-    else TextOnButton("Open ${site.host}", "Open ${site.host}: ${media.title}") { UrlOpener.open(graph.appContext, site.toString()) }
+    else {
+        val label = "Open ${site.host}"; val open = { UrlOpener.open(graph.appContext, site.toString()) }
+        if (quiet) TextButton(label, spoken = "$label: ${media.title}", onClick = open) else TextOnButton(label, "$label: ${media.title}", open)
+    }
 }

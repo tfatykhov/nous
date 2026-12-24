@@ -33,7 +33,6 @@ import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.data.VideoPlayer
 import us.fatykhov.nous.companion.data.Viewing
-import us.fatykhov.nous.companion.data.Watching
 import us.fatykhov.nous.companion.ui.Dimens
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
@@ -42,6 +41,7 @@ import us.fatykhov.nous.companion.ui.NousButton
 import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.PictureView
 import us.fatykhov.nous.companion.ui.PlayButton
+import us.fatykhov.nous.companion.ui.PlayPage
 import us.fatykhov.nous.companion.ui.TextButton
 import us.fatykhov.nous.companion.ui.rememberLook
 import us.fatykhov.nous.companion.ui.str
@@ -95,7 +95,7 @@ fun VideoView(node: Node.Render) {
     val posterUrl = host.text(node.props["posterUrl"], node.scope)
     val media = remember(url, base) { CardMedia.video(url, base) }
     if (media == null) { Text("Video unavailable", style = NousType.small, color = t.muted); return }
-    if (media is CardMedia.Page) { TextOnButton("Play video from ${media.name}", null) { graph.watching = Watching(media, media.name) }; return }
+    if (media is CardMedia.Page) { PlayPage(media, host.text(node.props["title"], node.scope), graph); return }
     media as CardMedia.File
     val poster = remember(posterUrl, base) { CardMedia.picture(posterUrl, base) }
     val hosts = listOfNotNull(media.host, poster?.host).distinct()
