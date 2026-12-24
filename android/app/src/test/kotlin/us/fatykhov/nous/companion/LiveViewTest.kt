@@ -60,6 +60,7 @@ class LiveViewTest {
     @Volatile private var gone = false
     @Volatile private var broken = false
     @Volatile private var slow = 0L
+    private val since = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val jpeg = Buffer().also { Bitmap.createBitmap(1280, 800, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 80, it.outputStream()) }.readByteString()
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -67,7 +68,7 @@ class LiveViewTest {
                 val path = request.target
                 return when {
                     path.startsWith("/conversation/views/") -> {
-                        asked += path.removePrefix("/conversation/views/"); tokens += request.headers[DeviceToken.HEADER]
+                        asked += path.removePrefix("/conversation/views/"); since.putIfAbsent(path.substringAfterLast('/'), System.currentTimeMillis()); tokens += request.headers[DeviceToken.HEADER]
                         if (gone) MockResponse.Builder().code(410).build() else if (broken) MockResponse.Builder().code(503).build() else MockResponse.Builder().code(200).headersDelay(slow, TimeUnit.MILLISECONDS).setHeader("Content-Type", "image/jpeg").body(Buffer().write(jpeg)).build()
                     }
                     path.startsWith("/conversation/messages") -> MockResponse.Builder().code(200).body(
@@ -163,8 +164,10 @@ class LiveViewTest {
         val seen = mutableSetOf<String>(); var n = 1; var next = 0L
         wait("some of them, though each next one is there before the last has loaded") {
             if (System.currentTimeMillis() > next) { next = System.currentTimeMillis() + 400; n++; says(step("browser", "running", """{"run":"0123456789ab","count":$n}""")) }
-            (1..n).forEach { if (there("Picture $it of $n")) seen += "$it" }
-            seen.size >= 4
+            (2..n).forEach { i ->
+                if (there("Picture $i of $n")) { seen += "$i"; assertTrue("picture $i is named before it can be there", since["$i"].let { it != null && System.currentTimeMillis() - it >= slow }) }
+            }
+            seen.size >= 3
         }
     }
 
