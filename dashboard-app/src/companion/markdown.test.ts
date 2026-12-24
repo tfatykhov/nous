@@ -207,7 +207,7 @@ describe('parseMarkdown — quotes', () => {
   it('holds a table, and waits for one while the reply grows', () => {
     expect(parseMarkdown(table, { tables: true })).toMatchObject([{ type: 'quote', children: [{ type: 'table' }] }]);
     for (const src of ['> | a | b |', '> | a | b |\n']) {
-      expect(parseMarkdown(src, { tables: true, streaming: true })).toEqual([quote()]);
+      expect(parseMarkdown(src, { tables: true, streaming: true })).toEqual([{ ...quote(), open: true }]);
       expect(parseMarkdown(src, { tables: true })).toEqual([quote(p('| a | b |'))]);
     }
   });

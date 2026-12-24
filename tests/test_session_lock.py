@@ -377,3 +377,14 @@ def test_companion_instructions_are_the_same_text_in_both_ways_of_building():
     flat = _prompt_text(False, "companion")
     block = AgentRunner._COMPANION_FORMAT_INSTRUCTIONS
     assert block in tiers and block in flat
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_sendable_drafts_get_their_own_plain_text_blocks_in_chat(split):
+    for platform in ("companion", "telegram"):
+        prompt = _prompt_text(split, platform)
+        assert "own ```text block without Markdown" in prompt
+        assert "quotes only for someone else's words" in prompt
+        assert "lists inside lists, quotes" not in prompt
+    for platform in (None, "web"):
+        assert "own ```text block" not in _prompt_text(split, platform)

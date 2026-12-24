@@ -1,0 +1,10 @@
+[
+  {
+    "markdown": "> Hi, it's **Sam** from next door. Could you bring in my parcel?\n>\n> Thanks!\n> Sam",
+    "copy": "Hi, it's Sam from next door. Could you bring in my parcel?\n\nThanks!\nSam"
+  },
+  {
+    "markdown": "> Check [the map](https://example.org/map) before you leave.\n> - Take the *north* path\n> - Meet at `B2`\n> > Gates close at six.",
+    "copy": "Check the map (https://example.org/map) before you leave.\n\n- Take the north path\n- Meet at B2\n\nGates close at six."
+  }
+]

@@ -102,6 +102,8 @@ Markdown: show it as it was typed.
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
 A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the
 start, and a single line that is only a figure (`> 100`, `> 5 %`). Only the chat has quotes: on a card `>` stays as written.
+[Copy on the outer quote](../../tests/fixtures/chat/quotes.json) waits for it to finish and copies plain text
+with paragraph breaks, list items on separate lines and link addresses after their labels.
 
 **Text blocks.** A code block is words to use elsewhere, such as a drafted message, when its language is `text`, `txt`,
 `plain`, `plaintext`, `markdown`, `md` or `email`, or when it has none and a line is longer than 80 characters. A tab, a

@@ -905,6 +905,35 @@ describe('Copy on a block of a reply', () => {
     Reflect.deleteProperty(navigator, 'clipboard'); // jsdom has none
   });
 
+  for (const { markdown, copy } of fixture('quotes.json')) {
+    it('copies a whole quote once as plain text: ' + copy, async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      const { container } = await show([message({ parts: [{ type: 'text', text: markdown }] })]);
+      const quote = container.querySelector('blockquote')!;
+      expect(quote.querySelectorAll('button')).toHaveLength(1);
+      expect(quote.querySelector('pre')).toBeNull();
+      await fireEvent.click(button('Copy'));
+      expect(writeText).toHaveBeenCalledWith(copy);
+      expect(button('Copied')).toBeTruthy();
+    });
+  }
+
+  it('only the open quote waits and the clipboard fallback selects plain words with addresses', async () => {
+    const text = '> First.\n\n> [Meet](https://example.org) **here**.\n';
+    const { container } = await show([running('writing', { parts: [{ type: 'text', text }] })]);
+    const [ready, growing] = [...container.querySelectorAll('blockquote button')];
+    expect(ready.getAttribute('aria-disabled')).toBe('false');
+    expect(growing.getAttribute('aria-disabled')).toBe('true');
+    await fireEvent.click(growing);
+    expect(container.textContent).not.toContain('Selected.');
+    chat.messages[0].status = 'done';
+    await tick();
+    await fireEvent.click(growing);
+    await tick();
+    expect(getSelection()?.toString()).toBe('Meet (https://example.org) here.');
+  });
+
   it('copies the exact words, says so for two seconds and names the language of code', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
