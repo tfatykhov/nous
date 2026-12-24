@@ -62,7 +62,7 @@ class ChatFileTest {
         for (type in listOf("mpeg", "mp4", "wav", "ogg", "flac")) assertEquals(true, sound("noending", "audio/$type"), type)
         for (name in listOf("a.mp3", "a.M4A", "a.wav", "a.ogg", "a.flac")) assertEquals(true, sound(name), name)
         for (name in listOf("a.txt", "a.apk", "mp3", "a.mp3.exe", "")) assertEquals(false, sound(name), name)
-        assertEquals(false, sound("a.mp3", "application/pdf"), "the server has looked into it")
+        for (type in listOf("application/pdf", "text/plain")) assertEquals(false, sound("a.mp3", type), "the server has looked into it")
         assertEquals(false, sound("a.mp3", "video/mp4", ChatFile.Kind.VIDEO))
     }
 

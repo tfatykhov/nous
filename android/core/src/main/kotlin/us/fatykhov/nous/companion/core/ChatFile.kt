@@ -39,7 +39,7 @@ data class ChatFile(
     val openAs: String? get() = mediaType.takeIf { it in KINDS } ?: ENDINGS[name.substringAfterLast('.', "").lowercase()]
 
     /** Played where it stands. A file from before the server knew sounds is one by its ending; the player finds out if that is wrong. */
-    val isSound: Boolean get() = kind == Kind.FILE && openAs?.startsWith("audio/") == true
+    val isSound: Boolean get() = kind == Kind.FILE && (if (mediaType == "application/octet-stream") openAs.orEmpty() else mediaType).startsWith("audio/")
 
     /** As the server writes it, for [of]. */
     fun toJson(): JsonObject = buildJsonObject {

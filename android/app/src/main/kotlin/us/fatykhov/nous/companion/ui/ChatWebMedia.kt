@@ -121,7 +121,7 @@ private fun rememberPreview(graph: AppGraph, source: FileSource, room: Room): Lo
 @Composable
 internal fun PlayPage(page: CardMedia.Page, title: String, graph: AppGraph) {
     val label = "Play video from ${page.name}"; val spoken = if (title.isEmpty()) label else "$label: $title"
-    val play = { graph.watching = Watching(page, title.ifEmpty { page.name }) }
+    val play = { graph.sounds.pause(); graph.watching = Watching(page, title.ifEmpty { page.name }) }
     val source = remember(page) { FileSource.preview(page.preview) }
     if (source.key in graph.withoutPreview) { TextOnButton(label, spoken, play); return }
     val room = with(LocalDensity.current) { remember(density) { Room(560.dp.roundToPx(), 315.dp.roundToPx(), cover = true) } }

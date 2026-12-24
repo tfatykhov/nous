@@ -43,17 +43,18 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowMediaPlayer
-import us.fatykhov.nous.companion.ui.saveable
-import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.core.ChatFile
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.VideoPlayer
+import us.fatykhov.nous.companion.data.Viewing
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.ReplyFile
 import us.fatykhov.nous.companion.ui.Themes
 import us.fatykhov.nous.companion.ui.Viewer
 import us.fatykhov.nous.companion.ui.Zoom
 import us.fatykhov.nous.companion.ui.clock
+import us.fatykhov.nous.companion.ui.saveable
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -266,6 +267,28 @@ class FilesLookTest {
         rule.waitUntil(5_000) { shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1)); talk.player.playing }
         rule.runOnIdle { graph.sounds.stop() }
         assertEquals(VideoPlayer.State.WAITING, talk.player.state)
+    }
+
+    @Test fun a_sound_that_still_loads_does_not_begin_over_a_video() {
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(65_000, 1_000) }
+        val talk = held(sound())
+        rule.runOnIdle { graph.sounds.play(talk); graph.view(Viewing(file(ChatFile.Kind.VIDEO, "clip.mp4", "video/mp4").saveable(), "clip", VideoPlayer(graph.appContext))) }
+        assertNull(graph.sounds.now)
+        rule.runOnIdle { graph.view(null) }
+    }
+
+    @Test fun a_place_chosen_while_a_sound_opens_again_is_where_it_begins() {
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(65_000, 0) }
+        val player = VideoPlayer(graph.appContext, music = true); val copy = File(graph.appContext.cacheDir, "a").apply { writeBytes(ByteArray(9)) }
+        rule.runOnIdle { player.open(copy) }
+        rule.waitUntil(5_000) { shadowOf(android.os.Looper.getMainLooper()).idle(); player.playing }
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(65_000, 1_000) }
+        rule.runOnIdle { player.begin = true; player.open(copy); player.seek(40_000) }
+        assertEquals(VideoPlayer.State.WAITING, player.state)
+        rule.waitUntil(5_000) { shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500)); player.state != VideoPlayer.State.WAITING }
+        assertEquals(VideoPlayer.State.READY, player.state)
+        assertTrue("at ${player.position}", player.position >= 40_000)
+        rule.runOnIdle { player.close() }
     }
 
     @Test fun a_sound_that_cannot_be_played_says_so_and_can_be_saved() {

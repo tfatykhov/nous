@@ -41,7 +41,7 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
     }
 
     /** One that is still loading does not begin later. */
-    fun pause(sound: Sound) { if (now === sound) if (sound.player.state == VideoPlayer.State.READY) sound.player.pause() else stop() }
+    fun pause(sound: Sound? = now) { if (sound != null && now === sound) if (sound.player.state == VideoPlayer.State.READY) sound.player.pause() else stop() }
 
     /** Gives the player back. The place in the file stays. */
     fun stop() {

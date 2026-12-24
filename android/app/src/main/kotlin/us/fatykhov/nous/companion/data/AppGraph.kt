@@ -113,6 +113,7 @@ class AppGraph(
 
     fun view(what: Viewing?) {
         viewing?.player?.close()
+        if (what?.player != null) sounds.pause()   // also one that still loads: it would begin over the video
         viewing = what
     }
 

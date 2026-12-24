@@ -90,9 +90,10 @@ class VideoPlayer(context: Context, private val music: Boolean = false) {
         sound.abandonAudioFocusRequest(focus)
     }
 
+    /** Before it is ready, a call would break it: then it goes there by itself once it is. */
     fun seek(to: Int) {
         position = to.coerceIn(0, length)
-        attempt { player?.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST) }
+        if (state == State.READY) attempt { player?.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST) }
     }
 
     /** Reads the position while it plays. */
