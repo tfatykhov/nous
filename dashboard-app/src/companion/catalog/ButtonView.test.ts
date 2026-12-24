@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, fireEvent, cleanup } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import CardWork from '../CardWork.svelte';
 import Renderer from '../Renderer.svelte';
 import { store } from '../store.svelte';
 import { transport } from '../transport';
@@ -101,6 +102,85 @@ describe('ButtonView notices', () => {
     await fireEvent.click(getByText('dis1'));
     await settle();
     expect(notices()).toEqual(['done: heartbeat.resolve', 'done: heartbeat.dismiss']);
+  });
+});
+
+describe('plain button feedback', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    seed();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  function show(componentId = 'root') {
+    const buttons = render(Renderer, { props: { surfaceId: SURFACE, componentId } });
+    const bar = render(CardWork, { props: { surfaceId: SURFACE } }).container;
+    const notices = () => [...buttons.container.querySelectorAll('.ok')].map((n) => n.textContent);
+    return { ...buttons, bar, notices };
+  }
+
+  async function press(button: HTMLElement, delay: number, message: string, ok = true) {
+    vi.mocked(transport.postAction).mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve({ ok, message }), delay + 1)),
+    );
+    await fireEvent.click(button);
+    await vi.advanceTimersByTimeAsync(delay);
+  }
+
+  it.each([0, 1000])('shows the answer at the button after %i ms', async (delay) => {
+    const { getByText, bar, notices } = show('ack0');
+    await press(getByText('ack0'), delay, 'Sent to Nous');
+    expect(!!bar.querySelector('.working')).toBe(delay >= 1000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(bar.querySelector('.work-bar')).toBeNull();
+    expect(notices()).toEqual(['Sent to Nous']);
+    expect(store.doneAt[SURFACE]).toBeUndefined();
+  });
+
+  it.each([0, 1000])('replaces only the sibling notice after %i ms', async (delay) => {
+    const { getByText, notices } = show();
+    await fireEvent.click(getByText('ack0'));
+    await fireEvent.click(getByText('dis1'));
+    expect(notices()).toEqual(['done: heartbeat.acknowledge', 'done: heartbeat.dismiss']);
+    await press(getByText('res0'), delay, '');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(notices()).toEqual(['Done', 'done: heartbeat.dismiss']);
+  });
+
+  it.each([0, 1000])('shows one failure after %i ms', async (delay) => {
+    const { getByText, bar, container, notices } = show();
+    await press(getByText('ack0'), delay, 'Could not send', false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(bar.querySelector('.failed .words span')?.textContent).toBe(delay ? 'Could not send' : undefined);
+    expect(container.querySelector('.err')?.textContent).toBe(delay ? undefined : 'Could not send');
+    expect(notices()).toEqual([]);
+  });
+
+  it('ignores an old reply after the card has been replaced', async () => {
+    const { getByText, notices } = show();
+    await press(getByText('ack0'), 1000, 'Old reply');
+    store.apply(1, { deleteSurface: { surfaceId: SURFACE } });
+    seed();
+    const token = store.beginActivity(SURFACE, 'refresh', 'refresh');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(notices()).toEqual([]);
+    expect(store.activity[SURFACE]?.token).toBe(token);
+  });
+
+  it('keeps a real update that arrived before the button answer', async () => {
+    const { getByText, bar, notices } = show();
+    const at = new Date().toISOString();
+    await press(getByText('ack0'), 1000, 'Sent to Nous');
+    store.apply(1, { version: 'v1.0', updateDataModel: {
+      surfaceId: SURFACE, path: '/meta', value: { pendingAction: { id: 'check', label: 'Checking', at } },
+    } });
+    store.apply(2, { version: 'v1.0', updateDataModel: {
+      surfaceId: SURFACE, path: '/meta', value: { composedAt: new Date().toISOString() },
+    } });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(bar.querySelector('.done strong')?.textContent).toBe('Updated');
+    expect(bar.querySelector('.done .words span')?.textContent).toContain('Checking');
+    expect(notices()).toEqual(['Sent to Nous']);
   });
 });
 
