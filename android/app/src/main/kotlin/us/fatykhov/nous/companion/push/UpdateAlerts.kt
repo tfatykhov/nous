@@ -30,6 +30,9 @@ object UpdateAlerts {
     private const val GROUP = "updates"
     private const val NEUTRAL = "Nous has an update"
 
+    /** Counts how often this device lost the right to them: what was asked for before that is not shown after it. */
+    private var ended = 0
+
     /** Blocks the thread it is called on: Android lets the app work for a push only while this runs, and for some ten seconds. */
     fun received(graph: AppGraph, data: Map<String, String>) {
         val id = data["id"]?.toLongOrNull()?.takeIf { it > 0 } ?: return
@@ -38,14 +41,18 @@ object UpdateAlerts {
         val inFront = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         if (inFront && graph.chat.visible && graph.chat.state == ChatState.LIVE) return
         if (Announced.already(data)) return
+        val of = synchronized(this) { ended }
         runBlocking {
             val got = withTimeoutOrNull(8_000) { ask(graph, "/updates/$id") }
-            // Gone, or this device may no longer see it. An answer without a code is a proxy's, which says nothing about it.
-            if (got != null && got.status in 400..499 && got.body.contains("\"code\"")) return@runBlocking
+            // An answer without a code is a proxy's, which says nothing about it.
+            if (got != null && got.body.contains("\"code\"")) {
+                if (got.status == 401 || got.status == 403) { forget(graph.appContext); return@runBlocking }
+                if (got.status == 404) return@runBlocking
+            }
             val update = got?.takeIf { it.ok }?.let { try { Updates.report(it.body).update } catch (_: Exception) { null } }
             if (update?.unread == false || !graph.tokenSent()) return@runBlocking
             val others = ids(graph.appContext) - id
-            post(graph.appContext, id, update?.kind ?: data["kind"], update)
+            synchronized(this@UpdateAlerts) { if (of == ended) post(graph.appContext, id, update?.kind ?: data["kind"], update) }
             if (others.isEmpty() || update == null) return@runBlocking
             val read = withTimeoutOrNull(1_000) { ask(graph, "/updates?limit=30") }?.takeIf { it.ok }?.let { try { Updates.page(it.body) } catch (_: Exception) { null } }.orEmpty()
             read(graph.appContext) { one -> read.any { it.id == one && !it.unread } }
@@ -82,6 +89,9 @@ object UpdateAlerts {
         read.forEach { nm.cancel("$it", ID) }
         if (read.isNotEmpty() && read.size == shown.size) nm.cancel(GROUP_ID)
     }
+
+    /** The pairing has ended, or this device may not chat. */
+    @Synchronized fun forget(ctx: Context) { ended++; read(ctx) { true } }
 
     private fun ids(ctx: Context) = manager(ctx).activeNotifications.filter { it.id == ID }.mapNotNull { it.tag?.toLongOrNull() }
 

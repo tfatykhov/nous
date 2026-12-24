@@ -93,7 +93,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
             // Beside the chat a card covers nothing but this list, so Back leads to the chat when the tablet is held upright.
             Route.Inbox -> InboxScreen(graph) { navigate(if (route == Route.Chat && it is Route.Surface) it.copy(from = Route.Chat) else it) }
             Route.Updates -> UpdatesScreen(graph, updatesPlace, openCards = { navigate(Route.Inbox) }) { navigate(Route.Report(it)) }
-            is Route.Report -> key(shown.id) { ReportScreen(graph, shown.id, { navigate(shown.from) }) { about -> graph.chat.about = about; place.write = true; if (!bothFit) navigate(Route.Chat) } }
+            is Route.Report -> key(shown.id) { ReportScreen(graph, shown.id, { navigate(shown.from) }, openCards = { navigate(Route.Inbox) }) { about -> graph.chat.about = about; place.write = true; if (!bothFit) navigate(Route.Chat) } }
             Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }) { navigate(home) }
             is Route.Surface -> key(shown.id) { SurfaceScreen(graph, shown.id) { navigate(shown.from) } }
         }

@@ -170,7 +170,7 @@ class UpdatesScreenTest {
         push(21, "report")
         assertEquals("Nous has an update", shown()!!.says(Notification.EXTRA_TITLE))
         assertEquals(PushManager.CHANNEL_REPORTS, shown()!!.channelId)
-        nm.cancelAll()
+        // It may no longer chat: what stands there goes too.
         other = json(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}""")
         push(22, "warning"); assertNull(shown())
         other = null; read = true

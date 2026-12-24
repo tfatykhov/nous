@@ -105,4 +105,30 @@ class UpdatesTest {
         assertEquals(emptyList<Int>() to null, ids(u) to u.unread)
         assertFalse(u.loading)
     }
+
+    @Test fun what_was_opened_is_marked_also_when_the_next_one_opens_before_the_answer() = runTest {
+        answers["GET /updates?limit=30"] = { page(3 downTo 1, false, 3) }
+        for (id in 1..3) answers["GET /updates/$id"] = { res(200, row(id).dropLast(1) + ""","body":"","parts":[]}""") }
+        answers["POST /updates/read"] = { throw IOException("gone") }
+        val u = updates()
+        u.news(3, "a"); u.onScreen(true); runCurrent()
+        u.open(1); runCurrent()
+        assertTrue(u.readFailed)
+        answers["POST /updates/read"] = { if (u.report?.update?.id == 2L) u.open(3); res(200, """{"unread":1}""") }   // while the answer is on its way
+        u.open(2); runCurrent()
+        assertEquals(listOf("""{"ids":[1]}""", """{"ids":[1,2]}""", """{"ids":[3]}"""), http.bodies.map { it.toString() }.take(3))
+        assertEquals(false to emptyList(), u.readFailed to u.rows.filter { it.unread })
+    }
+
+    @Test fun older_ones_never_stand_below_a_list_that_is_behind() = runTest {
+        answers["GET /updates?limit=30"] = { page(40 downTo 11, true, 1) }
+        val u = updates()
+        u.news(1, "a"); u.onScreen(true); runCurrent()
+        answers["GET /updates?limit=30"] = { throw IOException("gone") }
+        u.news(2, "b"); runCurrent()
+        assertTrue(u.failed)
+        answers["GET /updates?limit=30"] = { page(41 downTo 12, true, 2) }
+        u.loadOlder(); runCurrent()
+        assertEquals((41 downTo 12).toList(), ids(u))
+    }
 }

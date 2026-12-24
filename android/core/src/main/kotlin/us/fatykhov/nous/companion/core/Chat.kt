@@ -106,8 +106,10 @@ data class ChatEntry(
 /** A file beside the draft. [file] is null until Nous has it: how that goes on is the app's to know, under [key]. */
 data class Attached(val key: String, val name: String, val file: ChatFile? = null)
 
-/** An update that was chosen with "Ask about this". */
-data class About(val update: Long, val title: String)
+/** An update that was chosen with "Ask about this". The [title] is empty once this device may not see it any more. */
+data class About(val update: Long, val title: String) {
+    val label get() = if (title.isEmpty()) "About an update" else "About: $title"
+}
 
 /** The one button beside the text field. */
 enum class ChatButton {
@@ -350,7 +352,7 @@ class Chat(
     fun send() {
         if (!ready()) return
         stopFrom = nowMs() + SECOND_TAP_MS
-        if (draft.trim().equals("/new", ignoreCase = true)) tap(null, draft = "") else tap(draft, draft = "", attached, about)
+        if (draft.trim().equals("/new", ignoreCase = true)) tap(null, draft = "") else tap(draft, draft = "", attached, about, left = null)
     }
 
     fun newChat() = tap(null, draft)
@@ -381,12 +383,12 @@ class Chat(
     private fun underWay() = entries.lastOrNull { it.waits || it.accepted }
 
     /** A new entry, unless it is a New chat directly after one, or in a chat that a read has shown to be empty. */
-    private fun tap(text: String?, draft: String, files: List<Attached> = emptyList(), about: About? = null) {
+    private fun tap(text: String?, draft: String, files: List<Attached> = emptyList(), about: About? = null, left: About? = this.about) {
         val last = underWay()
         val newAlready = if (last != null) last.text == null else messages.lastOrNull { it.role != "result" }?.let { it.role == "new" } ?: (seen != null)
         val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs(), files = files.mapNotNull { it.file }, about = about).takeUnless { text == null && newAlready }
         newChatLost = false
-        kept = Kept(draft, entries + listOfNotNull(entry), attached - files.toSet(), this.about.takeIf { it != about })
+        kept = Kept(draft, entries + listOfNotNull(entry), attached - files.toSet(), left)
         sendWaiting()
     }
 
@@ -622,7 +624,8 @@ class Chat(
         if (end == ChatState.NOT_ALLOWED) {
             clear()
             onCleared()
-            kept = kept.copy(entries = entries.filter { !it.accepted })
+            // The words are the owner's, the name of an update is not.
+            kept = kept.copy(entries = entries.filter { !it.accepted }.map { it.copy(about = it.about?.copy(title = "")) }, about = about?.copy(title = ""))
         }
         giveUp()
         say(end, answer.message)

@@ -91,8 +91,8 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, place: ChatPlace? = nul
         Said(notices.joinToString("\n").ifEmpty { null }, Modifier.padding(bottom = 8.dp))
         now.about?.let { about ->
             Row(Modifier.fillMaxWidth().heightIn(min = Dimens.touch), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Text("About: ${about.title}", Modifier.weight(1f), style = NousType.rowValue, color = t.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                TextButton("Remove", spoken = "Remove About: ${about.title}") { chat().about = null }
+                Text(about.label, Modifier.weight(1f), style = NousType.rowValue, color = t.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                TextButton("Remove", spoken = "Remove ${about.label}") { chat().about = null }
             }
         }
         // The field and its button are measured first: in a low window the rows get what is left.
@@ -216,5 +216,5 @@ internal fun EntryRow(graph: AppGraph, chat: () -> Chat, entry: ChatEntry) {
         Text(words, color = if (entry.waits) t.muted else t.crit, style = NousType.small)
     }}
     val text = entry.text
-    if (text == null) NewChatLine(entry.at, modifier, below ?: {}) else YourMessage(text, entry.files.map { ChatPart.File(it) }, graph, modifier, entry.about?.let { ChatPart.About("About: ${it.title}", it.update) }, below)
+    if (text == null) NewChatLine(entry.at, modifier, below ?: {}) else YourMessage(text, entry.files.map { ChatPart.File(it) }, graph, modifier, entry.about?.let { ChatPart.About(it.label, it.update) }, below)
 }

@@ -96,7 +96,8 @@ class Updates(
     /** Reads the list anew, as far down as it was held. */
     fun load() = read { emptyList() }
 
-    fun loadOlder() { if (more && !loading) read { rows } }
+    /** Below a list that is behind, the newest would stay missing: that one is read anew first. */
+    fun loadOlder() { if (more && !loading) if (rowsRev == rev) read { rows } else load() }
 
     private fun read(from: () -> List<Update>) {
         list?.cancel()
@@ -142,32 +143,39 @@ class Updates(
             }
             report = got
             changed()
-            if (got.update.unread) mark("""{"ids":[$id]}""") { it.id == id }
+            if (got.update.unread) { ids += id; mark() }
         }
     }
 
     /** All up to the newest one shown, so that one which has come since stays unread. */
-    fun readAll() { rows.firstOrNull()?.id?.let { top -> mark("""{"up_to":$top}""") { it.id <= top } } }
+    fun readAll() { rows.firstOrNull()?.id?.let { upTo = it; mark() } }
 
-    private var again: (() -> Unit)? = null
     /** After [readFailed]. */
-    fun markAgain() { again?.invoke() }
+    fun markAgain() = mark()
 
-    private fun mark(body: String, which: (Update) -> Boolean) {
-        again = { mark(body, which) }
-        marking?.cancel()
+    /** What the server has yet to hear, all of it: one that was opened stays among them when the next one is. */
+    private val ids = linkedSetOf<Long>()
+    private var upTo = 0L
+
+    private fun mark() {
+        if (saving) return
         saving = true
         readFailed = false
         changed()
         marking = scope.launch {
-            val left = ask { http.postJson("/updates/read", body) }?.let { try { it.getValue("unread").jsonPrimitive.int } catch (_: Exception) { null } }
-            saving = false
-            readFailed = left == null
-            if (left != null) {
+            while (upTo > 0 || ids.isNotEmpty()) {
+                val top = upTo; val some = ids.toSet()
+                val body = if (top > 0) """{"up_to":$top}""" else some.joinToString(",", """{"ids":[""", "]}")
+                val left = ask { http.postJson("/updates/read", body) }?.let { try { it.getValue("unread").jsonPrimitive.int } catch (_: Exception) { null } }
+                if (left == null) { readFailed = true; break }
+                val done = { id: Long -> if (top > 0) id <= top else id in some }
+                ids.removeAll(done)
+                if (upTo == top) upTo = 0
                 unread = left
                 // The next read of the list brings the server's own time.
-                rows = rows.map { if (which(it) && it.unread) it.copy(readAt = it.createdAt) else it }
+                rows = rows.map { if (done(it.id) && it.unread) it.copy(readAt = it.createdAt) else it }
             }
+            saving = false
             changed()
         }
     }
@@ -178,7 +186,7 @@ class Updates(
         unread = null; rev = null; rowsRev = null
         rows = emptyList(); more = false; loading = false; failed = false; saving = false; readFailed = false
         report = null; trouble = null
-        again = null
+        ids.clear(); upTo = 0
         changed()
     }
 

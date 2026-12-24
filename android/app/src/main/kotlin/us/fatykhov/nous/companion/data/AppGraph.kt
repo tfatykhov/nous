@@ -102,7 +102,7 @@ class AppGraph(
     /** With the messages. What was saved to Downloads is the person's own and stays. */
     private fun forgetShown() {
         updates.clear()
-        UpdateAlerts.read(appContext) { true }
+        UpdateAlerts.forget(appContext)
         uploads.clear()
         downloads.clear()
         view(null)

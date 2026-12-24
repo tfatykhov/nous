@@ -528,8 +528,8 @@ class ChatTest {
     }
 
     @Test fun not_allowed_clears_the_conversation_and_keeps_draft_and_unsent() = runTest {
-        val unsent = """{"client_id":"b","text":"And this","at":2,"reply_id":null,"refusal":null}"""
-        file.writeText("""{"draft":"More","entries":[{"client_id":"a","text":"Yes","at":1,"reply_id":104,"refusal":null},$unsent]}""")
+        val unsent = """{"client_id":"b","text":"And this","at":2,"reply_id":null,"refusal":null,"about":{"update":18,"title":"Garden plan"}}"""
+        file.writeText("""{"draft":"More","about":{"update":19,"title":"Kiln log"},"entries":[{"client_id":"a","text":"Yes","at":1,"reply_id":104,"refusal":null},$unsent]}""")
         val server = ChatServer(LIST to page("first-page"))
         val chat = chat(server)
         chat.onScreen(true); runCurrent()
@@ -541,6 +541,7 @@ class ChatTest {
         for (one in listOf(chat, chat(ChatServer()))) {
             assertEquals("More", one.draft)
             assertEquals(listOf("b"), one.entries.map { it.clientId })
+            assertEquals(listOf(About(19, ""), About(18, "")), listOf(one.about, one.entries.single().about), "the name of an update is not the owner's own word")
         }
         chat.onScreen(false); chat.onScreen(true); runCurrent()
         assertEquals(LIST, server.log.last(), "back on screen, a first read")
@@ -828,6 +829,8 @@ class ChatTest {
         assertEquals("Which pot?" to garden, chat.draft to chat.about)
         chat.newChat()
         assertEquals(garden, chat.about, "it waits for the message after it")
+        chat.sendAgain("And when?", garden)
+        assertEquals(garden to garden, chat.about to chat.entries.last().about, "Send again leaves the draft alone")
     }
 
     @Test fun the_shared_example_of_a_result_and_a_label_is_read() = runTest {

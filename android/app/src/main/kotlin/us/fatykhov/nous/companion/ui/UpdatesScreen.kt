@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -83,6 +84,11 @@ internal fun UpdatesScreen(graph: AppGraph, list: LazyListState, openCards: () -
         else if (updates.readFailed) Trouble("Could not mark as read.") { graph.updates.markAgain() }
         val today = today()
         val days = rows.map { dayOf(it) }
+        // The list holds on to the row at its top, and a new one would come in unseen above it.
+        DisposableEffect(rows.firstOrNull()?.id) {
+            if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
+            onDispose { }
+        }
         LazyColumn(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), list,
             PaddingValues(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally,
@@ -146,14 +152,17 @@ private fun Trouble(words: String, again: () -> Unit) = Box(Modifier.fillMaxWidt
 
 /** One update in full, drawn like a reply. [ask] takes it along into the chat. */
 @Composable
-internal fun ReportScreen(graph: AppGraph, id: Long, onBack: () -> Unit, ask: (About) -> Unit) {
+internal fun ReportScreen(graph: AppGraph, id: Long, onBack: () -> Unit, openCards: () -> Unit, ask: (About) -> Unit) {
     val t = LocalNousTheme.current
+    val openSettings = LocalOpenSettings.current
+    val open = rememberShown(graph) { graph.chat.state.open }
     BackHandler(onBack = onBack)
-    LaunchedEffect(id) { graph.updates.open(id) }
+    LaunchedEffect(id, open) { if (open) graph.updates.open(id) }
     val updates = graph.updates
     val report = updates.report?.takeIf { it.update.id == id }
     Column(Modifier.fillMaxSize()) {
         TopBar("Update", onBack = onBack, action = report?.let { { BarButton("Ask about this") { ask(About(id, it.update.title)) } } })
+        if (!open) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
         if (updates.readFailed) Trouble("Could not mark as read.") { graph.updates.markAgain() }
         Page(gap = 12.dp) {
             if (report == null) {
