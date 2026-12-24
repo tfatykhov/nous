@@ -129,7 +129,7 @@ internal fun DetailsButton(open: Boolean, modifier: Modifier, onClick: () -> Uni
 @Composable
 internal fun StepsPanel(graph: AppGraph, reply: ChatMessage, live: LiveView?, close: () -> Unit) = Column(Modifier.fillMaxSize().background(LocalNousTheme.current.bg)) {
     TopBar(if (reply.running) "What Nous is doing" else "What Nous did", action = { BarButton("Close", onClick = close) })
-    key(reply.id) {
+    key(reply.id, reply.steps == null) {   // the first step after none is read from its beginning, as when it opens
         val scroll = rememberScrollState()
         // New steps are followed only by a reader who is at the end of the list.
         LaunchedEffect(scroll) {
@@ -170,7 +170,7 @@ internal fun StepsSheet(close: () -> Unit, content: @Composable () -> Unit) {
 @Composable
 private fun StepsList(reply: ChatMessage, graph: AppGraph) {
     val t = LocalNousTheme.current
-    val steps = reply.steps ?: return
+    val steps = reply.steps ?: return Text(if (reply.running) "The next step appears here." else "Nous took no steps for this reply.", style = NousType.row, color = t.muted)
     val since = if (reply.running) rememberSince(steps) else null
     fun spent(step: Step) = step.seconds + if (step.running && since != null) since() else 0.0
     val longest = { maxOf(if (reply.running) 0.0 else steps.rest, steps.items.maxOf(::spent)) }
