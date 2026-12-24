@@ -10,6 +10,7 @@ class Server {
   epoch = 1;
   count = 0;
   nextId = 1;
+  start?: number;
   msgs: Message[] = [];
   waiting: { wake: () => void; fail: (e: unknown) => void }[] = [];
   mode: 'on' | 'off' | 'nowhere' | 'forbidden' | 'login' | 'redirect' | 'down' | 'html502' = 'on';
@@ -152,7 +153,7 @@ class Server {
     const more = rows.length > limit;
     rows = rows.slice(0, limit);
     if (after === null) rows.reverse();
-    const page: Page = { rev: this.rev, reset: false, more, messages: structuredClone(rows), ...(this.cards && { open_surfaces: [...this.cards] }) };
+    const page: Page = { start: this.start, rev: this.rev, reset: false, more, messages: structuredClone(rows), ...(this.cards && { open_surfaces: [...this.cards] }) };
     this.answers.push(page);
     return json(page);
   };
@@ -163,7 +164,7 @@ class Server {
       method === 'GET' ? (this.msgs = [...page], new Response(JSON.stringify({ rev: this.rev, reset: true, more, messages: page }))) : undefined;
   }
 }
-interface Page { rev: string; reset: boolean; more: boolean; messages: Message[] }
+interface Page { start?: number; rev: string; reset: boolean; more: boolean; messages: Message[] }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(cond: () => boolean, what = 'condition') {
@@ -1185,4 +1186,63 @@ it('posts only the quick answer even with a question about a report waiting', as
   }));
   expect(c.pending).toEqual([]);
   expect(c.about.id).toBe(99);
+});
+
+describe('the current conversation', () => {
+  it('stops older reads at start and keeps an accepted divider for the polling cursor only', async () => {
+    const s = new Server();
+    s.fill(130);
+    s.start = 60;
+    const c = start(s);
+    await until(() => c.status === 'live');
+    expect(c.hasOlder).toBe(true);
+    await c.loadOlder();
+    expect(ids(c)).toEqual(range(60, 130));
+    expect(c.hasOlder).toBe(false);
+    const divider = s.add('new', '');
+    s.start = divider.id;
+    s.note();
+    await until(() => c.shown.length === 0);
+    expect(s.reads.at(-1)?.get('after')).toBe(String(divider.id));
+    s.add('result', 'Finished');
+    s.note();
+    await until(() => c.shown.length === 1);
+    expect(ids(c)).toEqual([divider.id, 132]); // keep the marker internally until the next turn
+    expect(c.shown).toEqual([s.get(132)]);
+  });
+
+  it('changes at a Telegram turn while catching up without dropping waiting messages or following old work', async () => {
+    const { c, s } = await live();
+    c.pending = [{ clientId: 'still-here', text: 'waiting', at: 1, state: 'failed', final: false, error: '' }];
+    s.add('assistant', 'thinking', { status: 'running' });
+    s.held = true;
+    s.fill(60);
+    s.start = s.add('user', 'new turn', { session: 'later', origin: 'telegram' }).id;
+    s.add('result', 'Update');
+    s.add('assistant', 'reply', { session: 'later' });
+    s.release();
+    await until(() => c.messages.at(-1)?.id === 66);
+    expect(ids(c)).toEqual([64, 65, 66]);
+    expect(c.pending[0].text).toBe('waiting');
+    expect(c.hasOlder).toBe(false);
+    expect(s.reads.at(-1)?.get('after')).toBe('66');
+  });
+});
+
+it('reads an old session with the chat part switches without changing the live state', async () => {
+  const fetchImpl = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    rev: 'old', start: 80, unread: 3, updates_rev: 'other', messages: [], more: false, open_surfaces: [],
+  })));
+  const c = new Chat({ fetchImpl });
+  c.unread = 4;
+  c.updatesRev = 'current';
+  c.openCards = new Set(['current']);
+  await c.conversation('past', new AbortController().signal, 5);
+  const query = new URL(fetchImpl.mock.calls[0][0], 'http://x').searchParams;
+  expect(Object.fromEntries(query)).toEqual({
+    session: 'past', before: '5', tables: '1', charts: '1', files: '1', views: '1', updates: '1', cards: '1', media: '1',
+  });
+  expect(c.unread).toBe(4);
+  expect(c.updatesRev).toBe('current');
+  expect(c.openCards).toEqual(new Set(['current']));
 });
