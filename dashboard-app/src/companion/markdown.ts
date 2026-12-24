@@ -11,8 +11,7 @@
 // "[Link to Google](https://google.com)". The fixture wins — we parse links,
 // and gate them on the same scheme allowlist `openUrl` uses.
 //
-// Emphasis is `*…*` only, NOT `_…_`: agent text is full of snake_case
-// identifiers (com_nous_nonce, surface_id) that `_` emphasis would shred.
+// Single underscores at word boundaries can mark emphasis. Identifiers stay literal.
 
 import type { Part } from './talk.svelte';
 import { isSafeUrl } from './functions';
@@ -144,6 +143,32 @@ function closing(s: string, mark: string, from: number): number {
   return end;
 }
 
+// Pair single underscores in one pass, including when a streaming reply is still incomplete.
+// Code is already blanked in marks. Hide address underscores too, even from an opener before the address.
+function underscores(marks: string): Map<number, number> {
+  const pairs = new Map<number, number>();
+  if (!marks.includes('_')) return pairs;
+  const masked = marks.replace(/https?:\/\/[^\s<>"\x60]+|\]\([^)\n]*\)/gi, address => address.replaceAll('_', '.'));
+  let start = -1;
+  for (const match of masked.matchAll(/_+/g)) {
+    const at = match.index;
+    if (match[0].length > 1) {
+      start = -1;
+      continue;
+    }
+    const before = masked[at - 1] ?? '';
+    const after = masked[at + 1] ?? '';
+    if (start >= 0 && !/\s/.test(before) && !/[\p{L}\p{Nd}]/u.test(after)) {
+      const inside = marks.slice(start + 1, at);
+      if (!inside.includes('_') || /\s/.test(inside)) pairs.set(start, at);
+      start = -1;
+    } else if (after && !/\s/.test(after) && !/[\p{L}\p{Nd}]/u.test(before)) {
+      start = at;
+    }
+  }
+  return pairs;
+}
+
 function withoutOuterBackticks(s: string): string {
   let from = 0;
   let to = s.length;
@@ -156,6 +181,7 @@ function withoutOuterBackticks(s: string): string {
 export function parseInline(src: string, inLabel = false): InlineNode[] {
   // `src` with its code and its plain stars blanked out: here the marks are found.
   const marks = src.replace(PLAIN_STARS, (m) => '.'.repeat(m.length));
+  const slants = underscores(marks);
   const out: InlineNode[] = [];
   let buffer = '';
   const flush = () => {
@@ -231,6 +257,14 @@ export function parseInline(src: string, inLabel = false): InlineNode[] {
         i += end;
         continue;
       }
+    }
+
+    const close = slants.get(i);
+    if (close !== undefined) {
+      flush();
+      out.push({ type: 'em', children: parseInline(src.slice(i + 1, close), inLabel) });
+      i = close + 1;
+      continue;
     }
 
     // Stars before a space open nothing, nor do plain ones.

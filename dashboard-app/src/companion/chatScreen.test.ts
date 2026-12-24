@@ -1618,7 +1618,14 @@ describe('web media in the reply', () => {
     it('names only the destination and waits before loading ' + part.title, async () => {
       const { container } = await show([message({ parts: [part] })]);
       expect(screen.getByText(part.title)).toBeTruthy();
-      expect(container.querySelector('.reply :is(img, iframe, video)')).toBeNull();
+      expect(container.querySelector('.reply :is(iframe, video)')).toBeNull();
+      const image = container.querySelector('.reply img');
+      if (host === 'www.youtube-nocookie.com' || host === 'player.vimeo.com') {
+        expect(image?.getAttribute('src')).toMatch(/^\/companion\/previews\/(youtube|vimeo)-/);
+        expect(image?.getAttribute('loading')).toBe('lazy');
+      } else {
+        expect(image).toBeNull();
+      }
       if (host) {
         const site = host === 'www.youtube-nocookie.com' ? 'YouTube' : host === 'player.vimeo.com' ? 'Vimeo' : host;
         const action = part.kind === 'video' ? 'Play video' : 'Show picture';
@@ -1652,6 +1659,29 @@ describe('web media in the reply', () => {
       expect(link.getAttribute('rel')).toBe('noopener noreferrer');
     });
   }
+
+  const preview = { key: 'picture-' + 'b'.repeat(32), width: 720, height: 480 };
+  it('opens the stored picture in the viewer and links to the original', async () => {
+    const part = { ...examples[0].part, preview };
+    const { container } = await show([message({ parts: [part] })]);
+    const src = '/companion/previews/' + preview.key;
+    const opener = button(part.title);
+    expect(opener.querySelector('img')?.getAttribute('src')).toBe(src);
+    expect(screen.getByRole('link', { name: 'Open ' + part.site }).getAttribute('href')).toBe(part.url);
+    const modal = container.querySelector('dialog')!;
+    modal.showModal = () => modal.setAttribute('open', '');
+    await fireEvent.click(opener);
+    expect(modal.querySelector('img')?.getAttribute('src')).toBe(src);
+  });
+
+  it('keeps missing and invalid previews behind the original picture button', async () => {
+    const part = { ...examples[0].part, preview };
+    const { container } = await show([message({ parts: [part, { ...part, preview: { ...preview, key: '../bad' } }] })]);
+    expect(container.querySelectorAll('.reply img')).toHaveLength(1);
+    await fireEvent.error(container.querySelector('.reply img')!);
+    expect(container.querySelector('.reply img')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Show picture from ' + part.site + ': ' + part.title })).toHaveLength(2);
+  });
 
   it('requires separate presses even for the same address, and again on reload', async () => {
     const { part } = examples[1];

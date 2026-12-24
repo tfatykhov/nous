@@ -219,18 +219,43 @@ the text part's `answer` as the label. This also supersedes local expiry.
 ## Pictures and videos from the web
 
 Request `media=1` on each read for `web_media` parts with `kind` (`picture` or `video`), `title`, `site` and `url`.
-Other clients and Telegram get a text part with the title and address. The server inspects the HTTPS address as
-text. It rejects private IP literals, single-label names, localhost and names under `.localhost`, `.local`, `.lan`,
-`.home.arpa` and `.internal`. It makes no DNS lookup or fetch. The source site and the host of an embedded player
-can differ.
+Without the flag, and on Telegram, the title and address are text. The server validates the HTTPS address
+without DNS. It rejects private IP literals, single-label names, localhost and names under `.localhost`, `.local`,
+`.lan`, `.home.arpa` and `.internal`. Downloading a preview is a separate step.
 
-Wait for a separate press on each item before making any request, including for a thumbnail. Ask again on reload.
-The [shared examples](../../tests/fixtures/chat/web-media.json) give the request host and actual destination.
-For embedded players the web button says “Play video from YouTube” or “Play video from Vimeo”.
-For direct video and picture addresses, keep the host in the button label.
-YouTube and Vimeo use the same fixed embeds as the companion video view. Direct MP4 and WebM clips play in the
-reply. A picture can open in the large viewer. For an unsupported video (`src` is null) or a failed load, offer
-a link to the original site in a new tab with `rel="noopener noreferrer"`.
+**Clients contact only Nous for previews.** Use `GET /companion/previews/{key}` on the installation's own
+origin. A successful read gives a private JPEG. An absent or refused preview gives 404. If a read fails, including
+on an older server, fall back to a compact button. Never retry against a third party automatically. Only a press
+on that item authorizes the client to contact the player or original site. Ask again on reload.
+
+- For a YouTube or Vimeo video in chat or on a card, derive the key from the same address you accept for the
+  player, even on old messages. Use `youtube-` plus exactly 11 ASCII letters, digits, underscores or hyphens,
+  or `vimeo-` plus 1–12 ASCII digits. Never send the full address or title in this request. Use the same proof
+  as for card reads. Reserve a 16:9 button and load its picture near the viewport. On a cache miss Nous asks
+  YouTube's image host, or asks Vimeo for the thumbnail address and reads it only from `i.vimeocdn.com`.
+  A press opens the usual fixed embed. Keep “Play video from YouTube” or “Play video from Vimeo” followed by
+  the title as the accessible name. Direct MP4 and WebM files still wait behind a button naming the host.
+- A chat picture can include `"preview": {"key": "picture-<32 lowercase hex digits>", "width": 640, "height": 480}`.
+  Both dimensions are positive integers in pixels, at most 1568. When the tool runs in the app, Nous can fetch
+  the original once under that turn's `web_fetch` permissions. If refused or unsuccessful the field is absent.
+  Use chat proof to read this key. A read never contacts the original site. Show the JPEG at its own aspect
+  ratio, within the reply width and 340 px high on web. Open the same JPEG in the viewer on a press.
+  Keep a separate link to the original. Missing or invalid metadata keeps the “Show picture from” button.
+  Web pictures on cards still require a press and have no preview.
+- The [shared examples](../../tests/fixtures/chat/web-media.json) give the actual player hosts and destinations.
+  Offer a link to the original on an unsupported video or a failed playback. Open external links in a new tab
+  with `rel="noopener noreferrer"`.
+
+Nous writes fresh JPEGs under `chat-files/previews` on the private volume. The daily sweep keeps pictures for
+365 days and video previews for 30 days. Both share a 500 MB limit, oldest first.
+
+### Single underscores in replies
+
+Use the [shared inline examples](../../tests/fixtures/chat/emphasis.json) for the expected text, code, link,
+emphasis and strong pieces. A single underscore opens emphasis after a word boundary and before a non-space.
+It closes after a non-space and before a word boundary. Letters, decimal digits and underscores are word
+characters. Leave doubled underscores, unclosed spans while streaming, and single words with internal
+underscores literal. Preserve code and addresses, including link destinations.
 
 ## Charts
 

@@ -359,6 +359,7 @@ CHAT_ROUTE_SET = {
     ("POST", "/updates/read"),
     ("GET", "/conversation/files/{id}"),
     ("GET", "/conversation/views/{run_id}/{n}"),
+    ("GET", "/companion/previews/picture-{key}"),
     ("GET", "/conversation/earlier"),
     ("GET", "/conversation/days"),
     ("GET", "/conversation/messages"),
