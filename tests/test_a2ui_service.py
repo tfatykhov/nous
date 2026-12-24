@@ -358,7 +358,7 @@ class TestPush:
         """An aborting censor stops the push before any row is written."""
 
         class _AbortingHeart:
-            async def check_censors(self, text: str) -> list[Any]:
+            async def check_censors(self, text: str, *, stops_only: bool) -> list[Any]:
                 from types import SimpleNamespace
 
                 return [

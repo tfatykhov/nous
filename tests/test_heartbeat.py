@@ -754,25 +754,6 @@ class TestHealthCheck:
         assert "2 decisions" in found[0].summary
 
     @pytest.mark.asyncio
-    async def test_finds_noisy_censors(self):
-        """47. HealthCheck reports high false-positive censors."""
-        check, heart, brain = self._make_check()
-        brain.get_unreviewed = AsyncMock(return_value=[])
-
-        noisy_censor = MagicMock()
-        noisy_censor.false_positive_count = 10
-        noisy_censor.id = "censor-1"
-        heart.censors.list_active = AsyncMock(return_value=[noisy_censor])
-        heart.facts.count_stale = AsyncMock(return_value=0)
-        heart.procedures.get_low_effectiveness = AsyncMock(return_value=[])
-
-        result = await check.run()
-
-        assert result.has_updates is True
-        found = [f for f in result.findings if f.source == "censors"]
-        assert len(found) == 1
-
-    @pytest.mark.asyncio
     async def test_handles_missing_methods(self):
         """48. HealthCheck handles exceptions gracefully (try/except)."""
         check, heart, brain = self._make_check()

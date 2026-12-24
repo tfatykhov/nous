@@ -32,7 +32,8 @@ The [Feature Index](../features/INDEX.md) is the complete list of features and t
 | F024-3b | Self-Modifying Rubrics (outcome signals, dimension proposals, rubric evolution) | #196 |
 | F026 | Execution Integrity (execution ledger, action gating, claim verification, ghost planning detection) | #183 |
 | F030 | MMR Diversity Reranking (Maximal Marginal Relevance in recall_deep) | #205 |
-| F031 | Censor Middleware with Action Payloads (censors execute read-only tools, conditional unblock, update API) | #208 |
+| F031 | Censor middleware with read-only action payloads, conditional unblock and the update API. Card checks match and count only `refuse` and `abort`. Task creation also checks `steer`. | #208 |
+| F039 | [Correction learning](../features/F039-correction-learning.md) keeps conversational corrections as facts only. | #303 |
 | F032 | Execution Ledger Dashboard (per-action visibility, status filtering, side-effect classification) | — |
 | F033 | Multi-Tier Search Routing (Tavily primary, Exa research, Brave fallback, query classification) | — |
 | F034 | Heartbeat Proactive Monitoring (tick loop, health/email/self-initiated checks, triage, Telegram) | #236 |

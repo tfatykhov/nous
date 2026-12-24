@@ -106,7 +106,8 @@ async def test_a_teams_turn_records_no_decision_lesson_or_correction(stored, mon
     before = await _decisions(stored)
     plain = await _turn(stored, "subtask-a", message="never do that: compare the snow reports")
     assert plain.decision_id is not None and len(await _decisions(stored)) == len(before) + 1
-    assert stored.learn.await_count == 1 and stored.correction.await_count == 1
+    assert stored.learn.await_count == 1
+    stored.correction.assert_not_awaited()
     marked = await _turn(stored, "subtask-b", message="never do that: compare the snow reports", writes_no_memory=True)
     assert marked.decision_id is None and len(await _decisions(stored)) == len(before) + 1
     assert stored.learn.await_count == 0 and stored.correction.await_count == 0
@@ -297,7 +298,8 @@ async def test_a_turn_stores_nothing_after_its_session_was_swept(stored, marked)
     stored.cognitive._monitor.detect_and_extract_correction = correct
     result = TurnResult(response_text="Both stations report 40 cm.")
     await stored.cognitive.post_turn(stored.agent, "s-gone", result, context, is_background=True)
-    assert (bool(learn.await_count), bool(correct.await_count)) == (not marked, not marked)
+    assert bool(learn.await_count) is not marked
+    correct.assert_not_awaited()
     stored.cognitive._bus = MagicMock()
     stored.cognitive._bus.emit = AsyncMock()
     await stored.cognitive.pre_compaction(stored.agent, "s-gone", [], **kwargs)

@@ -55,7 +55,7 @@ async def test_add_censor(heart, session):
     assert detail.action == "steer"
     assert detail.domain == "operations"
     assert detail.activation_count == 0
-    assert detail.false_positive_count == 0
+    assert "false_positive_count" not in detail.model_dump()
     assert detail.active is True
     assert detail.escalation_threshold == 3
     # F078: defaults
@@ -172,25 +172,63 @@ async def test_no_auto_escalation(heart, session):
 
 
 # ---------------------------------------------------------------------------
-# 6. test_false_positive_tracking
+# Card checks use the same matcher as turns and spawned tasks.
 # ---------------------------------------------------------------------------
 
 
-async def test_false_positive_tracking(heart, session):
-    """Count increments."""
-    censor = await heart.add_censor(
-        _censor_input(
-            trigger_pattern="false positive test censor",
-            reason="fp test reason",
-        ),
-        session=session,
+@pytest.mark.parametrize("action", ["refuse", "abort"])
+@pytest.mark.parametrize("semantic", [False, True])
+async def test_card_counts_only_stops(heart, session, monkeypatch, action, semantic):
+    from functools import partial
+
+    from nous.a2ui.service import check_censors_chunked
+    from nous.heart.censor_actions import gate_subtask_task
+    from nous.storage.models import Event
+
+    monkeypatch.setattr(heart, "check_censors", partial(heart.check_censors, session=session))
+    reminder = await heart.add_censor(
+        _censor_input(trigger_pattern="weekly notes", reason="Include the week number"), session=session,
     )
+    stop = await heart.add_censor(
+        _censor_input(trigger_pattern="hold release", action=action, reason="Check the sign-off"), session=session,
+    )
+    steer_row = await session.get(Censor, reminder.id)
+    stop_row = await session.get(Censor, stop.id)
+    if semantic:
+        # Only the vector can match. Both rows are equally close to the second card.
+        card = "Pause this shipment"
+        steer_row.embedding = stop_row.embedding = await heart.censors.embeddings.embed(card)
+        await session.flush()
+    else:
+        card = "weekly notes " + "x" * (1795 - len("weekly notes ")) + "hold release"
 
-    updated = await heart.record_false_positive(censor.id, session=session)
-    assert updated.false_positive_count == 1
+    assert await check_censors_chunked(heart, "weekly notes", where="test") is None
+    assert await check_censors_chunked(heart, card, where="test") == stop.reason
+    assert steer_row.activation_count == 0 and steer_row.last_activated is None
+    assert stop_row.activation_count == 1
+    events = await session.scalars(select(Event.data).where(Event.event_type == "censor_triggered"))
+    assert [(e["censor_id"], e["matched_by"]) for e in events] == [
+        (str(stop.id), "semantic" if semantic else "regex")
+    ]
 
-    updated2 = await heart.record_false_positive(censor.id, session=session)
-    assert updated2.false_positive_count == 2
+    assert [m.action for m in await heart.check_censors("weekly notes")] == ["steer"]
+    rejection, task = await gate_subtask_task(heart, "Draft weekly notes")
+    assert rejection is None and reminder.reason in task
+    assert steer_row.activation_count == 2
+
+
+async def test_card_size_limit_and_check_error(caplog):
+    from unittest.mock import AsyncMock
+
+    from nous.a2ui.service import _CENSOR_MAX_CHARS, check_censors_chunked
+
+    heart = AsyncMock()
+    heart.check_censors.side_effect = RuntimeError("unavailable")
+    reason = await check_censors_chunked(heart, "x" * (_CENSOR_MAX_CHARS + 1), where="test")
+    assert "content too large" in reason
+    heart.check_censors.assert_not_awaited()
+    assert await check_censors_chunked(heart, "weekly notes", where="test") is None
+    assert "censor check failed open on test" in caplog.text
 
 
 # ---------------------------------------------------------------------------

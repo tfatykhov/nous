@@ -1,5 +1,7 @@
 # F031: Censor Middleware with Action Payloads — Implementation Plan
 
+**Current behavior.** Turns and the task creation check use all three F078 tiers. A card checks only stored `refuse` and `abort` actions in both the pattern and semantic searches. Card checks do not count `steer` matches or run action payloads. Corrections are kept as facts only. The original implementation plan follows.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Transform censors from passive text injectors into active behavioral guardrails that execute prescribed read-only tool actions (e.g., `recall_deep`) and inject results into turn context. For warn censors, results are injected into the system prompt before the LLM sees the turn. For block censors, results enrich the block reason with evidence and guidance.

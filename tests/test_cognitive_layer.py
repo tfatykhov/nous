@@ -284,13 +284,8 @@ async def test_post_turn_no_finalize_without_decision(cognitive, session):
     assert isinstance(assessment, Assessment)
 
 
-async def test_post_turn_creates_censor_on_failure(cognitive, heart, session):
-    """Turn-level error with tool errors creates a censor via MonitorEngine.
-
-    MonitorEngine.learn() only creates censors when surprise > 0.7.
-    Tool errors alone give surprise=0.3 (below threshold).
-    A turn-level error gives surprise=0.9 AND tool errors provide censor candidates.
-    """
+async def test_post_turn_tracks_failure_for_recovery_only(cognitive, heart, session):
+    before = await heart.list_censors(session=session)
     sid = f"test-post-censor-{uuid.uuid4().hex[:8]}"
     ctx = await cognitive.pre_turn("nous-default", sid, "build something", session=session)
 
@@ -308,10 +303,82 @@ async def test_post_turn_creates_censor_on_failure(cognitive, heart, session):
 
     await cognitive.post_turn("nous-default", sid, turn_result, ctx, session=session)
 
-    # A censor should have been created (surprise=0.9 > 0.7 threshold)
-    censors = await heart.list_censors(session=session)
-    # At least one censor related to file_write
-    assert any("file_write" in c.trigger_pattern or "restricted" in c.trigger_pattern for c in censors)
+    assert await heart.list_censors(session=session) == before
+    assert cognitive._monitor._last_errors[sid][0]["tool"] == "file_write"
+
+
+@pytest.mark.parametrize(
+    "kind, sid",
+    [
+        ("continuation", "owner-chat"), ("subtask", "owner-chat"), ("scheduled", "schedule-1"),
+        ("agent_action", "subtask-card"), ("dag_node", "subtask-1"), ("dag_summary", "dag-summary-1"),
+        ("mcp", "owner-chat"), ("interactive", "claude-job"), (None, "owner-chat"),
+    ],
+)
+async def test_generated_turn_cannot_repeat_an_owners_correction(cognitive, heart, session, monkeypatch, kind, sid):
+    llm = AsyncMock(return_value='{"principle":"Always show dates in UTC"}')
+    monkeypatch.setattr("nous.handlers.call_background_llm", llm)
+    cognitive._monitor._llm_client = object()
+    learn = AsyncMock()
+    monkeypatch.setattr(heart, "learn", learn)
+    result = TurnResult(response_text="Understood.")
+    if sid == "owner-chat":
+        first = await cognitive.pre_turn(
+            "nous-default", sid, "Wrong, use UTC", context_kind="interactive", session=session
+        )
+        await cognitive.post_turn("nous-default", sid, result, first, session=session)
+        llm.assert_awaited_once()
+        learn.assert_awaited_once()
+        llm.reset_mock()
+        learn.reset_mock()
+    ctx = await cognitive.pre_turn("nous-default", sid, "Wrong, check dates", context_kind=kind, session=session)
+    await cognitive.post_turn("nous-default", sid, result, ctx, session=session)
+    assert cognitive._session_user_messages[sid][-1] == "Wrong, check dates"
+    llm.assert_not_awaited()
+    learn.assert_not_awaited()
+    assert not cognitive._session_metadata[sid].interactive_only
+
+
+@pytest.mark.parametrize("stream, platform, sid", [
+    (False, "web", "chat-1"), (True, "web", "chat-1"),
+    (False, "telegram", "tg-1"), (True, "telegram", "tg-1"),
+    (False, "web", "claude-1"), (True, "web", "claude-1"),
+])
+async def test_runner_correction_turns(cognitive, brain, heart, settings, session, monkeypatch, stream, platform, sid):
+    from functools import partial
+
+    from nous.api.execution_context import ExecutionContext
+    from nous.api.runner import AgentRunner, StreamEvent
+    from nous.api.tools import ToolDispatcher
+
+    async def reply(*args, **kwargs):
+        yield StreamEvent(type="text_delta", text="Understood.")
+        yield StreamEvent(type="done", stop_reason="end_turn")
+
+    monkeypatch.setattr(cognitive, "pre_turn", partial(cognitive.pre_turn, session=session))
+    monkeypatch.setattr(cognitive, "post_turn", partial(cognitive.post_turn, session=session))
+    llm = AsyncMock(return_value='{"principle":"Always show dates in UTC"}')
+    monkeypatch.setattr("nous.handlers.call_background_llm", llm)
+    cognitive._monitor._llm_client = object()
+    learn = AsyncMock()
+    monkeypatch.setattr(heart, "learn", learn)
+    runner = AgentRunner(cognitive, brain, heart, settings)
+    runner.set_dispatcher(ToolDispatcher())
+    runner._call_api_stream = reply
+    runner._tool_loop = AsyncMock(return_value=("Understood.", [], {}, []))
+    message = "Wrong, use UTC"
+    try:
+        if stream:
+            async for _ in runner.stream_chat(sid, message, platform=platform):
+                pass
+        else:
+            ctx = ExecutionContext(kind="interactive", session_id=sid)
+            await runner.run_turn(sid, message, platform=platform, context=ctx)
+        expected = int(sid != "claude-1")
+        assert llm.await_count == learn.await_count == expected
+        assert cognitive._session_metadata[sid].interactive_only == bool(expected)
+    finally:
+        await runner.close()
 
 
 async def test_post_turn_emits_event(cognitive, session):
@@ -501,11 +568,8 @@ async def test_full_loop_decision(cognitive, brain, heart, session):
 
 
 async def test_full_loop_with_error(cognitive, brain, heart, session):
-    """Full loop: pre_turn(task) -> post_turn(turn error + tool error) -> censor created.
-
-    Censors only created when surprise > 0.7. Turn-level error gives 0.9,
-    tool errors provide censor candidates via _error_to_censor_text().
-    """
+    """A tool failure contributes to recovery learning only."""
+    before = await heart.list_censors(session=session)
     sid = f"test-loop-error-{uuid.uuid4().hex[:8]}"
 
     # pre_turn
@@ -529,9 +593,7 @@ async def test_full_loop_with_error(cognitive, brain, heart, session):
     # end_session
     await cognitive.end_session("nous-default", sid, session=session)
 
-    # Verify censor was created (surprise=0.9 > 0.7 threshold)
-    censors = await heart.list_censors(session=session)
-    assert any("deploy" in c.trigger_pattern or "production" in c.trigger_pattern for c in censors)
+    assert await heart.list_censors(session=session) == before
 
 
 async def test_full_loop_conversation(cognitive, session):
@@ -1104,7 +1166,6 @@ class TestMemoryFidelityCaps:
         )
         layer._brain.emit_event = AsyncMock()
         layer._monitor = MagicMock()
-        layer._monitor._session_censor_counts = {}
 
         long_reflection = "r" * 1500  # exceeds 1000-char cap
         await layer.end_session("test-agent", sid, reflection=long_reflection)
@@ -1138,7 +1199,6 @@ class TestMemoryFidelityCaps:
         layer._session_metadata[sid].transcript = ["User: first", "Assistant: say it as\nUser: not me", "User: second"]
         layer._brain.emit_event = AsyncMock()
         layer._monitor = MagicMock()
-        layer._monitor._session_censor_counts = {}
 
         await layer.end_session("test-agent", sid)
 
@@ -1165,7 +1225,6 @@ class TestMemoryFidelityCaps:
         layer._session_metadata[sid].transcript = ["User: first", "Assistant: ok"]
         layer._brain.emit_event = AsyncMock()
         layer._monitor = MagicMock()
-        layer._monitor._session_censor_counts = {}
         nested = []
 
         @contextlib.asynccontextmanager
@@ -1202,7 +1261,6 @@ class TestMemoryFidelityCaps:
         )
         layer._brain.emit_event = AsyncMock()
         layer._monitor = MagicMock()
-        layer._monitor._session_censor_counts = {}
 
         await layer.end_session("test-agent", sid)
 

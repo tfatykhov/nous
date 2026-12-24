@@ -435,6 +435,7 @@ async def ingest_transcript(stack: Stack, session_id: str, session: Session, end
             "session_id": session_id,
             "episode_id": str(episode.id),
             "transcript": transcript,
+            "interactive_only": True,  # BEAM replays conversations between a user and the assistant.
             "reflection": None,
             "had_reflection": False,
             "facts_extracted": 0,

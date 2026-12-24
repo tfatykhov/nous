@@ -410,7 +410,7 @@ async def test_a_not_loaded_call_is_no_surprise_and_no_error_to_recover_from_for
     turn_result = (await _not_loaded_turn()).results[0]
     monitor = MonitorEngine(None, None, _settings())
     assessment = await monitor.assess(AGENT, "s1", turn_result)
-    assert assessment.surprise_level == 0.0 and assessment.censor_candidates == []
+    assert assessment.surprise_level == 0.0
 
 
 @pytest.mark.parametrize("path", ["subtask"])

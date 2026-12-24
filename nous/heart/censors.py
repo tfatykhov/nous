@@ -1,7 +1,7 @@
 """Censor management — things NOT to do.
 
-Manages learned constraints with semantic matching, escalation, and
-false positive tracking. All methods follow Brain's session injection
+Manages constraints with semantic and regex matching, activation counts
+and manual escalation. All methods follow Brain's session injection
 pattern (P1-1).
 """
 
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 _ESCALATION_ORDER = {"steer": "refuse", "refuse": "abort", "abort": "abort"}
 
 # F078: provenance -> max tier a censor may be created/updated at.
-# auto (monitor/F039) can never reach a halting tier; agent (create_censor tool)
+# auto is capped at steer on creation; agent (create_censor tool)
 # caps at refuse; human (operator/migration) may reach abort.
 _TIER_RANK = {"steer": 0, "refuse": 1, "abort": 2}
 _PROVENANCE_MAX_TIER = {"auto": "steer", "agent": "refuse", "human": "abort"}
@@ -195,8 +195,10 @@ class CensorManager:
         text_input: str,
         domain: str | None = None,
         session: AsyncSession | None = None,
+        *,
+        stops_only: bool = False,
     ) -> list[CensorMatch]:
-        """Check text against all active censors (with side effects).
+        """Check active censors, optionally limiting both match paths to refuse and abort.
 
         Increments activation_count and updates last_activated. F078 removed
         the silent auto-escalation — promotion to a harder tier is now a
@@ -204,16 +206,18 @@ class CensorManager:
         """
         if session is None:
             async with self.db.session() as session:
-                result = await self._check(text_input, domain, session)
+                result = await self._check(text_input, domain, session, stops_only=stops_only)
                 await session.commit()
                 return result
-        return await self._check(text_input, domain, session)
+        return await self._check(text_input, domain, session, stops_only=stops_only)
 
     async def _check(
         self,
         text_input: str,
         domain: str | None,
         session: AsyncSession,
+        *,
+        stops_only: bool = False,
     ) -> list[CensorMatch]:
         matches: list[tuple[Censor, float]] = []
         # False when the semantic leg did not run (no provider, embed or SQL failure): then a
@@ -229,14 +233,14 @@ class CensorManager:
                 # A savepoint (I-5): a SQL error here rolls back only this read,
                 # so the keyword match below still runs on a usable session.
                 async with session.begin_nested():
-                    matches = await self._semantic_match(embedding, domain, session)
+                    matches = await self._semantic_match(embedding, domain, session, stops_only=stops_only)
                 semantic_checked = True
             except Exception:
                 logger.warning("Semantic censor check failed, skipping semantic", exc_info=True)
 
         # Always run keyword matching to catch censors without embeddings
         # or those below the semantic similarity threshold.
-        keyword_matches = await self._keyword_match(text_input, domain, session)
+        keyword_matches = await self._keyword_match(text_input, domain, session, stops_only=stops_only)
         semantic_ids = {c.id for c, _ in matches}
         keyword_ids = {c.id for c, _ in keyword_matches}
         if keyword_matches:
@@ -300,10 +304,13 @@ class CensorManager:
         embedding: list[float],
         domain: str | None,
         session: AsyncSession,
+        *,
+        stops_only: bool = False,
     ) -> list[tuple[Censor, float]]:
         """Find censors with cosine similarity > 0.7."""
         embedding_str = "[" + ",".join(str(float(v)) for v in embedding) + "]"
 
+        action_clause = "AND action IN ('refuse', 'abort')" if stops_only else ""
         domain_clause = ""
         params: dict = {
             "embedding": embedding_str,
@@ -327,6 +334,7 @@ class CensorManager:
             FROM heart.censors
             WHERE agent_id = :agent_id
               AND active = true
+              {action_clause}
               AND embedding IS NOT NULL
               AND 1 - (embedding <=> CAST(:embedding AS vector)) > :threshold
               {domain_clause}
@@ -353,6 +361,8 @@ class CensorManager:
         text_input: str,
         domain: str | None,
         session: AsyncSession,
+        *,
+        stops_only: bool = False,
     ) -> list[tuple[Censor, float]]:
         """P1-3: Regex fallback — Python-side re.search on trigger_pattern.
 
@@ -364,6 +374,8 @@ class CensorManager:
             .where(Censor.agent_id == self.agent_id)
             .where(Censor.active == True)  # noqa: E712
         )
+        if stops_only:
+            stmt = stmt.where(Censor.action.in_(("refuse", "abort")))
         if domain:
             stmt = stmt.where((Censor.domain == domain) | (Censor.domain.is_(None)))
 
@@ -584,41 +596,6 @@ class CensorManager:
                 logger.warning("Re-embed failed for censor %s", censor.id)
         await session.flush()
         return count
-
-    # ------------------------------------------------------------------
-    # record_false_positive()
-    # ------------------------------------------------------------------
-
-    async def record_false_positive(self, censor_id: UUID, session: AsyncSession | None = None) -> CensorDetail:
-        """Record a false positive trigger."""
-        if session is None:
-            async with self.db.session() as session:
-                result = await self._record_false_positive(censor_id, session)
-                await session.commit()
-                return result
-        return await self._record_false_positive(censor_id, session)
-
-    async def _record_false_positive(self, censor_id: UUID, session: AsyncSession) -> CensorDetail:
-        censor = await self._get_censor_orm(censor_id, session)
-        if censor is None:
-            raise ValueError(f"Censor {censor_id} not found")
-
-        # P2-9: NULL-safe counter
-        censor.false_positive_count = (censor.false_positive_count or 0) + 1
-        censor.last_false_positive = datetime.now(UTC)
-
-        # Log warning if more than half are false positives
-        act_count = censor.activation_count or 0
-        if act_count > 0 and censor.false_positive_count > act_count * 0.5:
-            logger.warning(
-                "Censor %s has high false positive rate: %d/%d",
-                censor_id,
-                censor.false_positive_count,
-                act_count,
-            )
-
-        await session.flush()
-        return self._to_detail(censor)
 
     # ------------------------------------------------------------------
     # escalate()
@@ -883,7 +860,6 @@ class CensorManager:
             created_by=censor.created_by or "manual",
             activation_count=censor.activation_count or 0,
             last_activated=censor.last_activated,
-            false_positive_count=censor.false_positive_count or 0,
             escalation_threshold=censor.escalation_threshold or 3,
             active=censor.active if censor.active is not None else True,
             created_at=censor.created_at,

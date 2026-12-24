@@ -38,7 +38,7 @@ const PROCEDURES = {
 };
 const CENSORS = {
   censors: [{ id: 'c-1', trigger_pattern: 'rm -rf', action: 'steer', reason: 'dangerous', domain: null, provenance: 'learned',
-    activation_count: 2, false_positive_count: 1, active: true, trigger_action: null, action_instruction: null, unblock_pattern: null, created_at: T }],
+    activation_count: 2, active: true, trigger_action: null, action_instruction: null, unblock_pattern: null, created_at: T }],
   total: 1, limit: 20, offset: 0,
 };
 const CHUNKS = {
@@ -118,7 +118,7 @@ describe('Browse', () => {
       ['Episodes', ['Title', 'Summary', 'Outcome', 'Started', 'Key points', 'Rationale', 'Lessons', 'Tags']],
       ['Decisions', ['Description', 'Category', 'Stakes', 'Confidence', 'Outcome', 'Pattern', 'Context', 'Reasons', 'ID']],
       ['Procedures', ['Name', 'Domain', 'Description', 'Patterns', 'Notes', 'Activations']],
-      ['Censors', ['Trigger', 'Action', 'Provenance', 'Reason', 'Domain', 'Activations', 'False positives', 'ID']],
+      ['Censors', ['Trigger', 'Action', 'Provenance', 'Reason', 'Domain', 'Activations', 'ID']],
       ['Chunks', ['Content', 'Chunk index', 'Episode', 'Created', 'ID']],
     ];
     for (const [name, want] of cases) {

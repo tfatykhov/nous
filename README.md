@@ -148,7 +148,7 @@ Capabilities that change behavior sit behind documented flags. Items marked *opt
 - **Facts** — extracted from conversations, scored for admission, tagged as actionable or not, and superseded when newer facts contradict them. Date-anchored extraction for events is *opt-in*.
 - **Corrections** — when you correct the agent, the correction becomes a stored principle.
 - **Procedures and skills** — learned K-lines plus skills taught with `learn_skill` from a URL, a file or inline markdown, delivered in full when recalled.
-- **Censors** — "don't do this" rules that block a matching action, created when the agent finds a failure mode.
+- **Censors** — Explicit rules that guide, refuse or stop a matching request. Corrections are kept as facts only.
 - **Documents and attachments** — `ingest_document` chunks and stores whole documents; images, PDFs and text files arrive through Telegram and REST.
 - **Working memory** — the state of the current task, with a timed cleanup.
 - **Safe extraction** — conversation text reaches the extractor fenced off as data, not as instructions.

@@ -582,7 +582,6 @@ class CensorDetail(BaseModel):
     created_by: str
     activation_count: int
     last_activated: datetime | None
-    false_positive_count: int
     escalation_threshold: int
     active: bool
     created_at: datetime

@@ -50,7 +50,7 @@ const ACTIVITY = {
     { type: 'sleep_completed', created_at: '2026-11-08T03:00:00+00:00', data: { facts_created: 4, procedures_created: 1 } },
   ],
   censor_stats: {
-    total: 3, active: 2, auto_created: 2, manual_created: 1, total_activations_7d: 17, false_positives_7d: 6,
+    total: 9, active: 2, auto_created: 2, manual_created: 1, total_activations_7d: 17, agent_created: 6,
     top_censors: [{ id: 'c-1', trigger_pattern: 'never email the board', activations: 11 }],
   },
   schedule_stats: {
@@ -158,7 +158,7 @@ const sectionOf = async (name: string) =>
 const activityUrls = () => urls.filter((u) => u.startsWith('/dashboard/activity'));
 
 const SECTIONS = ['Event timeline', 'Most active censors', 'Upcoming schedules', 'Sleep activity'];
-const CENSOR_STATS = ['Censor activations (7d)', 'Auto-created censors', 'Manual censors', 'False positives (7d)'];
+const CENSOR_STATS = ['Censor activations (7d)', 'Auto-created censors', 'Manual censors', 'Agent-created censors'];
 const SCHEDULE_STATS = ['Active schedules', 'Schedule fires (7d)'];
 const SLEEP_STATS = ['Last sleep', 'Sleep Facts Created'];
 
@@ -377,7 +377,7 @@ describe('Activity split', () => {
     expect(within(card('Censor activations (7d)')).getByText('17')).toBeTruthy();
     expect(within(card('Auto-created censors')).getByText('2')).toBeTruthy();
     expect(within(card('Manual censors')).getByText('1')).toBeTruthy();
-    expect(within(card('False positives (7d)')).getByText('6')).toBeTruthy();
+    expect(within(card('Agent-created censors')).getByText('6')).toBeTruthy();
   });
 
   it('Subtasks shows Upcoming Schedules with the schedule numbers', async () => {
@@ -396,7 +396,7 @@ describe('Activity split', () => {
     const s = await sectionOf('Most active censors');
     await waitFor(() => expect(within(s).getByText('never email the board')).toBeTruthy());
     expect(within(s).getByText(
-      'Numbers marked (7d) are the last 7 days, whatever the window above. The count beside each censor is its all-time activations.',
+      'Numbers marked (7d) are the last 7 days, whatever the window above. The list shows active censors ranked by lifetime activations.',
     )).toBeTruthy();
     expect(screen.getByRole('group', { name: 'Window' })).toBeTruthy(); // the selector the caption speaks of
   });
@@ -492,7 +492,7 @@ describe('Activity split', () => {
     expect(await screen.findByText('No events in the last 7 days.')).toBeTruthy();
     cleanup();
     render(Harness);
-    expect(await screen.findByText('No censor activations.')).toBeTruthy();
+    expect(await screen.findByText('No active censors have fired.')).toBeTruthy();
     cleanup();
     render(Subtasks);
     expect(await screen.findByText('No upcoming schedules.')).toBeTruthy();

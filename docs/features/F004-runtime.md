@@ -178,8 +178,6 @@ brain:
 heart:
   working_memory_capacity: 20    # Max items in working memory
   auto_extract_facts: true       # Extract facts from episodes
-  auto_create_censors: true      # Create censors from failures
-  censor_escalation: true        # Auto-escalate repeated triggers
 
 embedding:
   model: "text-embedding-3-small"

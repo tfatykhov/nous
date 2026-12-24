@@ -16,7 +16,7 @@ Nous is purely reactive. If no one sends a message, nothing happens. The sleep c
 - Monitor Google Drive for new or modified files
 - Track calendar events and send reminders
 - Watch for external events that need attention
-- Perform periodic self-health checks (censor stats, decision review, memory drift)
+- Perform periodic self-health checks (decision review, fact staleness, procedure effectiveness)
 - Initiate its own cognitive work (research tasks, follow-ups, proactive analysis)
 
 OpenClaw solves this with a heartbeat loop + HEARTBEAT.md config. KAIROS (Claude Code's assistant mode) solves this with a sophisticated cron scheduling system. Nous needs its own version — one that fits the cognitive architecture, learns from KAIROS's production-grade patterns, and goes beyond both.
@@ -65,7 +65,7 @@ KAIROS implements autonomous work through a multi-layered cron scheduling system
 2. **Two-tier durability** — Session-only checks (quick probes) vs. persistent checks (survive restarts)
 3. **Procedure-driven** — Checks are defined as procedures, so Nous can learn to improve them via F012
 4. **Ledger-integrated** — All heartbeat activity recorded in the execution ledger (F026)
-5. **Censor-aware** — Cognitive sessions triggered by heartbeat go through the full pipeline
+5. **Background execution** — Heartbeat checks run as background tasks.
 6. **Budget-conscious** — Daily token budget for heartbeat-initiated work; thin checks are free
 7. **Missed-task aware** — On startup, detect and surface what was missed while down
 8. **Gracefully degrading** — Individual check failures don't crash the loop; circuit breakers disable broken checks
@@ -633,7 +633,6 @@ class HealthCheck(BaseCheck):
     
     Checks:
     - Decisions needing outcome review
-    - Censors with high false positive rate
     - Fact staleness
     - Procedure effectiveness drift
     - Token budget consumption rate
@@ -658,21 +657,6 @@ class HealthCheck(BaseCheck):
                 urgency="low",
                 needs_action=True,
                 raw_data={"decision_ids": [d.id for d in pending]},
-                check_name=self.name,
-            ))
-
-        # Check censor false positive rate
-        censors = await self.heart.get_censors()
-        noisy = [c for c in censors
-                 if c.activation_count > 10
-                 and c.false_positive_count / c.activation_count > 0.3]
-        if noisy:
-            findings.append(Finding(
-                source="health",
-                summary=f"{len(noisy)} censors have >30% false positive rate",
-                urgency="normal",
-                needs_action=True,
-                raw_data={"censor_ids": [c.id for c in noisy]},
                 check_name=self.name,
             ))
 
@@ -924,7 +908,7 @@ Add a Heartbeat panel to the Memory Dashboard:
 ### Phase 1: Core Loop + Health Check
 - HeartbeatRunner with tick loop, quiet hours, budget tracking
 - CheckRegistry with permanent/session-only distinction
-- HealthCheck (permanent) — decisions, censors, facts
+- HealthCheck (permanent) — decisions, facts, procedures
 - REST status/trigger endpoints
 - Event bus integration for ledger recording
 - Missed-check detection on startup
@@ -979,6 +963,6 @@ Add a Heartbeat panel to the Memory Dashboard:
 ## Appendix: KAIROS vs Nous Heartbeat Comparison
 
 - **KAIROS cron** — General-purpose prompt scheduler. Fires any prompt on a cron schedule. User-driven. Session-only or durable. 7-day auto-expiry. Anti-thundering-herd jitter.
-- **Nous heartbeat** — Purpose-built autonomous monitoring. Thin checks → cognitive triage. System-driven (permanent checks) + user-driven (optional checks). Budget-conscious. Procedure-learnable. Cognitively integrated (full pipeline: censors, ledger, facts).
+- **Nous heartbeat** — Purpose-built autonomous monitoring. Thin checks → cognitive triage. System-driven (permanent checks) + user-driven (optional checks). Budget-conscious. Procedure-learnable. Uses the execution ledger and facts.
 
 KAIROS is a better _scheduler_. Nous is a better _autonomous agent_. The heartbeat system should not try to be a generic cron — that's what `schedule_task` already does. Instead, it should be the mechanism that makes Nous genuinely proactive.

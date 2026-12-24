@@ -2542,9 +2542,8 @@ class AgentRunner:
                 # F098: only passed when known, so callers without a channel
                 # (and test doubles of pre_turn) see the call unchanged.
                 **({"channel": _ctx.channel} if _ctx.channel else {}),
-                # F099 (2c): only a continuation turn names its kind, so pre_turn skips the generic inbox
-                # injection and the Plan deliberation (the arrival's own decision is its record).
-                **({"context_kind": _ctx.kind} if _ctx.kind == "continuation" else {}),
+                # A legacy call without a context does not establish who wrote the prompt.
+                context_kind=context.kind if context is not None else None,
                 **self._entity_profile_kwargs(_ctx, session_id),  # F119 PR 3
                 # F123: a task whose tool list holds a tool that sends things out; passed only then.
                 **(
@@ -3726,6 +3725,7 @@ class AgentRunner:
                 conversation_messages=recent_messages or None,
                 user_id=user_id,
                 user_display_name=user_display_name,
+                context_kind=_ctx.kind,
                 turn_number=(len(conversation.messages) + 2) // 2,  # F091, see run_turn
                 **({"channel": _ctx.channel} if _ctx.channel else {}),  # F098
                 **({"about": about} if about is not None else {}),

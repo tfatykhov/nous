@@ -2024,13 +2024,12 @@ class TestReviewFixes:
         cognitive._monitor = MagicMock()
         cognitive._monitor.assess = AsyncMock(return_value=MagicMock(
             surprise_level=0.0, decision_id=None, intended=None,
-            actual="test", censor_candidates=[], facts_extracted=0, episode_recorded=False,
+            actual="test", facts_extracted=0, episode_recorded=False,
         ))
         cognitive._monitor.learn = AsyncMock(return_value=MagicMock(
             surprise_level=0.0, decision_id=None, intended=None,
-            actual="test", censor_candidates=[], facts_extracted=0, episode_recorded=False,
+            actual="test", facts_extracted=0, episode_recorded=False,
         ))
-        cognitive._monitor._session_censor_counts = {}
 
         # Do a turn
         turn_context = await cognitive.pre_turn("agent-1", "sess-1", "hello")

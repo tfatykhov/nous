@@ -94,11 +94,13 @@ class TestOutcomeDetector:
                 type="session_ended", agent_id="test",
                 data={
                     "episode_id": str(uuid.uuid4()),
+                    "interactive_only": True,
                     "transcript": "User: Do X\nAssistant: Did Y\nUser: No, actually I meant X not Y\nAssistant: Sorry, doing X now",
                 },
             )
             await detector.handle(event)
             mock_session.add.assert_called()
+            assert bus.emit.await_args.args[0].data["interactive_only"] is True
 
     @pytest.mark.asyncio
     async def test_heuristic_fallback_completed(self):

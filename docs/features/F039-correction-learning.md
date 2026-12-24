@@ -6,34 +6,31 @@
 
 ## Overview
 
-MemAlign-inspired correction learning pipeline that detects when users correct the AI and extracts generalizable principles, storing them as facts (preferences/rules) and optional censors (for "never do X" patterns). Operates in two modes: real-time inline detection during conversation and batch extraction post-session.
+Nous extracts general principles from conversational corrections and keeps them as facts only. Inline detection runs after a turn. A separate extractor processes correction signals when a session ends.
 
 ## Architecture
 
 ### 3-Component Design
 
 1. **Inline Correction Detection** (`monitor.py` — `detect_and_extract_correction`)
-   - Runs in `post_turn` after each AI response
-   - Pattern-matches user messages against 15 correction indicators (e.g., "no, actually", "that's wrong", "i meant", "never do that")
+   - Runs in `post_turn` for an interactive chat turn outside background sessions, including streamed chat, the companion and Telegram
+   - Pattern-matches user messages against correction indicators (e.g., "no, actually", "that's wrong", "i meant", "never do that")
    - On match → LLM micro-call to extract the principle
-   - Stores result as a fact and optionally as a censor
+   - Submits the principle as an `inline_correction` fact
 
 2. **Batch Correction Extractor** (`handlers/correction_extractor.py` — `CorrectionExtractor`)
    - Listens to `outcome_signals_detected` event
-   - Filters for `type == "corrected"` signals
+   - Requires an episode, a conversation with only interactive turns and a `corrected` signal. Mixed sessions and restored histories without turn origins are skipped.
    - Uses LLM micro-call with episode summary + transcript tail + evidence
-   - Extracts: principle, subject, is_censor, censor_pattern, confidence
-   - Dual-write: every correction → fact + optional censor (for "never do" patterns)
+   - Extracts principle, subject and confidence for a `correction_extraction` fact
 
 3. **Feedback-Aware Rubric Evaluation** (`handlers/rubric_evolver.py`)
    - Integrates correction signals into the self-evaluation rubric system
    - Correction frequency influences dimension weights over time
 
-### Dual-Write Pattern
+### Storage
 
-Every extracted correction is stored in two places:
-- **Fact** — the generalizable principle (category: `rule` or `preference`, subject extracted from context)
-- **Censor** (optional) — if the correction is a "never do X" pattern, a `warn`-level censor is created with the extracted trigger pattern
+Both paths submit a `rule` with tags `correction` and `auto:f039`. Inline facts use the time of the turn and link to the current episode when available. Session facts use the episode end time, falling back to the time of extraction. The minimum length after trimming is `NOUS_CORRECTION_MIN_PRINCIPLE_CHARS` (default 20) for both sources, including the fact writer. Admission still applies. Both extractors log when a rejected fact was not kept.
 
 ## Configuration
 
@@ -74,18 +71,18 @@ _CORRECTION_PATTERNS = [
 ```
 User correction message
   → post_turn (inline path)
-    → pattern match → LLM micro-call → fact + optional censor
+    → pattern match → LLM micro-call → fact admission
 
 Session end → outcome_signals_detected event
   → CorrectionExtractor.handle (batch path)
-    → filter corrected signals → LLM micro-call → fact + optional censor
+    → filter corrected signals → LLM micro-call → fact admission
 ```
 
 ## Test Coverage
 
 - `tests/test_correction_extractor.py` — batch extraction with mocked LLM
 - `tests/test_inline_correction.py` — inline detection patterns and extraction
-- 17/17 tests passing
+- `tests/test_cognitive_layer.py` — interactive turns and session origin
 
 ## Dependencies
 

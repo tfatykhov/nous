@@ -116,6 +116,7 @@ class OutcomeDetector:
                 data={
                     "episode_id": episode_id,
                     "signals": signals,
+                    "interactive_only": event.data.get("interactive_only") is True,
                 },
                 trace_id=event.trace_id,       # F035.2: inherit from parent
                 caused_by=event.event_id,      # F035.2: point to parent

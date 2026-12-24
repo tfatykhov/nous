@@ -26,7 +26,7 @@ const OBS = {
 // The Event Timeline moved here from Activity (T13) and reads /dashboard/activity.
 const ACTIVITY = {
   events: [],
-  censor_stats: { total: 0, active: 0, auto_created: 0, manual_created: 0, total_activations_7d: 0, false_positives_7d: 0, top_censors: [] },
+  censor_stats: { total: 0, active: 0, auto_created: 0, manual_created: 0, total_activations_7d: 0, agent_created: 0, top_censors: [] },
   schedule_stats: { total: 0, active: 0, fires_7d: 0, next_fires: [] },
   sleep_stats: { total_sleeps: 0, last_sleep: null, facts_created: 0, procedures_created: 0, censors_retired: 0 },
 };

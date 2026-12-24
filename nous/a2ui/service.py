@@ -1784,7 +1784,7 @@ async def check_censors_chunked(heart: Any, text_in: str, *, where: str) -> str 
     for start in range(0, len(text_in), step):
         chunk = text_in[start : start + _CENSOR_CHUNK_CHARS]
         try:
-            matches = await heart.check_censors(chunk)
+            matches = await heart.check_censors(chunk, stops_only=True)
         except Exception:
             logger.warning("F092 censor check failed open on %s", where, exc_info=True)
             return None

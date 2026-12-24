@@ -8,7 +8,18 @@
 
 ---
 
-## Problem
+## Current behavior
+
+- Corrections are kept as rule facts only. Tool errors contribute to recovery learning. Neither path creates censors.
+- The `create_censor` tool uses agent provenance. Operator edits and existing rows are unchanged. Promotions and demotions are manual.
+- Turns and task creation check all tiers. Cards check only `refuse` and `abort` before matching and counting. Both regular expressions and semantic matching use the stored action.
+- Guards lists active rows by lifetime activations. The seven-day total counts `censor_triggered` events. False-positive counters remain in storage only.
+
+## Original design and revisions
+
+The sections below record the original proposal and its revisions. The current behavior above takes precedence.
+
+### Problem
 
 A prod audit of `nous-default` (48 active censors, `scripts/diag/censor_audit.json`) shows the censor system **fires on the wrong side** and **halts the agentic loop on false positives**:
 
@@ -60,16 +71,17 @@ On a `steer` match against user input:
 Because a false `steer` match is benign, **steer matching may stay loose** (keyword/semantic). This is the robustness inversion: the common tier's failure mode is harmless.
 
 ### 3. Creation hardening
-- **Provenance + max-tier cap.** New `provenance` field: `auto` (monitor tool-errors + F039), `agent` (`create_censor` tool), `human` (REST/operator). Enforce a cap at create *and* escalation time: `auto → max steer`, `agent → max refuse`, `human → abort`. An auto-learned censor **can never reach a halting tier.** (`monitor.py:172/378`, `correction_extractor.py:131` set `provenance="auto"`, force `tier="steer"`.)
-- **Kill silent auto-escalation.** Remove the `activation_count ≥ threshold → promote` logic (`censors.py:182-193`). Promotion to a harder tier is a deliberate human action only. Replace the upward ratchet with **FP-driven demotion** (§4).
+- **Creation limits.** `auto` permits up to `steer`, `agent` up to `refuse` and `human` up to `abort`.
+- Activation count does not change the tier.
 - **Validate at create, both paths.** `create_censor` tool (`tools.py:798`) and `_add` (`censors.py:84`) must validate: `trigger_pattern` compiles (`re.compile` in try/except), `unblock_pattern` compiles, `trigger_action.tool ∈ ALLOWED_TOOLS` (today only REST `PUT` validates — `rest.py:607`). Invalid → reject at the boundary, not silently dead at check time.
 
-### 4. Self-correction (wire `false_positive_count`)
-- Wire `record_false_positive` (exists, unused). Signal sources: user override/re-prompt immediately after a `refuse`/`abort` (heuristic), or explicit operator dismissal.
-- **Auto-demote** on repeated FPs: `refuse → steer → inactive` past per-tier thresholds. Demotion is safe (less blocking); promotion is human-only.
+### 4. Operator review
 
-### 5. Persisted audit (parity with CEL guardrails / F026)
-Emit `nous_system.events` for actual enforcement outcomes — `censor_steered`, `censor_refused`, `censor_aborted`, `censor_demoted` — not just the existing match-level `censor_triggered`. So "what actually blocked / what self-demoted" is queryable. (CEL guardrails already do this; censors are `logger`-only today — G5.)
+Tier changes are deliberate operator actions.
+
+### 5. Activation events
+
+Each matched row records a `censor_triggered` event and increments its lifetime count once per check.
 
 ### 6. Schema migration
 ```python
@@ -98,8 +110,8 @@ Per `docs/reviews/censor-triage-2026-06-05.md`:
 - `nous/heart/schemas.py` — `CensorAction` literal; add `provenance`; (directive reuses `action_instruction`).
 - `nous/storage/models.py:618` — CHECK constraint via migration + `provenance`, `refuse_keep_tools` columns.
 - `nous/cognitive/layer.py:767-846,1072-1110` — rewrite the censor block: `steer` → inject `## Active Guidance` (non-block); `refuse` → refusal directive + tool-strip (import denylist from `execution_ledger`, NOT ActionGate); `abort` → pre-LLM cut. Remove the output-side side-effecting `check()` call (G8) — output path becomes read-only/log or removed.
-- `nous/heart/censors.py:84-121` (validate), `:182-193` (delete auto-escalation; add demotion), `_check` side-effects audited.
-- `nous/cognitive/monitor.py:172,378` + `nous/handlers/correction_extractor.py:131` — set `provenance='auto'`, force `action='steer'`.
+- `nous/heart/censors.py` validates new rows and records activations.
+- `nous/cognitive/monitor.py` and `nous/handlers/correction_extractor.py` keep corrections as facts only.
 - `nous/api/tools.py:798` — `create_censor` validates + provenance='agent' + cap at refuse; expose `action_instruction`.
 - `nous/api/rest.py:586` — provenance='human'; keep validation.
 - `nous/cognitive/schemas.py` — `suggested_alternative` on `TurnResult` (F068).
@@ -146,15 +158,15 @@ Reviews: architecture (REWORK), devil's-advocate (P1 security), implementation (
 
 **R9 (P2) — ReDoS is NOT closed by `re.compile`** (catastrophic backtracking compiles fine; the 10K bound limits length not time). Accept as pre-existing residual risk + recommend a per-match timeout (or `re2`) as hardening; don't claim compile-check closes it.
 
-**R10 (P2) — provenance cap + validation live in ONE place: `CensorManager._add` (censors.py:84).** All create paths funnel through `add_censor→_add`. Callers only SET provenance (`monitor.py`×2 + `correction_extractor.py` → `auto`; `create_censor` tool → `agent`). `_add` enforces cap (`auto→steer`, `agent→refuse`, `human→abort`) + regex-compile validation + `trigger_action.tool ∈ ALLOWED_TOOLS`. **No POST /censors endpoint exists** (`rest.py:586` is PUT/update) — `human` provenance = migration default + direct DB only; a POST endpoint is out-of-scope.
+**R10 (P2)** — `CensorManager._add` validates new censors and applies the creation cap for their provenance.
 
 **R11 (P3 corrections):** constraint at `models.py:674` (citations of `:618` were wrong); `abort` is NEW behavior not a rename (today `absolute` is a silent input no-op) — fix snapshot-test premise; keep legacy `created_by` for audit, `provenance` for the cap (retiring auto-escalation orphans the `auto_escalation` value — stop writing it, leave it); rework `_ESCALATION_ORDER`/`escalate()` (censors.py:26,491) to new vocab + human-gated + their tests; provenance backfill — **F039/`Auto-created` reason wins → `auto` even when `learned_from_decision` is set**.
 
 ### Implementation order (adopted from impl review)
 1. Schema + ORM lockstep migration `056` (R2, R11).
-2. Cap + validation + demotion in `_add`; set provenance at 3 callers; delete auto-escalation (R10, R11).
+2. Creation caps and validation in `_add` (R10, R11).
 3. Enforcement rewrite — `steer` (→`sections_by_tier`, R1) + `abort` renames first; output-side check read-only; retier spawn gate (R3); **then** the `refuse` tool-strip wire last (R6).
-4. Audit events + `record_false_positive` wiring (§4/§5, R5).
+4. Activation events (§5).
 5. Tests — `postgres_only` migration test; convert ~10 `block` cases; steer-no-op, refuse-strips-tools, abort-halts, provenance-cap, regex-reject, injection-reaches-payload (R1).
 6. Gated triage script with idempotent re-run guard.
 

@@ -360,18 +360,8 @@ GET /decisions?confidence_min=0.7&date_from=2026-03-01
 - **Empty State:** "No procedures learned yet."
 
 #### 3e. Censors Tab
-- **Filters:** Action (warn/block/absolute), active/inactive, domain, created_by (manual/auto)
-- **Table view:**
-  - Trigger Pattern, Action, Reason, Domain, Activation Count, False Positives, Created By
-  - Click row → expands to show: full reason, source decision, source episode, last activated
-- **Sort:** By activation count, date, action severity
-- **Empty State:** "No censors configured yet."
 
-**API Change:** `GET /censors` — add filters:
-```
-GET /censors?limit=50&offset=0
-GET /censors?action=block&active=true
-```
+The Browser lists trigger, action (`steer`, `refuse`, `abort`), reason, domain, lifetime activations and active status. Expand a row for provenance and action details.
 
 ---
 
@@ -433,7 +423,7 @@ GET /censors?action=block&active=true
 - **Activity Timeline** — Reverse-chronological feed of system events:
   - Sleep phases completed
   - Censor activations (with trigger details)
-  - Auto-censor creations
+  - Censor creation
   - Censor escalations
   - Schedule fires
   - Subtask completions/failures
@@ -441,9 +431,8 @@ GET /censors?action=block&active=true
   - Filter by event type
 
 - **Censor Activity Cards:**
-  - Most active censors (by activation_count)
-  - Recent false positives
-  - Auto-created vs manual censors ratio
+  - Guards shows up to five active censors by lifetime activation count and a separate seven-day event total.
+  - Creation counts cover all rows grouped by provenance (`auto`, `human`, `agent`).
   - Escalation events
 
 - **Schedule Status:**
@@ -464,8 +453,8 @@ GET /censors?action=block&active=true
 {
   "events": [
     {
-      "type": "censor_activated",
-      "data": { "censor_id": "uuid", "trigger": "api.key", "action": "block" },
+      "type": "censor_triggered",
+      "data": { "censor_id": "uuid", "matched_text": "example", "matched_by": "regex", "score": 1.0, "semantic_checked": true },
       "created_at": "2026-03-19T15:30:00Z"
     }
   ],
@@ -476,7 +465,9 @@ GET /censors?action=block&active=true
     ],
     "auto_created": 3,
     "manual_created": 11,
-    "false_positives_7d": 1
+    "agent_created": 1,
+    "total": 15,
+    "active": 12
   },
   "schedule_stats": {
     "active": 6,
