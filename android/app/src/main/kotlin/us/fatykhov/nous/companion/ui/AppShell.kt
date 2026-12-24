@@ -199,10 +199,10 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     SideEffect { held = lent }
     // The conversation of old takes the whole window: its list stands where the chat stood, also where the owner wants one column.
     val reading = !alone && chat && route is Route.Earlier && roomFor() == WindowLayout.TWO_PANES
-    // The steps of one reply, while it is there to be read and the owner stays where they opened them: beside the chat where two columns fit, else over it.
+    // The steps of one reply, while it is there to be read, its screen is shown and the owner stays where they opened them: beside the chat where two columns fit, else over it.
     val asked = graph.details
     val from = remember(asked) { route }
-    val steps = rememberShown(graph, asked) { asked?.let { d -> (if (d.past) graph.earlier.reader.rows else graph.chat.shown).find { it.id == d.reply } }?.takeIf { it.steps != null && graph.chat.state.open } }.takeIf { !alone && route == from }
+    val steps = rememberShown(graph, asked) { asked?.let { d -> (if (d.past) graph.earlier.reader.rows else graph.chat.shown).find { it.id == d.reply } }?.takeIf { it.steps != null && graph.chat.state.open } }.takeIf { !alone && route == from && (own || asked?.past == true || route == Route.Chat) }
     LaunchedEffect(asked, steps == null) { if (steps == null) graph.details = null }
     val stepsBeside = steps != null && !asked!!.past && chat && (own || route == Route.Chat && roomFor() == WindowLayout.TWO_PANES)
     // Beside the chat, who watches the newest steps goes on with those of the next reply as soon as it has any.
@@ -228,7 +228,7 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
         val marked = if (own && (watching != null || stepsBeside)) null else if (own && route is Route.Report) Route.Updates else (opened?.from ?: route).let { if (it is Route.Earlier) Route.Chat else it }
-        if (wide) Rail(graph, marked, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { if (own && it == Route.Inbox) { live?.toChat(); graph.details = null }; navigate(it) }
+        if (wide) Rail(graph, marked, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { graph.details = null; if (own && it == Route.Inbox) live?.toChat(); navigate(it) }
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
             // Without a chat too, or "Check again" there would ask nothing; where two panes fit, the line above does it then.

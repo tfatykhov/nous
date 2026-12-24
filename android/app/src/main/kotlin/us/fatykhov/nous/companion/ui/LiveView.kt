@@ -76,14 +76,14 @@ internal val LocalLive = compositionLocalOf<LiveInChat?> { null }
 /** There while Nous uses its browser or a computer, and for 3 seconds after. What was hidden still stands in the panel of the steps. */
 @Composable
 internal fun rememberLive(graph: AppGraph): LiveView? {
-    val using = rememberShown(graph) { graph.chat.usingAScreen()?.id ?: 0L }
+    val using = rememberShown(graph) { graph.chat.run { if (state.open) usingAScreen()?.id else null } ?: 0L }
     var watched by remember { mutableLongStateOf(0L) }
     var hidden by rememberSaveable { mutableLongStateOf(0L) }
     var moved by rememberSaveable { mutableLongStateOf(0L) }
     LaunchedEffect(using) { if (using == 0L) delay(3_000); watched = using }
     val now = rememberShown(graph, watched) { graph.chat.messages.find { it.id == watched }?.let(Live::of) }?.takeIf { it.reply != hidden || it.reply == graph.details?.reply } ?: return null
     val seen = remember(now.reply, now.computer) { Seen() }
-    return remember(now, seen, moved) { LiveView(now, seen, { hidden = it }, { moved = it }, mayStandBeside = now.reply != moved) }
+    return remember(now, seen, moved, hidden) { LiveView(now, seen, { hidden = it }, { moved = it }, mayStandBeside = now.reply != moved && now.reply != hidden) }
 }
 
 /** The picture in the shape of what it shows. Its place is there before the first one, and one stays until the next has loaded. */

@@ -261,6 +261,12 @@ class LiveViewTest {
         details(); wait("the panel") { there(doing) }
         rule.onNodeWithText("Cards").performClick()
         wait("the cards are wanted") { there("Which glaze?") && !there(doing) }
+        rule.onNodeWithText("Settings").performClick()
+        wait("Settings") { !there("Which glaze?") }
+        details(); wait("the panel") { there(doing) }
+        rule.onNodeWithText("Settings").performClick()
+        wait("Settings again") { !there(doing) }
+        rule.onNodeWithText("Cards").performClick()
         details(); wait("the panel") { there(doing) }
         begins = 200; rev++
         wait("another conversation") { !there(doing) && there("Which glaze?") }
@@ -323,6 +329,31 @@ class LiveViewTest {
         rule.onNodeWithText(doing).assert(hasAnyAncestor(isDialog()).not())
         rule.onNodeWithText("Close").performClick()
         wait("the whole width") { !there(doing) && chatWidth == full }
+        says(step("browser", "running", seenOnce))
+        wait("the picture") { besideTheChat() }
+        rule.onNodeWithText("Hide").performClick()
+        details(); wait("the panel with the picture") { there(doing) && named("Nous's browser, picture 1") }
+        rule.onNode(hasSetTextAction()).performTextInput("And the")
+        rule.onNodeWithText("Close").performClick()
+        wait("the chat alone") { !there(doing) }
+        rule.waitForIdle(); assertFalse("what was hidden stays hidden", there("Hide") || named("Nous's browser, picture 1"))
+    }
+
+    @Test @Config(qualifiers = "w1318dp-h1318dp-mdpi") fun turned_the_panel_goes_along_with_the_chat_only() {
+        window = DpSize(1318.dp, 824.dp)
+        says(step("think", "running"))
+        start()
+        wait("the line") { there("Using it") }
+        details(); wait("beside the chat") { there(doing) }
+        window = DpSize(824.dp, 1318.dp)
+        wait("over the chat") { there(doing) && rule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty() }
+        window = DpSize(1318.dp, 824.dp)
+        wait("beside it again") { there(doing) && rule.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("Cards").performClick()
+        details(); wait("in place of the cards") { there(doing) }
+        window = DpSize(824.dp, 1318.dp)
+        wait("the cards alone, whose news of the chat has ended") { !there(doing) }
+        rule.runOnIdle { assertEquals(null, graph.details) }
     }
 
     @Test @Config(qualifiers = "w840dp-h1300dp-mdpi") fun in_one_column_the_panel_stands_at_the_right_over_the_chat() {
