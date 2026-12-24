@@ -120,6 +120,17 @@ class UpdatesTest {
         assertEquals(false to emptyList(), u.readFailed to u.rows.filter { it.unread })
     }
 
+    @Test fun no_more_than_100_are_marked_with_one_request() = runTest {
+        for (id in 1..101) answers["GET /updates/$id"] = { res(200, row(id).dropLast(1) + ""","body":"","parts":[]}""") }
+        answers["POST /updates/read"] = { throw IOException("gone") }
+        val u = updates()
+        for (id in 1..101) { u.open(id.toLong()); runCurrent() }
+        answers["POST /updates/read"] = { res(200, """{"unread":0}""") }
+        http.bodies.clear(); u.markAgain(); runCurrent()
+        assertEquals(listOf("""{"ids":${(1..100).toList().toString().replace(" ", "")}}""", """{"ids":[101]}"""), http.bodies.map { it.toString() })
+        assertFalse(u.readFailed)
+    }
+
     @Test fun older_ones_never_stand_below_a_list_that_is_behind() = runTest {
         answers["GET /updates?limit=30"] = { page(40 downTo 11, true, 1) }
         val u = updates()
