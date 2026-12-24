@@ -44,7 +44,7 @@ private class ChatServer(vararg answers: Pair<String, Http.Response?>) {
     }
     val log: List<String> get() = http.log.map(::asked)
     /** Every read asks for tables and charts, so that is checked here once and left out. */
-    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(44).also { assertTrue(line == "$it?tables=1&charts=1&files=1&updates=1&views=1" || line == "$it&tables=1&charts=1&files=1&updates=1&views=1", line) }
+    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(60).also { assertTrue(line == "$it?tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1" || line == "$it&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1", line) }
     /** What was sent, each as its text (null for a New chat) and its client_id. */
     val sent get() = http.bodies.map { Json.parseToJsonElement(it).jsonObject }.map { it["text"]?.stringOrNull to it["client_id"]?.stringOrNull }
     fun answer(request: String, with: Http.Response?) { left.value += request to with }

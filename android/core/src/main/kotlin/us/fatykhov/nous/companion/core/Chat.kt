@@ -61,8 +61,8 @@ data class ChatMessage(
 
 /** A part of a message. Its place in the message is its identity. */
 sealed interface ChatPart {
-    /** [blocks] is [text] read as Markdown. What the owner wrote is shown as typed, so from [text]. */
-    data class Text(val text: String, val blocks: List<Block>) : ChatPart
+    /** [blocks] is [text] read as Markdown. What the owner wrote is shown as typed, so from [text]. On their answer to a card, [answer] is the button. */
+    data class Text(val text: String, val blocks: List<Block>, val answer: String? = null) : ChatPart
     /** The update that the owner's question is about; [text] names it. */
     data class About(val text: String, val update: Long) : ChatPart
     /** A task of the owner has ended; [update] is its result. */
@@ -71,7 +71,10 @@ sealed interface ChatPart {
     data class Surface(val surfaceId: String, val title: String, val kind: String, val state: String, val message: String?) : ChatPart
     data class Chart(val chart: ChatChart) : ChatPart
     data class File(val file: ChatFile) : ChatPart
-    /** A part that this app cannot show: of a type it does not know, or a chart or file that it cannot read. */
+    data class Card(val card: QuickCard) : ChatPart
+    /** A picture, or a video, at an address in the web. Nothing asks for it before the owner has pressed its button. */
+    data class WebMedia(val video: Boolean, val title: String, val url: String) : ChatPart
+    /** A part that this app cannot show: of a type it does not know, or a chart, file or card that it cannot read. */
     data class Unknown(val type: String) : ChatPart
 }
 
@@ -221,6 +224,16 @@ class Chat(
     /** A page was read since the app started, so this server has a chat. */
     private var pageRead = false
     private var seenAfter = 0L
+    /** What the owner has put into open cards, by the card's id. In memory only. */
+    private val forms = HashMap<String, CardForm>()
+    /** Some card has been filled in and not sent. */
+    val filling: Boolean get() = forms.isNotEmpty()
+    /** The answer to a card is on its way. */
+    val answering: Boolean get() = forms.values.any { it.sending != null }
+    /** When Nous last took the answer to a card from here. */
+    var answeredAt = 0L; private set
+    /** How cards have ended, by id: the state and the button. Kept apart, because an answer that was made earlier can come in later and call a card open. */
+    private val ends = HashMap<String, Pair<String, String?>>()
     /** The messages to read again, each alone, before the next read for news. */
     private val rereads = LinkedHashSet<Long>()
 
@@ -386,6 +399,54 @@ class Chat(
         if (entry.refusal != null && draft.isBlank() && attached.isEmpty() && about == null) kept = Kept(entry.text.orEmpty(), entries - entry, entry.files.map { Attached(it.id, it.name, it) }, entry.about)
     }
 
+    fun form(card: QuickCard): CardForm = forms[card.id] ?: CardForm(card.start)
+
+    fun fill(card: QuickCard, field: String, value: JsonElement) {
+        val form = form(card)
+        if (form.sending != null) return
+        forms[card.id] = form.copy(values = form.values + (field to value), missing = form.missing - field, note = null)
+        changed()
+    }
+
+    /** Sends the form of a [card] of the message [message], once for each press. It is a message in the chat and approves nothing. The draft stays as it is. */
+    fun answer(message: Long, card: QuickCard, button: QuickCard.Button) {
+        if (state != ChatState.LIVE || answering || !card.open(nowMs())) return
+        val form = form(card).let { it.copy(missing = card.missing(it.values), note = null) }
+        forms[card.id] = if (form.missing.isEmpty()) form.copy(sending = button.id) else form
+        changed()
+        if (form.missing.isNotEmpty()) return
+        val body = buildJsonObject {
+            put("card", buildJsonObject { put("message", message); put("id", card.id); put("button", button.id); put("values", JsonObject(form.values)) })
+        }.toString()
+        scope.launch {
+            val answer = ask { http.postJson("/conversation/messages", body) }
+            if (answer?.status == 202) answeredAt = nowMs()
+            if (card.id in forms) when {   // else the messages have gone, or a read has already shown how it ended
+                answer?.status == 202 -> end(card.id, "answered", button.label)
+                answer?.code == "CARD_ANSWERED" -> { end(card.id, "answered", null); reread(message) }   // that read brings the button
+                answer?.code == "CARD_CLOSED" -> end(card.id, "closed", null)
+                else -> forms[card.id] = form.copy(note = answer?.refusal ?: "No answer from Nous. Try again.")
+            }
+            changed()
+        }
+    }
+
+    private fun end(id: String, state: String, button: String?) {
+        learn(id, state, button)
+        messages = messages.map(::ended)
+    }
+
+    private fun learn(id: String, state: String, button: String?) {
+        val was = ends[id]
+        ends[id] = if (was?.first == "answered" && state != "answered") was else state to (button ?: was?.second)
+        forms -= id
+    }
+
+    private fun ended(m: ChatMessage): ChatMessage = if (ends.isEmpty() || m.parts.none { it is ChatPart.Card }) m else m.copy(parts = m.parts.map { part ->
+        val end = (part as? ChatPart.Card)?.let { ends[it.card.id] }
+        if (end == null) part else ChatPart.Card(part.card.copy(state = end.first, answer = end.second))
+    })
+
     private fun underWay() = entries.lastOrNull { it.waits || it.accepted }
 
     /** A new entry, unless it is a New chat directly after one, or in a chat that a read has shown to be empty. */
@@ -487,13 +548,19 @@ class Chat(
     /** The phone is no longer paired: ends every request and deletes messages, entries and draft. */
     fun forget() {
         end()
-        clear()
-        onCleared()
+        forgetMessages()
         kept = Kept()
         pageRead = false   // the next server may be another one
         newChatLost = false
         busy = false
         say(ChatState.NOT_PAIRED)
+    }
+
+    private fun forgetMessages() {
+        clear()
+        forms.clear()
+        ends.clear()
+        onCleared()
     }
 
     private fun end() {
@@ -559,7 +626,12 @@ class Chat(
     private fun hold(new: List<ChatMessage>, complete: Boolean = false) {
         val held = messages.associateBy { it.id }
         val written = beingWritten()?.id
-        messages = (messages + new.map { it.keepingClosed(held[it.id]) }).associateBy { it.id }.values.sortedBy { it.id }
+        for (m in new) {
+            for (part in m.parts) if (part is ChatPart.Card && part.card.state != "open") learn(part.card.id, part.card.state, part.card.answer)
+            // The read that brings the owner's answer need not bring the card again.
+            if (m.role == "user" && m.clientId?.startsWith(CARD) == true) learn(m.clientId.removePrefix(CARD), "answered", m.parts.firstNotNullOfOrNull { (it as? ChatPart.Text)?.answer })
+        }
+        messages = (messages + new.map { it.keepingClosed(held[it.id]) }).associateBy { it.id }.values.sortedBy { it.id }.map { ended(it).orHeld(held[it.id]) }
         // Stop now means another reply than a moment ago: a tap that was on its way was not meant for this one.
         if (written != null && beingWritten()?.id != written) stopFrom = nowMs() + SECOND_TAP_MS
         if (messages.none { it.id == stopping && it.running }) endStop()
@@ -593,7 +665,7 @@ class Chat(
 
     private suspend fun fetch(query: String): Page? {
         // With these the server sends tables and charts as they are; without, it makes lists and tables of them.
-        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1&files=1&updates=1&views=1") } ?: return null
+        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1") } ?: return null
         val body = answer.body ?: return null
         val held = messages
         return withContext(parsing) { try { Page(body, held.associateBy { it.id }, answer.at) } catch (_: Exception) { null } }?.also { pageRead = true; if (it.unread != null && it.updatesRev != null) onUpdates(it.unread, it.updatesRev) }
@@ -622,14 +694,13 @@ class Chat(
                 else -> ChatState.SIGN_IN
             }
             // Where a page was read there is a chat: without it, the answer came from something in between.
-            404, 405 -> if (answer.code == "ATTACHMENTS_OFF") return answer else if (answer.code == "CHAT_OFF") ChatState.OFF else if (pageRead) return null else ChatState.NO_CHAT
+            404, 405 -> if (answer.code == "ATTACHMENTS_OFF" || answer.code == "NO_CARD") return answer else if (answer.code == "CHAT_OFF") ChatState.OFF else if (pageRead) return null else ChatState.NO_CHAT
             else -> return answer
         }
         end()
         seen = null   // so the next read is answered at once, not when there is news
         if (end == ChatState.NOT_ALLOWED) {
-            clear()
-            onCleared()
+            forgetMessages()
             // The words are the owner's, the name of an update is not.
             kept = kept.copy(entries = entries.filter { !it.accepted }.map { it.copy(about = it.about?.copy(title = "")) }, about = about?.copy(title = ""))
         }
@@ -646,6 +717,8 @@ private const val BUSY_PAUSE_MS = 5_000L
 private const val SEND_FOR_MS = 60_000L
 private const val ROUND_MS = 300L
 private const val SECOND_TAP_MS = 500L
+/** Begins the `client_id` of the owner's answer to a card. */
+private const val CARD = "card:"
 const val MOST_FILES = 5
 private const val MOST_TEXT_FILES = 2L * 1024 * 1024
 
@@ -737,8 +810,10 @@ private fun linked(role: String, o: JsonObject): ChatPart? {
 internal fun part(o: JsonObject, old: ChatPart?, growing: Boolean): ChatPart = when (val type = o.text("type")) {
     "text" -> {
         val blocks = (old as? ChatPart.Text)?.blocks
-        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing, quotes = true).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
+        ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing, quotes = true).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) }, o["answer"]?.stringOrNull)
     }
+    "card" -> QuickCard.of(o)?.let(ChatPart::Card) ?: ChatPart.Unknown(type)
+    "web_media" -> o["kind"]?.stringOrNull?.takeIf { it == "picture" || it == "video" }?.let { ChatPart.WebMedia(it == "video", o.text("title"), o.text("url")) } ?: ChatPart.Unknown(type)
     "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
     "chart" -> (o["chart"] as? JsonObject)?.let(ChatChart::of)?.let(ChatPart::Chart) ?: ChatPart.Unknown(type)
     "image", "video", "file" -> ChatFile.of(type, o)?.let(ChatPart::File) ?: ChatPart.Unknown(type)
