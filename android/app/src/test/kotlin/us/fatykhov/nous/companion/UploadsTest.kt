@@ -57,7 +57,7 @@ class OtherApp : ContentProvider() {
     override fun onCreate() = true
     override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?): Cursor =
         MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply { addRow(arrayOf(names[uri.lastPathSegment] ?: uri.lastPathSegment)) }
-    override fun getType(uri: Uri) = if (uri.lastPathSegment!!.endsWith("odd")) "text/plain; name=\"\u00fc\"" else if (uri.lastPathSegment!!.endsWith("pdf")) "application/pdf" else "image/*"
+    override fun getType(uri: Uri) = if (uri.lastPathSegment!!.endsWith("odd")) "text/plain; name=\"\u00fc\"" else if (uri.lastPathSegment!!.endsWith("mp4")) "video/mp4" else if (uri.lastPathSegment!!.endsWith("pdf")) "application/pdf" else "image/*"
     override fun insert(uri: Uri, values: ContentValues?) = null
     override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<String>?) = 0
     override fun delete(uri: Uri, selection: String?, args: Array<String>?) = 0
@@ -163,6 +163,14 @@ class UploadsTest {
         uploads.add(listOf(offered("long.pdf")))
         until("it is too long") { trouble() != null }
         assertEquals("This file is too large. The limit is 32 MB.", trouble())
+        assertEquals(0, asked.size)
+    }
+
+    @Test fun a_video_is_refused_before_it_is_read() {
+        OtherApp.locked = true   // a read would say that it cannot be read
+        uploads.add(listOf(other("clip.mp4")))
+        until("it is refused") { trouble() != null }
+        assertEquals("Nous reads pictures, PDFs and text files.", trouble())
         assertEquals(0, asked.size)
     }
 

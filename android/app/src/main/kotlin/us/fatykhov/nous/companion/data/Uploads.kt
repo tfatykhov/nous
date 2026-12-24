@@ -140,6 +140,7 @@ class Uploads(
 
     /** Null when it is there, or what to say. The other app is asked, so anything can go wrong. */
     private suspend fun copy(upload: Upload, to: File): String? = withContext(Dispatchers.IO) {
+        if (upload.type?.startsWith("video/") == true) return@withContext "Nous reads pictures, PDFs and text files."   // the server's words, before a long copy
         val most = if (upload.type?.startsWith("image/") == true) MOST_PHOTO else MOST
         val source = ask { context.contentResolver.openInputStream(upload.from) } ?: return@withContext UNREADABLE
         try {
