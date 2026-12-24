@@ -75,6 +75,19 @@ class SyncEngineTest {
         assertEquals(Connection.ERROR, store.connection); assertEquals(1, e.reconnects)
     }
 
+    @Test fun aStepOfACardComesWithTheStreamAndABrokenOneDoesNotEndIt() = runTest {
+        val at = java.time.Instant.now().toString()
+        val busy = """{"createSurface":{"surfaceId":"a","catalogId":"c","components":[],"dataModel":{"meta":{"pendingAction":{"id":"x","at":"$at","subtask_id":"t1"}}}}}"""
+        val store = SurfaceStore(); val seen = mutableListOf<String?>()
+        store.onChange { seen += store.work("a", System.currentTimeMillis())?.line }
+        val http = FakeHttp(
+            mapOf("/a2ui/surfaces" to ok("""{"latest_seq":1,"surfaces":[{"surface_id":"a"}]}"""), "/a2ui/surfaces/a" to ok(busy)),
+            frames = listOf("event: cardStep\ndata: {broken\n\n", "event: cardStep\ndata: {\"surfaceId\":\"a\",\"taskId\":\"t1\",\"step\":{\"kind\":\"search\",\"label\":\"Searching the web\"}}\n\n"),
+        )
+        SyncEngine(store, http, unconfined).cycle()
+        assertTrue("Searching the web" in seen); assertEquals("Nous is working", seen.last()); assertEquals(1, store.lastSeq)
+    }
+
     @Test fun resyncControlKeepsInFlightActivityAndRerunsImmediately() = runTest {
         val store = SurfaceStore()
         val http = FakeHttp(

@@ -62,7 +62,7 @@ class ActivityTest {
     }
 
     @Test fun freshStampIsActActivity() {
-        assertEquals(Activity(ActivityKind.ACT, "rebalance", at, 0), A.pendingActivity(meta, at + 5_000))
+        assertEquals(Activity(ActivityKind.ACT, "rebalance", at, 0, label = A.pendingActionOf(meta)!!.label), A.pendingActivity(meta, at + 5_000))
         assertNull(A.pendingActivity(meta, at + 600_000))
     }
 

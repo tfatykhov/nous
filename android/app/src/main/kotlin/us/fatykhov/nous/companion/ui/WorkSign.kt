@@ -5,6 +5,8 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -61,12 +64,11 @@ internal fun pictureOf(kind: String?, writing: Boolean = false): Picture = if (w
 private const val HOLD_MS = 600L
 
 /**
- * The only thing in the chat that moves. It rests while it is out of view or the app is not in front, and every picture
+ * The only thing that moves while Nous works, with the line below it in the bar of a card. It rests while it is out of view or the app is not in front, and every picture
  * stands still and complete when the device is set to show no animations. Only the drawing reads the clock.
  */
 @Composable
-internal fun WorkSign(picture: Picture, place: SignPlace? = null) {
-    val plate = LocalNousTheme.current.sign
+internal fun WorkSign(picture: Picture, place: SignPlace? = null, size: Dp = 40.dp, plate: Color = LocalNousTheme.current.sign) {
     val wanted by rememberUpdatedState(picture)
     val film = remember { Film(picture) }
     LaunchedEffect(film) {
@@ -79,10 +81,7 @@ internal fun WorkSign(picture: Picture, place: SignPlace? = null) {
             launch { film.fade.animateTo(1f, tween(200, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))) }
         }
     }
-    var seen by remember { mutableStateOf(false) }
-    val life = LocalLifecycleOwner.current
-    if (seen) LaunchedEffect(film, life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { film.run() } }
-    Canvas(Modifier.size(40.dp).onVisibilityChanged(minFractionVisible = 0f, viewportBounds = LocalCardList.current?.view) { seen = it }) {
+    Canvas(Modifier.size(size).plays(film)) {
         val fade = film.fade.value
         onPlate(plate) {
             film.leaving?.takeIf { fade < 1f }?.let { (old, stopped) -> layer(1 - fade) { draw(old, stopped, plate) } }
@@ -91,20 +90,41 @@ internal fun WorkSign(picture: Picture, place: SignPlace? = null) {
     }
 }
 
+/** Runs [film] while this part is in view and the app is in front. */
+@Composable
+private fun Modifier.plays(film: Film): Modifier {
+    var seen by remember { mutableStateOf(false) }
+    val life = LocalLifecycleOwner.current
+    if (seen) LaunchedEffect(film, life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { film.run() } }
+    return onVisibilityChanged(minFractionVisible = 0f, viewportBounds = LocalCardList.current?.view) { seen = it }
+}
+
+/** The line at the lower edge of a card's bar. It goes to and fro, because nobody knows how much is left, and stands in the middle when nothing moves. */
+@Composable
+internal fun WorkLine(modifier: Modifier = Modifier) {
+    val track = LocalNousTheme.current.barSoft.copy(alpha = 0.2f)
+    val film = remember { Film(Picture.NOUS) }
+    Canvas(modifier.fillMaxWidth().height(3.dp).plays(film)) {
+        drawRect(track)
+        val long = size.width * 0.26f
+        drawRoundRect(AMBER, Offset((size.width - long) * (film.seconds?.let { swing(it, 1.7f) } ?: 0.5f), 0f), Size(long, size.height), CornerRadius(size.height / 2))
+    }
+}
+
 /** The end of one reply, where the moving sign gives way to the still one. */
 internal class SignPlace { var film: Film? = null }
 
 /** The sign of a reply that has ended: the N as in the app's icon. Where the moving sign stood a moment ago, that one turns into it, from the same left edge. */
 @Composable
-internal fun StillSign(place: SignPlace? = null) {
+internal fun StillSign(place: SignPlace? = null, size: Dp = 24.dp) {
     val plate = LocalNousTheme.current.sign
     val before = remember { place?.film }
     val fade = remember { Animatable(if (before == null) 1f else 0f) }
     LaunchedEffect(Unit) { fade.animateTo(1f, tween(200, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))); place?.film = null }
-    Canvas(Modifier.size(24.dp)) {
+    Canvas(Modifier.size(size)) {
         val now = fade.value
         if (before == null || now == 1f) onPlate(plate) { draw(Picture.NOUS, null, plate) }
-        else scale(1 + (1 - now) * (40f / 24 - 1), Offset(0f, size.height / 2)) {
+        else scale(1 + (1 - now) * (40f / 24 - 1), Offset(0f, this.size.height / 2)) {
             onPlate(plate) { layer(1 - now) { draw(before.shown, before.seconds, plate) }; layer(now) { draw(Picture.NOUS, null, plate) } }
         }
     }
@@ -163,23 +183,24 @@ private fun DrawScope.layer(alpha: Float, picture: DrawScope.() -> Unit) {
 
 private fun DrawScope.line(x: Float, y: Float, length: Float, color: Color = INK) = drawLine(color, Offset(x, y), Offset(x + length, y), LINE.width, StrokeCap.Round)
 
+/** There and back, 0 to 1 to 0, [half] seconds each way. */
+private fun swing(t: Float, half: Float) = (t / half % 2).let { SWING.transform(if (it < 1) it else 2 - it) }
+
 /** A picture [t] seconds after it began, or complete and still when that is null. */
 private fun DrawScope.draw(picture: Picture, t: Float?, plate: Color) {
-    /** There and back, 0 to 1 to 0, [half] seconds each way. */
-    fun swing(half: Float) = (t!! / half % 2).let { SWING.transform(if (it < 1) it else 2 - it) }
     fun part(whole: Float) = t!! / whole % 1
     when (picture) {
         Picture.NOUS -> {
             drawPath(N, INK)
             // The ribbon hangs from its upper edge.
-            val lean = if (t == null) 0f else tan((-7 + 14 * swing(1.3f)) * PI.toFloat() / 180); val long = if (t == null) 1f else 0.97f + 0.07f * swing(1.3f)
+            val lean = if (t == null) 0f else tan((-7 + 14 * swing(t, 1.3f)) * PI.toFloat() / 180); val long = if (t == null) 1f else 0.97f + 0.07f * swing(t, 1.3f)
             val hang = Matrix().apply { this[1, 0] = lean * long; this[1, 1] = long; this[3, 0] = -33 * lean * long; this[3, 1] = 33 - 33 * long }
             withTransform({ transform(hang) }) { drawPath(RIBBON, AMBER) }
         }
         Picture.SEARCH -> {
             val faint = INK.copy(alpha = 0.55f)
             line(34f, 41f, 40f, faint); line(34f, 54f, 40f, faint); line(34f, 67f, 26f, faint)
-            val s = if (t == null) null else swing(2.4f)
+            val s = if (t == null) null else swing(t, 2.4f)
             translate(if (s == null) 0f else -13 + 26 * s, if (s == null) 0f else -5 + 12 * s) {
                 drawCircle(plate, 10f, Offset(52f, 51f))
                 drawCircle(AMBER, 10f, Offset(52f, 51f), style = LINE)

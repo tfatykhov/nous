@@ -161,6 +161,17 @@ class CardsScreenTest {
     private fun app(id: String, title: String, composedAt: String = "2026-12-22T14:02:00Z") = card(
         "nous:refine:micro_app:$id", title, 0, """{"meta":{"composedAt":"$composedAt"}}""", text("root", "Inside of $title"))
 
+    @Test fun a_row_says_that_nous_works_on_its_card() {
+        app("1", "Lisbon trip"); app("2", "Balcony garden")
+        show()
+        val at = java.time.Instant.now().toString()
+        rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"nous:refine:micro_app:1","path":"/meta/pendingAction","value":{"id":"x","label":"Show by day","at":"$at","timeout_s":300}}}""") }
+        rule.onNode(hasText("Lisbon trip") and hasText("Nous is working")).assertExists()
+        rule.onNode(hasText("Balcony garden") and hasText("Updated", substring = true)).assertExists()
+        rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"nous:refine:micro_app:1","path":"/meta/pendingAction","value":null}}""") }
+        rule.onNodeWithText("Nous is working").assertDoesNotExist()
+    }
+
     // -------------------------------------------------------- what stands there
 
     private fun words(words: String) = rule.onNodeWithText(words)

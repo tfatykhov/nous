@@ -12,8 +12,10 @@ import java.time.OffsetDateTime
  * Header, footer and sections must agree on WHAT counts as working, so the
  * definitions live here once (spec §3.2 R9).
  */
-enum class ActivityKind(val verb: String) {
-    REFRESH("refreshing"), REFINE("rethinking layout"), ACT("agent working");
+enum class ActivityKind(val words: String) {
+    REFRESH("Refreshing"), REFINE("Rethinking the layout"), ACT("Updating the card"),
+    /** A plain button of the card, until Nous has answered the press. */
+    SEND("Sending");
 }
 
 enum class HoldFor { STAMP, MODEL }
@@ -33,12 +35,21 @@ data class Activity(
     val seq: Long? = null,
     /** Outbox seqs applied to the surface since the record began. Exact membership. */
     val applied: MutableList<Long> = mutableListOf(),
-)
+    /** What the pressed button says. */
+    val label: String = "",
+) {
+    val words: String get() = if (kind == ActivityKind.ACT || kind == ActivityKind.SEND) label.ifBlank { kind.words } else kind.words
+}
+
+/** What the bar of a card shows: work that runs [since] then (epoch ms) with the [kind] of its step, else how the last one ended. */
+data class CardWork(val title: String, val line: String, val spoken: String, val since: Long? = null, val kind: String? = null, val failed: Boolean = false, val refusal: Refusal? = null)
 
 data class PendingAction(val id: String, val label: String, val at: String, val staleMs: Long, val key: String)
 
 object ActivityRules {
-    const val DONE_FLASH_MS = 3000L
+    const val DONE_FLASH_MS = 4000L
+    /** A plain button is mostly answered sooner, and then no bar comes. */
+    const val SEND_DELAY_MS = 1000L
     const val HOLD_WAIT_MS = 10_000L
     /** F092.2 fallback only: used when a stamp predates the server's `timeout_s`. */
     const val PENDING_STALE_FALLBACK_MS = 5L * 60 * 1000
@@ -83,7 +94,7 @@ object ActivityRules {
     fun pendingActivity(meta: JsonElement?, nowMs: Long): Activity? {
         val p = pendingActionOf(meta)
         if (!pendingIsFresh(p, nowMs)) return null
-        return Activity(ActivityKind.ACT, p!!.id, parseIsoMs(p.at)!!, token = 0)
+        return Activity(ActivityKind.ACT, p!!.id, parseIsoMs(p.at)!!, token = 0, label = p.label)
     }
 
     /** Strict `>`: server stamps are second-precision; a same-second recompose is not a real turn. */

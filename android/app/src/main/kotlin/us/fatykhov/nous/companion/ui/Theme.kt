@@ -51,6 +51,8 @@ data class NousTheme(
     val accentDim get() = mark
     val accentGlow get() = accent.copy(alpha = 0.15f)
     val locked get() = info
+    /** The plate of the working sign on the navy of the bar, by day and in the dark. */
+    val barSign get() = Color(0xff1d466f)
     val nodeDecision get() = wait
     val scrim get() = text.copy(alpha = 0.5f)
     val series1 get() = mark

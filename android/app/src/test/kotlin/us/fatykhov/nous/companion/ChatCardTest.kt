@@ -33,6 +33,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -189,6 +190,17 @@ class ChatCardTest {
     }
 
     private val isHeading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+
+    @Test fun the_short_form_shows_the_work_at_its_title_and_at_its_end() {
+        receive(app("one", "two"))
+        show(place(APP))
+        rule.onNodeWithTag("working", useUnmergedTree = true).assertDoesNotExist()
+        rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"$APP","path":"/meta/pendingAction","value":{"id":"x","label":"Show by day","at":"${java.time.Instant.now()}","timeout_s":300}}}""") }
+        fun top(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+        assertTrue("seen before one scrolls", top("working") < rule.onNodeWithText("About one").fetchSemanticsNode().positionInRoot.y)
+        assertTrue("the bar ends the card", top("bar") > rule.onNodeWithText("Open").fetchSemanticsNode().positionInRoot.y)
+        rule.onNodeWithContentDescription("Show by day. Nous is working").assertExists()
+    }
 
     // ------------------------------------------------------------------ what the place says, first match wins
 

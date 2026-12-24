@@ -82,9 +82,13 @@ internal fun ChatCard(graph: AppGraph, part: ChatPart.Surface, messageId: Long, 
             KeepRowUnderPopUp()
             CompositionLocalProvider(LocalSurfaceHost provides remember(graph, id) { SurfaceHost(graph, id) }) {
                 // As in the list: a card that Nous replaces under its id starts afresh, an app stays as it was left.
-                NousCard {
-                    if (part.kind == "micro_app") ShortApp(title, open)
-                    else key(rememberShown(graph, id) { graph.store.surfaces[id]?.nonce }) { Render("root", null, 0, emptyList()) }
+                Box {
+                    NousCard {
+                        if (part.kind == "micro_app") ShortApp(title, open)
+                        else key(rememberShown(graph, id) { graph.store.surfaces[id]?.nonce }) { Render("root", null, 0, emptyList()) }
+                        CardBar(graph, id)
+                    }
+                    Box(Modifier.align(Alignment.BottomStart)) { SpokenWork(graph, listOf(id)) }   // near the buttons: what is off the screen stays silent
                 }
             }
         }
@@ -176,10 +180,8 @@ private fun ShortApp(title: String, open: (String) -> Unit) {
     val name = rememberShown(host, title) { host.surface?.let { Shell.headerTitle(it, host.functions) }.orEmpty().ifEmpty { title } }
     Column {
         Text(name, style = NousType.cardTitle, color = t.text, modifier = Modifier.semantics { heading() })
-        if (ids != null) {
-            Text(rememberShown(host, ids) { updated(host, ids.first()) }, style = NousType.small, color = t.muted)
-            if (rememberShown(host) { figuresFromNous(host) }) Text(FIGURES, style = NousType.small, color = t.warn)
-        }
+        WorkingOr(host.graph, host.surfaceId) { if (ids != null) Text(rememberShown(host, ids) { updated(host, ids.first()) }, style = NousType.small, color = t.muted) }
+        if (ids != null && rememberShown(host) { figuresFromNous(host) }) Text(FIGURES, style = NousType.small, color = t.warn)
     }
     val parts = ids.orEmpty().drop(1).dropLast(1)
     for (part in parts.take(2)) key(part) {

@@ -147,6 +147,7 @@ class SyncEngine(
                 for (ev in parser.feed(chunk)) when (ev.event) {
                     "a2ui" -> store.apply(ev.id, Json.parseToJsonElement(ev.data).jsonObject)
                     "control" -> if ((Json.parseToJsonElement(ev.data) as? JsonObject)?.get("type")?.stringOrNull == "resync") resync = true
+                    "cardStep" -> (runCatching { Json.parseToJsonElement(ev.data) }.getOrNull() as? JsonObject)?.let(store::cardStep)   // only a hint: a broken one does not end the stream
                 }
             }
             // Stream ended (EOF, error, or resync request). R2/R5: never resume; rehydrate.

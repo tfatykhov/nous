@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion
 
+import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import androidx.compose.runtime.getValue
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
@@ -38,11 +40,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import java.net.InetAddress
+import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -58,6 +62,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.ActivityKind
@@ -161,13 +166,93 @@ class OpenCardTest {
     @Test fun work_that_brings_nothing_ends_with_no_update() {
         openApp(composedAt = "2026-12-01T07:00:00+00:00")
         change("/meta/pendingAction", """{"id":"day","label":"Show by day","at":"2026-12-01T08:00:00+00:00","timeout_s":300}""")
-        assertEquals("No update after 5m 00s", textOf("stamp"))
-        assertEquals("No update", said())
-        change("/meta/pendingAction", "null")
+        rule.onNodeWithText("No update came").assertExists()
+        assertEquals("No update came. Show by day", said())
+        button("Close").assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
+        rule.onNodeWithTag("bar").assertDoesNotExist()
         assertEquals("", said())
-        change("/meta/actionError", "\"Show by day: the action failed\"")
-        assertEquals("No update", said())
-        assertTrue("the bar shows the time again", textOf("stamp").startsWith("Updated Dec 1 07:00, "))
+        change("/meta/pendingAction", "null")
+        change("/meta/actionError", "\"The forecast was unavailable. Try again later.\"")
+        assertEquals("Update failed. The forecast was unavailable. Try again later.", said())
+        assertTrue("the head has the time as before", textOf("stamp").startsWith("Updated Dec 1 07:00, "))
+        button("Refresh").performScrollTo().performClick()
+        rule.onNodeWithText("Update failed").assertDoesNotExist()
+    }
+
+    /** An action of Nous that began just now, as the server stamps it. */
+    private fun nousWorks() = change("/meta/pendingAction", """{"id":"day","label":"Show by day","at":"${Instant.now()}","timeout_s":300,"subtask_id":"t1"}""")
+    private fun step(step: String) = rule.runOnIdle { graph.store.cardStep(Json.parseToJsonElement("""{"surfaceId":"$APP","taskId":"t1","step":$step}""").jsonObject) }
+
+    @Test fun the_bar_names_the_action_and_the_step() {
+        openApp()
+        nousWorks()
+        rule.onNodeWithText("Nous is working").assertExists()   // also after a restart: only the card knows of it
+        step("""{"kind":"search","label":"Searching the web"}""")
+        rule.onNode(hasTestTag("bar") and hasAnyDescendant(hasText("Show by day") and hasText("Searching the web"))).assertExists()
+        assertEquals("a step is not read out", "Show by day. Nous is working", said())
+        connection(Connection.ERROR); connection(Connection.LIVE)
+        rule.onNodeWithText("Searching the web").assertDoesNotExist()
+        change("/meta/composedAt", "\"${Instant.now().plusSeconds(5)}\"")
+        change("/meta/pendingAction", "null")
+        rule.onNodeWithText("Updated").assertExists()
+        assertEquals("Updated", said())
+    }
+
+    @Test fun the_bar_stays_in_view_and_leaves_the_last_button_free() {
+        openApp()
+        change("/sum", "\"${"One more line of the plan. ".repeat(150)}\"")
+        change("/meta/actionError", "\"The forecast was unavailable.\"")
+        val screen = rule.onRoot().getUnclippedBoundsInRoot()
+        fun bar() = rule.onNodeWithTag("bar").getUnclippedBoundsInRoot()
+        fun move(by: Float) = rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, by) }
+        assertEquals("at the start", 12f, (screen.bottom - bar().bottom).value, 1f)
+        move(1_500f); rule.waitForIdle()
+        assertEquals("in the middle", 12f, (screen.bottom - bar().bottom).value, 1f)
+        move(1_000_000f); rule.waitForIdle()
+        assertEquals("at the end, inside the card", 32f, (screen.bottom - bar().bottom).value, 1f)
+        assertTrue("below the last button", bar().top >= button(CLOSE).getUnclippedBoundsInRoot().bottom)
+        button(CLOSE).performClick()
+        rule.onNode(isDialog()).assertExists()
+    }
+
+    private fun openButton() {
+        receive("""{"createSurface":{"surfaceId":"$GATE","catalogId":"c","components":[{"id":"root","component":"Column","children":["q","yes"]},{"id":"q","component":"Text","text":"Which story should lead?"},
+            {"id":"yes","component":"Button","child":"yes_l","action":{"event":{"name":"yes"}}},{"id":"yes_l","component":"Text","text":"Harbour at night"}]}}""")
+        route = Route.Surface(GATE)
+        show()
+        rule.waitForIdle(); SystemClock.sleep(600)
+    }
+
+    @Test fun a_slow_button_ends_with_the_words_of_nous_and_not_with_updated() {
+        openButton()
+        button("Harbour at night").performClick()
+        rule.onNodeWithTag("bar").assertDoesNotExist()   // most answers come sooner
+        rule.waitUntil(5_000) { rule.onAllNodes(hasTestTag("bar")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("Harbour at night. Nous is working", said())
+        nous.enqueue(MockResponse.Builder().code(200).body("""{"ok":true,"message":"Sent to Nous"}""").build())
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Sent to Nous")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Updated").assertDoesNotExist()
+        assertEquals("the button says it already", "", said())
+    }
+
+    @Test fun a_slow_button_that_fails_says_why_below_itself() {
+        openButton()
+        button("Harbour at night").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasTestTag("bar")).fetchSemanticsNodes().isNotEmpty() }
+        nous.enqueue(MockResponse.Builder().code(500).build())
+        rule.waitUntil(5_000) { rule.onAllNodes(hasTestTag("bar")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("HTTP 500").assertExists()
+    }
+
+    @Test fun a_refresh_that_brings_nothing_gives_up_also_when_the_card_was_left() {
+        nous.enqueue(MockResponse.Builder().code(200).body("""{"ok":true,"value":{"seq":99}}""").build())
+        openApp()
+        button("Refresh").performScrollTo().performClick()
+        rule.waitUntil(5_000) { rule.runOnIdle { graph.store.activity[APP]?.holdFor != null } }
+        rule.runOnIdle { route = Route.Inbox }
+        rule.waitForIdle()
+        shadowOf(Looper.getMainLooper()).idleFor(11, TimeUnit.SECONDS)
+        assertEquals("No update came", rule.runOnIdle { graph.store.work(APP, System.currentTimeMillis())?.title })
     }
 
     // ------------------------------------------------------------ one card
@@ -335,9 +420,10 @@ class OpenCardTest {
         button("Refresh").performScrollTo().performClick()
         rule.onNode(hasTestTag("busy") and hasAnyAncestor(hasText("Refresh"))).assertExists()
         for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsNotEnabled()
-        assertTrue(textOf("stamp"), textOf("stamp").startsWith("Refreshing, "))
+        rule.onNodeWithText("Refreshing").assertExists()
+        assertTrue(textOf("stamp"), textOf("stamp").startsWith("Updated "))
         nous.enqueue(MockResponse.Builder().code(500).build())
-        rule.waitUntil(5_000) { rule.onAllNodes(hasContentDescription("HTTP 500")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(5_000) { said() == "Update failed. HTTP 500" }
         button("Refresh").assertIsEnabled()
     }
 
@@ -345,7 +431,7 @@ class OpenCardTest {
         nous.enqueue(MockResponse.Builder().code(403).body("""{"error":{"code":"OWNER_PROOF_REQUIRED","message":"m"}}""").build())
         openApp()
         button("Show by day").performScrollTo().performClick()
-        rule.waitUntil(5_000) { rule.onAllNodes(hasContentDescription(PairingWords.TAP_NOT_PAIRED)).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(5_000) { said() == "Update failed. ${PairingWords.TAP_NOT_PAIRED}" }
         button("Pair this device").performScrollTo().performClick()
         rule.onNodeWithText("Code from the dashboard").assertExists()
     }
@@ -471,13 +557,11 @@ class OpenCardTest {
         assertEquals("", said())
         val token = rule.runOnIdle { graph.store.beginActivity(APP, ActivityKind.REFRESH, "refresh") }
         val before = rule.onNodeWithTag("said").fetchSemanticsNode().config
-        val counter = textOf("stamp")
-        rule.waitUntil(10_000) { textOf("stamp") != counter }
-        for (seconds in listOf(counter, textOf("stamp"))) assertTrue(seconds, seconds.matches(Regex("Refreshing, \\d+s")))
+        SystemClock.sleep(1_100); rule.mainClock.advanceTimeBy(3_000); rule.waitForIdle()
         assertEquals(before, rule.onNodeWithTag("said").fetchSemanticsNode().config)
-        assertEquals("Refreshing", said())
+        assertEquals("Refreshing. Nous is working", said())
         rule.runOnIdle { graph.store.endActivityIf(APP, token, true) }
-        assertEquals("Updated just now", textOf("stamp"))
+        rule.onNodeWithText("Refreshing, ", substring = true).assertExists()   // what it was and how long it took
         assertEquals("Updated", said())
     }
 
@@ -516,11 +600,11 @@ class OpenCardTest {
         change("/sum", "\"€1,900\"")
         says()
         val token = rule.runOnIdle { graph.store.beginActivity(APP, ActivityKind.ACT, "day") }
-        says("Nous is working")
+        says("Updating the card. Nous is working")
         rule.runOnIdle { graph.store.endActivityIf(APP, token, false) }
         says()
         change("/meta/actionError", "\"Show by day: nothing changed\"")
-        says("No update", "Show by day: nothing changed")
+        says("Update failed. Show by day: nothing changed")
         change("/meta/actionError", "null")
         connection(Connection.ERROR)
         says("Not connected")
