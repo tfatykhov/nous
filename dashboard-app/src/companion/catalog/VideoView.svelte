@@ -45,7 +45,8 @@
   {#if source.kind === 'none'}
     <span class="ph">Video unavailable</span>
   {:else}
-    <RemoteGate what="video" {hosts} key={source.src + '|' + posterSrc} size="video" grow={flexGrow(comp.weight)}>
+    <RemoteGate what="video" {hosts} provider={source.kind === 'embed' ? source.provider : undefined}
+      key={source.src + '|' + posterSrc} size="video" grow={flexGrow(comp.weight)}>
       {#snippet children(focusAfterPress)}
         {#if source.kind === 'video'}
           <!-- An agent-supplied clip has no caption track to point at. -->

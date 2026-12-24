@@ -7,6 +7,7 @@
   // F127: the owner's chat, one conversation with the private Telegram chat. Reading and sending are in
   // talk.svelte.ts; this is the screen. The rules of the format are in docs/reference/companion-chat.md.
   import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import Earlier from './Earlier.svelte';
   import Text from './catalog/Text.svelte';
   import WebMedia, { type MediaPart } from './WebMedia.svelte';
   import QuickCard, { type CardPart } from './QuickCard.svelte';
@@ -23,7 +24,8 @@
 
   /** `card` draws one live card in its own frame: the frame's style belongs to the shell. `roomy`: there is room beside
    * the chat for what Nous sees. */
-  let { card, roomy = false }: { card: Snippet<[string]>; roomy?: boolean } = $props();
+  let { card, roomy = false, earlier }: { card: Snippet<[string]>; roomy?: boolean; earlier?: string } = $props();
+  const reading = $derived(earlier !== undefined);
 
   const MAX = 32000;
   const NEAR = 30000;
@@ -131,7 +133,9 @@
     if (next >= 0 && next < frames.length) viewing.at = next === frames.length - 1 ? null : next;
   }
 
-  const full = $derived(running.filter((m) => m.origin !== 'telegram').length >= 4);
+  const stoppable = $derived(chat.previous.filter(m => !m.telegram));
+  const previous = $derived(stoppable[0] ?? chat.previous[0]);
+  const full = $derived(running.filter((m) => m.origin !== 'telegram').length + stoppable.length >= 4);
   const length = $derived(text.length < NEAR ? 0 : [...text].length);
   const blank = $derived(text.trim() === '' && !uploads.length);
   /** What a Stop button does now, by the reply it ends; empty when no reply can be stopped from here. */
@@ -161,12 +165,6 @@
     const at: Record<string, number> = {};
     for (const m of chat.messages) for (const p of m.parts) if (p.type === 'surface') at[String(p.surface_id)] = m.id;
     return at;
-  });
-
-  /** New chat markers and result links leave the sign on the newest reply until the owner writes again. */
-  const signed = $derived.by(() => {
-    const last = chat.shown.findLast((m) => 'clientId' in m || (m.role !== 'new' && m.role !== 'result'));
-    return last && !('clientId' in last) && last.role !== 'user' ? last.id : 0;
   });
 
   // ---- the buttons ----
@@ -207,14 +205,16 @@
     refocus(e);
   }
 
-  async function stop() {
+  async function stop(id = current!.id) {
     note = '';
-    const id = current!.id;
-    if (!(await chat.stop(id)) && current?.id === id) note = 'Could not stop the reply. Try again.';
+    if (!(await chat.stop(id)) && (current?.id === id || previous?.id === id)) {
+      note = 'Could not stop the reply. Try again.';
+    }
   }
   // It is about the reply that was there: another one, or none, makes it untrue, and it would hide the other lines.
   $effect(() => {
     void current?.id;
+    void previous?.id;
     note = '';
   });
 
@@ -272,6 +272,7 @@
   let lastTop = 0;
   /** Only a reader who moves up leaves the end: when a reply grows fast, the page is behind for a moment by itself. */
   function onScroll() {
+    if (reading) return;
     if (innerHeight + scrollY >= document.documentElement.scrollHeight - 80) atEnd = true;
     else if (scrollY < lastTop) atEnd = false;
     lastTop = scrollY;
@@ -283,12 +284,27 @@
   });
 
   function toEnd() {
+    if (reading) return;
     atEnd = true;
     const top = scrollY;
     scrollTo?.(0, document.documentElement.scrollHeight);
     lastTop = scrollY;
     if (lastTop !== top) store.moved(); // the cards moved with it
   }
+
+  // Keep this instance, its draft, and its uploads while reading another conversation.
+  let returning = false;
+  $effect(() => {
+    if (reading) {
+      returning = true;
+      scrollTo?.(0, 0);
+    } else if (returning) {
+      returning = false;
+      if (atEnd) toEnd();
+      else scrollTo?.(0, lastTop);
+      root?.querySelector<HTMLElement>('.earlier')?.focus({ preventScroll: true });
+    }
+  });
 
   // What makes the page longer (new text, a card that has loaded, the field growing, a notice above the chat) moves it
   // only for a reader who is at its end.
@@ -340,6 +356,7 @@
   let replying: number | null = null;
   let announced = "";
   $effect(() => {
+    if (reading) return;
     const now = current?.id ?? null;
     const messages = chat.messages;
     const items = current?.steps?.items;
@@ -366,13 +383,13 @@
   const stuck = $derived(chat.pending.findIndex(blocks));
   const unsent = $derived(chat.pending.filter((p) => p.state === 'failed').length);
   $effect(() => {
-    say(unsent > 0 ? 'Message not sent' : '', 'unsent');
+    if (!reading) say(unsent > 0 ? 'Message not sent' : '', 'unsent');
   });
   /** What stands beside the button, but not every step of the count. */
   const spoken = $derived(chat.status === 'signin' ? 'Sign in again to chat.' : chat.status === 'off' ? 'The chat is switched off.' : length > MAX && !note ? 'The message is too long.' : note || length < NEAR ? line : '');
   $effect(() => {
     // Keep the first step and the Telegram notice together in the same announcement.
-    if (spoken !== TELEGRAM || !current?.steps?.items.length) say(spoken, 'line');
+    if (!reading && (spoken !== TELEGRAM || !current?.steps?.items.length)) say(spoken, 'line');
   });
 
   /** Says a sentence, and takes it back when it no longer holds, so that it is said again the next time. */
@@ -392,7 +409,7 @@
       // no storage
     }
     if (chat.about) field?.focus();
-    if (place !== null) {
+    if (!reading && place !== null) {
       atEnd = false;
       void tick().then(() => scrollTo?.(0, place ?? 0));
     }
@@ -429,11 +446,119 @@
   <BrowserView {seen} {shape} onopen={(e) => enlarge({ reply: watching, at: null }, e.currentTarget as HTMLElement)} />
 {/snippet}
 
+{#snippet thread(shown: (Message | Pending)[])}
+  <!-- Result links leave the sign on the last reply until the owner writes again. -->
+  {@const last = shown.findLast(m => 'clientId' in m || m.role !== 'result')}
+  {@const signed = last && 'id' in last && last.role !== 'user' ? last.id : 0}
+  <ol class="list" aria-label="Messages">
+    {#each shown as m ('clientId' in m ? m.clientId : (m.client_id ?? m.id))}
+      {#if 'clientId' in m || m.role === 'user'}
+        {@const about = 'clientId' in m ? (m.about && 'About: ' + m.about.title) : m.parts.find((p) => p.type === 'about')?.text}
+        <li class="mine">
+          <span class="sr">You</span>
+          {#if about}<p class="meta">{about}</p>{/if}
+          {#if plain(m)}<p class="bubble" dir="auto">{plain(m)}</p>{/if}
+          {#each ('clientId' in m ? m.files ?? [] : m.parts) as part}
+            {#if part.type === 'file' || part.type === 'image'}
+              <div class="attached"><ChatFile file={part as FilePart} /></div>
+            {/if}
+          {/each}
+          <p class="meta">
+            {#if !('clientId' in m)}
+              {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
+              <time datetime={m.at}>{when(m.at)}</time>
+            {:else if m.state === 'failed'}
+              <span class="bad">Not sent{m.error ? `. ${m.error}` : ''}</span>
+              {#if !m.final}<button class="link" onclick={(e) => (chat.retry(m.clientId), refocus(e))}>Send again</button>{/if}
+              <button class="link" onclick={(e) => (chat.discard(m.clientId), refocus(e))}>Remove</button>
+            {:else if stuck >= 0 && m.state === 'sending' && chat.pending.indexOf(m) > stuck}
+              <span>Waits for the message above</span>
+            {:else}
+              <span>Sending</span>
+            {/if}
+          </p>
+        </li>
+      {:else if m.role === 'result'}
+        <li><a class="result" href={'#/updates/' + m.parts[0]?.update}>{m.parts[0]?.text}</a></li>
+      {:else}
+        {@const words = m.role === 'assistant' && m.status !== 'running' ? replyText(m.parts) : ''}
+        {@const alone = m.id === signed && !m.steps?.items.length}
+        <li class="reply" aria-busy={m.status === 'running'}>
+          <span class="sr">Nous</span>
+          {#each m.parts as part, i (i)}
+            {#if part.type === 'text'}
+              <Text surfaceId="" tables streaming={m.status === 'running' && i === m.parts.length - 1} comp={{ id: `m${m.id}-${i}`, component: 'Text', text: part.text ?? '' }} />
+            {:else if part.type === 'web_media'}
+              {#key part.url}
+                <WebMedia media={part as MediaPart} />
+              {/key}
+            {:else if part.type === 'card'}
+              {#if reading && part.state === 'open'}
+                {@render closed(part, 'Not answered')}
+              {:else}
+                {#key part.id}
+                  <QuickCard card={part as CardPart} message={m.id} answer={reading ? undefined : answers.get(String(part.id))} />
+                {/key}
+              {/if}
+            {:else if part.type === 'chart' && part.chart}
+              <ChatChart chart={part.chart} />
+            {:else if part.type === 'file' || part.type === 'image' || part.type === 'video'}
+              <ChatFile file={part as FilePart} />
+            {:else if part.type === 'surface'}
+              {@const id = String(part.surface_id)}
+              {#if !reading && newest[id] !== m.id}
+                {@render closed(part, 'Shown again further down.')}
+              {:else if part.state === 'closed' || chat.openCards?.has(id) === false}
+                <!-- The chat's word comes first: the card stream can be interrupted and still hold a closed card. -->
+                {@render closed(part, String(part.message ?? 'This is no longer available.'))}
+              {:else if reading}
+                <p class="gone"><strong>{part.title}</strong><a class="link" href={'#/s/' + encodeURIComponent(id)}>Open in Cards</a></p>
+              {:else if store.find(id)}
+                {@render card(id)}
+              {:else}
+                {@render closed(part, store.skipped > 0 || store.connection === 'error' || store.connection === 'refused' ? 'This card cannot be shown right now.' : 'Loading this card.')}
+              {/if}
+            {:else}
+              <p class="gone">This part cannot be shown here.</p>
+            {/if}
+          {/each}
+          {#if m.steps?.items.length || m.status === 'running' || alone}
+            <Steps
+              steps={m.steps} live={m.status === 'running'} word={word(ACTIVITY, m.activity?.state, 'Working')}
+              writing={m.activity?.state === 'writing'} canStop={!reading && stopKey === `Stop ${m.id}`} now={nowMs} {meta} {copy}
+              view={watching === m.id ? browser : undefined} beside={roomy}
+              onpictures={(kept, opener) => enlarge({ kept, reply: 0, at: 0 }, opener)}
+            />
+          {/if}
+          {#if m.status !== 'running' && !alone}{@render meta()}{/if}
+          {#snippet copy()}
+            {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
+          {/snippet}
+          {#snippet meta()}
+            <div class="meta">
+              {#if word(ENDED, m.status, '')}<span class={m.status === 'failed' ? 'bad' : 'ended'}>{word(ENDED, m.status, '')}</span>{/if}
+              {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
+              <time datetime={m.at}>{when(m.at)}</time>
+              {#if !alone && !m.steps?.items.length}{@render copy()}{/if}
+            </div>
+          {/snippet}
+        </li>
+      {/if}
+    {/each}
+  </ol>
+{/snippet}
+
 <div class="chat" bind:this={root}>
-  <h1 class="sr">Chat</h1>
+  {#if !reading}<h1 class="sr">Chat</h1>{/if}
   {#if chat.status === 'off'}
     <p class="state">The chat is switched off. <a href="#/">Back to the cards</a></p>
     <button class="btn older" onclick={(e) => (chat.open(), refocus(e))}>Check again</button>
+  {:else if earlier !== undefined}
+    {#if chat.status === 'signin'}
+      <p class="state">Sign in again to read earlier conversations. <a href="#/chat">Back to chat</a></p>
+    {:else}
+      <Earlier session={earlier} {thread} />
+    {/if}
   {:else}
     {#if chat.hasOlder}
       <button class="btn older" aria-disabled={loadingOlder} onclick={older}>Show older messages</button>
@@ -449,98 +574,7 @@
       </p>
     {/if}
 
-    <ol class="list" aria-label="Messages">
-      {#each chat.shown as m ('clientId' in m ? m.clientId : (m.client_id ?? m.id))}
-        {#if 'clientId' in m || m.role === 'user'}
-          {@const about = 'clientId' in m ? (m.about && 'About: ' + m.about.title) : m.parts.find((p) => p.type === 'about')?.text}
-          <li class="mine">
-            <span class="sr">You</span>
-            {#if about}<p class="meta">{about}</p>{/if}
-            {#if plain(m)}<p class="bubble" dir="auto">{plain(m)}</p>{/if}
-            {#each ('clientId' in m ? m.files ?? [] : m.parts) as part}
-              {#if part.type === 'file' || part.type === 'image'}
-                <div class="attached"><ChatFile file={part as FilePart} /></div>
-              {/if}
-            {/each}
-            <p class="meta">
-              {#if !('clientId' in m)}
-                {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
-                <time datetime={m.at}>{when(m.at)}</time>
-              {:else if m.state === 'failed'}
-                <span class="bad">Not sent{m.error ? `. ${m.error}` : ''}</span>
-                {#if !m.final}<button class="link" onclick={(e) => (chat.retry(m.clientId), refocus(e))}>Send again</button>{/if}
-                <button class="link" onclick={(e) => (chat.discard(m.clientId), refocus(e))}>Remove</button>
-              {:else if stuck >= 0 && m.state === 'sending' && chat.pending.indexOf(m) > stuck}
-                <span>Waits for the message above</span>
-              {:else}
-                <span>Sending</span>
-              {/if}
-            </p>
-          </li>
-        {:else if m.role === 'result'}
-          <li><a class="result" href={'#/updates/' + m.parts[0]?.update}>{m.parts[0]?.text}</a></li>
-        {:else if m.role === 'new'}
-          <li class="divider"><span>New chat</span></li>
-        {:else}
-          {@const words = m.role === 'assistant' && m.status !== 'running' ? replyText(m.parts) : ''}
-          {@const alone = m.id === signed && !m.steps?.items.length}
-          <li class="reply" aria-busy={m.status === 'running'}>
-            <span class="sr">Nous</span>
-            {#each m.parts as part, i (i)}
-              {#if part.type === 'text'}
-                <Text surfaceId="" tables streaming={m.status === 'running' && i === m.parts.length - 1} comp={{ id: `m${m.id}-${i}`, component: 'Text', text: part.text ?? '' }} />
-              {:else if part.type === 'web_media'}
-                {#key part.url}
-                  <WebMedia media={part as MediaPart} />
-                {/key}
-              {:else if part.type === 'card'}
-                {#key part.id}
-                  <QuickCard card={part as CardPart} message={m.id} answer={answers.get(String(part.id))} />
-                {/key}
-              {:else if part.type === 'chart' && part.chart}
-                <ChatChart chart={part.chart} />
-              {:else if part.type === 'file' || part.type === 'image' || part.type === 'video'}
-                <ChatFile file={part as FilePart} />
-              {:else if part.type === 'surface'}
-                {@const id = String(part.surface_id)}
-                {#if newest[id] !== m.id}
-                  {@render closed(part, 'Shown again further down.')}
-                {:else if part.state === 'closed' || chat.openCards?.has(id) === false}
-                  <!-- The chat's word comes first: the card stream can be interrupted and still hold a closed card. -->
-                  {@render closed(part, String(part.message ?? 'This is no longer available.'))}
-                {:else if store.find(id)}
-                  {@render card(id)}
-                {:else}
-                  {@render closed(part, store.skipped > 0 || store.connection === 'error' || store.connection === 'refused' ? 'This card cannot be shown right now.' : 'Loading this card.')}
-                {/if}
-              {:else}
-                <p class="gone">This part cannot be shown here.</p>
-              {/if}
-            {/each}
-            {#if m.steps?.items.length || m.status === 'running' || alone}
-              <Steps
-                steps={m.steps} live={m.status === 'running'} word={word(ACTIVITY, m.activity?.state, 'Working')}
-                writing={m.activity?.state === 'writing'} canStop={stopKey === `Stop ${m.id}`} now={nowMs} {meta} {copy}
-                view={watching === m.id ? browser : undefined} beside={roomy}
-                onpictures={(kept, opener) => enlarge({ kept, reply: 0, at: 0 }, opener)}
-              />
-            {/if}
-            {#if m.status !== 'running' && !alone}{@render meta()}{/if}
-            {#snippet copy()}
-              {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
-            {/snippet}
-            {#snippet meta()}
-              <div class="meta">
-                {#if word(ENDED, m.status, '')}<span class={m.status === 'failed' ? 'bad' : 'ended'}>{word(ENDED, m.status, '')}</span>{/if}
-                {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
-                <time datetime={m.at}>{when(m.at)}</time>
-                {#if !alone && !m.steps?.items.length}{@render copy()}{/if}
-              </div>
-            {/snippet}
-          </li>
-        {/if}
-      {/each}
-    </ol>
+    {@render thread(chat.shown)}
 
     {#if roomy && watching}
       <div class="beside">
@@ -555,17 +589,22 @@
       </div>
     {/if}
 
-    <LargeView bind:this={large} src={frames[frame] ? pictureUrl(frames[frame]) : ''} alt={`${pictureName(frames[frame])}, picture ${frame + 1}`}
-      name={`Picture ${frame + 1} of ${frames.length}`} onclose={() => viewOpener?.focus({ preventScroll: true })}>
-      <button class="action" aria-disabled={frame <= 0} onclick={() => turn(-1)}>Previous</button>
-      <button class="action" aria-disabled={frame >= frames.length - 1} onclick={() => turn(1)}>Next</button>
-    </LargeView>
-
     <div class="composer">
       {#if chat.status === 'signin'}
         <p class="line">Sign in again to chat.</p>
         <div class="row"><button class="btn primary" onclick={() => location.reload()}>Sign in</button></div>
       {:else}
+        {#if previous}
+          {#key previous.id}
+            <div class="previous">
+              <span role="status">Nous is still answering in the previous conversation.{previous.telegram ? ' ' + TELEGRAM : ''}</span>
+              {#if !previous.telegram}
+                <button class="link" onclick={() => stop(previous.id)}>Stop</button>
+              {/if}
+              <a class="link" href={'#/chat/earlier/' + encodeURIComponent(previous.session)}>Show</a>
+            </div>
+          {/key}
+        {/if}
         {#if chat.about}
           <div class="about">
             <span>About: {chat.about.title}</span>
@@ -586,7 +625,10 @@
           aria-describedby="chat-line"
         ></textarea>
         <div class="row">
-          <button class="btn quiet" aria-disabled={!canStart} onclick={startNew}>New chat</button>
+          <div class="choices">
+            <button class="btn quiet" aria-disabled={!canStart} onclick={startNew}>New chat</button>
+            <button class="btn quiet earlier" onclick={() => location.hash = '#/chat/earlier'}>Earlier</button>
+          </div>
           <p id="chat-line" class="line" class:bad={length > MAX || filesTooLong || !!note}>{line}</p>
           <div class="acts">
             <button class="btn" disabled={uploads.length >= MAX_FILES} onclick={() => picker?.choose()}>Attach</button>
@@ -612,12 +654,20 @@
       {/if}
     </div>
   {/if}
+  {#if chat.status !== 'off' && chat.status !== 'signin'}
+    <LargeView bind:this={large} src={frames[frame] ? pictureUrl(frames[frame]) : ''} alt={`${pictureName(frames[frame])}, picture ${frame + 1}`}
+      name={`Picture ${frame + 1} of ${frames.length}`} onclose={() => viewOpener?.focus({ preventScroll: true })}>
+      <button class="action" aria-disabled={frame <= 0} onclick={() => turn(-1)}>Previous</button>
+      <button class="action" aria-disabled={frame >= frames.length - 1} onclick={() => turn(1)}>Next</button>
+    </LargeView>
+  {/if}
   <p class="sr" role="status">{said}</p>
 </div>
 
 <style>
   :global([data-theme='nous-dark']) .chat {
     --muted: var(--soft);
+    --tap-min: 44px;
   }
   .chat {
     position: relative;
@@ -781,20 +831,6 @@
     color: var(--text);
     font-weight: 600;
   }
-  .divider {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    color: var(--muted);
-    font-size: 0.75rem;
-    font-weight: 600;
-  }
-  .divider::before,
-  .divider::after {
-    content: '';
-    flex: 1;
-    border-top: 1px solid var(--ctl-border);
-  }
   .state {
     margin: 0;
     padding: 3rem 1rem;
@@ -804,6 +840,16 @@
   .state a {
     color: var(--accent);
   }
+  .previous {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--muted);
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
+  .previous span { flex: 1; }
+  .previous .link { min-width: 44px; justify-content: center; }
   .composer {
     position: sticky;
     bottom: 0;
@@ -848,6 +894,7 @@
     outline-offset: 1px;
     border-color: var(--accent);
   }
+  .choices { display: flex; gap: 0.5rem; }
   .row {
     display: flex;
     flex-wrap: wrap; /* at twice the text size on a small phone */
@@ -867,6 +914,11 @@
   }
   .line:empty {
     flex-basis: 0;
+  }
+  @media (max-width: 480px) {
+    .composer .row { column-gap: 0.25rem; }
+    .composer .acts .btn { padding-inline: 0.75rem; }
+    .composer .line:not(:empty) { order: -1; flex-basis: 100%; }
   }
   .acts {
     display: flex;
@@ -902,6 +954,7 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
+  .acts .btn:not(.primary) { border-color: var(--muted); }
   .btn.primary {
     min-width: 5.5rem; /* Send and Stop keep one width */
     background: var(--accent);
@@ -923,6 +976,7 @@
   .older {
     align-self: center;
   }
+  a.link { display: inline-flex; align-items: center; }
   .link {
     font: inherit;
     font-weight: 600;

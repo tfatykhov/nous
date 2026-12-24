@@ -104,6 +104,9 @@ ROUTES = [
     ("POST", "/updates/read", {"ids": [1]}),
     ("GET", "/conversation/files/00000000-0000-4000-8000-000000000001", None),
     ("GET", "/conversation/views/0123456789ab/1", None),
+    ("GET", "/conversation/earlier?tz=UTC", None),
+    ("GET", "/conversation/days?tz=UTC&month=2026-03", None),
+    ("GET", "/conversation/messages?session=unknown", None),
     ("GET", "/conversation/messages", None),
     ("POST", "/conversation/files", {"text": "hello"}),
     ("POST", "/conversation/messages", {"text": "hello"}),
@@ -194,6 +197,8 @@ async def test_an_allowed_phone_reads_sends_stops_and_starts_anew(world) -> None
     assert (await call(world, "POST", "/conversation/new", {}, phone())).status_code == 202
     last = (await call(world, "GET", "/conversation/messages", None, phone())).json()["messages"][-1]
     assert (last["role"], last["origin"]) == ("new", "phone")
+    old = await call(world, "GET", "/conversation/earlier?tz=UTC", None, phone())
+    assert old.json()["conversations"][0]["session"] == page["messages"][0]["session"]
 
 
 async def settled_(world) -> None:

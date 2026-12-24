@@ -20,6 +20,7 @@ identity (the last text part grows).
 from __future__ import annotations
 
 import asyncio
+import calendar
 import contextlib
 import json
 import logging
@@ -29,11 +30,12 @@ import stat
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import unquote
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import String, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -43,7 +45,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from nous.api import chat_card, chat_chart, chat_files, chat_media, chat_screens
+from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media, chat_screens
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
 from nous.api.chat_steps import Steps, activity_name, interrupted
@@ -850,6 +852,7 @@ class OwnerChat:
         *,
         before: int | None = None,
         after: int | None = None,
+        session: str | None = None,
         seen: str | None = None,
         limit: int = 50,
         tables: bool = False,
@@ -869,7 +872,7 @@ class OwnerChat:
         is awaited after any waiting and before the read: a phone whose permission was taken back meanwhile gets
         ``Refused`` from it and no messages."""
         self._listen()
-        if after is not None and seen is not None:
+        if session is None and after is not None and seen is not None:
             if seen == self._rev:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._changed.wait(), WAIT_SECONDS)
@@ -884,6 +887,8 @@ class OwnerChat:
                 if recheck is not None:
                     await recheck()
         query = select(ChatMessage).where(self._mine, ChatMessage.status != "deleted").limit(limit + 1)
+        if session is not None:
+            query = query.where(ChatMessage.session_id == session)
         if not updates:
             query = query.where(ChatMessage.role != "result")
         if after is not None:
@@ -896,6 +901,7 @@ class OwnerChat:
             updates_rev = f"{self._epoch}-{self._updates_count}"
             rev, running = self._rev, dict(self._turns)  # before the read: what changes during it is the next answer
             async with self._db.session() as s:
+                start = await chat_history.start(s, self._settings.agent_id)
                 unread = await self.unread(s) if updates else None
                 rows = list((await s.execute(query)).scalars())
                 # A running reply is read from memory: a card it has just made is not in its row yet.
@@ -922,6 +928,7 @@ class OwnerChat:
         rows = rows[:limit] if after is not None else rows[:limit][::-1]
         return {
             "rev": rev,
+            "start": start,
             **({"unread": unread, "updates_rev": updates_rev} if updates else {}),
             "reset": False,
             "more": more,
@@ -1255,6 +1262,59 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
     async def view(request: Request) -> Response:
         return await chat.view(request.path_params["run_id"], request.path_params["n"])
 
+    def reading(handler: Callable[[Request], Awaitable[Response]]) -> Callable[[Request], Awaitable[Response]]:
+        async def checked(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except (Refused, BadId):
+                raise
+            except Exception as exc:
+                logger.warning("the owner's chat could not be read (%s)", type(exc).__name__)
+                return _refuse(503, "NOT_READ", "Nous could not read the chat. Try again.")
+
+        return while_on(checked)
+
+    def zone_of(request: Request) -> ZoneInfo:
+        try:
+            return ZoneInfo(request.query_params.get("tz", ""))
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            raise BadId("Choose a valid time zone.") from None
+
+    def day(value: str) -> date:
+        try:
+            if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                return date.fromisoformat(value)
+        except ValueError:
+            pass
+        raise BadId("Use a valid date in YYYY-MM-DD format.")
+
+    async def earlier(request: Request) -> JSONResponse:
+        zone = zone_of(request)
+        params = request.query_params
+        first = day(params["from"]) if "from" in params else None
+        last = day(params["to"]) if "to" in params else None
+        if first and last and first > last:
+            raise BadId("The first day must not be after the last day.")
+        try:
+            before, limit = _number(request, "before"), _number(request, "limit")
+        except ValueError:
+            raise BadId("before and limit must be whole numbers.") from None
+        limit = 30 if limit is None else min(max(limit, 1), PAGE_MAX)
+        async with chat._db.session() as s:
+            return JSONResponse(
+                await chat_history.earlier(s, chat._settings.agent_id, zone, first, last, before, limit)
+            )
+
+    async def days(request: Request) -> JSONResponse:
+        zone = zone_of(request)
+        try:
+            first = day(request.query_params.get("month", "") + "-01")
+        except BadId:
+            raise BadId("Use a valid month in YYYY-MM format.") from None
+        last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+        async with chat._db.session() as s:
+            return JSONResponse({"days": await chat_history.days(s, chat._settings.agent_id, zone, first, last)})
+
     async def read(request: Request) -> JSONResponse:
         """GET /conversation/messages"""
         try:
@@ -1264,26 +1324,21 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             return _refuse(400, "BAD_REQUEST", "before, after and limit must be whole numbers.")
         limit = 50 if limit is None else min(max(limit, 1), PAGE_MAX)
 
-        try:
-            page = await chat.page(
-                before=before,
-                after=after,
-                seen=request.query_params.get("seen"),
-                limit=limit,
-                tables=request.query_params.get("tables") == "1",
-                charts=request.query_params.get("charts") == "1",
-                files=request.query_params.get("files") == "1",
-                views=request.query_params.get("views") == "1",
-                updates=request.query_params.get("updates") == "1",
-                cards=request.query_params.get("cards") == "1",
-                media=request.query_params.get("media") == "1",
-                recheck=lambda: recheck(request, "/conversation/messages"),
-            )
-        except Refused:
-            raise
-        except Exception as exc:
-            logger.warning("the owner's chat could not be read (%s)", type(exc).__name__)
-            return _refuse(503, "NOT_READ", "Nous could not read the chat. Try again.")
+        page = await chat.page(
+            before=before,
+            after=after,
+            session=request.query_params.get("session"),
+            seen=request.query_params.get("seen"),
+            limit=limit,
+            tables=request.query_params.get("tables") == "1",
+            charts=request.query_params.get("charts") == "1",
+            files=request.query_params.get("files") == "1",
+            views=request.query_params.get("views") == "1",
+            updates=request.query_params.get("updates") == "1",
+            cards=request.query_params.get("cards") == "1",
+            media=request.query_params.get("media") == "1",
+            recheck=lambda: recheck(request, "/conversation/messages"),
+        )
         return JSONResponse(page)
 
     async def send(request: Request) -> JSONResponse:
@@ -1366,7 +1421,9 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         guard.chat_route("/updates", while_on(updates), methods=["GET"]),
         guard.chat_route("/updates/read", while_on(mark_read), methods=["POST"]),
         guard.chat_route("/updates/{id}", while_on(detail), methods=["GET"]),
-        guard.chat_route("/conversation/messages", while_on(read), methods=["GET"]),
+        guard.chat_route("/conversation/earlier", reading(earlier), methods=["GET"]),
+        guard.chat_route("/conversation/days", reading(days), methods=["GET"]),
+        guard.chat_route("/conversation/messages", reading(read), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(send), methods=["POST"]),
         guard.chat_route("/conversation/messages/{id}/stop", while_on(stop), methods=["POST"]),
         guard.chat_route("/conversation/new", while_on(new), methods=["POST"]),

@@ -86,7 +86,19 @@ export interface Pending {
   kept?: boolean;
 }
 
+export interface Conversation {
+  session: string;
+  first: number;
+  at: string;
+  messages: number;
+  title: string;
+  telegram: boolean;
+}
+
+const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1';
+
 interface Page {
+  start?: number;
   unread?: number;
   updates_rev?: string;
   rev: string;
@@ -124,6 +136,8 @@ export class Chat {
   updatesRev = $state('');
   about = $state<About | null>(null);
   messages = $state<Message[]>([]);
+  /** Follow pre-boundary replies without keeping their contents in the live chat. */
+  previous = $state<{ id: number; session: string; telegram: boolean }[]>([]);
   pending = $state<Pending[]>([]);
   /** Set by the reading loop only ('loading' when the screen starts it); whatever else fails makes it read again. */
   status = $state<Status>('loading');
@@ -148,6 +162,7 @@ export class Chat {
   private screen = new AbortController(); // ends a read of older messages when the chat leaves the screen
   private base = 0; // grows when the held page is replaced, so a late "older" answer is dropped
   private loadingOlder = false;
+  private start = 0;
   private pumping = false;
 
   constructor(opts: ChatOptions = {}) {
@@ -170,7 +185,7 @@ export class Chat {
 
   /** What a screen draws: the held messages, then what is still on its way. */
   get shown(): (Message | Pending)[] {
-    return [...this.messages, ...this.pending];
+    return [...this.messages.filter(m => m.role !== 'new'), ...this.pending];
   }
 
   /** The chat is on the screen: read, and follow the page's visibility. */
@@ -256,16 +271,31 @@ export class Chat {
   /** Lowest of: the highest id held (0 when empty), and one below the lowest reply still running. */
   private after(): number {
     const running = this.messages.filter((m) => m.status === 'running').map((m) => m.id - 1);
-    return Math.min(this.messages.at(-1)?.id ?? 0, ...running);
+    return Math.min(this.messages.at(-1)?.id ?? 0, ...running, ...this.previous.map(m => m.id - 1));
   }
 
   private async read(query: string, signal: AbortSignal): Promise<Page> {
-    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
+    const page = await this.call<Page>(`${messagesPath}${query ? '&' + query : ''}`, 'GET', undefined, signal);
     signal.throwIfAborted(); // the loop was stopped while this answer came in
     if (!Array.isArray(page?.messages) || typeof page.rev !== 'string') throw new Error('not a page');
     if (page.unread != null) this.unread = page.unread;
     if (page.updates_rev != null) this.updatesRev = page.updates_rev;
     return page;
+  }
+
+  earlier(params: URLSearchParams, signal: AbortSignal) {
+    return this.call<{ conversations: Conversation[]; more: boolean }>(`/conversation/earlier?${params}`, 'GET', undefined, signal);
+  }
+
+  days(tz: string, month: string, signal: AbortSignal) {
+    return this.call<{ days: Record<string, number> }>(`/conversation/days?${new URLSearchParams({ tz, month })}`, 'GET', undefined, signal);
+  }
+
+  // A snapshot never takes part in live polling, card state, unread counts or delivery receipts.
+  conversation(session: string, signal: AbortSignal, before?: number) {
+    const query = new URLSearchParams({ session });
+    if (before) query.set('before', String(before));
+    return this.call<Page>(`${messagesPath}&${query}`, 'GET', undefined, signal);
   }
 
   updates(before?: number, signal?: AbortSignal) {
@@ -365,10 +395,29 @@ export class Chat {
       this.base++;
       this.hasOlder = page.more;
       this.messages = [];
+      this.previous = [];
       // Accepted before the reset: if it is still there, the loop brings it. What did not get through stays the owner's.
       if (page.reset) this.pending = this.pending.filter((p) => p.state !== 'sent');
     }
+    if (page.start !== undefined && page.start !== this.start) {
+      this.start = page.start;
+      this.base++; // discard an outstanding older read across a boundary
+    }
+    // Match accepted sends even on a catch-up page that belongs entirely to the previous conversation.
     this.hold(page.messages);
+    if (this.start) {
+      // A catch-up read may span several pages. A reply leaves only when its own row ends.
+      const previous = new Map(this.previous.map(m => [m.id, m]));
+      for (const m of this.messages) {
+        if (m.id >= this.start) break;
+        if (m.role === 'assistant' && m.status === 'running' && m.session) {
+          previous.set(m.id, { id: m.id, session: m.session, telegram: m.origin === 'telegram' });
+        } else previous.delete(m.id);
+      }
+      this.previous = [...previous.values()];
+      this.messages = this.messages.filter(m => m.id >= this.start);
+      if (this.messages[0]?.id === this.start) this.hasOlder = false;
+    }
   }
 
   /** Only for an answer of the loop: a page of older messages can be from before a card was closed. */
@@ -396,9 +445,9 @@ export class Chat {
     const base = this.base;
     try {
       const page = await this.read(`before=${lowest}`, this.screen.signal);
-      if (base !== this.base) return; // a reset emptied the list meanwhile
-      this.take(page);
+      if (base !== this.base || (page.start !== undefined && page.start !== this.start)) return;
       if (!page.reset) this.hasOlder = page.more;
+      this.take(page);
       const running = page.messages.filter((m) => m.status === 'running');
       if (running.length > 0) {
         // It can have made a card since the loop's last answer, which then does not know it.

@@ -52,7 +52,7 @@ beforeEach(async () => {
   localStorage.clear();
   store.reset();
   store.connection = 'live';
-  Object.assign(chat, { messages: [], pending: [], unread: 0, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
+  Object.assign(chat, { messages: [], previous: [], pending: [], unread: 0, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
   location.hash = '#/chat';
   await new Promise((r) => setTimeout(r, 0));
   clock = 10_000;
@@ -153,7 +153,6 @@ describe('what the screen says', () => {
     [message({ status: 'failed' }), 'Failed'],
     [message({ status: 'interrupted' }), 'Cut off'],
     [message({ origin: 'telegram' }), 'Telegram'],
-    [message({ role: 'new', parts: [] }), 'New chat'],
     [message({ parts: [{ type: 'chart' }] }), 'This part cannot be shown here.'],
     [message({ role: 'result' }), 'text'],
   ])('a message (%#)', async (m, words) => {
@@ -1525,7 +1524,9 @@ describe('web media in the reply', () => {
       expect(screen.getByText(part.title)).toBeTruthy();
       expect(container.querySelector('.reply :is(img, iframe, video)')).toBeNull();
       if (host) {
-        await fireEvent.click(button(`Show ${part.kind} from ${host}: ${part.title}`));
+        const site = host === 'www.youtube-nocookie.com' ? 'YouTube' : host === 'player.vimeo.com' ? 'Vimeo' : host;
+        const action = part.kind === 'video' ? 'Play video' : 'Show picture';
+        await fireEvent.click(button(`${action} from ${site}: ${part.title}`));
         const element = container.querySelector('.reply :is(img, iframe, video)')!;
         expect(element.getAttribute('src')).toBe(src);
         if (part.kind === 'picture') {
@@ -1557,10 +1558,10 @@ describe('web media in the reply', () => {
   }
 
   it('requires separate presses even for the same address, and again on reload', async () => {
-    const { part, host } = examples[1];
+    const { part } = examples[1];
     const row = message({ parts: [part, part] });
     const { container, unmount } = await show([row]);
-    const gates = () => screen.getAllByRole('button', { name: `Show video from ${host}: ${part.title}` });
+    const gates = () => screen.getAllByRole('button', { name: `Play video from YouTube: ${part.title}` });
     expect(gates()).toHaveLength(2);
     await fireEvent.click(gates()[0]);
     expect(gates()).toHaveLength(1);
@@ -1573,5 +1574,152 @@ describe('web media in the reply', () => {
   it('never turns an unsafe scheme into a link or image', async () => {
     const { container } = await show([message({ parts: [{ ...examples[0].part, url: 'javascript:void(0)' }] })]);
     expect(container.querySelector('.reply :is(a, img, iframe, video)')).toBeNull();
+  });
+});
+
+describe('Earlier', () => {
+  const entry = { first: 5, session: 'past', title: 'Where to walk', at: '2026-03-05T18:30:00Z', messages: 2, telegram: true };
+  const page = (messages: Message[]) => ({ messages, more: false, rev: 'previous', reset: false });
+
+  it('shows an empty chat after New chat with the draft, waiting message and attachment intact', async () => {
+    const { container } = await show([message()]);
+    await type('draft');
+    const file = new File(['abc'], 'notes.txt', { type: 'text/plain' });
+    const saved: FilePart = { type: 'file', media_type: 'text/plain', size: 3, name: file.name, id: 'one', width: null, height: null };
+    vi.spyOn(chat, 'upload').mockResolvedValue(saved);
+    await fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [file] } });
+    chat.messages = [message({ role: 'new', parts: [] })];
+    await tick();
+    expect(screen.getByText(/No messages yet/)).toBeTruthy();
+    expect(container.querySelector('.list')!.textContent?.trim()).toBe('');
+    chat.pending = [{ clientId: 'wait', text: 'Waiting here', at: 1, state: 'failed', final: false, error: '' }];
+    chat.messages = [message({ origin: 'telegram', role: 'user' })];
+    await tick();
+    expect(field().value).toBe('draft');
+    expect(screen.getByText('Waiting here')).toBeTruthy();
+    expect(screen.getByText('notes.txt')).toBeTruthy();
+    vi.spyOn(chat, 'earlier').mockResolvedValue({ conversations: [], more: false });
+    await fireEvent.click(button('Earlier'));
+    expect(await screen.findByText('No earlier conversations yet.')).toBeTruthy();
+    await fireEvent.click(screen.getByText('Back to chat'));
+    expect(await screen.findByText('notes.txt')).toBeTruthy();
+    expect(field().value).toBe('draft');
+  });
+
+  it('uses browser Back and never offers chat actions or card answers in a past session', async () => {
+    vi.spyOn(chat, 'earlier').mockResolvedValue({ conversations: [entry], more: false });
+    const past = message({ parts: [
+      { type: 'text', text: 'Take the shaded path.' },
+      { type: 'card', state: 'open', title: 'Which day?', id: 'date' },
+      surface({ kind: 'approval_gate', title: 'Approve plan' }),
+    ] });
+    vi.spyOn(chat, 'conversation').mockResolvedValue(page([past, running()]));
+    const { container } = await show([message()]);
+    await type('tomorrow');
+    await fireEvent.click(button('Earlier'));
+    await fireEvent.click(await screen.findByText(entry.title));
+    expect(await screen.findByText('Not answered')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open in Cards' }).getAttribute('href')).toMatch(/^#\/s\//);
+    expect(button('Copy reply')).toBeTruthy();
+    expect(container.querySelector('textarea, form, .composer')).toBeNull();
+    expect(screen.queryByText('Stop')).toBeNull();
+    history.back();
+    await vi.waitFor(() => expect(location.hash).toBe('#/chat/earlier'));
+    await vi.waitFor(() => expect(screen.queryByText('Not answered')).toBeNull());
+    history.back();
+    expect(await screen.findByLabelText('Message')).toBeTruthy();
+    expect(field().value).toBe('tomorrow');
+  });
+
+  it('stops the previous reply by its own id and keeps the draft when it ends', async () => {
+    const stop = vi.spyOn(chat, 'stop').mockResolvedValue(true);
+    chat.previous = [{ id: 51, session: 'past', telegram: false }];
+    const { container } = await show([message({ role: 'new', origin: 'telegram', parts: [] })]);
+    await type('still typing');
+    expect(screen.getByText('Nous is still answering in the previous conversation.')).toBeTruthy();
+    expect(container.querySelector('.reply')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Show' }).getAttribute('href')).toBe('#/chat/earlier/past');
+    await fireEvent.click(button('Stop'));
+    expect(stop).toHaveBeenCalledWith(51);
+    expect(screen.getByText(/still answering/)).toBeTruthy();
+    chat.previous = [];
+    await tick();
+    expect(screen.queryByText(/still answering/)).toBeNull();
+    expect(field().value).toBe('still typing');
+  });
+
+  it('shows an earlier Telegram reply without offering a Stop the server would refuse', async () => {
+    chat.previous = [{ id: 52, session: 'past', telegram: true }];
+    vi.spyOn(chat, 'earlier').mockResolvedValue({ conversations: [entry], more: false });
+    const read = vi.spyOn(chat, 'conversation').mockResolvedValue(page([running()]));
+    await show();
+    expect(screen.getByText(/previous conversation\. This reply is for Telegram/)).toBeTruthy();
+    expect(screen.queryByText('Stop')).toBeNull();
+    await fireEvent.click(screen.getByRole('link', { name: 'Show' }));
+    await vi.waitFor(() => expect(read).toHaveBeenCalledWith('past', expect.any(AbortSignal), undefined));
+  });
+
+  it('retries offline reads and pages only within the chosen session', async () => {
+    const earliest = message({ role: 'user' });
+    const latest = message();
+    const list = vi.spyOn(chat, 'earlier')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ conversations: [entry], more: true })
+      .mockResolvedValueOnce({ conversations: [], more: false });
+    const read = vi.spyOn(chat, 'conversation')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ...page([latest]), more: true })
+      .mockResolvedValueOnce(page([earliest]));
+    const current = message();
+    await show([current]);
+    await fireEvent.click(button('Earlier'));
+    await fireEvent.click(await screen.findByText('Try again'));
+    await fireEvent.click(await screen.findByText('Show more'));
+    expect(list.mock.calls[2][0].get('before')).toBe(String(entry.first));
+    await fireEvent.click(screen.getByText(entry.title));
+    await fireEvent.click(await screen.findByText('Try again'));
+    await fireEvent.click(await screen.findByText('Show older messages'));
+    expect(read.mock.calls[2]).toEqual(['past', expect.any(AbortSignal), latest.id]);
+    expect(screen.getByRole('list', { name: 'Messages' }).textContent).toContain(earliest.parts[0].text);
+    expect(chat.messages).toEqual([current]);
+  });
+
+  it('ignores a stale list after choosing a day', async () => {
+    let finish!: (page: { conversations: (typeof entry)[]; more: boolean }) => void;
+    const list = vi.spyOn(chat, 'earlier')
+      .mockImplementationOnce(() => new Promise(resolve => finish = resolve))
+      .mockResolvedValueOnce({ conversations: [], more: false });
+    await show();
+    await fireEvent.click(button('Earlier'));
+    await fireEvent.click(await screen.findByText('Yesterday'));
+    expect(list.mock.calls[0][1].aborted).toBe(true);
+    const params = list.mock.calls[1][0];
+    expect(params.get('from')).toBe(params.get('to'));
+    finish({ conversations: [entry], more: false });
+    await tick();
+    expect(await screen.findByText('No conversations on these days.')).toBeTruthy();
+    expect(screen.queryByText(entry.title)).toBeNull();
+  });
+
+  it('selects a range on the keyboard, skips empty days and clears it', async () => {
+    const earlier = vi.spyOn(chat, 'earlier').mockResolvedValue({ conversations: [], more: false });
+    vi.spyOn(chat, 'days').mockImplementation(async (_tz, month) => ({ days: { [month + '-05']: 1, [month + '-08']: 2 } }));
+    await show();
+    await fireEvent.click(button('Earlier'));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Choose dates' }));
+    const first = await screen.findByRole('button', { name: /, 1 conversation$/ });
+    expect((screen.getByText('6') as HTMLButtonElement).disabled).toBe(true);
+    first.focus();
+    await fireEvent.click(first);
+    await fireEvent.keyDown(first, { key: 'ArrowRight' });
+    const end = screen.getByRole('button', { name: /, 2 conversations$/ });
+    expect(document.activeElement).toBe(end);
+    await fireEvent.click(end);
+    await fireEvent.click(button('Show conversations'));
+    expect(earlier.mock.calls.at(-1)![0].get('from')).toMatch(/-05$/);
+    expect(earlier.mock.calls.at(-1)![0].get('to')).toMatch(/-08$/);
+    expect(await screen.findByText('No conversations on these days.')).toBeTruthy();
+    await fireEvent.click(button('Show all'));
+    expect(earlier.mock.calls.at(-1)![0].has('from')).toBe(false);
   });
 });
