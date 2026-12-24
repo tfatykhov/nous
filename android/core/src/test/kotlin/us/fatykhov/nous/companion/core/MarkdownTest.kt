@@ -231,6 +231,13 @@ class MarkdownTest {
         assertEquals(listOf(Text("empty")), Markdown.parseInline("[empty]()"))
     }
 
+    @Test fun a_quote_is_copied_as_on_the_web() {
+        for (case in Json.parseToJsonElement(java.io.File(RepoFiles.chatCases, "quotes.json").readText()).jsonArray.map { it.jsonObject }) {
+            val quote = Markdown.parse(case.getValue("markdown").jsonPrimitive.content, quotes = true).single() as Block.Quote
+            assertEquals(case.getValue("copy").jsonPrimitive.content, quote.blocks.copied())
+        }
+    }
+
     @Test fun what_is_copied_has_the_words_without_the_marks() {
         val quote = Markdown.parse("""
             > ## The *kiln*

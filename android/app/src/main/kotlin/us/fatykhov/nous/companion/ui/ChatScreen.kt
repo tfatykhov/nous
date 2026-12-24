@@ -4,11 +4,13 @@ import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -37,6 +39,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layoutBounds
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -79,6 +82,7 @@ fun ChatScreen(graph: AppGraph, place: ChatPlace, openCard: (String) -> Unit, op
     ChatScreen(graph, { graph.chat }, place, openCard, openCards, openSettings)
 
 /** The conversation, read while it is on screen. [chat] is asked anew for every value that is shown, or a change would not be seen. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, openCard: (String) -> Unit, openCards: () -> Unit, openSettings: () -> Unit) {
     // While the phone is being removed its token may still work, and what was deleted must not come back.
@@ -95,7 +99,9 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     }
     Box {
         Column(Modifier.fillMaxSize()) {
-            TopBar(
+            // On a phone on its side the keyboard leaves room for the field or for the heading, not for both.
+            val low = LocalHead.current != Head.BAR && WindowInsets.isImeVisible && LocalWindowInfo.current.containerDpSize.height < 480.dp
+            if (!low) TopBar(
                 "Chat",
                 connectionOf(state),
                 Refusal.NOT_PAIRED.takeIf { state == ChatState.NOT_PAIRED },
