@@ -72,7 +72,8 @@
     <p role="status">{label ? 'Answered: ' + label : 'No longer open'}</p>
   </div>
 {:else}
-  <form bind:this={form} aria-label={card.title} aria-busy={sending} onsubmit={(e) => e.preventDefault()}>
+  <form bind:this={form} aria-label={'Quick question: ' + card.title} aria-busy={sending} onsubmit={(e) => e.preventDefault()}>
+    <span class="kind">Quick question</span>
     <strong>{card.title}</strong>
     {#if card.text}<p>{card.text}</p>{/if}
     {#each card.fields as field (field.id)}
@@ -120,12 +121,11 @@
     width: min(100%, 28rem);
     box-sizing: border-box;
     padding: 1rem;
-    background: var(--surface);
-    border: var(--card-border);
-    box-shadow: var(--card-shadow);
+    border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow-wrap: anywhere;
   }
+  .kind { margin-bottom: -0.5rem; color: var(--muted); font-size: 0.875rem; }
   strong { font-size: 1.125rem; line-height: 1.3; }
   p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
   form strong + p { margin-top: -0.5rem; }
@@ -161,16 +161,14 @@
     font: inherit;
     font-size: 0.9375rem;
     font-weight: 500;
-    background: var(--ctl-bg);
-    border: 1px solid var(--ctl-border);
+    background: transparent;
+    border: 1px solid var(--muted);
     border-radius: var(--ctl-radius);
     color: var(--text);
     cursor: pointer;
     overflow-wrap: anywhere;
   }
-  button:first-child { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-  button:hover:enabled { border-color: var(--accent); }
-  button:first-child:hover:enabled { background: var(--accent-dim); }
+  button:hover:enabled { border-color: var(--text); }
   button:disabled { opacity: 0.55; cursor: wait; }
   :is(button, select, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

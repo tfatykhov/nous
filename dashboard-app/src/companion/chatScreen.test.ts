@@ -1422,6 +1422,13 @@ describe('updates', () => {
 describe('a quick question inside a reply', () => {
   const [pick, form] = fixture('cards.json');
 
+  it('names the question before its title and keeps the offered choices in order', async () => {
+    await show([message({ parts: [pick.part] })]);
+    const question = screen.getByRole('form', { name: 'Quick question: ' + pick.part.title });
+    expect(question.firstElementChild?.textContent).toBe('Quick question');
+    expect([...question.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Tuesday', 'Thursday']);
+  });
+
   it('keeps the still sign and the draft about a report separate from a card answer', async () => {
     location.hash = '#/updates/18';
     vi.spyOn(chat, 'report').mockResolvedValue(fixture('updates.json').detail);
@@ -1482,6 +1489,7 @@ describe('a quick question inside a reply', () => {
       const status = container.querySelector('.reply [role="status"]')!;
       expect(status.textContent).toBe(line);
       expect(status.previousElementSibling?.textContent).toBe(pick.part.title);
+      expect(screen.queryByText('Quick question')).toBeNull();
       expect(container.querySelector('.reply form')).toBeNull();
     },
   );

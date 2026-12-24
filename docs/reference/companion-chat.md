@@ -192,6 +192,8 @@ Send `cards=1` on every read for a `card` part. Other clients and Telegram get t
 buttons as text. See [the shared examples](../../tests/fixtures/chat/cards.json) for exact parts, requests and answers.
 These questions appear only in the reply. They have no surface, alert or approval authority.
 
+For open questions put “Quick question” above the title in muted text, on the page with a thin rounded border, no shadow and equally styled outline buttons.
+
 Render the title, optional text, labels and options as plain text. A card has one to four buttons and up to four
 fields. Use the supplied ids for the button and field keys. Initialize fields from `start` when present. A text value
 is one nonblank line of up to 200 characters, a date is `YYYY-MM-DD`, a choice is one zero-based index, and ticks are
