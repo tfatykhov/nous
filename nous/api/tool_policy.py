@@ -502,7 +502,12 @@ def grant_refusal(name: str) -> str | None:
     cls = tool_class(name)
     if cls is None:
         return "unclassified"
-    if name in INTERNAL_ONLY_EXTRA_TOOLS or name in ("submit_final_report", "show_chart", "ask_with_card"):
+    if name in INTERNAL_ONLY_EXTRA_TOOLS or name in (
+        "submit_final_report",
+        "show_chart",
+        "show_web_media",
+        "ask_with_card",
+    ):
         return "harness"
     if name in INTERNAL_ONLY_DENYLIST or name in INTERNAL_ONLY_SPAWN_TOOLS:
         return "never"
@@ -554,7 +559,11 @@ def internal_only_allowed(
         return False
     if name in MEMBER_ONLY_TOOLS and ctx.team_task is None:  # F124: for a team member's run
         return False
-    if name in INTERNAL_ONLY_DENYLIST or name in INTERNAL_ONLY_EXTRA_TOOLS or name in ("show_chart", "ask_with_card"):
+    if (
+        name in INTERNAL_ONLY_DENYLIST
+        or name in INTERNAL_ONLY_EXTRA_TOOLS
+        or name in ("show_chart", "ask_with_card", "show_web_media")
+    ):
         return False
     if name in INTERNAL_ONLY_SPAWN_TOOLS:
         return ctx.kind == "continuation" and not ctx.spawn_blocked

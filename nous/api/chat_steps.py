@@ -28,6 +28,7 @@ _WORDS = {
         "Worked with files",
         ("read_file", "write_file", "read_goal_file", "box_keep", "ingest_document"),
     ),
+    "media": ("Preparing web media", "Prepared web media", ("show_web_media",)),
     "chart": ("Drawing a chart", "Drew a chart", ("show_chart",)),
     "card": ("Building a card", "Built a card", ("compose_surface", "push_surface", "ask_with_card")),
     "send": ("Sending a file", "Sent a file", ("send_file",)),

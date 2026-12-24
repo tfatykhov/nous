@@ -207,10 +207,22 @@ as for `closed`. For `answered`, show “Answered” followed by the button labe
 can contain only the owner's message. Match its reserved `client_id` of `card:<uuid>` to the held question and use
 the text part's `answer` as the label. This also supersedes local expiry.
 
+## Pictures and videos from the web
+
+Request `media=1` on each read for `web_media` parts with `kind` (`picture` or `video`), `title`, `site` and `url`.
+Other clients and Telegram get a text part with the title and address. The server inspects the HTTPS address as
+text. It makes no DNS lookup or fetch. The source site and the host of an embedded player can differ.
+
+Wait for a separate press on each item before making any request, including for a thumbnail. Ask again on reload.
+The [shared examples](../../tests/fixtures/chat/web-media.json) give the button host and the actual destination.
+YouTube and Vimeo use the same fixed embeds as the companion video view. Direct MP4 and WebM clips play in the
+reply. A picture can open in the large viewer. For an unsupported video (`src` is null) or a failed load, offer
+a link to the original site in a new tab with `rel="noopener noreferrer"`.
+
 ## Charts
 
 Send `charts=1` on every read to receive charts, including in older messages and replies made for Telegram. The web
-client also requests tables, files, quick questions, views and updates. Without exactly `charts=1`, a chart becomes a text part with its title
+client also requests tables, files, quick questions, web media, views and updates. Without exactly `charts=1`, a chart becomes a text part with its title
 and a Markdown table. Only `tables=1` keeps that table. A client that sends neither option sees a list.
 
 ```json

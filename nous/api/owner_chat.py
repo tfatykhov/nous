@@ -43,7 +43,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from nous.api import chat_card, chat_chart, chat_files, chat_screens
+from nous.api import chat_card, chat_chart, chat_files, chat_media, chat_screens
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
 from nous.api.chat_steps import Steps, activity_name, interrupted
@@ -104,6 +104,7 @@ class Turn:
     stopped: bool = False  # by the owner
     finished: bool = False  # its end is being saved
     card_shown: bool = False
+    media_shown: int = 0
     file_shown: bool = False  # the current send already placed a part in the reply
 
     def write(self, text: str) -> None:
@@ -528,7 +529,7 @@ class OwnerChat:
         return ChatDelivery(True, save, view, screens)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
-        """Only an admitted chat turn supplies this tool. POST /chat has no event stream to follow."""
+        """Only an admitted chat turn supplies these tools. POST /chat has no event stream to follow."""
 
         return self._tools(turn, streaming=streaming)
 
@@ -557,7 +558,18 @@ class OwnerChat:
                 return chat_card.lines(card), False
             return "Shown. The owner's answer comes as their next message.", False
 
+        async def show_web_media(**data: Any) -> tuple[str, bool]:
+            if turn.media_shown >= 6:
+                return "Show at most six pictures or videos in one reply.", True
+            try:
+                media = chat_media.normalize(data)
+            except ValueError as exc:
+                return str(exc), True
+            turn.media_shown += 1
+            return (chat_media.lines(media) if telegram else "Shown."), False
+
         return {
+            "show_web_media": (chat_media.SCHEMA, show_web_media),
             "show_chart": (chat_chart.SCHEMA, show_chart if telegram else chat_chart.for_app),
             "ask_with_card": (chat_card.SCHEMA, ask_with_card),
         }
@@ -604,11 +616,12 @@ class OwnerChat:
             text_ends = True
         elif (
             event.type == "tool_end"
-            and event.tool_name == "ask_with_card"
+            and event.tool_name in ("ask_with_card", "show_web_media")
             and not event.is_error
             and turn.origin != "telegram"
         ):
-            turn.parts.append(chat_card.part(event.tool_input))
+            make = chat_card.part if event.tool_name == "ask_with_card" else chat_media.normalize
+            turn.parts.append(make(event.tool_input))
             turn.new_paragraph = text_ends = True
         elif event.type == "tool_run" and event.tool_name == "send_file":
             turn.file_shown = False
@@ -838,6 +851,7 @@ class OwnerChat:
         views: bool = False,
         updates: bool = False,
         cards: bool = False,
+        media: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -917,6 +931,7 @@ class OwnerChat:
                     views,
                     updates,
                     answers if cards else None,
+                    media,
                 )
                 for row in rows
             ],
@@ -978,7 +993,10 @@ def _shown_part(
     charts: bool,
     files: bool,
     answers: dict[str, str] | None = None,
+    media: bool = False,
 ) -> dict[str, Any]:
+    if part["type"] == "web_media" and not media:
+        return {"type": "text", "text": chat_media.lines(part)}
     if part["type"] == "card":
         if answers is None:
             return {"type": "text", "text": chat_card.lines(part)}
@@ -1014,6 +1032,7 @@ def _message(
     views: bool,
     updates: bool = False,
     answers: dict[str, str] | None = None,
+    media: bool = False,
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -1025,7 +1044,7 @@ def _message(
             activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
-    shown = [_shown_part(row.role, part, states, tables, charts, files, answers) for part in parts]
+    shown = [_shown_part(row.role, part, states, tables, charts, files, answers, media) for part in parts]
     if not updates:
         shown = [part for part in shown if part["type"] != "about"]
     if row.role == "user" and not files and len(shown) > 1 and not any(p["type"] == "about" for p in shown):
@@ -1251,6 +1270,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 views=request.query_params.get("views") == "1",
                 updates=request.query_params.get("updates") == "1",
                 cards=request.query_params.get("cards") == "1",
+                media=request.query_params.get("media") == "1",
                 recheck=lambda: recheck(request, "/conversation/messages"),
             )
         except Refused:

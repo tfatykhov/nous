@@ -121,6 +121,7 @@ PINNED: MappingProxyType[str, str] = MappingProxyType(
         **dict.fromkeys(sorted(FORCED_TOOLS), "A harness step can require it."),
         **dict.fromkeys(sorted(HARNESS_TOOLS), "The harness adds it to a turn to end or record that turn."),
         "ask_with_card": "The owner chat uses it to ask for a choice or a short form.",
+        "show_web_media": "The owner chat uses it to offer a picture or video from the web.",
         "show_chart": "The owner chat uses it to display numbers in a reply.",
     }
 )

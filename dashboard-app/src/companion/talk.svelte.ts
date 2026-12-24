@@ -260,7 +260,7 @@ export class Chat {
   }
 
   private async read(query: string, signal: AbortSignal): Promise<Page> {
-    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
+    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
     signal.throwIfAborted(); // the loop was stopped while this answer came in
     if (!Array.isArray(page?.messages) || typeof page.rev !== 'string') throw new Error('not a page');
     if (page.unread != null) this.unread = page.unread;

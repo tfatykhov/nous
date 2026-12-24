@@ -82,6 +82,7 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     "db_query": _reach(_READ, private=True, out=False),
     # injected via extra_tools in hardened subtasks
     "ask_with_card": _reach(_READ, private=False, out=False),  # owner chat only
+    "show_web_media": _reach(_READ, private=False, out=False),  # owner chat only
     "show_chart": _reach(_READ, private=False, out=False),  # owner chat only
     "submit_final_report": _reach(_READ, private=False, out=False),
     # local writes — compensable where a compensator exists. heartbeat_check_manage

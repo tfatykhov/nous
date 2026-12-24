@@ -1438,3 +1438,62 @@ describe('a quick question inside a reply', () => {
     },
   );
 });
+
+describe('web media in the reply', () => {
+  const examples = fixture('web-media.json');
+  for (const { part, host, src } of examples) {
+    it('names only the destination and waits before loading ' + part.title, async () => {
+      const { container } = await show([message({ parts: [part] })]);
+      expect(screen.getByText(part.title)).toBeTruthy();
+      expect(container.querySelector('.reply :is(img, iframe, video)')).toBeNull();
+      if (host) {
+        await fireEvent.click(button(`Show ${part.kind} from ${host}: ${part.title}`));
+        const element = container.querySelector('.reply :is(img, iframe, video)')!;
+        expect(element.getAttribute('src')).toBe(src);
+        if (part.kind === 'picture') {
+          const modal = container.querySelector('dialog')!;
+          modal.showModal = () => modal.setAttribute('open', '');
+          await fireEvent.load(element);
+          expect(screen.getByRole('dialog', { name: part.title })).toBe(modal);
+          await fireEvent.error(element);
+        } else if (src.includes('youtube-nocookie') || src.includes('vimeo')) {
+          expect(element.tagName).toBe('IFRAME');
+          expect(element.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox');
+          expect(element.getAttribute('allow')).toBe('encrypted-media; picture-in-picture; fullscreen');
+          expect(element.getAttribute('referrerpolicy')).toBe('strict-origin-when-cross-origin');
+          expect(element.getAttribute('loading')).toBe('lazy');
+          expect(element.hasAttribute('allowfullscreen')).toBe(true);
+          return;
+        } else {
+          expect(element.tagName).toBe('VIDEO');
+          expect(element.hasAttribute('controls')).toBe(true);
+          expect(element.hasAttribute('playsinline')).toBe(true);
+          await fireEvent.error(element);
+        }
+      }
+      const link = screen.getByRole('link', { name: 'Open ' + part.site });
+      expect(link.getAttribute('href')).toBe(part.url);
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    });
+  }
+
+  it('requires separate presses even for the same address, and again on reload', async () => {
+    const { part, host } = examples[1];
+    const row = message({ parts: [part, part] });
+    const { container, unmount } = await show([row]);
+    const gates = () => screen.getAllByRole('button', { name: `Show video from ${host}: ${part.title}` });
+    expect(gates()).toHaveLength(2);
+    await fireEvent.click(gates()[0]);
+    expect(gates()).toHaveLength(1);
+    expect(container.querySelectorAll('iframe')).toHaveLength(1);
+    unmount();
+    await show([row]);
+    expect(gates()).toHaveLength(2);
+  });
+
+  it('never turns an unsafe scheme into a link or image', async () => {
+    const { container } = await show([message({ parts: [{ ...examples[0].part, url: 'javascript:void(0)' }] })]);
+    expect(container.querySelector('.reply :is(a, img, iframe, video)')).toBeNull();
+  });
+});

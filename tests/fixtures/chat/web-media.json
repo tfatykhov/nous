@@ -1,0 +1,104 @@
+[
+  {
+    "input": {
+      "kind": "picture",
+      "title": "The estuary",
+      "url": "https://images.example.org/tide.jpg"
+    },
+    "part": {
+      "type": "web_media",
+      "kind": "picture",
+      "title": "The estuary",
+      "url": "https://images.example.org/tide.jpg",
+      "site": "images.example.org"
+    },
+    "fallback": "The estuary\nhttps://images.example.org/tide.jpg",
+    "host": "images.example.org",
+    "src": "https://images.example.org/tide.jpg"
+  },
+  {
+    "input": {
+      "kind": "video",
+      "title": "Tides in a minute",
+      "url": "https://youtu.be/Abcd1234_ef"
+    },
+    "part": {
+      "type": "web_media",
+      "kind": "video",
+      "title": "Tides in a minute",
+      "url": "https://youtu.be/Abcd1234_ef",
+      "site": "youtu.be"
+    },
+    "fallback": "Tides in a minute\nhttps://youtu.be/Abcd1234_ef",
+    "host": "www.youtube-nocookie.com",
+    "src": "https://www.youtube-nocookie.com/embed/Abcd1234_ef"
+  },
+  {
+    "input": {
+      "kind": "video",
+      "title": "Walking by the sea",
+      "url": "https://vimeo.com/1234567"
+    },
+    "part": {
+      "type": "web_media",
+      "kind": "video",
+      "title": "Walking by the sea",
+      "url": "https://vimeo.com/1234567",
+      "site": "vimeo.com"
+    },
+    "fallback": "Walking by the sea\nhttps://vimeo.com/1234567",
+    "host": "player.vimeo.com",
+    "src": "https://player.vimeo.com/video/1234567?dnt=1"
+  },
+  {
+    "input": {
+      "kind": "video",
+      "title": "Shoreline",
+      "url": "https://video.example.org/shore.webm"
+    },
+    "part": {
+      "type": "web_media",
+      "kind": "video",
+      "title": "Shoreline",
+      "url": "https://video.example.org/shore.webm",
+      "site": "video.example.org"
+    },
+    "fallback": "Shoreline\nhttps://video.example.org/shore.webm",
+    "host": "video.example.org",
+    "src": "https://video.example.org/shore.webm"
+  },
+  {
+    "input": {
+      "kind": "video",
+      "title": "At the harbour",
+      "url": "https://video.example.org/harbour.MP4?a=b"
+    },
+    "part": {
+      "type": "web_media",
+      "kind": "video",
+      "title": "At the harbour",
+      "url": "https://video.example.org/harbour.MP4?a=b",
+      "site": "video.example.org"
+    },
+    "fallback": "At the harbour\nhttps://video.example.org/harbour.MP4?a=b",
+    "host": "video.example.org",
+    "src": "https://video.example.org/harbour.MP4?a=b"
+  },
+  {
+    "input": {
+      "kind": "video",
+      "title": "A day at sea",
+      "url": "https://video.example.org/watch/sea"
+    },
+    "part": {
+      "type": "web_media",
+      "kind": "video",
+      "title": "A day at sea",
+      "url": "https://video.example.org/watch/sea",
+      "site": "video.example.org"
+    },
+    "fallback": "A day at sea\nhttps://video.example.org/watch/sea",
+    "host": null,
+    "src": null
+  }
+]

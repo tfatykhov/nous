@@ -8,6 +8,7 @@
   // talk.svelte.ts; this is the screen. The rules of the format are in docs/reference/companion-chat.md.
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import Text from './catalog/Text.svelte';
+  import WebMedia, { type MediaPart } from './WebMedia.svelte';
   import QuickCard, { type CardPart } from './QuickCard.svelte';
   import ChatFile, { type FilePart } from './ChatFile.svelte';
   import BrowserView, { pictureName, pictures, pictureUrl, shows, type Picture } from './BrowserView.svelte';
@@ -485,6 +486,10 @@
             {#each m.parts as part, i (i)}
               {#if part.type === 'text'}
                 <Text surfaceId="" tables streaming={m.status === 'running' && i === m.parts.length - 1} comp={{ id: `m${m.id}-${i}`, component: 'Text', text: part.text ?? '' }} />
+              {:else if part.type === 'web_media'}
+                {#key part.url}
+                  <WebMedia media={part as MediaPart} />
+                {/key}
               {:else if part.type === 'card'}
                 {#key part.id}
                   <QuickCard card={part as CardPart} message={m.id} answer={answers.get(String(part.id))} />
