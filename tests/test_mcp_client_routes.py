@@ -243,6 +243,7 @@ async def test_a_missing_or_wrong_header_is_403_and_the_right_one_is_200(make_en
     ok = await _req(env, "GET", "/integrations/mcp/servers")
     assert ok.status_code == 200 and ok.json() == {
         "ceilings": {"pinned_servers": False, "background_servers": False}, "tools_per_server": 60,
+        "schema_max_chars": 20_000,
         "secrets_available": False, "oauth_available": False, "servers": [],
     }
     created = await _add(env, tools={"search": "allow"})
@@ -846,6 +847,28 @@ def _expected_hash(tools: list[Tool]) -> str:
     )
     canonical = json.dumps(items, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+async def test_schema_limit_changes_probe_and_plan_without_changing_the_listing_digest(make_env):
+    env = await make_env(mcp_client_schema_max_chars=8000)
+    remote = env.remotes.by_url[ALPHA]
+    remote.tools = [_tool("wide", schema={"type": "object", "title": "x" * 9000})]
+    probe = {"name": "alpha", "url": ALPHA}
+    before = (await _req(env, "POST", "/integrations/mcp/probe", probe)).json()
+    assert "The limit is 8,000" in before["tools"][0]["skip_reason"]
+    env.settings.mcp_client_schema_max_chars = 20_000
+    after = (await _req(env, "POST", "/integrations/mcp/probe", probe)).json()
+    assert after["definitions_sha256"] == before["definitions_sha256"] == _expected_hash(remote.tools)
+    assert after["tools"][0]["skip_reason"] is None
+    created = await _add(env, tools={"wide": "allow"}, expected_definitions_sha256=before["definitions_sha256"])
+    assert created.status_code == 201
+    env.settings.mcp_client_schema_max_chars = 8000
+    await env.manager.reload()
+    listing = (await _req(env, "GET", "/integrations/mcp/servers")).json()
+    assert listing["schema_max_chars"] == 8000
+    tool = listing["servers"][0]["tools"][0]
+    assert not tool["registered"] and tool["permission"] == "allow"
+    assert tool["skip_reason"] == before["tools"][0]["skip_reason"]
 
 
 async def test_the_definitions_hash_makes_a_changed_listing_a_409_that_stores_nothing(make_env):

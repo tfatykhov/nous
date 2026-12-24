@@ -19,14 +19,14 @@ from jsonschema import SchemaError
 from jsonschema.validators import Draft202012Validator
 
 from nous.api.tool_classes import MCP_TOOL_PREFIX
-from nous.config import Settings
+from nous.config import MCP_SCHEMA_MAX_CHARS, MCP_SCHEMA_MIN_CHARS, Settings
 from nous.mcp_client.images import OutsideImage, prepare_image
 from nous.resource_link_privacy import remember_resource_links
 
 TOOL_NAME_MAX_CHARS = 64  # the model API's limit on a tool name
 DESCRIPTION_MAX_CHARS = 1000
 SCHEMA_STRING_MAX_CHARS = 500  # one description, title or enum string inside an input schema
-SCHEMA_MAX_CHARS = 8000  # the registered input schema, serialized (serialize_schema)
+SCHEMA_MAX_CHARS: int = Settings.model_fields["mcp_client_schema_max_chars"].default
 # The default number of registered tools of one server (the rest are skipped); the running client reads the owner's
 # value, Settings.mcp_client_tools_per_server, at each plan.
 TOOLS_PER_SERVER: int = Settings.model_fields["mcp_client_tools_per_server"].default
@@ -73,6 +73,17 @@ class PreparedTool:
     name: str | None
     schema: dict[str, Any] | None  # the registered schema, its "description" included
     problem: str | None
+    # When two tool names map to the same model name, keep the one available at the lower setting.
+    minimum_limit: int = MCP_SCHEMA_MIN_CHARS
+
+
+def preferred_sources(candidates: Iterable[tuple[str, str, PreparedTool]]) -> dict[str, tuple[str, str]]:
+    """Resolve model name collisions by the first limit at which each tool fits, then by name."""
+    sources: dict[str, tuple[str, str]] = {}
+    for server, tool, prepared in sorted(candidates, key=lambda row: (row[2].minimum_limit, row[0], row[1])):
+        if prepared.name and prepared.schema is not None:
+            sources.setdefault(prepared.name, (server, tool))
+    return sources
 
 
 def tool_name(server: str, tool: str) -> str | None:
@@ -229,10 +240,22 @@ def input_schema_ok(schema: Any) -> bool:
     return True
 
 
-def prepare_tool(server: str, tool: str, description: str, input_schema: Any) -> PreparedTool:
+def _too_large(name: str, size: int, limit: int) -> PreparedTool:
+    hint = (
+        "You can raise it in Settings under Models, turns and tools."
+        if size <= MCP_SCHEMA_MAX_CHARS
+        else f"The highest limit in Settings is {MCP_SCHEMA_MAX_CHARS:,} characters."
+    )
+    reason = f"Its input description is {size:,} characters long. The limit is {limit:,}. {hint}"
+    return PreparedTool(name, None, reason)
+
+
+def prepare_tool(
+    server: str, tool: str, description: str, input_schema: Any, *, limit: int = SCHEMA_MAX_CHARS
+) -> PreparedTool:
     """A stored tool as the model would be offered it: the name (``tool_name``) and the schema (``clean_schema`` of
     the server's, with the ``clean_description`` description), or the reason it is not registered (the seed prints
-    it): a name that cannot be built, a schema over ``SCHEMA_MAX_CHARS`` serialized (checked before the cleaning walk
+    it): a name that cannot be built, a schema over ``limit`` serialized (checked before the cleaning walk
     too, so a huge schema costs no walk), a key or an exact value (``clean_schema``) that cleaning would change, one
     ``input_schema_ok`` refuses or cannot check (a ``$schema`` that is not text included), one nested too deeply to
     read, or an argument starting with ``_``. Never raises for a hostile schema."""
@@ -244,11 +267,14 @@ def prepare_tool(server: str, tool: str, description: str, input_schema: Any) ->
     if not isinstance(input_schema.get("$schema", ""), str):
         return PreparedTool(name, None, "its input schema cannot be checked")
     try:
-        if len(serialize_schema(input_schema)) > SCHEMA_MAX_CHARS:
-            return PreparedTool(name, None, f"its input schema is over {SCHEMA_MAX_CHARS} characters")
+        limit = min(limit, MCP_SCHEMA_MAX_CHARS)
+        raw_size = len(serialize_schema(input_schema))
+        if raw_size > limit:
+            return _too_large(name, raw_size, limit)
         schema = {**clean_schema(input_schema), "description": clean_description(server, description)}
-        if len(serialize_schema(schema)) > SCHEMA_MAX_CHARS:
-            return PreparedTool(name, None, f"its input schema is over {SCHEMA_MAX_CHARS} characters")
+        size = len(serialize_schema(schema))
+        if size > limit:
+            return _too_large(name, size, limit)
         if not input_schema_ok(schema):
             return PreparedTool(name, None, "its input schema is not one the model API accepts")
     except SchemaRefused as exc:
@@ -259,7 +285,7 @@ def prepare_tool(server: str, tool: str, description: str, input_schema: Any) ->
         return PreparedTool(name, None, "its input schema cannot be checked")
     if has_reserved_property(schema):
         return PreparedTool(name, None, "it declares an argument starting with '_'")
-    return PreparedTool(name, schema, None)
+    return PreparedTool(name, schema, None, max(MCP_SCHEMA_MIN_CHARS, raw_size, size))
 
 
 def _clean_result_text(text: str) -> str:

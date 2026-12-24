@@ -39,6 +39,9 @@ RECALL_DEEP_LEGS = (
 RECALL_DEEP_ITEM_TYPES = ("episode", "fact", "procedure", "censor", "decision", "chunk")
 RECALL_DEEP_SECTIONS = ("heart", "graph_decisions", "brain_decisions")
 
+MCP_SCHEMA_MIN_CHARS = 8_000
+MCP_SCHEMA_MAX_CHARS = 32_000
+
 # NOUS_GITHUB_DEFAULT_REPO: an owner/repo pair, the same charset typed_checks.py accepts for a PR check's repo.
 DEFAULT_GITHUB_REPO = "tfatykhov/nous"
 _GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -1497,8 +1500,16 @@ class Settings(BaseSettings):
         ge=1,
         le=200,
         description=(
-            "Tools of one MCP server in use; the rest are skipped in name order. Each tool in use adds its definition "
-            "to every model call, so a higher number costs more per call."
+            "Tools in use on one server, in name order. More tools can use more tokens on each model call."
+        ),
+    )
+    mcp_client_schema_max_chars: int = Field(
+        default=20_000,
+        ge=MCP_SCHEMA_MIN_CHARS,
+        le=MCP_SCHEMA_MAX_CHARS,
+        description=(
+            "Nous sends the full description on each call that offers the tool, "
+            "so longer descriptions use more tokens unless the model loads them on demand."
         ),
     )
     # Comma list of host names the client's address guard lets reach a private, loopback or link-local address.

@@ -93,6 +93,7 @@ from nous.mcp_client.bridge import (
     error_class,
     flatten_result,
     holds_credential,
+    preferred_sources,
     prepare_tool,
     result_chars,
     safe_error,
@@ -793,12 +794,13 @@ class McpClientManager:
         A tool registers when its server is enabled and inside the pin (when one is set), its server's stored
         credential (when it has one) opens, ``prepare_tool`` accepts it, its permission is ``allow``, the pin (when
         set) lists it, no other tool holds its name (one registered by anything but this manager, or one before it in
-        sorted ``(server, tool)`` order), and its server has fewer than ``mcp_client_tools_per_server`` (the owner's
+        ``preferred_sources`` order), and its server has fewer than ``mcp_client_tools_per_server`` (the owner's
         setting, read at each call) tools before it. The reasons are checked in that order; the first one that applies
         is the tool's ``reason``. ``prepare_tool`` runs for every tool, so a denied tool also shows what the model would
         be offered."""
         secrets = secrets or {}
         cap = self._settings.mcp_client_tools_per_server
+        limit = self._settings.mcp_client_schema_max_chars
         unusable = {
             config.name: problem
             for config, _tools in rows
@@ -806,13 +808,13 @@ class McpClientManager:
         }
         first: dict[tuple[str, str], tuple[str, str] | None] = {}  # (server, tool) -> (skip, reason), None: a candidate
         prepared_of: dict[tuple[str, str], PreparedTool] = {}
-        candidates: list[tuple[str, str, str]] = []  # (server, tool, registered name)
+        candidates: list[tuple[str, str, PreparedTool]] = []
         for config, tools in rows:
             server_reason = self._server_ceiling(config)
             pin = self._pins.get(config.name) if self._pins is not None else None
             for tool in tools:
                 key = (config.name, tool.tool)
-                prepared = prepare_tool(config.name, tool.tool, tool.description, tool.input_schema)
+                prepared = prepare_tool(config.name, tool.tool, tool.description, tool.input_schema, limit=limit)
                 prepared_of[key] = prepared
                 outside_pin = server_reason is not None or (pin is not None and tool.tool not in pin.tools)
                 if not config.enabled:
@@ -829,16 +831,21 @@ class McpClientManager:
                 elif outside_pin:
                     first[key] = ("ceiling", "it is not in its server's pin (NOUS_MCP_CLIENT_PINNED_SERVERS)")
                 else:
-                    first[key] = None
-                    candidates.append((config.name, tool.tool, prepared.name))
+                    candidates.append((config.name, tool.tool, prepared))
+        sources = preferred_sources(candidates)
         taken: set[str] = set()
         counts: dict[str, int] = {}
-        for server, tool, name in sorted(candidates, key=lambda c: (c[0], c[1])):
-            if name in taken or (self._registrar.is_registered(name) and name not in self._registered):
+        for server, tool, prepared in sorted(candidates, key=lambda row: (row[0], row[1])):
+            name = prepared.name
+            assert name is not None
+            if sources[name] != (server, tool) or (
+                self._registrar.is_registered(name) and name not in self._registered
+            ):
                 first[(server, tool)] = ("collision", "a tool of that name is already registered")
             elif counts.get(server, 0) >= cap:
                 first[(server, tool)] = ("cap", f"over the {cap}-tool cap")
             else:
+                first[(server, tool)] = None
                 taken.add(name)
                 counts[server] = counts.get(server, 0) + 1
         out: list[ServerVerdict] = []
@@ -948,7 +955,7 @@ class McpClientManager:
         await self._apply("reload", "mcp_client_reloaded")
 
     def cap_changed(self, _settings: Settings, old: Any, new: Any) -> None:
-        """The settings store's hook for ``mcp_client_tools_per_server``: a changed value starts a ``reload``, so the
+        """The settings store's hook for the tool count and schema size limits. A change starts a reload so the
         registered tools follow it at once; a load or read-back that sets the same value does nothing. A failed reload
         is logged."""
         if old == new:
@@ -1134,7 +1141,9 @@ class McpClientManager:
         out: list[ProbedTool] = []
         for tool in sorted(listed, key=lambda t: t.name):
             description = tool.description or ""
-            prepared = prepare_tool(server, tool.name, description, tool.inputSchema)
+            prepared = prepare_tool(
+                server, tool.name, description, tool.inputSchema, limit=self._settings.mcp_client_schema_max_chars
+            )
             out.append(ProbedTool(tool.name, description, dict(tool.inputSchema), prepared))
         if _repeats(out, credential_needles([*sent.values(), *withheld])):
             logger.warning("MCP client: the probe for server %r: its tool list repeats a credential", server)

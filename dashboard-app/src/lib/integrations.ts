@@ -63,6 +63,7 @@ export interface McpServerList {
   ceilings: { pinned_servers: boolean; background_servers: boolean };
   /** The most tools of one server that can be in use (the owner's setting). */
   tools_per_server?: number;
+  schema_max_chars?: number;
   /** Whether the host has a key, so a credential can be stored. */
   secrets_available: boolean;
   /** Whether OAuth sign-in can be used (the public https address of this Nous is set). */

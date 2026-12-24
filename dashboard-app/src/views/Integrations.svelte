@@ -1051,6 +1051,12 @@
                 </div>
               {/if}
             </div>
+            {#if d.schema_max_chars && s.tools.length}
+              <p class="hint">
+                <a href={routeHref('settings', ['models-turns-and-tools', 'tools'])}>Input description limit</a>
+                is {d.schema_max_chars.toLocaleString('en-US')} characters per tool.
+              </p>
+            {/if}
             {#if cap}
               <p class="limit">{cap}</p>
               <p class="hint">{CAP_HINT}</p>

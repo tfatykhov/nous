@@ -49,7 +49,7 @@ ROWS_4: dict[str, tuple[float | None, float | None, tuple[str, ...]]] = {
 }
 KEYS_4 = frozenset(ROWS_4)
 # On the card outside this batch, with their own tests (the MCP tool cap: tests/test_mcp_client_manager.py)
-EARLIER = {"frame_context_enabled", "frame_carry_enabled", "mcp_client_tools_per_server"}
+EARLIER = {"frame_context_enabled", "frame_carry_enabled", "mcp_client_tools_per_server", "mcp_client_schema_max_chars"}
 TURNS_GROUPS = ("Model calls", "A turn", "Long conversations", "Tools", "Web pages")
 # Kept on the server, with the reasons in the comment above this batch's groups in registry.SETTINGS.
 DEFERRED = (

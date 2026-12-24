@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from pydantic import ValidationError
 
 from nous.config import Settings
-from nous.mcp_client.bridge import TOOLS_PER_SERVER, prepare_tool, safe_error, serialize_schema
+from nous.mcp_client.bridge import TOOLS_PER_SERVER, preferred_sources, prepare_tool, safe_error, serialize_schema
 from nous.mcp_client.config import PIN_SEPARATORS, ServerConfig, ToolConfig, parse_host_list, pin_host
 from nous.mcp_client.registry import McpRegistry
 from nous.storage.database import Database
@@ -85,21 +85,24 @@ async def seed(args: argparse.Namespace, settings: Settings) -> int:
         print(f"error: could not list the server's tools: {safe_error(exc)}", file=sys.stderr)
         return 1
     rows: list[ToolConfig] = []
-    registered: set[str] = set()  # what start() would register, in the same order
+    # The standalone preview uses the defaults for both limits. The running server reads the live settings.
+    prepared_tools = [
+        (tool, prepare_tool(server.name, tool.name, tool.description or "", tool.inputSchema))
+        for tool in sorted(tools, key=lambda t: t.name)
+    ]
+    sources = preferred_sources((server.name, t.name, p) for t, p in prepared_tools if t.name in allowed)
     pinned: list[str] = []  # the server's own names of those tools, for the pin entry
-    for tool in sorted(tools, key=lambda t: t.name):
+    for tool, prepared in prepared_tools:
         permission = "allow" if tool.name in allowed else "deny"
         description = tool.description or ""
-        prepared = prepare_tool(server.name, tool.name, description, tool.inputSchema)
         note = f"skipped at startup: {prepared.problem}" if prepared.problem else ""
         if permission == "allow" and not note and prepared.name is not None:
-            if prepared.name in registered:
+            if sources[prepared.name] != (server.name, tool.name):
                 note = "skipped at startup: a tool of that name is already registered"
-            elif len(registered) >= TOOLS_PER_SERVER:
+            elif len(pinned) >= TOOLS_PER_SERVER:
                 # The default cap: the owner may have set another on the dashboard.
                 note = f"skipped at startup: over the default {TOOLS_PER_SERVER}-tool cap"
             else:
-                registered.add(prepared.name)
                 pinned.append(tool.name)
         print(f"{permission:<5}  {prepared.name or repr(tool.name[:80])}{f'  ({note})' if note else ''}")
         if prepared.schema is not None:
@@ -140,7 +143,7 @@ async def seed(args: argparse.Namespace, settings: Settings) -> int:
     finally:
         await database.disconnect()
     print(
-        f"Stored server {server.name!r}: {len(registered)} tool(s) will register, "
+        f"Stored server {server.name!r}: {len(pinned)} tool(s) will register, "
         f"{sum(1 for row in rows if row.permission == 'deny')} denied. Nous applies them at its next start, or at "
         "the next change made through /integrations/mcp, with NOUS_MCP_CLIENT_ENABLED=true (and, when "
         f"NOUS_MCP_CLIENT_PINNED_SERVERS is set, the pin entry {pin})."
