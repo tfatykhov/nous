@@ -39,6 +39,15 @@ class ChatFileTest {
         }
     }
 
+    @Test fun a_video_has_a_still_only_with_its_measures_and_keeps_it() {
+        fun video(more: String) = of("video", """{"id":"$id","name":"a.mp4","media_type":"video/mp4","size":5,"caption":null$more}""")!!
+        val file = video(""","width":1280,"height":720,"seconds":84,"preview":true""")
+        assertEquals(listOf<Any?>(true, 84, 1280), listOf(file.preview, file.seconds, file.width))
+        assertEquals(file, ChatFile.of("video", file.toJson()))
+        for (none in listOf("", ""","width":null,"height":null,"preview":true""", ""","width":1280,"height":720""")) assertEquals(false, video(none).preview, none)
+        assertEquals(false, of("image", """{"id":"$id","name":"a.png","size":5,"width":2,"height":2,"preview":true}""")!!.preview)
+    }
+
     @Test fun only_known_kinds_are_opened_in_another_app() {
         fun opened(name: String, type: String = "application/octet-stream") = ChatFile(ChatFile.Kind.FILE, id, name, type, 1, null, null, null).openAs
         assertEquals("application/pdf", opened("report", "application/pdf")); assertEquals("image/png", opened("page.html", "image/png"), "the server has looked into it")

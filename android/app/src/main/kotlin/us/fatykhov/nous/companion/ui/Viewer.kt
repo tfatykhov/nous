@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -135,12 +137,18 @@ private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlay
     if (player.playing) LaunchedEffect(player) { while (true) { player.tell(); delay(200) } }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         val coming = graph.copies.coming[shown.file.source.key]
+        val still = shown.still?.takeIf { trouble == null && player.state != VideoPlayer.State.BROKEN }?.let { rememberLook(graph, it, stillRoom()).picture }
+        val ratio = if (player.width > 0 && player.height > 0) player.width / player.height.toFloat() else still?.let { it.intrinsicWidth / it.intrinsicHeight.toFloat() } ?: (16 / 9f)
+        // The video covers it.
+        if (still != null) PictureView(still, null, Modifier.aspectRatio(ratio))
         when {
             trouble != null -> Words(graph, shown, trouble, "This video could not be loaded.") { trouble = null; tries++ }
             player.state == VideoPlayer.State.BROKEN -> Text("This device cannot play this video.", style = NousType.body, color = t.text)
-            player.state == VideoPlayer.State.WAITING -> Text(if (coming == null || coming == 0L) "Loading" else "${ChatFile.size(coming)} loaded", style = NousType.body, color = t.muted)
+            player.state == VideoPlayer.State.WAITING -> Text(
+                if (coming == null || coming == 0L) "Loading" else "${ChatFile.size(coming)} loaded",
+                Modifier.zIndex(1f).background(t.bg.copy(alpha = 0.8f), CircleShape).padding(horizontal = 16.dp, vertical = 8.dp), style = NousType.body, color = t.text,
+            )
         }
-        val ratio = if (player.width > 0 && player.height > 0) player.width / player.height.toFloat() else 16 / 9f
         // Always there, so that the first picture has a place to go.
         if (trouble == null && player.state != VideoPlayer.State.BROKEN) AndroidEmbeddedExternalSurface(
             Modifier.aspectRatio(ratio).semantics { contentDescription = "Video: ${shown.description}" }.then(if (player.playing) Modifier.keepScreenOn() else Modifier), isOpaque = false,
@@ -159,7 +167,9 @@ private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlay
 }
 
 /** "1:05". */
-internal fun clock(ms: Int): String = (ms / 1_000).let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
+internal fun clock(ms: Int): String = clock(ms.toLong())
+
+internal fun clock(ms: Long): String = (ms / 1_000).let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
 
 @Composable
 private fun Words(graph: AppGraph, shown: Viewing, trouble: Trouble?, lost: String, again: () -> Unit) {

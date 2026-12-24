@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion.ui
 
+import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -9,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -32,10 +34,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import us.fatykhov.nous.companion.core.ChatFile
@@ -58,8 +62,14 @@ internal fun ReplyFile(file: ChatFile, graph: AppGraph, mine: Boolean = false, b
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), if (mine) Alignment.End else Alignment.Start) {
         when (file.kind) {
             ChatFile.Kind.IMAGE -> ReplyPicture(file, saveable, graph, mine)
-            ChatFile.Kind.VIDEO -> FileRow(saveable, file.info, graph, mine, below) {
-                PlayButton("Play video: ${file.description}") { graph.view(Viewing(saveable, file.description, VideoPlayer(graph.appContext))) }
+            ChatFile.Kind.VIDEO -> {
+                val still = remember(file) { FileSource.still(file) }
+                val look = still?.let { rememberLook(graph, it, stillRoom()) }
+                val play = { graph.view(Viewing(saveable, file.description, VideoPlayer(graph.appContext), still)) }
+                // Without its picture it is a row like any other file.
+                val shown = look != null && look.trouble == null
+                if (shown) VideoStill(file, look.picture, mine, play)
+                FileRow(saveable, file.info, graph, mine, below || shown) { if (!shown) PlayButton("Play video: ${file.description}", play) }
             }
             ChatFile.Kind.FILE -> FileRow(saveable, file.info, graph, mine, below)
         }
@@ -67,14 +77,42 @@ internal fun ReplyFile(file: ChatFile, graph: AppGraph, mine: Boolean = false, b
     }
 }
 
+/** The same for both ways to hold the device, so that turning it reads nothing again. */
+@Composable
+internal fun stillRoom() = with(LocalDensity.current) { remember(density) { Room(Dimens.line.roundToPx(), 320.dp.roundToPx()) } }
+
+private fun BoxWithConstraintsScope.roomOf(file: ChatFile): DpSize {
+    val ratio = (file.width!! / file.height!!.toFloat()).coerceIn(0.2f, 5f)
+    val width = min(min(maxWidth, file.width!!.dp), 320.dp * ratio)
+    return DpSize(width, width / ratio)
+}
+
+/** A picture out of the video, in the room a picture would have, with the sign to play and how long it is. */
+@Composable
+private fun VideoStill(file: ChatFile, picture: Drawable?, mine: Boolean, play: () -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth(), if (mine) Alignment.TopEnd else Alignment.TopStart) {
+    val t = LocalNousTheme.current; val night = Themes.night
+    val length = file.seconds?.let { clock(it * 1_000L) }
+    Box(
+        Modifier.minimumInteractiveComponentSize().size(roomOf(file)).clip(RoundedCornerShape(Dimens.tile)).background(t.surfaceHover)
+            .clickable(role = Role.Button, onClick = play).semantics { contentDescription = "Play video: ${file.description}" + length?.let { ", $it" }.orEmpty() },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (picture != null) PictureView(picture, null, Modifier.fillMaxSize())
+        Box(Modifier.size(Dimens.touch).background(t.accent, CircleShape), contentAlignment = Alignment.Center) { Triangle(t.onAccent) }
+        // On any picture, by day too: light words on their own dark ground.
+        if (length != null) Text(
+            length, Modifier.align(Alignment.BottomEnd).padding(8.dp).background(night.bg.copy(alpha = 0.8f), CircleShape).padding(horizontal = 10.dp, vertical = 3.dp).clearAndSetSemantics { },
+            style = NousType.pill, color = night.text,
+        )
+    }
+}
+
 /** At the width of the reply, at most 320 high and never larger than the picture is. The room is there before it comes. */
 @Composable
 private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: Boolean) = BoxWithConstraints(Modifier.fillMaxWidth(), if (mine) Alignment.TopEnd else Alignment.TopStart) {
     val t = LocalNousTheme.current
-    val ratio = (file.width!! / file.height!!.toFloat()).coerceIn(0.2f, 5f)
-    val width = min(min(maxWidth, file.width!!.dp), 320.dp * ratio); val height = width / ratio
-    // The same for both ways to hold the device, so that turning it reads nothing again.
-    val look = rememberLook(graph, saveable.source, with(LocalDensity.current) { remember(density) { Room(Dimens.line.roundToPx(), 320.dp.roundToPx()) } })
+    val (width, height) = roomOf(file)
+    val look = rememberLook(graph, saveable.source, stillRoom())
     val shape = RoundedCornerShape(Dimens.tile)
     val picture = look.picture
     val trouble = look.trouble
@@ -159,5 +197,9 @@ internal fun PlayButton(spoken: String, onClick: () -> Unit) {
     Box(
         Modifier.size(Dimens.touch).clip(CircleShape).background(t.accent).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
-    ) { Canvas(Modifier.size(18.dp)) { drawPath(Path().apply { moveTo(size.width * 0.18f, 0f); lineTo(size.width, size.height / 2); lineTo(size.width * 0.18f, size.height); close() }, t.onAccent) } }
+    ) { Triangle(t.onAccent) }
 }
+
+@Composable
+private fun Triangle(ink: Color) =
+    Canvas(Modifier.size(18.dp)) { drawPath(Path().apply { moveTo(size.width * 0.18f, 0f); lineTo(size.width, size.height / 2); lineTo(size.width * 0.18f, size.height); close() }, ink) }
