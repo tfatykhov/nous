@@ -9,7 +9,7 @@ import io
 import logging
 import os
 import stat
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -169,6 +169,8 @@ class ChatFiles:
         self.root = root
         self.max_bytes = max_bytes
         self._uploads = asyncio.Lock()
+        self._preview_day: date | None = None
+        self._failed_previews: set[UUID] = set()
 
     def prepare(
         self, message_id: int | None, name: str, data: bytes, caption: str | None, *, inbound: bool = False
@@ -217,6 +219,7 @@ class ChatFiles:
             row.width, row.height = width, height
             return seconds
         except Exception as exc:
+            self._failed_previews.add(row.id)
             logger.warning("Could not prepare a chat video preview (%s)", type(exc).__name__)
             return None
 
@@ -346,6 +349,10 @@ class ChatFiles:
         return FileResponse(path, stat_result=info, headers=headers, media_type=media_type)
 
     async def _backfill(self, before: datetime) -> None:
+        today = datetime.now(UTC).date()
+        if self._preview_day == today:
+            return
+        self._preview_day = today
         # Decode outside the transaction. Only completed messages have stable parts.
         async with self.db.session() as s:
             videos = list(
@@ -359,12 +366,16 @@ class ChatFiles:
                         ChatFile.width.is_(None),
                         ChatFile.created_at >= before,
                         ChatMessage.status.not_in(("running", "deleted")),
+                        ChatFile.id.not_in(self._failed_previews.copy()),
                     )
+                    .order_by(ChatFile.created_at.desc(), ChatFile.id.desc())
+                    .limit(50)
                 )
             )
         for video in videos:
             seconds = await asyncio.to_thread(self.preview, video)
             if seconds is None:
+                self._failed_previews.add(video.id)
                 continue
             async with self.db.session() as s:
                 message = await s.scalar(
@@ -405,11 +416,15 @@ class ChatFiles:
     async def sweep(self, before: datetime) -> None:
         """Enforce retention per agent. Only a disk orphan check needs to consider all agents' ids."""
         yesterday = datetime.now(UTC) - timedelta(days=1)
-        await self._backfill(before)
+        try:
+            await self._backfill(before)
+        except Exception as exc:
+            logger.warning("Could not backfill chat video previews (%s)", type(exc).__name__)
         scan = await asyncio.to_thread(self._scan, yesterday.timestamp())
         if scan is None:
             return
         present, previews, stale = scan
+        self._failed_previews.intersection_update(present)
         async with self.db.session() as s:
             rows = (
                 await s.execute(

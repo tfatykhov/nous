@@ -552,3 +552,48 @@ async def test_missing_or_slow_decoder_leaves_video_intact(world, failure):
     assert (await read(world, "files/" + key)).content == data
     assert (await read(world, "files/" + key + "?preview=1")).status_code == 404
     assert "preview" not in (await world.rows())[-1].parts[0]
+
+
+@pytest.mark.asyncio
+async def test_preview_backfill_failure_does_not_block_quota_or_retention(world, caplog):
+    w = world
+    turn = await w.chat._begin("companion", "Pictures")
+    first = await w.chat.delivery(turn).save("old.png", picture(), None)
+    second = await w.chat.delivery(turn).save("recent.png", picture(), None)
+    await w.chat.finish(turn, "done")
+    async with w.db.session() as s:
+        row = await s.get(ChatFile, UUID(first))
+        row.created_at = datetime.now(UTC) - timedelta(days=370)
+        await s.commit()
+    w.chat.files.max_bytes = 0
+    with patch.object(w.chat.files, "_backfill", side_effect=RuntimeError("private details")):
+        await w.chat.sweep()
+    assert not (w.root / first).exists() and not (w.root / second).exists()
+    warnings = [r.message for r in caplog.records if r.name == chat_files.__name__]
+    assert len(warnings) == 1 and "RuntimeError" in warnings[0] and "private details" not in warnings[0]
+
+
+@pytest.mark.asyncio
+async def test_preview_backfill_takes_newest_fifty_and_does_not_repeat_failures(world):
+    w = world
+    turn = await w.chat._begin("companion", "Clips")
+    await w.chat.finish(turn, "done")
+    store = w.chat.files
+    now = datetime.now(UTC)
+    async with w.db.session() as s:
+        for i in range(52):
+            row = store.prepare(turn.id, str(i), b"broken", None)
+            row.media_type = "video/mp4"
+            row.created_at = now - timedelta(minutes=i)
+            s.add(row)
+        await s.commit()
+    with patch.object(store, "preview", return_value=None) as preview:
+        await w.chat.sweep()
+        assert [c.args[0].name for c in preview.call_args_list] == [str(i) for i in range(50)]
+        preview.reset_mock()
+        await w.chat.sweep()
+        preview.assert_not_called()
+        with patch.object(chat_files, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now + timedelta(days=1)
+            await w.chat.sweep()
+        assert [c.args[0].name for c in preview.call_args_list] == ["50", "51"]
