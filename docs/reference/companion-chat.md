@@ -182,10 +182,50 @@ them:
   Only `CHAT_OFF` means switched off. A client that has never had an answer of the chat may keep the way to it hidden
   (the server can be older than the chat), but asks again from time to time.
 
+## Quick questions
+
+Send `cards=1` on every read for a `card` part. Other clients and Telegram get the question, fields and numbered
+buttons as text. See [the shared examples](../../tests/fixtures/chat/cards.json) for exact parts, requests and answers.
+These questions appear only in the reply. They have no surface, alert or approval authority.
+
+Render the title, optional text, labels and options as plain text. A card has one to four buttons and up to four
+fields. Use the supplied ids for the button and field keys. Initialize fields from `start` when present. A text value
+is one nonblank line of up to 200 characters, a date is `YYYY-MM-DD`, a choice is one zero-based index, and ticks are
+an array of distinct zero-based indices, possibly empty. Submit every field, with no other message parameters.
+
+```json
+{"card":{"message":3,"id":"00000000-0000-4000-8000-000000000001","button":"b1","values":{}}}
+```
+
+POST this body to `/conversation/messages`. The server writes a complete user message in the current session using
+the stored question and labels. A 202 returns the reply id, including on an identical retry while open. A different
+answer gets 409 `CARD_ANSWERED`. An expired question gets 409 `CARD_CLOSED`. A missing or mismatched card gets
+404 `NO_CARD`. Keep the form and its values on 429 `BUSY`, 503 `NOT_SAVED` or a lost response.
+
+Only `state: open` accepts answers. Keep the question title when the form closes or receives an answer. Put the
+status on the line below the title. At `open_until` (24 hours after creation) show “No longer open” locally, just
+as for `closed`. For `answered`, show “Answered” followed by the button label in `answer`. An incremental read
+can contain only the owner's message. Match its reserved `client_id` of `card:<uuid>` to the held question and use
+the text part's `answer` as the label. This also supersedes local expiry.
+
+## Pictures and videos from the web
+
+Request `media=1` on each read for `web_media` parts with `kind` (`picture` or `video`), `title`, `site` and `url`.
+Other clients and Telegram get a text part with the title and address. The server inspects the HTTPS address as
+text. It rejects private IP literals, single-label names, localhost and names under `.localhost`, `.local`, `.lan`,
+`.home.arpa` and `.internal`. It makes no DNS lookup or fetch. The source site and the host of an embedded player
+can differ.
+
+Wait for a separate press on each item before making any request, including for a thumbnail. Ask again on reload.
+The [shared examples](../../tests/fixtures/chat/web-media.json) give the button host and the actual destination.
+YouTube and Vimeo use the same fixed embeds as the companion video view. Direct MP4 and WebM clips play in the
+reply. A picture can open in the large viewer. For an unsupported video (`src` is null) or a failed load, offer
+a link to the original site in a new tab with `rel="noopener noreferrer"`.
+
 ## Charts
 
 Send `charts=1` on every read to receive charts, including in older messages and replies made for Telegram. The web
-client sends `charts=1`, `tables=1` and `files=1`. Without exactly `charts=1`, a chart becomes a text part with its title
+client also requests tables, files, quick questions, web media, views and updates. Without exactly `charts=1`, a chart becomes a text part with its title
 and a Markdown table. Only `tables=1` keeps that table. A client that sends neither option sees a list.
 
 ```json
@@ -246,7 +286,9 @@ answer may come from a cache for a day, so ask with `HEAD` and no cache whether 
 Pictures are taken in replies to the app and the web page, not to Telegram: one after an action, at most one a second
 and 40 a run, only while every page and frame in the tab is on the run's allowed addresses. A run can have none.
 
-**A computer it uses** through an [external MCP server](agent-tools.md). A step of `kind` `service` then carries
+**A computer it uses** through an [external MCP server](agent-tools.md). A step of `kind` `computer` says
+“Using the computer” or “Used the computer”, including for clients without `views=1`. Other connected services keep
+the `service` kind. With `views=1` a computer step can carry
 `"views": [{"run": "screen-0123456789ab", "count": 3, "source": "computer", "width": 1568, "height": 882}]`.
 `width` and `height` are those of the entry's first picture, and are not there before it. `count` is 0 from the start of
 the first call until the first picture is there, so keep a place for it; an ended reply has no entry with 0. Pictures

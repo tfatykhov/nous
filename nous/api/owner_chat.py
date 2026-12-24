@@ -37,12 +37,13 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import String, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from nous.api import chat_chart, chat_files, chat_screens
+from nous.api import chat_card, chat_chart, chat_files, chat_media, chat_screens
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
 from nous.api.chat_steps import Steps, activity_name, interrupted
@@ -102,6 +103,8 @@ class Turn:
     cut: bool = False  # it is to end now
     stopped: bool = False  # by the owner
     finished: bool = False  # its end is being saved
+    card_shown: bool = False
+    media_shown: int = 0
     file_shown: bool = False  # the current send already placed a part in the reply
 
     def write(self, text: str) -> None:
@@ -137,6 +140,13 @@ class Refused(Exception):
 
 class Busy(Exception):
     """The app has as many replies running or waiting as it may."""
+
+
+class CardError(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
 
 
 class BadId(Exception):
@@ -280,6 +290,7 @@ class OwnerChat:
         client_id: str | None,
         *,
         origin: str = "companion",
+        answer: dict | None = None,
         files: list[UUID] | None = None,
         update_id: int | None = None,
         device_id: Any = None,
@@ -289,7 +300,7 @@ class OwnerChat:
         first one's. ``device_id``: the paired phone it came from (``origin`` ``phone``). ``recheck`` is awaited
         once the message is kept and before its reply takes a step: what a reply has done cannot be undone. When it
         raises, a reply this call has made ends without having run, never an earlier one."""
-        turn = await self._begin(origin, text, client_id, device_id, files=files, update_id=update_id)
+        turn = await self._begin(origin, text, client_id, device_id, files=files, update_id=update_id, answer=answer)
         try:
             if recheck is not None:
                 await recheck()
@@ -312,6 +323,7 @@ class OwnerChat:
         *,
         files: list[UUID] | None = None,
         telegram: list[Attachment] | None = None,
+        answer: dict | None = None,
         update_id: int | None = None,
     ) -> Turn | int:
         """Keep the message and open its reply. The id of the reply it already has when ``client_id`` is known."""
@@ -319,12 +331,8 @@ class OwnerChat:
         async with self._accept:
             try:
                 async with self._db.session() as s:
-                    if (asked_id := await self._known(s, client_id, "user")) is not None:
-                        # Its reply is the next row, so the index on the id finds it at once.
-                        its_reply = select(ChatMessage.id).where(
-                            self._mine, ChatMessage.id > asked_id, ChatMessage.reply_to == asked_id
-                        )
-                        return await s.scalar(its_reply.order_by(ChatMessage.id).limit(1))
+                    if client_id is not None and (existing := await self._reply(s, client_id, answer)) is not None:
+                        return existing
                     if (
                         origin != "telegram"
                         and sum(t.origin != "telegram" for t in self._turns.values()) >= WAITING_MAX
@@ -333,14 +341,22 @@ class OwnerChat:
                     current = await self._current_session(s)
                     session_id = current or str(uuid4())
                     row = {"agent_id": self._settings.agent_id, "origin": origin, "session_id": session_id}
-                    asked = ChatMessage(role="user", parts=_text(text) if text else [], client_key=client_id, **row)
+                    parts = [answer] if answer else _text(text) if text else []
+                    asked = ChatMessage(role="user", parts=parts, client_key=client_id, **row)
                     about = await self._about(s, current, update_id)
                     if update_id is not None:
                         if about is None:
                             raise BadId("This update is unavailable.")
                         asked.parts.insert(0, {"type": "about", "text": f"About: {about.title}", "update": about.id})
                     s.add(asked)
-                    await s.flush()
+                    try:
+                        await s.flush()
+                    except IntegrityError:
+                        # A second server may have won the unique (agent, client key) insert.
+                        await s.rollback()
+                        if answer and (existing := await self._reply(s, client_id, answer)) is not None:
+                            return existing
+                        raise
                     attachments = await self.files.claim(s, asked, files) if files else []
                     if telegram:
                         await self.files.keep_telegram(s, asked, telegram)
@@ -356,7 +372,7 @@ class OwnerChat:
                         about=about,
                     )
                     await s.commit()
-            except (Busy, BadId, chat_files.UploadError):
+            except (Busy, BadId, CardError, chat_files.UploadError):
                 raise
             except Exception as exc:
                 # The class only: a database error's text can carry the message.
@@ -365,6 +381,43 @@ class OwnerChat:
             self._turns[turn.id] = turn
         self._note_change()
         return turn
+
+    async def card_answer(self, data: dict) -> tuple[str, dict]:
+        message_id = data["message"]
+        turn = self._turns.get(message_id)
+        if turn:
+            parts = turn.parts
+        else:
+            try:
+                async with self._db.session() as s:
+                    parts = await s.scalar(
+                        select(ChatMessage.parts).where(
+                            self._mine,
+                            ChatMessage.id == message_id,
+                            ChatMessage.role == "assistant",
+                            ChatMessage.status != "deleted",
+                        )
+                    )
+            except Exception:
+                raise NotSaved from None
+        card = next((p for p in parts or [] if p["type"] == "card" and p["id"] == data.get("id")), None)
+        if not card:
+            raise CardError(404, "NO_CARD", "This card is unavailable.")
+        if chat_card.expired(card):
+            raise CardError(409, "CARD_CLOSED", "No longer open.")
+        try:
+            answer = chat_card.answer(card, data)
+        except ValueError as exc:
+            raise BadId(str(exc)) from None
+        answer["text"] = _clean(answer["text"])
+        return "card:" + card["id"], answer
+
+    async def _reply(self, s: AsyncSession, key: str, answer: dict | None) -> int | None:
+        asked_id = await self._known(s, key, "user", answer)
+        if asked_id is None:
+            return None
+        query = select(ChatMessage.id).where(self._mine, ChatMessage.id > asked_id, ChatMessage.reply_to == asked_id)
+        return await s.scalar(query.order_by(ChatMessage.id).limit(1))
 
     async def _about(self, s: AsyncSession, session_id: str | None, update_id: int | None) -> OwnerUpdate | None:
         """Only an explicit choice starts a three-message window. A follow-up never extends it."""
@@ -385,14 +438,18 @@ class OwnerChat:
             select(OwnerUpdate).where(OwnerUpdate.agent_id == self._settings.agent_id, OwnerUpdate.id == update_id)
         )
 
-    async def _known(self, s: AsyncSession, client_id: str | None, role: str) -> int | None:
+    async def _known(self, s: AsyncSession, client_id: str | None, role: str, answer: dict | None = None) -> int | None:
         """The id of the row that an earlier call with ``client_id`` made. ``BadId`` when that row has another role."""
         if client_id is None:
             return None
-        query = select(ChatMessage.id, ChatMessage.role).where(self._mine, ChatMessage.client_key == client_id)
+        query = select(ChatMessage.id, ChatMessage.role, ChatMessage.parts).where(
+            self._mine, ChatMessage.client_key == client_id
+        )
         found = (await s.execute(query)).first()
         if found and found.role != role:
             raise BadId("This client_id was already used for something else.")
+        if found and answer and found.parts != [answer]:
+            raise CardError(409, "CARD_ANSWERED", "This card was already answered.")
         return found.id if found else None
 
     async def _current_session(self, s: AsyncSession) -> str | None:
@@ -427,7 +484,7 @@ class OwnerChat:
                 platform="companion",
                 **({"about": turn.about} if turn.about is not None else {}),
                 **({"attachments": turn.attachments} if turn.attachments else {}),
-                extra_tools={"show_chart": (chat_chart.SCHEMA, chat_chart.for_app)},
+                extra_tools=self._tools(turn),
                 chat_delivery=self.delivery(turn),
                 user_id=self._owner_id,
                 **({"channel": self._channel} if self._channel else {}),
@@ -468,11 +525,23 @@ class OwnerChat:
 
         if turn.origin == "telegram":
             return ChatDelivery(False, save)
-        screens = Screens(self._screens, turn.steps.computer, view, lambda: not turn.finished)
+
+        def place(previous: str | None) -> str | None:
+            run = turn.steps.computer(previous)
+            if run:
+                self._note_change()  # The live label changes before the first picture arrives.
+            return run
+
+        screens = Screens(self._screens, place, view, lambda: not turn.finished)
         return ChatDelivery(True, save, view, screens)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
-        """Only an admitted chat turn supplies this tool. POST /chat has no event stream to follow."""
+        """Only an admitted chat turn supplies these tools. POST /chat has no event stream to follow."""
+
+        return self._tools(turn, streaming=streaming)
+
+    def _tools(self, turn: Turn, *, streaming: bool = True) -> dict[str, tuple[dict, Any]]:
+        telegram = turn.origin == "telegram"
 
         async def show_chart(**data: Any) -> tuple[str, bool]:
             if not streaming:
@@ -484,7 +553,33 @@ class OwnerChat:
                 )
             return text, failed
 
-        return {"show_chart": (chat_chart.SCHEMA, show_chart)}
+        async def ask_with_card(**data: Any) -> tuple[str, bool]:
+            if turn.card_shown:
+                return "Ask with only one card in a reply.", True
+            try:
+                card = chat_card.normalize(data)
+            except ValueError as exc:
+                return str(exc), True
+            turn.card_shown = True
+            if telegram:
+                return chat_card.lines(card), False
+            return "Shown. The owner's answer comes as their next message.", False
+
+        async def show_web_media(**data: Any) -> tuple[str, bool]:
+            if turn.media_shown >= 6:
+                return "Show at most six pictures or videos in one reply.", True
+            try:
+                media = chat_media.normalize(data)
+            except ValueError as exc:
+                return str(exc), True
+            turn.media_shown += 1
+            return (chat_media.lines(media) if telegram else "Shown."), False
+
+        return {
+            "show_web_media": (chat_media.SCHEMA, show_web_media),
+            "show_chart": (chat_chart.SCHEMA, show_chart if telegram else chat_chart.for_app),
+            "ask_with_card": (chat_card.SCHEMA, ask_with_card),
+        }
 
     async def follow(self, turn: Turn, stream: AsyncGenerator[Any, None]) -> AsyncGenerator[Any, None]:
         """The events of ``stream`` as they are, while the reply they make is kept."""
@@ -526,6 +621,15 @@ class OwnerChat:
             turn.parts.append(chat_chart.part(chat_chart.normalize(event.tool_input)))
             turn.new_paragraph = True
             text_ends = True
+        elif (
+            event.type == "tool_end"
+            and event.tool_name in ("ask_with_card", "show_web_media")
+            and not event.is_error
+            and turn.origin != "telegram"
+        ):
+            make = chat_card.part if event.tool_name == "ask_with_card" else chat_media.normalize
+            turn.parts.append(make(event.tool_input))
+            turn.new_paragraph = text_ends = True
         elif event.type == "tool_run" and event.tool_name == "send_file":
             turn.file_shown = False
             changed = False
@@ -753,6 +857,8 @@ class OwnerChat:
         files: bool = False,
         views: bool = False,
         updates: bool = False,
+        cards: bool = False,
+        media: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -794,11 +900,21 @@ class OwnerChat:
                 rows = list((await s.execute(query)).scalars())
                 # A running reply is read from memory: a card it has just made is not in its row yet.
                 parts = {row.id: list(running[row.id].parts if row.id in running else row.parts) for row in rows}
-                cards = {p["surface_id"] for shown in parts.values() for p in shown if p["type"] == "surface"}
+                questions = [p for shown in parts.values() for p in shown if p["type"] == "card"]
+                answers = {}
+                if cards and questions:
+                    keys = ["card:" + p["id"] for p in questions]
+                    answered = await s.execute(
+                        select(ChatMessage.client_key, ChatMessage.parts).where(
+                            self._mine, ChatMessage.role == "user", ChatMessage.client_key.in_(keys)
+                        )
+                    )
+                    answers = {key: items[0]["answer"] for key, items in answered if items and items[0].get("answer")}
+                surfaces = {p["surface_id"] for shown in parts.values() for p in shown if p["type"] == "surface"}
                 found = await s.execute(
                     select(A2uiSurface.surface_id, A2uiSurface.status).where(
                         A2uiSurface.agent_id == self._settings.agent_id,
-                        or_(A2uiSurface.status == "live", A2uiSurface.surface_id.in_(cards)),
+                        or_(A2uiSurface.status == "live", A2uiSurface.surface_id.in_(surfaces)),
                     )
                 )
                 states = {surface_id: status for surface_id, status in found}
@@ -811,7 +927,19 @@ class OwnerChat:
             "more": more,
             "open_surfaces": sorted(surface_id for surface_id, status in states.items() if status == "live"),
             "messages": [
-                _message(row, running.get(row.id), parts[row.id], states, tables, charts, files, views, updates)
+                _message(
+                    row,
+                    running.get(row.id),
+                    parts[row.id],
+                    states,
+                    tables,
+                    charts,
+                    files,
+                    views,
+                    updates,
+                    answers if cards else None,
+                    media,
+                )
                 for row in rows
             ],
         }
@@ -865,8 +993,26 @@ def _surface(part: dict[str, Any], status: str | None) -> dict[str, Any]:
 
 
 def _shown_part(
-    role: str, part: dict[str, Any], states: dict[str, str], tables: bool, charts: bool, files: bool
+    role: str,
+    part: dict[str, Any],
+    states: dict[str, str],
+    tables: bool,
+    charts: bool,
+    files: bool,
+    answers: dict[str, str] | None = None,
+    media: bool = False,
 ) -> dict[str, Any]:
+    if part["type"] == "web_media" and not media:
+        return {"type": "text", "text": chat_media.lines(part)}
+    if part["type"] == "card":
+        if answers is None:
+            return {"type": "text", "text": chat_card.lines(part)}
+        label = answers.get("card:" + part["id"])
+        if label:
+            return {**part, "state": "answered", "answer": label}
+        return {**part, "state": "closed" if chat_card.expired(part) else "open"}
+    if role == "user" and "answer" in part:
+        return {"type": "text", "text": part["text"], **({"answer": part["answer"]} if answers is not None else {})}
     if part["type"] in ("file", "image", "video") and not files:
         if role == "user" and part["type"] == "image":
             return {"type": "text", "text": "Picture"}
@@ -892,6 +1038,8 @@ def _message(
     files: bool,
     views: bool,
     updates: bool = False,
+    answers: dict[str, str] | None = None,
+    media: bool = False,
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -903,7 +1051,7 @@ def _message(
             activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
-    shown = [_shown_part(row.role, part, states, tables, charts, files) for part in parts]
+    shown = [_shown_part(row.role, part, states, tables, charts, files, answers, media) for part in parts]
     if not updates:
         shown = [part for part in shown if part["type"] != "about"]
     if row.role == "user" and not files and len(shown) > 1 and not any(p["type"] == "about" for p in shown):
@@ -980,7 +1128,7 @@ def _client_id(body: dict[str, Any]) -> str | None:
     client_id = body.get("client_id")
     if client_id is not None and (not isinstance(client_id, str) or not 0 < len(client_id) <= 64):
         raise BadId("client_id must be a text of up to 64 characters.")
-    if client_id is not None and client_id.startswith("result:"):
+    if client_id is not None and client_id.startswith(("result:", "card:")):
         raise BadId("This client_id is reserved.")
     if client_id is not None and _clean(client_id) != client_id:
         raise BadId("client_id has a character that cannot be stored.")
@@ -1015,7 +1163,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 return refused.answer
             except NotSaved:
                 return _refuse(503, "NOT_SAVED", "Nous could not save this. Try again.")
-            except chat_files.UploadError as exc:
+            except (chat_files.UploadError, CardError) as exc:
                 return _refuse(exc.status, exc.code, str(exc))
             except BadId as exc:
                 return _refuse(400, "BAD_REQUEST", str(exc))
@@ -1128,6 +1276,8 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 files=request.query_params.get("files") == "1",
                 views=request.query_params.get("views") == "1",
                 updates=request.query_params.get("updates") == "1",
+                cards=request.query_params.get("cards") == "1",
+                media=request.query_params.get("media") == "1",
                 recheck=lambda: recheck(request, "/conversation/messages"),
             )
         except Refused:
@@ -1141,6 +1291,12 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         """POST /conversation/messages"""
         body = await _body(request)
         await recheck(request, "/conversation/messages")  # the body can arrive long after the check of the call
+        if "card" in body:
+            card = body["card"]
+            if len(body) != 1 or not isinstance(card, dict) or not valid_id(card.get("message")):
+                raise BadId("Send only the card answer with its message id.")
+            key, answer = await chat.card_answer(card)
+            return await submit(request, answer["text"], key, answer=answer)
         files = chat_files.upload_ids(body, chat._settings)
         text = body.get("text", "")
         if not isinstance(text, str) or not (text.strip() or files):
@@ -1158,12 +1314,19 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             return JSONResponse({"new": True}, status_code=202)
         if _BOT_COMMAND.match(text.strip()):
             return _refuse(422, "TELEGRAM_ONLY", "This command works in Telegram only.")
+        options = {}
+        if files:
+            options["files"] = files
+        if update_id:
+            options["update_id"] = update_id
+        return await submit(request, text.strip(), client_id, **options)
+
+    async def submit(request: Request, text: str, client_id: str | None, **options: Any) -> JSONResponse:
         try:
             reply = await chat.send(
-                text.strip(),
+                text,
                 client_id,
-                **({"files": files} if files else {}),
-                **({"update_id": update_id} if update_id else {}),
+                **options,
                 origin=origin(request),
                 device_id=_phone(request),
                 recheck=lambda: recheck(request, "/conversation/messages"),

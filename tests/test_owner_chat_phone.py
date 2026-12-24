@@ -225,7 +225,13 @@ async def test_a_phone_turn_runs_with_exactly_the_rights_of_the_owners_own(world
     await call(world, "POST", "/conversation/messages", {"text": "two"}, phone())
     await settled_(world)
     (_, _, owners), (_, _, phones) = world.runner.calls
-    assert owners == phones  # same platform, user id and channel: nothing is added for a phone
+
+    # The card quota belongs to a single turn. Compare each bound executor's code and schema.
+    def tools(options):
+        return {key: (schema, handler.__code__) for key, (schema, handler) in options["extra_tools"].items()}
+
+    assert tools(owners) == tools(phones)
+    assert {**owners, "extra_tools": None} == {**phones, "extra_tools": None}
     assert owners["platform"] == "companion"
     assert world.runner.calls[0][0] == world.runner.calls[1][0]  # one conversation
 
@@ -331,7 +337,15 @@ async def test_a_permission_taken_back_ends_the_replies_the_phone_started_and_on
 
 
 @pytest.mark.parametrize("revoked", [False, True])
-async def test_a_message_on_its_way_when_the_permission_is_taken_back_starts_nothing(world, revoked) -> None:
+@pytest.mark.parametrize("card", [True, False])
+async def test_a_message_on_its_way_when_the_permission_is_taken_back_starts_nothing(world, revoked, card) -> None:
+    body = {"text": "from the phone"}
+    if card:
+        turn = await world.chat._begin("companion", "Help")
+        part = owner_chat.chat_card.part({"title": "Choose", "buttons": ["Yes"]})
+        turn.parts.append(part)
+        await world.chat.finish(turn, "done")
+        body = {"card": {"message": turn.id, "id": part["id"], "button": "b1"}}
     device = world.devices.add(allowed=True)
     gate, begin = asyncio.Event(), world.chat._begin
     world.runner.script = blocked_on(gate)
@@ -344,13 +358,15 @@ async def test_a_message_on_its_way_when_the_permission_is_taken_back_starts_not
         return await begin(*args, **kw)
 
     world.chat._begin = begin_late
-    answer = await call(world, "POST", "/conversation/messages", {"text": "from the phone"}, phone())
+    answer = await call(world, "POST", "/conversation/messages", body, phone())
     assert (answer.status_code, code_of(answer)) == (
         403,
         "DEVICE_TOKEN_REJECTED" if revoked else "DEVICE_CHAT_NOT_ALLOWED",
     )
     await settled_(world)  # though nothing opens the gate
-    assert [r.status for r in await rows_of(world) if r.role == "assistant"] == ["interrupted"]
+    replies = [r for r in await rows_of(world) if r.role == "assistant" and r.origin == "phone"]
+    assert [r.status for r in replies] == ["interrupted"]
+    assert not world.runner.calls
 
 
 @pytest.mark.parametrize("taken_back", ["before the lookup", "during the lookup"])
