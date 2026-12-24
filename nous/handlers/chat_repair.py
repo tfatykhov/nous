@@ -38,8 +38,9 @@ from nous.handlers.episode_summarizer import EpisodeSummarizer
 from nous.handlers.fact_extractor import FactExtractor
 from nous.heart import Heart
 from nous.heart.chat_transcript import ChatTurn, transcript_lines
+from nous.heart.temporal import exact_day_dates_on
 from nous.storage.database import Database
-from nous.storage.models import AgentTurnLog, Episode
+from nous.storage.models import AgentTurnLog, Episode, Event
 
 _COMPARED_CHARS = 200
 _LOG_CUT = "\n…[middle cut]…\n"  # detail_text (nous/cognitive/ledger_store.py)
@@ -92,6 +93,22 @@ async def _logged_turns(heart: Heart, session_id: str) -> list[ChatTurn]:
         ]
 
 
+async def _has_evidence(heart: Heart, episode: Episode) -> bool:
+    """Whether events hold places in the transcript (``record_start_evidence``). A new one makes them invalid, and
+    they can only be written anew from the chat, where it is known who said what."""
+    async with heart.db.session() as s:
+        found = await s.scalar(
+            select(Event.id)
+            .where(
+                Event.agent_id == heart.agent_id,
+                Event.event_type.in_(("start_evidence", "move_assertion")),
+                Event.data["episode_id"].astext == str(episode.id),
+            )
+            .limit(1)
+        )
+    return found is not None
+
+
 async def repair(
     heart: Heart, summarizer: EpisodeSummarizer, extractor: FactExtractor, session_id: str, *, apply: bool
 ) -> dict[str, Any]:
@@ -142,6 +159,8 @@ async def repair(
     }
     if not missing or len(whole) <= len(old):
         return {**report, "result": "skipped: nothing is missing"}
+    if (from_log or not exact_day_dates_on(settings)) and await _has_evidence(heart, episode):
+        return {**report, "result": "skipped: evidence for dates points into its transcript"}
     if not apply:
         return {**report, "result": "would repair"}
 
@@ -182,6 +201,8 @@ async def repair(
         }
     async with heart.db.session() as s:
         await s.execute(update(Episode).where(Episode.id == episode.id).values(**values))
+        if not from_log:  # as end_session does; it records nothing while exact-day dates are off
+            await heart.facts.record_start_evidence(episode.id, transcript_lines(turns, max_chars), session=s)
         await s.commit()
     return {**report, "result": "repaired"}
 

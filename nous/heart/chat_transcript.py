@@ -39,6 +39,7 @@ class ChatTurn:
     asked_at: datetime
     ended_at: datetime
     used_tools: bool
+    parts: tuple[dict[str, Any], ...] = ()  # the message as it is stored
 
 
 def _part_text(part: dict[str, Any]) -> str:
@@ -51,7 +52,7 @@ def _part_text(part: dict[str, Any]) -> str:
     return f"[{_LABELS[part['type']]}: {' '.join(name.split())}]"
 
 
-def _said(parts: list[dict[str, Any]]) -> str:
+def said(parts: Iterable[dict[str, Any]]) -> str:
     return "\n\n".join(filter(None, map(_part_text, parts))).strip()
 
 
@@ -104,11 +105,12 @@ class ChatTranscript:
         asked = {row.id: row for row in rows if row.role == "user"}
         return [
             ChatTurn(
-                user=_said(asked[row.reply_to].parts) or "[empty message]",
-                assistant=_said(row.parts) or f"[no reply: {row.status}]",
+                user=said(asked[row.reply_to].parts) or "[empty message]",
+                assistant=said(row.parts) or f"[no reply: {row.status}]",
                 asked_at=asked[row.reply_to].created_at,
                 ended_at=row.updated_at,
                 used_tools=any(step["kind"] != "think" for step in (row.steps or {}).get("items", ())),
+                parts=tuple(asked[row.reply_to].parts),
             )
             for row in rows
             if row.role == "assistant" and row.reply_to in asked

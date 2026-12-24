@@ -7402,7 +7402,8 @@ Rules:
         conversation, saved_at = await self._load_saved_conversation(session_id)
         if turns := await self._chat_turns(session_id):
             conversation = conversation or Conversation(session_id=session_id)
-            self._add_chat_turns(conversation, turns, saved_at)
+            shown = await attachment_store.with_saved_paths(turns, session_id, self._settings)
+            self._add_chat_turns(conversation, shown, saved_at)
             await self._cognitive.restore_session(session_id, turns)
             logger.info("F127: session rebuilt from %d turn(s) of the owner's chat", len(turns))
         return conversation
@@ -7415,9 +7416,21 @@ Rules:
         if saved_at is not None:
             first = next((i for i, turn in enumerate(turns) if turn.ended_at > saved_at), len(turns))
             if messages and messages[-1].role == "user":
-                # A compaction saves in the middle of a turn: its question is in the state, its reply is not. When no
-                # later save of that reply exists, the restart cut it off, and it is the turn before `first`.
-                if first and (first == len(turns) or turns[first].asked_at > saved_at):
+                # A compaction saves in the middle of a turn: its question is in the state, its reply is not. The turn
+                # is found by its text (in the state the files come before it), as another may have waited meanwhile.
+                content = messages[-1].content
+                asked = content if isinstance(content, str) else content and content[-1].get("text")
+                same = [
+                    i
+                    for i, turn in enumerate(turns)
+                    if turn.asked_at <= saved_at
+                    and asked == next((part["text"] for part in turn.parts if part["type"] == "text"), turn.user)
+                ]
+                if same:
+                    first = same[-1]
+                # shortcut: a message of files only has no text to find, and then the turn before `first` is taken when
+                # no later save of the reply exists; save the message's id with the state if that ever goes wrong.
+                elif first and (first == len(turns) or turns[first].asked_at > saved_at):
                     first -= 1
                 messages.append(Message(role="assistant", content=turns[first].assistant))
                 first += 1
