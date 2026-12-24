@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion.core
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -46,14 +47,59 @@ class Steps(val seconds: Double, val items: List<Step>, val at: Long) {
 }
 
 /** [label] and [detail] are the server's words. A [kind] or [state] this app does not know changes nothing in how it is shown. */
-data class Step(val kind: String, val label: String, val detail: String?, val state: String, val seconds: Double, val count: Int) {
+data class Step(val kind: String, val label: String, val detail: String?, val state: String, val seconds: Double, val count: Int, val views: List<Views> = emptyList()) {
     internal constructor(o: JsonObject) : this(
         o["kind"]?.stringOrNull.orEmpty(), requireNotNull(o["label"]?.stringOrNull), o["detail"]?.stringOrNull,
         o["state"]?.stringOrNull.orEmpty(), o.seconds(), (o["count"] as? JsonPrimitive)?.intOrNull ?: 1,
+        (o["views"] as? JsonArray).orEmpty().mapNotNull(Views::of),
     )
 
     val running: Boolean get() = state == "running"
     val words: String get() = when (state) { "failed" -> "$label. It did not work."; "stopped" -> "$label. Stopped."; else -> label }
+
+    /** What the pictures of this step show, null for a step without any. A browser's place is known before its first picture. */
+    val sees: String? get() = if (kind == "browser") BROWSER else if (views.any { it.computer }) COMPUTER else null
+}
+
+private const val BROWSER = "Nous's browser"
+private const val COMPUTER = "Nous's computer"
+
+/** The pictures of one run, 1 to [count]. A computer's first one tells the shape of its screen. */
+data class Views(val run: String, val count: Int, val computer: Boolean, val width: Int? = null, val height: Int? = null) {
+    companion object {
+        /** It becomes part of an address and the name of a file. */
+        private val RUN = Regex("[A-Za-z0-9_-]{1,64}")
+
+        fun of(json: JsonElement): Views? {
+            val o = json as? JsonObject ?: return null
+            fun number(key: String) = (o[key] as? JsonPrimitive)?.intOrNull
+            val run = o["run"]?.stringOrNull?.takeIf(RUN::matches) ?: return null
+            return Views(run, number("count")?.takeIf { it >= 0 } ?: return null, o["source"]?.stringOrNull == "computer", number("width")?.takeIf { it > 0 }, number("height")?.takeIf { it > 0 })
+        }
+    }
+}
+
+/** Picture [n] of a run. */
+data class Sight(val run: String, val n: Int, val computer: Boolean) {
+    val of: String get() = if (computer) COMPUTER else BROWSER
+}
+
+/** The pictures of these steps in the order they were taken. */
+fun List<Step>.sights(): List<Sight> = flatMap { it.views }.flatMap { v -> (1..v.count).map { Sight(v.run, it, v.computer) } }
+
+/** What Nous sees in [reply] now: its last step with pictures says what it is. [ratio] is the shape of the place, which is there before the first picture. */
+data class Live(val reply: Long, val computer: Boolean, val reason: String?, val ratio: Float, val sights: List<Sight>) {
+    val title: String get() = if (computer) COMPUTER else BROWSER
+
+    companion object {
+        fun of(reply: ChatMessage): Live? {
+            val steps = reply.steps?.items.orEmpty()
+            val last = steps.lastOrNull { it.sees != null } ?: return null
+            val shape = steps.flatMap { it.views }.firstOrNull { it.computer && it.width != null && it.height != null }
+            val ratio = if (last.sees == BROWSER) 1.6f else shape?.let { (it.width!! / it.height!!.toFloat()).coerceIn(0.4f, 4f) } ?: (16 / 9f)
+            return Live(reply.id, last.sees == COMPUTER, last.detail?.takeIf { it.isNotBlank() }, ratio, steps.filter { it.sees == last.sees }.sights())
+        }
+    }
 }
 
 private fun JsonObject.seconds(): Double = requireNotNull((get("seconds") as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it >= 0 })

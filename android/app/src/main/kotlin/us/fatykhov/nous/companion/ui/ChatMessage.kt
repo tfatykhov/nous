@@ -266,7 +266,8 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
         // One place from the first word to the last step, so that the sign stays the same one.
         if (row.working || message.running && row.steps != null) Working(
             row.status.orEmpty(), row.at, row.steps, writing = message.activity == "writing", canStop = row.canStop && rememberShown(chat) { chat().button == ChatButton.STOP }, sign,
-        ) else if (row.steps != null) StepsDone(row.steps, sign)
+            LocalLive.current?.takeIf { it.view.now.reply == message.id }, graph,
+        ) else if (row.steps != null) StepsDone(row.steps, sign, graph)
         else if (ended == null && alone != null) End(null, alone)
     }
 }

@@ -10,7 +10,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import us.fatykhov.nous.companion.core.Sight
 import java.io.File
+
+/** Pictures of what Nous saw, one at a time over the whole screen: [kept] ones, or those of a [reply] as they come. */
+class Seeing(val reply: Long, val kept: List<Sight>? = null) {
+    /** Null is the newest one, also when another comes. */
+    var at by mutableStateOf(if (kept == null) null else 0)
+}
 
 /** What covers the screen. [player] is null for a picture. [still] stands in its place until the video does. */
 class Viewing(val file: Saveable, val description: String, val player: VideoPlayer? = null, val still: FileSource? = null)

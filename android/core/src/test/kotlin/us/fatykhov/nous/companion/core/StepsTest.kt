@@ -27,4 +27,20 @@ class StepsTest {
         assertEquals(Step("dance", "Danced", null, "resting", 2.0, 1), step)
         assertEquals("Danced", step.words)
     }
+
+    private fun reply(steps: String) = ChatMessage(7, "assistant", "app", "running", null, null, null, "", null, emptyList(), steps = Steps.of(Json.parseToJsonElement("""{"seconds":3,"items":[$steps]}"""), at = 0))
+    private fun step(kind: String, views: String, detail: String = "null") = """{"kind":"$kind","label":"L","detail":$detail,"state":"done","seconds":2,"views":$views}"""
+
+    @Test fun a_view_is_the_last_thing_that_was_used_with_all_its_pictures() {
+        val browser = step("browser", """[{"run":"0123456789ab","count":2},{"run":"../up","count":1},{"run":"cd","count":1},7]""")
+        Live.of(reply("$browser,${step("think", "[]")}"))!!.run {
+            assertEquals("Nous's browser", title); assertEquals(1.6f, ratio)
+            assertEquals(listOf(Sight("0123456789ab", 1, false), Sight("0123456789ab", 2, false), Sight("cd", 1, false)), sights)
+        }
+        Live.of(reply("$browser,${step("service", """[{"run":"screen-1","count":0,"source":"computer"}]""", "\"Opens the mail\"")}"))!!.run {
+            assertEquals("Nous's computer", title); assertEquals(16 / 9f, ratio); assertEquals(emptyList(), sights); assertEquals("Opens the mail", reason)
+        }
+        assertEquals(1.25f, Live.of(reply(step("service", """[{"run":"screen-1","count":1,"source":"computer","width":1500,"height":1200}]""")))!!.ratio)
+        assertEquals(null, Live.of(reply(step("service", "[]"))))
+    }
 }

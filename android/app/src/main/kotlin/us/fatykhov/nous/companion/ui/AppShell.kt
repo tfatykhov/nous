@@ -164,7 +164,7 @@ private fun AskForTheChat(graph: AppGraph, again: Boolean = true) {
 
 /**
  * What stands around the screens: on a phone the bar below them; in a wider window the rail at their side, and where there is room
- * for it the chat at the left with the rest beside it: the open card, Settings, else the cards. Without a [chat] there is one pane.
+ * for it the chat at the left with the rest beside it: the open card, Settings, what Nous sees now, else the cards. Without a [chat] there is one pane.
  * [screen] draws the screen of a route. [alone]: Connect and Pair lead nowhere else and stand as on a phone.
  *
  * All of it is one tree whose parts come and go, so that the chat and the card have a single place each in the code. They keep what was
@@ -172,20 +172,21 @@ private fun AskForTheChat(graph: AppGraph, again: Boolean = true) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navigate: (Route) -> Unit, screen: @Composable (Route) -> Unit) {
+internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navigate: (Route) -> Unit, live: LiveView? = null, screen: @Composable (Route) -> Unit) {
     val t = LocalNousTheme.current
     val layout = windowLayout(graph.settings)
     val wide = !alone && layout != WindowLayout.PHONE
     val two = !alone && chat && layout == WindowLayout.TWO_PANES
     val opened = if (alone) null else route as? Route.Opened
     val beside = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
+    val watching = live?.takeIf { two && beside == Route.Inbox && it.mayStandBeside }
     val waiting = graph.store.ordered().count(::needsYou)
     if (!alone && !chat && layout == WindowLayout.TWO_PANES && route != Route.Chat && graph.store.connection == Connection.LIVE) AskForTheChat(graph)
     // Until the first answer nothing is known, and the bar would change its items at every start. A server without updates says nothing of them.
     val unread = rememberShown(graph, chat) { if (chat) graph.updates.unread ?: 0.takeIf { graph.chat.state != ChatState.LIVE } else null }
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-        if (wide) Rail(graph, opened?.from ?: route, two, chatAlone = route == Route.Chat, waiting, unread, navigate)
+        if (wide) Rail(graph, if (watching != null) null else opened?.from ?: route, two, chatAlone = route == Route.Chat, waiting, unread) { if (it == Route.Inbox) watching?.toStep(); navigate(it) }
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
             if (!alone && chat && !two && (route == Route.Updates || route is Route.Report)) AskForTheChat(graph, again = false)
@@ -205,12 +206,12 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
                     if (two || route == Route.Chat) Pane(
                         if (wide) Head.PANE else Head.BAR, if (two) chatPane else room, shownBeside = (opened as? Route.Surface)?.id,
                         modifier = (if (two) Modifier.width(chatPane).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier.weight(1f)).then(low),
-                    ) { screen(Route.Chat) }
+                    ) { CompositionLocalProvider(LocalLive provides live?.let { LiveInChat(it, beside = watching != null) }) { screen(Route.Chat) } }
                     if (two) VerticalDivider(thickness = 1.dp, color = t.border)
                     if (beside != Route.Chat) Pane(
-                        if (two && opened != null) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
+                        if (two && (opened != null || watching != null)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
                         line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low),
-                    ) { screen(beside) }
+                    ) { if (watching != null) LiveScreen(graph, watching) else screen(beside) }
                 }
                     // After the panes, so that it lies above them, and in the middle of what the keyboard leaves.
                     if (two) PaneHandle(
@@ -326,7 +327,7 @@ internal fun Count(count: Int, ground: Color, ink: Color) =
  * With [two] panes the chat is always there, so the items are what can stand beside it.
  */
 @Composable
-private fun Rail(graph: AppGraph, current: Route, two: Boolean, chatAlone: Boolean, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
+private fun Rail(graph: AppGraph, current: Route?, two: Boolean, chatAlone: Boolean, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
     // Room for the longest word of any state. Else the rail, and every pane with it, would get wider and narrower with the connection.
     val word = rememberTextMeasurer().measure("Connecting", NousType.pill).size.width

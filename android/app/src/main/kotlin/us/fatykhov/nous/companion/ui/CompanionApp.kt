@@ -103,12 +103,13 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
             // Before the screens: what these have open goes first.
             val bothShown = route == Route.Inbox && chat && bothFit   // the cards beside the chat: Back leaves the app
             BackHandler(enabled = configured && !pairing && route !is Route.Opened && route != home && !bothShown) { navigate(home) }
-            AppShell(graph, route, alone = pairing || !configured, chat, navigate) { shown ->
+            AppShell(graph, route, alone = pairing || !configured, chat, navigate, rememberLive(graph)) { shown ->
                 if (pairing) PairScreen(graph, onBack = { pairing = false }) { pairing = false; configured = true }
                 else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }
                 else screen(shown)
             }
             graph.viewing?.let { Viewer(graph, it) }
+            graph.seeing?.let { SeenViewer(graph, it) }
         }
     }
 }
