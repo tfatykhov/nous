@@ -47,6 +47,9 @@ const field = () => screen.getByLabelText('Message') as HTMLTextAreaElement;
 const type = (value: string) => fireEvent.input(field(), { target: { value } });
 
 let clock = 0;
+// jsdom has dialog markup but no top layer.
+HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+
 beforeEach(async () => {
   sessionStorage.clear();
   localStorage.clear();
@@ -792,27 +795,27 @@ const tables: {
 }[] = fixture('tables.json');
 
 describe('Chat steps', () => {
-  for (const { steps, summary, lines, time, earlier } of replies) {
+  for (const { steps, summary, lines, time } of replies) {
     it(summary, async () => {
       const { container } = await show([time ? running('tool', { steps }) : message({ steps })]);
       const region = screen.getByRole('region', { name: 'Reply steps' });
-      expect(region.textContent).toContain(summary);
-      if (time && earlier) {
+      expect(region.textContent).toContain(time ? steps.items.at(-1)!.label : summary);
+      if (time) {
         expect(region.textContent).toContain(time);
-        expect(region.querySelectorAll('li')).toHaveLength(4);
-        expect(region.textContent).toContain(steps.items.at(-1)!.detail);
-        expect(region.textContent).toContain('This step is taking long. You can wait or press Stop.');
-        await fireEvent.click(button(earlier));
-      } else {
-        expect(region.querySelector('ol')).toBeNull();
-        const toggle = button('Show steps');
-        toggle.focus();
-        await fireEvent.click(toggle, { detail: 0 });
-        expect(document.activeElement).toBe(button('Hide steps'));
-        expect(toggle.getAttribute('aria-expanded')).toBe('true');
-        expect(region.querySelectorAll('.track[aria-hidden=true]')).toHaveLength(lines.length);
+        expect(region.textContent).toContain('This step is taking long.');
+        expect(region.textContent).not.toContain(steps.items.at(-1)!.detail);
       }
-      const rows = container.querySelectorAll('[aria-label="Reply steps"] li');
+      expect(region.querySelector('ol')).toBeNull();
+      const toggle = button('Details');
+      toggle.focus();
+      await fireEvent.click(toggle);
+      const panel = container.querySelector('#reply-details')!;
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(toggle.getAttribute('aria-controls')).toBe(panel.id);
+      expect(panel.querySelectorAll('.track[aria-hidden=true]')).toHaveLength(lines.length);
+      expect(panel.querySelector('h2')?.textContent).toBe(time ? 'What Nous is doing' : 'What Nous did');
+      if (time) expect(panel.textContent).toContain(steps.items.at(-1)!.detail);
+      const rows = panel.querySelectorAll('li');
       expect(rows).toHaveLength(lines.length);
       lines.forEach(([words, seconds], i) => {
         expect(rows[i].textContent).toContain(words);
@@ -821,23 +824,75 @@ describe('Chat steps', () => {
     });
   }
 
+  it('keeps one line through twelve steps and follows only a reader at the end', async () => {
+    const step = replies[0].steps.items[0];
+    const m = running('tool', { steps: { seconds: 7, items: [step] } });
+    const { container } = await show([m]);
+    const line = screen.getByRole('region', { name: 'Reply steps' });
+    expect(line.textContent).toContain('Nous is working');
+    const open = button('Details');
+    await fireEvent.click(open);
+    const sheet = container.querySelector<HTMLDialogElement>('dialog#reply-details')!;
+    const pane = sheet.querySelector<HTMLElement>('.contents')!;
+    expect(document.activeElement).toBe(sheet.querySelector('button'));
+    expect(document.documentElement.style.overflow).toBe('hidden');
+    Object.defineProperties(pane, {
+      scrollHeight: { get: () => pane.querySelectorAll('li').length * 50 },
+      clientHeight: { value: 50 },
+    });
+    for (let i = 2; i <= 12; i++) {
+      if (i === 6) pane.scrollTop = 10;
+      chat.messages[0].steps!.items.push({ ...step, label: 'Step ' + i });
+      await tick();
+      await tick();
+      expect(line.querySelector('li')).toBeNull();
+      expect(pane.querySelectorAll('li')).toHaveLength(i);
+      expect(pane.scrollTop).toBe(i < 6 ? 50 * i : 10);
+    }
+    chat.messages = [{ ...m, status: 'done', steps: replies[0].steps }];
+    await tick();
+    expect(sheet.querySelector('h2')?.textContent).toBe('What Nous did');
+    expect(sheet.textContent).toContain('Thinking and writing');
+    await fireEvent.click(sheet.querySelector('button')!);
+    expect(container.querySelector('#reply-details')).toBeNull();
+    expect(document.activeElement).toBe(open);
+    expect(document.documentElement.style.overflow).toBe('');
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps one panel beside the thread, switches replies and closes on New chat', async () => {
+    vi.stubGlobal('innerWidth', 1600);
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.spyOn(chat, 'startNew').mockResolvedValue(true);
+    await show([message({ steps: replies[0].steps }), running('tool', { steps: replies[1].steps })]);
+    const [first, second] = screen.getAllByRole('button', { name: 'Details' });
+    await fireEvent.click(first);
+    expect(screen.getByRole('complementary', { name: 'What Nous did' })).toBeTruthy();
+    await fireEvent.click(second);
+    expect(first.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('complementary', { name: 'What Nous is doing' })).toBeTruthy();
+    await fireEvent.click(second);
+    expect(document.querySelector('#reply-details')).toBeNull();
+    await fireEvent.click(first);
+    await fireEvent.click(button('New chat'));
+    expect(document.querySelector('#reply-details')).toBeNull();
+  });
+
+  it('dismisses Details if the chat is switched off', async () => {
+    await show([message({ steps: replies[0].steps })]);
+    await fireEvent.click(button('Details'));
+    expect(screen.getByText('What Nous did')).toBeTruthy();
+    chat.status = 'off';
+    await tick();
+    expect(document.querySelector('#reply-details')).toBeNull();
+    expect(document.documentElement.style.overflow).toBe('');
+  });
+
   it('keeps legacy activity for a null timeline', async () => {
     await show([running('thinking', { steps: null })]);
     expect(screen.getByText('Thinking')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Details' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Reply steps' })).toBeNull();
-  });
-
-  it('suggests Stop only on the reply the button will end', async () => {
-    const steps = replies[1].steps;
-    const old = running('tool', { steps });
-    const current = running('tool', { steps });
-    const stop = vi.spyOn(chat, 'stop').mockResolvedValue(true);
-    await show([old, current]);
-    const regions = screen.getAllByRole('region', { name: 'Reply steps' });
-    expect(regions[0].textContent).not.toContain('press Stop');
-    expect(regions[1].textContent).toContain('press Stop');
-    await fireEvent.click(button('Stop'));
-    expect(stop).toHaveBeenCalledWith(current.id);
   });
 
   it('counts from the last read, says the new step once and omits Stop for Telegram', async () => {
@@ -902,7 +957,7 @@ describe('Copy under a whole reply', () => {
     Reflect.deleteProperty(navigator, 'clipboard');
   });
 
-  it('appears before Show steps and copies only the reply once', async () => {
+  it('appears before Details and copies only the reply once', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     const { container } = await show([message({ steps: replies[0].steps, parts: [
@@ -910,10 +965,10 @@ describe('Copy under a whole reply', () => {
       fixture('web-media.json')[1].part,
     ] })]);
     const copy = button('Copy reply');
-    const toggle = button('Show steps');
+    const toggle = button('Details');
     expect(copy.parentElement).toBe(toggle.parentElement);
     expect(copy.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await fireEvent.click(copy);
     expect(writeText).toHaveBeenCalledExactlyOnceWith('The path is open.\n\nTides in a minute\nhttps://youtu.be/Abcd1234_ef');
@@ -1103,6 +1158,7 @@ describe('charts in the chat', () => {
         await show([running('tool', { parts: [], steps: {seconds: 2, items: [
           {kind: 'chart', label: 'Drew a chart', detail: null, state: 'failed', seconds: 1, count: 1},
         ]} })]);
+        await fireEvent.click(button('Details'));
         expect(screen.getByText('Drew a chart. It did not work.')).toBeTruthy();
         expect(screen.queryByRole('figure')).toBeNull();
         return;
@@ -1608,7 +1664,7 @@ describe('Earlier', () => {
 
   it('uses browser Back and never offers chat actions or card answers in a past session', async () => {
     vi.spyOn(chat, 'earlier').mockResolvedValue({ conversations: [entry], more: false });
-    const past = message({ parts: [
+    const past = message({ steps: replies[0].steps, parts: [
       { type: 'text', text: 'Take the shaded path.' },
       { type: 'card', state: 'open', title: 'Which day?', id: 'date' },
       surface({ kind: 'approval_gate', title: 'Approve plan' }),
@@ -1623,6 +1679,13 @@ describe('Earlier', () => {
     expect(button('Copy reply')).toBeTruthy();
     expect(container.querySelector('textarea, form, .composer')).toBeNull();
     expect(screen.queryByText('Stop')).toBeNull();
+    const details = button('Details');
+    await fireEvent.click(details);
+    expect(screen.getByText('What Nous did')).toBeTruthy();
+    history.back();
+    await vi.waitFor(() => expect(screen.queryByText('What Nous did')).toBeNull());
+    expect(location.hash).toBe('#/chat/earlier/past');
+    expect(document.activeElement).toBe(details);
     history.back();
     await vi.waitFor(() => expect(location.hash).toBe('#/chat/earlier'));
     await vi.waitFor(() => expect(screen.queryByText('Not answered')).toBeNull());

@@ -24,7 +24,7 @@
 
   /** `card` draws one live card in its own frame: the frame's style belongs to the shell. `roomy`: there is room beside
    * the chat for what Nous sees. */
-  let { card, roomy = false, earlier }: { card: Snippet<[string]>; roomy?: boolean; earlier?: string } = $props();
+  let { card, roomy = false, earlier, showingUpdates = false }: { card: Snippet<[string]>; roomy?: boolean; earlier?: string; showingUpdates?: boolean } = $props();
   const reading = $derived(earlier !== undefined);
 
   const MAX = 32000;
@@ -75,11 +75,16 @@
   /** The reply being made, as opposed to those that wait behind it. After New chat an older one can still be ending
    * beside it: the newer one counts. */
   const current = $derived(running.findLast((m) => m.steps || m.activity?.state !== 'waiting'));
-  const timing = $derived(running.some((m) => m.steps?.items.length));
-  let visible = $state(document.visibilityState !== 'hidden');
   let nowMs = $state(0);
+  const received = $derived.by(() => {
+    // The server clock takes over at the first step. Before it, use the reply timestamp.
+    const started = current && !current.steps ? Date.parse(current.at) : NaN;
+    return performance.now() - (Number.isFinite(started) ? Math.max(0, Date.now() - started) : 0);
+  });
+  const elapsed = $derived(Math.max(0, nowMs - received) / 1000);
+  let visible = $state(document.visibilityState !== 'hidden');
   $effect(() => {
-    if (!visible || !timing) return;
+    if (!visible || !current) return;
     nowMs = performance.now();
     const timer = setInterval(() => nowMs = performance.now(), 1000);
     return () => clearInterval(timer);
@@ -103,10 +108,58 @@
     const timer = setTimeout(() => (watched = 0), 3000);
     return () => clearTimeout(timer);
   });
-  const watching = $derived(watched === unwatched ? 0 : watched);
+  // Earlier supplies the reply from its own read. In the current chat the loop replaces it on each read.
+  let selected = $state<Message>();
+  const unavailable = $derived(chat.status === 'off' || chat.status === 'signin');
+  const details = $derived(reading ? selected : selected && chat.messages.find(m => m.id === selected?.id));
+  const watching = $derived(reading || (watched === unwatched && details?.id !== watched) ? 0 : watched);
+  const heading = $derived(details?.status === 'running' ? 'What Nous is doing' : 'What Nous did');
+
+  function closeDetails() {
+    const opener = root?.querySelector<HTMLButtonElement>('.head button[aria-expanded="true"]');
+    selected = undefined;
+    void tick().then(() => opener?.focus({ preventScroll: true }));
+  }
+
+  $effect.pre(() => {
+    void earlier;
+    void showingUpdates;
+    void unavailable;
+    selected = undefined;
+  });
+
+  // A sheet takes one Back press without changing the conversation hash.
+  function sheet(dialog: HTMLDialogElement) {
+    const page = document.documentElement;
+    const overflow = page.style.overflow;
+    page.style.overflow = 'hidden';
+    history.pushState({ replyDetails: true }, '');
+    const back = () => closeDetails();
+    window.addEventListener('popstate', back);
+    dialog.showModal();
+    dialog.querySelector('button')?.focus({ preventScroll: true });
+    return {
+      destroy() {
+        window.removeEventListener('popstate', back);
+        page.style.overflow = overflow;
+        dialog.close?.();
+        if (history.state?.replyDetails) history.back();
+      },
+    };
+  }
+
+  let scroll = $state<HTMLElement>();
+  $effect.pre(() => {
+    const pane = scroll;
+    const count = details?.steps?.items.length;
+    void details?.status;
+    if (!pane || !count || pane.scrollHeight - pane.clientHeight - pane.scrollTop > 2) return;
+    void tick().then(() => pane.scrollTop = pane.scrollHeight);
+  });
   const stepsOf = (id: number) => chat.messages.find((m) => m.id === id)?.steps?.items ?? [];
   const viewed = $derived(stepsOf(watching).findLast(shows));
   const title = $derived(shows(viewed));
+  const pictureOnly = $derived(!unavailable && roomy && title && !details);
   /** The place has the shape of the screen; most have this one until the first picture tells. */
   const shape = $derived.by(() => {
     if (viewed?.kind === 'browser') return undefined;
@@ -237,6 +290,7 @@
   async function startNew() {
     if (!canStart) return;
     note = '';
+    selected = undefined;
     if (!(await chat.startNew())) note = 'Could not start a new chat. Try again.';
   }
 
@@ -284,7 +338,7 @@
   });
 
   function toEnd() {
-    if (reading) return;
+    if (reading || (details && !roomy)) return;
     atEnd = true;
     const top = scrollY;
     scrollTo?.(0, document.documentElement.scrollHeight);
@@ -525,9 +579,9 @@
           {#if m.steps?.items.length || m.status === 'running' || alone}
             <Steps
               steps={m.steps} live={m.status === 'running'} word={word(ACTIVITY, m.activity?.state, 'Working')}
-              writing={m.activity?.state === 'writing'} canStop={!reading && stopKey === `Stop ${m.id}`} now={nowMs} {meta} {copy}
-              view={watching === m.id ? browser : undefined} beside={roomy}
-              onpictures={(kept, opener) => enlarge({ kept, reply: 0, at: 0 }, opener)}
+              writing={m.activity?.state === 'writing'} elapsed={current?.id === m.id ? elapsed : 0} {meta} {copy}
+              view={!roomy && !details && watching === m.id ? browser : undefined}
+              expanded={details?.id === m.id} ondetails={() => selected = details?.id === m.id ? undefined : m}
             />
           {/if}
           {#if m.status !== 'running' && !alone}{@render meta()}{/if}
@@ -546,6 +600,23 @@
       {/if}
     {/each}
   </ol>
+{/snippet}
+
+{#snippet panel(reply: Message)}
+  <div class="row">
+    <h2>{heading}</h2>
+    <button class="btn" onclick={closeDetails}>Close</button>
+  </div>
+  {#key reply.id}
+    <div class="contents" bind:this={scroll}>
+      {#if watching === reply.id}
+        <h3>{title}</h3>
+        {@render browser()}
+      {/if}
+      <Steps list steps={reply.steps} live={reply.status === 'running'} elapsed={current?.id === reply.id ? elapsed : 0}
+        onpictures={(kept, button) => enlarge({ kept, reply: 0, at: 0 }, button)} />
+    </div>
+  {/key}
 {/snippet}
 
 <div class="chat" bind:this={root}>
@@ -575,19 +646,6 @@
     {/if}
 
     {@render thread(chat.shown)}
-
-    {#if roomy && watching}
-      <div class="beside">
-        <aside aria-label={title}>
-          <div class="row">
-            <h2>{title}</h2>
-            <button class="btn quiet" onclick={(e) => ((unwatched = watching), refocus(e))}>Hide</button>
-          </div>
-          {@render browser()}
-          {#if viewed?.detail}<p>{viewed.detail}</p>{/if}
-        </aside>
-      </div>
-    {/if}
 
     <div class="composer">
       {#if chat.status === 'signin'}
@@ -654,14 +712,38 @@
       {/if}
     </div>
   {/if}
-  {#if chat.status !== 'off' && chat.status !== 'signin'}
+  {#if !unavailable}
     <LargeView bind:this={large} src={frames[frame] ? pictureUrl(frames[frame]) : ''} alt={`${pictureName(frames[frame])}, picture ${frame + 1}`}
       name={`Picture ${frame + 1} of ${frames.length}`} onclose={() => viewOpener?.focus({ preventScroll: true })}>
       <button class="action" aria-disabled={frame <= 0} onclick={() => turn(-1)}>Previous</button>
       <button class="action" aria-disabled={frame >= frames.length - 1} onclick={() => turn(1)}>Next</button>
     </LargeView>
   {/if}
-  <p class="sr" role="status">{said}</p>
+  {#if details && roomy}
+    <div class="beside"><aside class="panel" id="reply-details" aria-label={heading}>{@render panel(details)}</aside></div>
+  {:else if details}
+    <dialog class="panel" id="reply-details" aria-label={heading} use:sheet oncancel={(e) => { e.preventDefault(); closeDetails(); }}>
+      {@render panel(details)}
+      <p class="sr" role="status">{said}</p>
+    </dialog>
+  {:else if pictureOnly}
+    <div class="beside">
+      <aside class="panel" aria-label={title}>
+        <div class="row">
+          <h2>{title}</h2>
+          <button class="btn quiet" onclick={(e) => ((unwatched = watching), refocus(e))}>Hide</button>
+        </div>
+        <div class="contents">
+          {@render browser()}
+          {#if viewed?.detail}<p>{viewed.detail}</p>{/if}
+          {#if current?.id === watching}
+            <button class="link" aria-expanded="false" onclick={() => selected = current}>Details</button>
+          {/if}
+        </div>
+      </aside>
+    </div>
+  {/if}
+  {#if !details || roomy}<p class="sr" role="status">{said}</p>{/if}
 </div>
 
 <style>
@@ -684,34 +766,54 @@
     left: calc(100% + 1rem + 16px); /* past the page's edge space; Companion keeps the room free */
     width: 420px;
   }
-  .beside aside {
+  .panel {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    color: var(--text);
+    background: var(--surface);
+    padding: 0 1.25rem;
+    border: none;
+    overflow: hidden;
+  }
+  aside.panel {
     position: sticky;
     top: calc(var(--bar-h, 3.5rem) + 1rem);
+    max-height: calc(100dvh - var(--bar-h, 3.5rem) - 2rem);
+    border-radius: var(--radius);
   }
-  .beside .row {
-    justify-content: space-between;
+  dialog.panel {
+    width: 420px;
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100%;
+    margin: 0 0 0 auto;
+    padding-top: env(safe-area-inset-top);
   }
-  .beside h2 {
-    margin: 0;
-    font-size: 1rem;
-    font-weight: 600;
+  @media (max-width: 720px) {
+    dialog.panel { width: 100%; }
   }
-  .beside p {
+  dialog.panel::backdrop { background: var(--scrim); }
+  .panel .row { justify-content: space-between; padding: 0.75rem 0; border-bottom: 1px solid var(--border); }
+  .panel .btn, .panel .link { min-height: 44px; min-width: 44px; }
+  .panel .link { color: var(--text); }
+  .panel .btn:not(.quiet) { border-color: var(--muted); }
+  .panel h2 { margin: 0; font-size: 1.125rem; font-weight: 600; }
+  .panel h3 { margin: 0 0 0.625rem; font-size: 0.9375rem; font-weight: 600; }
+  .contents {
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 0.75rem 0.5rem calc(1rem + env(safe-area-inset-bottom));
+    margin: 0 -0.5rem;
+    scrollbar-width: thin;
+  }
+  .panel :global(.view) { border-color: var(--muted); }
+  .contents p:not(.sr) {
     margin: 0.5rem 0 0;
     color: var(--muted);
     font-size: 0.875rem;
     line-height: 1.45;
     overflow-wrap: anywhere;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .beside {
-      animation: appear 0.2s ease-out;
-    }
-  }
-  @keyframes appear {
-    from {
-      opacity: 0;
-    }
   }
   .about {
     display: flex;

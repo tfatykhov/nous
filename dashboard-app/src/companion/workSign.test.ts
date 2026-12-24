@@ -111,7 +111,7 @@ describe('the sign beside the steps', () => {
   type Items = NonNullable<Message['steps']>['items'];
   const step = (kind: string, state = 'done'): Items[number] => ({ kind, label: 'A step', detail: null, state, seconds: 3, count: 1 }) as Items[number];
   const show = (items: Items | null, over = {}) =>
-    render(Steps, { steps: items && { seconds: 9, items }, live: true, word: 'Thinking', writing: false, canStop: false, now: 0, ...over });
+    render(Steps, { steps: items && { seconds: 9, items }, live: true, word: 'Thinking', writing: false, ...over });
 
   it('is the same one from the first word to the steps, and follows the running step', async () => {
     const { container, rerender } = show(null);
@@ -122,10 +122,11 @@ describe('the sign beside the steps', () => {
     await vi.advanceTimersByTimeAsync(700);
     expect(sign(container)).toBe(first);
     expect(picture(container)).toBe('run');
-    expect(container.textContent).toContain('Nous is working');
+    expect(container.textContent).toContain('A step');
     await rerender({ steps: { seconds: 9, items: [step('search'), step('command')] } });
     await vi.advanceTimersByTimeAsync(700);
     expect(picture(container)).toBe('nous'); // between two steps
+    expect(container.textContent).toContain('Nous is working');
     await rerender({ writing: true });
     await vi.advanceTimersByTimeAsync(700);
     expect(picture(container)).toBe('write');
