@@ -3072,6 +3072,19 @@ describe('Integrations: after a removal', () => {
 describe('Integrations: why a tool is skipped', () => {
   const titled = (text: string) => Array.from(document.querySelectorAll('[title]')).filter((e) => e.getAttribute('title')?.includes(text));
 
+  it('shows the input size, current limit and a link to the setting', async () => {
+    const data = LIST();
+    const reason = 'Its input description is 9,412 characters long. The limit is 8,000. You can raise it in Settings under Models, turns and tools.';
+    data.servers[0].tools = [tool('wide', { permission: 'allow', schema: null, skip_reason: reason })];
+    listAnswer = () => [200, { ...data, schema_max_chars: 8000 }];
+    render(Integrations);
+    const server = await screen.findByRole('region', { name: 'deepwiki' });
+    expect(within(row(server, 'wide')).getByText(reason)).toBeTruthy();
+    const link = within(server).getByRole('link', { name: 'Input description limit' });
+    expect(link.getAttribute('href')).toContain('settings/models-turns-and-tools/tools');
+    expect(link.parentElement?.textContent).toContain('8,000 characters per tool');
+  });
+
   it('on its own line under the tool, as text, while the row is closed; no title holds it', async () => {
     render(Integrations);
     const deepwiki = await screen.findByRole('region', { name: 'deepwiki' });

@@ -119,6 +119,14 @@ async def test_an_unknown_allowed_tool_writes_nothing(listing, db, capsys):
     assert await McpRegistry(db, settings.agent_id).list_enabled() == []
 
 
+async def test_the_seed_pins_the_same_source_as_the_live_plan(listing, capsys):
+    listing(_tool("a.b", schema={"type": "object", "title": "x" * 9000}), _tool("a_b"))
+    assert await seed.seed(_args("--allow", "a.b,a_b"), _settings()) == 0
+    out = capsys.readouterr().out
+    assert "alpha=alpha.example.com;a_b" in out
+    assert "a tool of that name is already registered" in out
+
+
 async def test_the_seed_says_which_allowed_tools_pass_the_cap(listing, capsys):
     names = [f"t{i:03d}" for i in range(TOOLS_PER_SERVER + 1)]
     listing(*(_tool(name) for name in names))

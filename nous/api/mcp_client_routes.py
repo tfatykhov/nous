@@ -600,11 +600,12 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
     async def list_servers(request: Request) -> JSONResponse:
         """GET /integrations/mcp/servers: every stored server with its tools, what registers and why not, and
         whether a credential can be stored on this host (``secrets_available``), and the owner's tool cap per server
-        (``tools_per_server``)."""
+        (``tools_per_server``) and input description limit (``schema_max_chars``)."""
         return JSONResponse(
             {
                 "ceilings": manager.ceilings(),
                 "tools_per_server": settings.mcp_client_tools_per_server,
+                "schema_max_chars": settings.mcp_client_schema_max_chars,
                 "secrets_available": manager.secrets_available(),
                 "oauth_available": redirect_address() is not None,
                 "servers": await views(),

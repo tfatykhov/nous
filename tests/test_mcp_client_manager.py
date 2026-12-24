@@ -31,6 +31,7 @@ from nous.mcp_client.bridge import (
     input_schema_ok,
     prepare_tool,
     safe_error,
+    serialize_schema,
     tool_name,
 )
 from nous.mcp_client.config import Pin, ServerConfig, ToolConfig, parse_host_list, parse_pins, pin_host, url_problem
@@ -186,9 +187,45 @@ def test_the_property_key_rule_applies_to_every_properties_map(path):
     assert prepare_tool("alpha", "t", "d", {"type": "object", "default": {"properties": {"$x": 1}}}).problem is None
 
 
-def test_caps_on_the_schema_size():
-    big = {"type": "object", "properties": {f"p{i}": {"type": "string", "description": "z" * 400} for i in range(25)}}
-    assert prepare_tool("alpha", "t", "", big).problem == f"its input schema is over {SCHEMA_MAX_CHARS} characters"
+def _sized(size: int) -> dict:
+    schema = {"type": "object", "title": ""}
+    schema["title"] = "x" * (size - len(serialize_schema(schema)))
+    return schema
+
+
+@pytest.mark.parametrize("limit", [8000, 20_000, 32_000])
+@pytest.mark.parametrize("extra", [-1, 0, 1])
+@pytest.mark.parametrize("raw", [True, False])
+def test_input_description_limit_before_and_after_cleaning(limit, extra, raw):
+    size = limit + extra
+    if raw:
+        schema = _sized(size)
+        assert len(serialize_schema(schema)) == size
+    else:
+        # A schema value with no cleaning and a description added at registration.
+        schema = {"type": "object", "examples": []}
+        overhead = len(serialize_schema({**schema, "description": clean_description("alpha", "d")}))
+        count, rest = divmod(size - overhead, 3)
+        schema["examples"] = [0] * (count - 1) + [10 ** (rest + 2)]
+        assert len(serialize_schema({**schema, "description": clean_description("alpha", "d")})) == size
+    prepared = prepare_tool("alpha", "t", "d", schema, limit=limit)
+    if extra <= 0:
+        assert prepared.schema is not None and prepared.problem is None
+    else:
+        assert prepared.schema is None
+        assert f"{size:,} characters long. The limit is {limit:,}." in prepared.problem
+        assert "Settings" in prepared.problem
+        assert ("raise" in prepared.problem) == (limit < 32_000)
+
+
+def test_input_description_defaults_and_bounds():
+    from pydantic import ValidationError
+
+    assert SCHEMA_MAX_CHARS == _settings().mcp_client_schema_max_chars == 20_000
+    assert prepare_tool("alpha", "t", "d", _sized(32_001), limit=99_999).schema is None
+    for bad in (7999, 32_001):
+        with pytest.raises(ValidationError):
+            _settings(mcp_client_schema_max_chars=bad)
 
 
 def test_result_text_is_cleaned_and_cannot_forge_the_wrapper_or_the_note():
@@ -1122,6 +1159,48 @@ async def test_the_cap_is_the_owners_setting_and_a_change_reloads_at_once(caplog
     await manager.close()
 
 
+async def test_schema_limit_reload_keeps_permissions_and_identities():
+    from nous.autonomy.store import AutonomyStore
+
+    [(cfg, tools)] = _file_rows()
+    tools.extend([
+        _tool("alpha", "a_b"),
+        _tool("alpha", "a.b", schema=_sized(9412)),
+        _tool("alpha", "large", schema=_sized(9412)),
+        _tool("alpha", "hidden", "deny", _sized(9412)),
+        _tool("alpha", "pending", "ask", _sized(9412)),
+    ])
+    manager, d, _fake = await _manager([(cfg, tools)], mcp_client_schema_max_chars=8000)
+    store = AutonomyStore(None, manager._settings)
+    store.on_apply("mcp_client_schema_max_chars", manager.cap_changed)
+
+    def identities():
+        return {t["name"]: tool_classes.mcp_tool_identity(t["name"]) for t in d.tool_definitions()}
+
+    try:
+        before = identities()
+        assert set(before) == {"mcp__alpha__a_b", "mcp__-f__alpha__checksum"}
+        assert before["mcp__alpha__a_b"].remote_tool == "a_b"
+        assert all(before.values())
+        store._set("mcp_client_schema_max_chars", 8000)
+        assert not manager._cap_reloads
+        store._set("mcp_client_schema_max_chars", 9412)
+        await asyncio.gather(*manager._cap_reloads)
+        after = identities()
+        assert after.pop("mcp__alpha__large").remote_tool == "large"
+        assert before == after
+        assert manager.registered_source("mcp__alpha__a_b") == ("alpha", "a_b")
+        reasons = {v.tool: v.skip for v in manager.plan([(cfg, tools)])[0].tools}
+        assert reasons["hidden"] == reasons["pending"] == "permission"
+        assert reasons["a.b"] == "collision"
+        store._set("mcp_client_schema_max_chars", 8000)
+        await asyncio.gather(*manager._cap_reloads)
+        assert identities() == before
+        assert tool_classes.mcp_tool_identity("mcp__alpha__large") is None
+    finally:
+        await manager.close()
+
+
 async def test_a_server_error_keeps_the_session_for_the_calls_sharing_it():
     manager, d, fake = await _manager([_alpha(_tool("alpha", "x"))])
     assert (await d.dispatch("mcp__alpha__x", {"q": "warm"}))[1] is False
@@ -1277,16 +1356,25 @@ def test_a_schema_uri_that_is_not_text_cannot_be_checked(value):
     )
 
 
-def test_a_huge_schema_is_refused_on_size_before_the_cleaning_walk():
+def test_the_highest_limit_still_rejects_excessive_nesting():
+    nested = []
+    for _ in range(10_000):
+        nested = [nested]
+    result = prepare_tool("alpha", "deep", "", {"type": "object", "examples": nested}, limit=32_000)
+    assert result.schema is None and result.problem == "its input schema is nested too deeply"
+
+
+def test_a_huge_schema_is_refused_on_size_before_the_cleaning_walk(monkeypatch):
     import time
 
+    monkeypatch.setattr("nous.mcp_client.bridge.clean_schema", lambda value: pytest.fail("walked oversized schema"))
     for schema in (
         {"type": "object", "properties": {"k" * 2_000_000: {"type": "string"}}},
         {"type": "object", "properties": {"q": {"enum": [f"v{i}" for i in range(200_000)]}}},
     ):
         started = time.monotonic()
         problem = prepare_tool("alpha", "t", "d", schema).problem
-        assert problem == f"its input schema is over {SCHEMA_MAX_CHARS} characters"
+        assert f"{len(serialize_schema(schema)):,} characters long. The limit is {SCHEMA_MAX_CHARS:,}." in problem
         assert time.monotonic() - started < 1.0
 
 
