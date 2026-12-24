@@ -1113,9 +1113,24 @@ describe('outgoing chat files', () => {
       } else if (part.type === 'video') {
         const video = container.querySelector('video')!;
         expect(video.getAttribute('src')).toBe(path);
-        expect(video.getAttribute('aria-label')).toBe(description);
-        expect(video.controls && video.playsInline && !video.autoplay).toBe(true);
-        expect(video.preload).toBe('metadata');
+        expect(video.playsInline && !video.autoplay).toBe(true);
+        if (part.preview) {
+          expect(video.getAttribute('poster')).toBe(path + '?preview=1');
+          expect(video.preload).toBe('none');
+          const label = description + ', 1 minute 24 seconds';
+          expect(video.getAttribute('aria-label')).toBe(label);
+          const play = button('Play ' + label);
+          expect(play.textContent).toContain('1:24');
+          video.play = vi.fn().mockResolvedValue(undefined);
+          await fireEvent.click(play);
+          expect(video.play).toHaveBeenCalledOnce();
+          expect(container.contains(play)).toBe(false);
+        } else {
+          expect(video.getAttribute('aria-label')).toBe(description);
+          expect(video.hasAttribute('poster')).toBe(false);
+          expect(video.preload).toBe('metadata');
+        }
+        expect(video.controls).toBe(true);
         expect(video.style.aspectRatio).toBe(part.width ? '640 / 480' : '16 / 9');
         expect(screen.getByText(description)).toBeTruthy();
         expect(screen.getByRole('link', { name: 'Save' }).getAttribute('href')).toBe(path + '?download=1');

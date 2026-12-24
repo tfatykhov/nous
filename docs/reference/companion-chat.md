@@ -124,8 +124,14 @@ in its place. Without `files=1`, the owner's message stays one text part with a 
 
 The `id` is a random UUID string. Use `name` for display and `size` in bytes for the size label. `media_type`
 comes from the bytes. Use the caption for the description, or the name when the caption is null. Reserve the
-picture's width and height in pixels. For a video with null dimensions reserve 16:9 and use the browser's controls.
-Documents have null dimensions. See the [shared cases](../../tests/fixtures/chat/files.json).
+picture's width and height in pixels. Documents have null dimensions.
+
+A video can also have `"preview": true` and `"seconds": 84`. Its dimensions describe the video after rotation.
+Reserve that shape, show the duration as 1:24 and read it as “1 minute 24 seconds”. Use
+`GET /conversation/files/{id}?preview=1` with the same proof to fetch the JPEG poster, at most 1280 pixels
+on either side. Wait for Play before fetching the video. A missing preview returns 404 and does not mean
+the video is gone. Without a preview, use the original video with native controls and reserve 16:9 if the
+dimensions are unknown. See the [shared cases](../../tests/fixtures/chat/files.json).
 
 Fetch `GET /conversation/files/{id}` with the same proof as for messages. Chat must be on. PNG, JPEG, GIF,
 WebP, MP4 and WebM open inline. Byte ranges allow seeking. Use `?download=1` to save a copy. Downloads always
@@ -136,7 +142,9 @@ An unknown, expired or other agent's file returns 404. Show “No longer kept”
 Migration 163 adds `heart.chat_files`. The `nous` service stores immutable copies under their ids in
 `/var/lib/nous/chat-files` on the private `nous-chat-files` volume. Keep this volume with the database when
 moving the installation. The daily message sweep removes copies after 365 days and trims each agent's files
-oldest first to 2 GiB, skipping running replies. It gives unmatched rows and files a day before removal.
+oldest first to 2 GiB, skipping running replies. It also makes previews for older videos. The JPEG beside
+each video counts toward the limit and goes away with the video. The file size in chat still describes
+only the original. The sweep gives unmatched rows and files a day before removal.
 
 ### Uploading
 

@@ -4,9 +4,11 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import httpx
@@ -30,7 +32,7 @@ CASES = json.loads((Path(__file__).parent / "fixtures/chat/files.json").read_tex
 
 @pytest.mark.parametrize("case", CASES, ids=[case["input"]["name"] for case in CASES])
 def test_shared_cases(case):
-    shown = chat_files.part(ChatFile(**case["input"]))
+    shown = chat_files.part(ChatFile(**case["input"]), case.get("seconds"))
     assert shown == case["part"]
     for files in (True, False):
         assert owner_chat._shown_part("assistant", shown, {}, False, False, files) == (
@@ -188,7 +190,9 @@ async def test_inline_video_ranges(world, name, media, data):
     video = (await read(w, "messages?files=1")).json()["messages"][-1]["parts"][0]
     assert video["type"] == "video" and video["media_type"] == media
     assert video["width"] is video["height"] is None
+    assert "preview" not in video and "seconds" not in video
     path = "files/" + video["id"]
+    assert (await read(w, path + "?preview=1")).status_code == 404
     for spec, start, end in [("5-12", 5, 13), ("-5", len(data) - 5, len(data))]:
         r = await read(w, path, {**HEADERS, "Range": "bytes=" + spec})
         assert r.status_code == 206 and r.content == data[start:end]
@@ -407,7 +411,18 @@ async def test_sweep_age_cap_orphans_and_running(world):
         paths[name].write_bytes(b"abc")
         if name != "fresh":
             os.utime(paths[name], ((now - timedelta(days=2)).timestamp(),) * 2)
+    # Orphan previews age out by themselves or with the original, even if the preview is new.
+    old = (now - timedelta(days=2)).timestamp()
+    for name in ("orphan", "other", "missing", "evicted", "running", "old"):
+        preview = paths[name].with_suffix(".jpg")
+        preview.write_bytes(b"x")
+        if name != "orphan":
+            os.utime(preview, (old, old))
+    loose = w.root / f"{uuid4()}.jpg"
+    loose.write_bytes(b"x")
+    os.utime(loose, (old, old))
     await w.chat.sweep()
+    assert set(w.root.glob("*.jpg")) == {paths[name].with_suffix(".jpg") for name in ("running", "other")}
     assert {name for name, p in paths.items() if p.exists()} == {"running", "new", "fresh", "other"}
     async with w.db.session() as s:
         kept = await s.scalars(select(ChatFile.name).where(ChatFile.agent_id == w.settings.agent_id))
@@ -425,3 +440,115 @@ async def test_file_is_saved_before_stop_and_header_cannot_be_split(world):
     await w.chat.finish(turn, "interrupted")
     assert (await w.rows())[-1].parts[0]["id"] == file_id
     assert "%22%0D%0A" in (await read(w, "files/" + file_id)).headers["content-disposition"]
+
+
+media_tools = pytest.mark.skipif(
+    not all(shutil.which(name) for name in ("ffmpeg", "ffprobe", "prlimit")),
+    reason="needs the Linux media tools from the runtime image",
+)
+
+
+def _movie(path, source, *, rotate=False, silent_track=False):
+    def run(*args):
+        subprocess.run(["ffmpeg", "-v", "error", *args], check=True, timeout=15)
+
+    target = path.with_name("original.mp4") if rotate else path
+    codec = "aac" if silent_track else "libvpx" if path.suffix == ".webm" else "mpeg4"
+    run("-f", "lavfi", "-i", source, "-threads", "1", "-c", codec, str(target))
+    if rotate:
+        run("-display_rotation:v:0", "90", "-i", str(target), "-c", "copy", str(path))
+    return path.read_bytes()
+
+
+@media_tools
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rotate", [False, True])
+async def test_video_preview_size_rotation_access_and_quota(world, tmp_path, rotate):
+    w = world
+    data = _movie(tmp_path / "sail.mp4", "testsrc2=size=1600x900:rate=4:duration=2", rotate=rotate)
+    turn = await w.chat._begin("companion", "Show it")
+    key = await w.chat.delivery(turn).save("sail.mp4", data, "Boat")
+    await w.chat.finish(turn, "done")
+    video = (await read(w, "messages?files=1")).json()["messages"][-1]["parts"][0]
+    assert video["preview"] is True and video["seconds"] == 2 and video["size"] == len(data)
+    assert (video["width"], video["height"]) == ((900, 1600) if rotate else (1600, 900))
+    assert (await read(w, "messages")).json()["messages"][-1]["parts"] == [{"type": "text", "text": "Video: sail.mp4"}]
+    path = "files/" + key
+    preview = path + "?preview=1"
+    assert (await read(w, preview, {})).status_code == 403
+    other = chat_files.ChatFiles(w.db, "another", w.root)
+    assert (await other.serve(key, False, preview=True)).status_code == 404
+    original = await read(w, path)
+    assert original.content == data
+    frame = await read(w, preview)
+    assert frame.headers["content-type"] == "image/jpeg"
+    for header in ("cache-control", "x-content-type-options", "content-security-policy"):
+        assert frame.headers[header] == original.headers[header]
+    with Image.open(io.BytesIO(frame.content)) as image:
+        assert image.format == "JPEG"
+        assert image.size == ((720, 1280) if rotate else (1280, 720))
+    w.chat.files.max_bytes = len(data) + len(frame.content)
+    await w.chat.sweep()
+    assert (await read(w, preview)).content == frame.content
+    w.chat.files.max_bytes -= 1
+    await w.chat.sweep()
+    assert not list(w.root.iterdir())
+    assert (await read(w, preview)).status_code == 404
+
+
+@media_tools
+@pytest.mark.asyncio
+@pytest.mark.parametrize("color", ["black", "white"])
+async def test_daily_sweep_backfills_old_webm_and_skips_a_blank_start(world, tmp_path, color):
+    w = world
+    data = _movie(
+        tmp_path / "sun.webm", f"color={color}:s=80x120:r=10:d=2,drawbox=color=red:t=fill:enable='gte(t,0.5)'"
+    )
+    turn = await w.chat._begin("companion", "Show it")
+    with patch.object(w.chat.files, "preview", return_value=None):
+        key = await w.chat.delivery(turn).save("sun.webm", data, None)
+    turn.write("Done.")
+    await w.chat.finish(turn, "done")
+    path = "files/" + key + "?preview=1"
+    assert (await read(w, path)).status_code == 404
+    await w.chat.sweep()
+    video, text = (await w.rows())[-1].parts
+    assert video["preview"] and video["seconds"] == 2 and text["text"] == "Done."
+    assert video["width"] == 80 and video["height"] == 120
+    with Image.open(io.BytesIO((await read(w, path)).content)) as image:
+        red, green, blue = image.getpixel((40, 60))
+        assert red > 210 and max(green, blue) < 30
+    with patch.object(w.chat.files, "preview") as again:
+        await w.chat.sweep()
+        again.assert_not_called()
+
+
+@media_tools
+@pytest.mark.asyncio
+async def test_single_frame_clip_discard_and_no_picture_track(world, tmp_path):
+    store = world.chat.files
+    data = _movie(tmp_path / "short.mp4", "testsrc2=size=64x64:rate=25:duration=0.04")
+    row = store.prepare(1, "short.mp4", data, None)
+    assert store.preview(row) == 1
+    assert len(list(world.root.iterdir())) == 2
+    await store.discard(row)
+    assert not list(world.root.iterdir())
+    audio = _movie(tmp_path / "silent.mp4", "anullsrc=d=0.1", silent_track=True)
+    row = store.prepare(1, "silent.mp4", audio, None)
+    assert chat_files.part(row)["type"] == "file"
+    assert store.preview(row) is None
+    assert list(world.root.iterdir()) == [world.root / str(row.id)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [FileNotFoundError(), subprocess.TimeoutExpired("ffmpeg", 3)])
+async def test_missing_or_slow_decoder_leaves_video_intact(world, failure):
+    data = b"\0\0\0\x18ftypisom" + bytes(12) + b"hdlr" + bytes(8) + b"vide"
+    turn = await world.chat._begin("companion", "Clip")
+    with patch("nous.api.video_inspection.subprocess.run", side_effect=failure) as run:
+        key = await world.chat.delivery(turn).save("clip.mp4", data, None)
+    await world.chat.finish(turn, "done")
+    assert 0 < run.call_args.kwargs["timeout"] <= 3
+    assert (await read(world, "files/" + key)).content == data
+    assert (await read(world, "files/" + key + "?preview=1")).status_code == 404
+    assert "preview" not in (await world.rows())[-1].parts[0]
