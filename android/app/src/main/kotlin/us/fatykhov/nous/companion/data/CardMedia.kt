@@ -11,8 +11,8 @@ import us.fatykhov.nous.companion.core.Endpoint
 sealed interface CardMedia {
     /** A file, fetched without the device token. [host] is null for Nous's own address, else the one to name before it is asked. */
     data class File(val url: HttpUrl, val host: String?) : CardMedia
-    /** A page that plays it: opened outside the app. The address is built from the id alone. */
-    data class Page(val url: String, val name: String) : CardMedia
+    /** A video of YouTube or Vimeo: the page of its [player], and the [url] of its own page, which is opened outside the app. Both are built from the id alone. */
+    data class Page(val url: String, val name: String, val player: String) : CardMedia
 
     companion object {
         private const val MAX_LENGTH = 2_048
@@ -40,12 +40,12 @@ sealed interface CardMedia {
             return when (url.host) {
                 in YOUTUBE -> youtube(if (parts == listOf("watch")) url.queryParameter("v") else parts.getOrNull(1).takeIf { parts.size == 2 && parts[0] == "shorts" })
                 "youtu.be" -> youtube(parts.singleOrNull())
-                in VIMEO -> parts.singleOrNull()?.takeIf(VIMEO_ID::matches)?.let { Page("https://vimeo.com/$it", "Vimeo") }
+                in VIMEO -> parts.singleOrNull()?.takeIf(VIMEO_ID::matches)?.let { Page("https://vimeo.com/$it", "Vimeo", "https://player.vimeo.com/video/$it?dnt=1") }
                 else -> file(url, base, VIDEOS)
             }
         }
 
-        private fun youtube(id: String?) = id?.takeIf(YOUTUBE_ID::matches)?.let { Page("https://www.youtube.com/watch?v=$it", "YouTube") }
+        private fun youtube(id: String?) = id?.takeIf(YOUTUBE_ID::matches)?.let { Page("https://www.youtube.com/watch?v=$it", "YouTube", "https://www.youtube-nocookie.com/embed/$it") }
 
         private fun file(url: HttpUrl, base: String, endings: List<String>) =
             if (endings.any(url.encodedPath.lowercase()::endsWith)) File(url, url.host.takeUnless { url.own(base) }) else null
