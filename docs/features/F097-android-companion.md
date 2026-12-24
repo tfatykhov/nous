@@ -389,7 +389,7 @@ The page in its browser or the screen of a computer it uses, by the contract of 
 
 - **Under the running step** at most 280 dp wide, "What Nous sees now" below it. With two columns it takes the right one instead, with its name, the step's reason and Hide, unless an update, a card, the list of updates or Settings stands there. Cards in the rail brings the cards back and sends it under its step; Hide lasts for the reply.
 - **While the owner is at the cards** it waits under its step: as long as a field beside the chat has the focus, and for 30 seconds after the last touch or scroll there.
-- **With "Chat and cards side by side" off** the chat, where it stands alone in a window wide enough for two, lends it the right column for that time, as wide as chosen before, and then takes the whole width again. The reader stays at the same words. While the owner types (keyboard open, text in the field) the column neither comes nor goes.
+- **With "Chat and cards side by side" off** the chat, where it stands alone in a window wide enough for two, lends it the right column for that time, as wide as chosen before, and then takes the whole width again. The reader stays at the same words. While the owner writes (the message field has the focus and text in it, or a quick question is being filled in) the column neither comes nor goes.
 - **One picture loads at a time**, only the newest, and only while its place is on the screen and the app in front. The one before stays until it is there.
 - **A tap opens it large**, with Previous and Next, and it follows the newest. Afterwards each step offers "Show 8 pictures", of one run the newest 200.
 - The copies lie in the app's cache with the attachments, go with the pairing, and after 7 days when the app next comes to the front.
@@ -404,6 +404,25 @@ What work in the background has brought, by the contract of [Updates](../referen
 - **A finished task** of the owner is one line in the chat that opens its result.
 - **No timer of its own:** every read of the chat brings the count and a mark that changes with the updates. A new mark reads the list again while it is on the screen or while a notification of an update stands.
 - **Notifications** (`UpdateAlerts.kt`). The push carries the id and the kind only. The app asks our own server for the title and the first lines, and without an answer within eight seconds says "Nous has an update". Nothing is shown for one that was read already, that is gone or that this device may not see, nor while the app is in front with its chat live. Reports are silent, warnings and results have a sound; several stand as one group. For the locked screen each has the neutral line, which Android shows where the owner lets it hide private content. One that was read on any device goes at the next contact with the server. Settings has a button to Android's page for all of this.
+
+**Quick questions**
+
+A small question in a reply, by the contract of [Quick questions](../reference/companion-chat.md#quick-questions) (`cards=1`): a title, up to four fields and one to four buttons. `QuickCard.kt` in the core reads it, `Chat.kt` holds its form and sends its answer.
+
+- **An answer is a message and never an approval.** It goes to the chat's own message call only. The question stands nowhere but in its reply, raises no notification and does not count as "Needs you".
+- **All its words are plain text,** without Markdown or links. A card with a kind of field this app does not know reads "This needs a newer app."
+- **One try for each press.** Meanwhile every button of a quick question waits. When Nous is busy or does not answer, the form keeps its values and says so below the buttons, and the next press sends it again. Without a needed value nothing goes out, and the field says what is missing. The draft in the message field stays as it is.
+- **A press just after the card moved or changed does not count,** as with the approvals.
+- **Afterwards** the title stays, with "Answered: Tuesday" or "No longer open" below it. The app takes this from the card, from the answer to its press, from the owner's own message (it can come from another device) or, at the end of the card's time, from its clock. A read that was made earlier does not open it again.
+- **What was typed or chosen** is held in memory while the app runs, also when the row or the screen is left, and goes with the messages.
+
+**Pictures and videos from the web**
+
+By the contract of [Pictures and videos from the web](../reference/companion-chat.md#pictures-and-videos-from-the-web) (`media=1`).
+
+- **Nothing is asked for before a press,** not even a small picture, also at the address of Nous itself. The button names the host that the app contacts: "Show picture from images.example.org". The press counts for this one item until the app starts anew.
+- **The request carries nothing of this device:** neither its token nor a cookie. A redirect is not followed. What cannot be shown offers "Open <host>", which leaves the app.
+- A picture then stands in the reply, and a tap opens it large. MP4 and WebM play in the app's own player on the whole screen. YouTube and Vimeo open in their app or the browser, so that no script of theirs runs beside the chat.
 
 **Cards inside replies**
 

@@ -186,7 +186,8 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     // Where the owner wants one column and the window has room for two, the chat lends the second to what Nous sees. While they type
     // it neither comes nor goes: the field and its buttons stay where they are.
     var held by remember { mutableStateOf<LiveView?>(null) }
-    val typing = rememberShown(graph) { graph.chat.draft.isNotEmpty() } && WindowInsets.isImeVisible
+    var inTheChat by remember { mutableStateOf(false) }   // the focus, not the keyboard on the screen: a tablet can have one of its own
+    val typing = rememberShown(graph) { graph.chat.run { draft.isNotEmpty() || filling } } && inTheChat
     val lends = !alone && chat && !own && route == Route.Chat && roomFor() == WindowLayout.TWO_PANES
     val lent = if (!lends || typing && held == null) null else live?.takeIf { it.mayStandBeside } ?: held?.takeIf { typing }
     SideEffect { held = lent }
@@ -224,7 +225,7 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
                 Box(Modifier.weight(1f).then(if (wide) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier)) { Row {
                     if (two || route == Route.Chat) Pane(
                         if (wide) Head.PANE else Head.BAR, if (two) chatPane else room, shownBeside = (opened as? Route.Surface)?.id,
-                        modifier = (if (two) Modifier.width(chatPane).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier.weight(1f)).then(low),
+                        modifier = (if (two) Modifier.width(chatPane).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier.weight(1f)).then(low).onFocusChanged { inTheChat = it.hasFocus },
                     ) { CompositionLocalProvider(LocalLive provides live?.let { LiveInChat(it, beside = watching != null) }) { screen(Route.Chat) } }
                     if (two) VerticalDivider(thickness = 1.dp, color = t.border)
                     if (beside != Route.Chat) Pane(

@@ -24,6 +24,9 @@ sealed interface CardMedia {
         private val YOUTUBE = setOf("www.youtube.com", "youtube.com", "m.youtube.com")
         private val VIMEO = setOf("vimeo.com", "www.vimeo.com")
 
+        /** An address to open outside the app, or null. */
+        fun site(raw: String, base: String): HttpUrl? = address(raw, base)
+
         /** Null for what cannot be shown, an SVG among it: Android does not draw those by itself. */
         fun picture(raw: String, base: String): File? {
             val url = address(raw, base) ?: return null

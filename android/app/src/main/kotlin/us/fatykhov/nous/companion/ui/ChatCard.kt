@@ -104,7 +104,7 @@ private fun KeepRowUnderPopUp() {
 
 /** A place where nothing is left to do. For a screen reader it is one stop. */
 @Composable
-private fun QuietCard(title: String, line: String, modifier: Modifier = Modifier) {
+internal fun QuietCard(title: String, line: String, modifier: Modifier = Modifier) {
     val t = LocalNousTheme.current
     NousCard(modifier.semantics(mergeDescendants = true) {}, quiet = true, gap = 0.dp) {
         Text(title, style = NousType.appRow, color = t.text)

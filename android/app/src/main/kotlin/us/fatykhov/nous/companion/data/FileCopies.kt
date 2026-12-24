@@ -136,7 +136,8 @@ class FileCopies(
         val request = try { Request.Builder().apply { if (source.url != null) url(source.url) else url(baseUrl() + source.path) }.header("Accept-Encoding", "identity").build() }
             catch (_: IllegalArgumentException) { return@coroutineScope Trouble.LOST }
         val call = (if (source.url == null) nous else elsewhere).newCall(request)
-        val stop = launch { try { awaitCancellation() } finally { call.cancel() } }   // a read that waits for the network ends only with its call
+        // A read that waits for the network ends only with its call. Unconfined: neither its start nor its end waits for a free thread.
+        val stop = launch(Dispatchers.Unconfined) { try { awaitCancellation() } finally { call.cancel() } }
         val part = File(folder, "${source.key}.${System.nanoTime()}$PART")
         try {
             call.execute().use got@{ answer ->

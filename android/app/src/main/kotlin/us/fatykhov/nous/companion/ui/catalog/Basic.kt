@@ -387,12 +387,13 @@ private fun answerOf(host: SurfaceHost, node: Node.Render, context: JsonObject):
 }
 
 private const val HOLD_MS = 500L
+internal const val MOVED = "This card just moved or changed. Check it and press again."
 
 /**
  * Whether a button of the list has only just come to where it is, or to what it says. A finger that is on its way to the
  * screen then lands on something it was not meant for, so for [HOLD_MS] the button takes no answer.
  */
-private class Steady(private val list: CardList) {
+internal class Steady(private val list: CardList) {
     private var since = SystemClock.uptimeMillis()
     private var place: Rect? = null
     private var at: LayoutCoordinates? = null
@@ -441,7 +442,7 @@ fun ButtonView(node: Node.Render) {
         val action = node.props["action"] as? JsonObject
         val fc = action?.get("functionCall") as? JsonObject
         val ev = action?.get("event") as? JsonObject
-        if (steady?.tooSoon() == true) tell(Pressed("This card just moved or changed. Check it and press again.", held = true))
+        if (steady?.tooSoon() == true) tell(Pressed(MOVED, held = true))
         else if (fc != null) {
             try { host.functions.callFunction(fc.str("call") ?: "", (fc["args"] as? JsonObject) ?: JsonObject(emptyMap()), host.ctx(node.scope, pressed = true)) } catch (_: Exception) { tell(Pressed("This device could not do that.")) }
         } else if (ev != null && !paused()) {   // asked again: a second finger can be faster than the drawing of the pause

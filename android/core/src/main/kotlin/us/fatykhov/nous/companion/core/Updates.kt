@@ -164,7 +164,7 @@ class Updates(
         changed()
         marking = scope.launch {
             while (upTo > 0 || ids.isNotEmpty()) {
-                val top = upTo; val some = ids.toSet()
+                val top = upTo; val some = ids.take(100).toSet()   // the server takes no more at once
                 val body = if (top > 0) """{"up_to":$top}""" else some.joinToString(",", """{"ids":[""", "]}")
                 val left = ask { http.postJson("/updates/read", body) }?.let { try { it.getValue("unread").jsonPrimitive.int } catch (_: Exception) { null } }
                 if (left == null) { readFailed = true; break }

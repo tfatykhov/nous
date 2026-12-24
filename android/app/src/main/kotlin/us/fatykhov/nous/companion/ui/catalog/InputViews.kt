@@ -2,6 +2,7 @@ package us.fatykhov.nous.companion.ui.catalog
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.Context
 import android.view.ContextThemeWrapper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import java.util.Calendar
+import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import us.fatykhov.nous.companion.R
@@ -112,8 +114,8 @@ fun TextFieldView(node: Node.Render) {
 
 /** One thing to tick, or one of several. The whole row is pressed, and is one stop for a screen reader. */
 @Composable
-private fun Choice(label: String, on: Boolean, single: Boolean, modifier: Modifier, choose: (Boolean) -> Unit) {
-    val press = if (single) Modifier.selectable(on, role = Role.RadioButton) { choose(true) } else Modifier.toggleable(on, role = Role.Checkbox, onValueChange = choose)
+internal fun Choice(label: String, on: Boolean, single: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, choose: (Boolean) -> Unit) {
+    val press = if (single) Modifier.selectable(on, enabled, Role.RadioButton) { choose(true) } else Modifier.toggleable(on, enabled, Role.Checkbox, onValueChange = choose)
     Row(modifier.fillMaxWidth().then(press).heightIn(min = Dimens.touch).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (single) RadioButton(selected = on, onClick = null) else Checkbox(checked = on, onCheckedChange = null)
         Text(label, style = NousType.body, color = LocalNousTheme.current.text)
@@ -191,37 +193,47 @@ fun SliderView(node: Node.Render) {
 
 @Composable
 fun DateTimeInputView(node: Node.Render) {
-    val host = LocalSurfaceHost.current; val t = LocalNousTheme.current; val ctx = LocalContext.current
+    val host = LocalSurfaceHost.current; val ctx = LocalContext.current
     val kind = Inputs.dateKind(node.props)
     val raw = Inputs.textValue(Inputs.read(host.store, host.functions, host.surfaceId, node.props, node.scope))
     val shown = Inputs.normalizeForControl(raw, kind)
     val label = host.text(node.props["label"], node.scope)
     val text = shown.ifEmpty { when (kind) { Inputs.DateKind.DATE -> "Pick a date"; Inputs.DateKind.TIME -> "Pick a time"; Inputs.DateKind.DATETIME -> "Pick date & time" } }
     fun write(v: String) = Inputs.write(host.store, host.surfaceId, node.props, node.scope, JsonPrimitive(v))
-    // The screen stays when dark is switched on or off, and its own theme with it. A new one is dark when the phone is dark.
-    fun themed() = ContextThemeWrapper(ctx, R.style.Theme_NousCompanion)
-    fun pickDate(then: (String) -> Unit) {
-        val c = Calendar.getInstance()
-        DatePickerDialog(themed(), { _, y, m, d -> then("%04d-%02d-%02d".format(y, m + 1, d)) }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
-    }
     fun pickTime(then: (String) -> Unit) {
         val c = Calendar.getInstance()
-        TimePickerDialog(themed(), { _, h, m -> then("%02d:%02d".format(h, m)) }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show()
+        TimePickerDialog(themed(ctx), { _, h, m -> then("%02d:%02d".format(h, m)) }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show()
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
         FieldName(label)
-        Text(text, style = NousType.body, color = if (shown.isEmpty()) t.muted else t.text,
-            modifier = Modifier.testTag("datetime:${node.componentId}").semantics { if (label.isNotEmpty()) contentDescription = "$label, $text" }
-                .fillMaxWidth().clip(RoundedCornerShape(Dimens.tile)).background(t.surface).border(1.dp, t.field, RoundedCornerShape(Dimens.tile))
-                .clickable(role = Role.Button) {
-                    when (kind) {
-                        Inputs.DateKind.DATE -> pickDate { write(it) }
-                        Inputs.DateKind.TIME -> pickTime { write(it) }
-                        Inputs.DateKind.DATETIME -> pickDate { d -> pickTime { tm -> write("${d}T$tm") } }
-                    }
-                }.heightIn(min = Dimens.touch).padding(horizontal = 14.dp, vertical = 12.dp))
+        PickBox(label, text, shown.isEmpty(), Modifier.testTag("datetime:${node.componentId}")) {
+            when (kind) {
+                Inputs.DateKind.DATE -> pickDate(ctx) { write(it) }
+                Inputs.DateKind.TIME -> pickTime { write(it) }
+                Inputs.DateKind.DATETIME -> pickDate(ctx) { d -> pickTime { tm -> write("${d}T$tm") } }
+            }
+        }
         Failures(node)
     }
+}
+
+/** Looks like a field, and a press opens Android's own page to pick from. [empty]: [text] says what to do, and is no value. */
+@Composable
+internal fun PickBox(label: String, text: String, empty: Boolean, modifier: Modifier = Modifier, wrong: Boolean = false, enabled: Boolean = true, pick: () -> Unit) {
+    val t = LocalNousTheme.current
+    Text(text, style = NousType.body, color = if (empty) t.muted else t.text,
+        modifier = modifier.semantics { if (label.isNotEmpty()) contentDescription = "$label, $text" }
+            .fillMaxWidth().clip(RoundedCornerShape(Dimens.tile)).background(t.surface).border(if (wrong) 2.dp else 1.dp, if (wrong) t.crit else t.field, RoundedCornerShape(Dimens.tile))
+            .clickable(enabled, role = Role.Button, onClick = pick).heightIn(min = Dimens.touch).padding(horizontal = 14.dp, vertical = 12.dp))
+}
+
+/** The screen stays when dark is switched on or off, and its own theme with it. A new one is dark when the phone is dark. */
+private fun themed(ctx: Context) = ContextThemeWrapper(ctx, R.style.Theme_NousCompanion)
+
+/** Begins at today. Gives YYYY-MM-DD. */
+internal fun pickDate(ctx: Context, then: (String) -> Unit) {
+    val c = Calendar.getInstance()
+    DatePickerDialog(themed(ctx), { _, y, m, d -> then("%04d-%02d-%02d".format(Locale.ROOT, y, m + 1, d)) }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
 }
 
 // ------------------------------------------------------------------ Modal

@@ -111,6 +111,7 @@ class AppGraph(
         seeing = null
         pictures.clear()
         copies.clear()
+        allowed.clear()
     }
 
     /** What Nous showed on this phone goes with the pairing. */

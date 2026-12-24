@@ -11,6 +11,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -38,6 +39,7 @@ import us.fatykhov.nous.companion.data.Settings
 import us.fatykhov.nous.companion.data.Trouble
 import java.io.File
 import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** One copy for each file, against a real socket: who gets the device token, what counts as the file, and when a copy goes. */
@@ -148,6 +150,19 @@ class FileCopiesTest {
         assertEquals("LOST", waiting.result())
         until("an empty place") { !folder.exists() }
         answer("next"); assertEquals("next", copies.read(chat(3, size = 4)))
+    }
+
+    @Test fun a_download_ends_with_the_pairing_also_when_every_other_thread_is_taken() {
+        val copies = copies(); val leave = CountDownLatch(1)
+        answer(); copies.read(chat(1))
+        try {
+            repeat(63) { scope.launch(Dispatchers.IO) { leave.await() } }   // of the 64 that there are
+            server.enqueue(MockResponse.Builder().body("hello").headersDelay(60, TimeUnit.SECONDS).build())
+            val waiting = copies.ask(chat(2))
+            until("a request") { server.requestCount == 2 }
+            copies.clear()
+            assertEquals("LOST", waiting.result())
+        } finally { leave.countDown() }
     }
 
     @Test fun what_was_left_half_done_goes_at_the_start() {
