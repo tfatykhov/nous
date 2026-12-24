@@ -45,7 +45,7 @@ internal fun ReplyFence(block: Block.CodeBlock, words: TextStyle, whole: Boolean
         DisableSelection {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(block.lang.orEmpty().takeUnless { block.isText }.orEmpty(), Modifier.weight(1f), style = NousType.small, color = t.muted)
-                Copy(block, whole)
+                Copy(if (block.isText) "Copy this text" else "Copy this code", whole) { block.value }
             }
         }
         Text(
@@ -55,19 +55,20 @@ internal fun ReplyFence(block: Block.CodeBlock, words: TextStyle, whole: Boolean
     }
 }
 
+/** [spoken] says what is copied: there can be several. */
 @Composable
-private fun Copy(block: Block.CodeBlock, whole: Boolean) {
+internal fun Copy(spoken: String, whole: Boolean, words: () -> String) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(0) }   // counts, so that another press begins the two seconds anew
     LaunchedEffect(copied) { if (copied > 0) { delay(2_000); copied = 0 } }
     NousButton(
         onClick = {
-            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nous", block.value))
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nous", words()))
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) copied++   // from Android 13 on the system says it
         },
         enabled = whole, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp),
     ) {
         if (copied > 0) Text("Copied", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        else Text("Copy", Modifier.semantics { contentDescription = if (block.isText) "Copy this text" else "Copy this code" })
+        else Text("Copy", Modifier.semantics { contentDescription = spoken })
     }
 }

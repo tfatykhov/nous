@@ -41,6 +41,8 @@ class FileTrouble(val trouble: Trouble) : Exception(trouble.name)
 class FileSource private constructor(val key: String, internal val path: String?, internal val url: HttpUrl?, internal val size: Long?) {
     companion object {
         fun of(file: ChatFile) = FileSource(file.id, "/conversation/files/${file.id}", null, file.size)
+        /** One picture out of a video, or null. */
+        fun still(file: ChatFile) = if (file.preview) FileSource("${file.id}-still", "/conversation/files/${file.id}?preview=1", null, null) else null
         fun of(card: CardMedia.File) = FileSource("card-" + card.url.toString().encodeUtf8().sha256().hex(), null, card.url, null)
     }
 }
@@ -85,6 +87,9 @@ class FileCopies(
             if (--copy.users == 0) { copy.fetching?.cancel(); copies.remove(source.key, copy) }
         }
     }
+
+    /** Takes [file], which was just uploaded as [id], as the copy of it: nothing has to come back. On the main thread, as a rename is quick. */
+    fun adopt(file: File, id: String) { folder.mkdirs(); file.renameTo(File(folder, id)) }
 
     /** Ends every download and deletes all copies. */
     fun clear() {

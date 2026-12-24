@@ -2,6 +2,7 @@ package us.fatykhov.nous.companion.core
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -19,6 +20,7 @@ class ChatFileTest {
             val file = ChatFile.of(part.getValue("type").jsonPrimitive.content, part)!!
             assertEquals(case.getValue("meta").jsonPrimitive.content, file.info, name)
             assertEquals(case.getValue("description").jsonPrimitive.content, file.description, name)
+            assertEquals(case["seconds"]?.jsonPrimitive?.int, file.seconds, name)
         }
     }
 
@@ -37,6 +39,15 @@ class ChatFileTest {
             assertEquals(ChatFile(ChatFile.Kind.FILE, id, "a.png", "image/png", 5, null, null, ""), file, size)
             assertEquals("a.png", file?.description)
         }
+    }
+
+    @Test fun a_video_has_a_still_only_with_its_measures_and_keeps_it() {
+        fun video(more: String) = of("video", """{"id":"$id","name":"a.mp4","media_type":"video/mp4","size":5,"caption":null$more}""")!!
+        val file = video(""","width":1280,"height":720,"seconds":84,"preview":true""")
+        assertEquals(listOf<Any?>(true, 84, 1280), listOf(file.preview, file.seconds, file.width))
+        assertEquals(file, ChatFile.of("video", file.toJson()))
+        for (none in listOf("", ""","width":null,"height":null,"preview":true""", ""","width":1280,"height":720""")) assertEquals(false, video(none).preview, none)
+        assertEquals(false, of("image", """{"id":"$id","name":"a.png","size":5,"width":2,"height":2,"preview":true}""")!!.preview)
     }
 
     @Test fun only_known_kinds_are_opened_in_another_app() {

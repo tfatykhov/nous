@@ -3,8 +3,11 @@ package us.fatykhov.nous.companion.core
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -17,6 +20,10 @@ data class ChatFile(
     /** In pixels, both or neither. Only for the room to keep free: what is drawn is measured again. */
     val width: Int?, val height: Int?,
     val caption: String?,
+    /** The length of a video. */
+    val seconds: Int? = null,
+    /** A video of which the server has a still picture. It then has its measures too. */
+    val preview: Boolean = false,
 ) {
     enum class Kind { IMAGE, VIDEO, FILE }
 
@@ -30,6 +37,14 @@ data class ChatFile(
 
     /** What another app may be told that it is, or null: then it is only saved. A program, a web page or an unknown file is never opened from here. */
     val openAs: String? get() = mediaType.takeIf { it in KINDS } ?: ENDINGS[name.substringAfterLast('.', "").lowercase()]
+
+    /** As the server writes it, for [of]. */
+    fun toJson(): JsonObject = buildJsonObject {
+        put("type", kind.name.lowercase()); put("id", id); put("name", name); put("media_type", mediaType); put("size", size)
+        put("width", width); put("height", height); put("caption", caption)
+        if (seconds != null) put("seconds", seconds)
+        if (preview) put("preview", true)
+    }
 
     companion object {
         private val ID = JsRegex.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -59,12 +74,13 @@ data class ChatFile(
             val id = o["id"]?.stringOrNull?.takeIf { ID.matches(it) } ?: return null
             val name = o["name"]?.stringOrNull ?: return null
             val size = (o["size"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 } ?: return null
-            val width = o["width"].pixels(); val height = o["height"].pixels()
+            val width = o["width"].above0(); val height = o["height"].above0()
             val measured = width != null && height != null
             val kind = when (type) { "image" -> if (measured) Kind.IMAGE else Kind.FILE; "video" -> Kind.VIDEO; "file" -> Kind.FILE; else -> return null }
-            return ChatFile(kind, id, name, o["media_type"]?.stringOrNull.orEmpty(), size, width.takeIf { measured }, height.takeIf { measured }, o["caption"]?.stringOrNull)
+            return ChatFile(kind, id, name, o["media_type"]?.stringOrNull.orEmpty(), size, width.takeIf { measured }, height.takeIf { measured }, o["caption"]?.stringOrNull,
+                o["seconds"].above0(), kind == Kind.VIDEO && measured && (o["preview"] as? JsonPrimitive)?.booleanOrNull == true)
         }
 
-        private fun JsonElement?.pixels() = (this as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
+        private fun JsonElement?.above0() = (this as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
     }
 }
