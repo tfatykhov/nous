@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import us.fatykhov.nous.companion.core.Update
+import us.fatykhov.nous.companion.core.Updates
 import us.fatykhov.nous.companion.lastCrash
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.PushManager
@@ -25,6 +27,7 @@ import us.fatykhov.nous.companion.core.SurfaceStore
 import us.fatykhov.nous.companion.core.SyncEngine
 import us.fatykhov.nous.companion.core.TokenPolicy
 import java.io.File
+import us.fatykhov.nous.companion.push.UpdateAlerts
 
 /**
  * Hand-wired object graph (no DI framework for a beta). One per process. [box] and
@@ -64,11 +67,21 @@ class AppGraph(
     val allowed = mutableStateSetOf<Pair<String, String>>()
     private val chatChanges = mutableIntStateOf(0)
     /** Read like the store, with a count of its own: a typed character draws no card again. */
-    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime, onCleared = ::forgetFiles)
+    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime, onCleared = ::forgetShown, onUpdates = { unread, rev -> updates.news(unread, rev) })
         .apply { onChange { chatChanges.intValue++ } }
         get() = field.also { chatChanges.intValue }
+    private val updateChanges = mutableIntStateOf(0)
+    /** Read like the chat. In memory only: a report stays off the disk. */
+    val updates: Updates = Updates(http, mainScope, refused = { chat.retry() }, wanted = { UpdateAlerts.shown(appContext) })
+        .apply { onChange { updateChanges.intValue++ } }
+        get() = field.also { updateChanges.intValue }
 
     init {
+        var told: Pair<Int?, List<Update>>? = null
+        updates.onChange {
+            val now = updates.unread to updates.rows
+            if (now != told) { told = now; UpdateAlerts.read(appContext) { id -> now.first == 0 || now.second.any { it.id == id && !it.unread } } }
+        }
         // A refused token is dropped on a network thread, what goes with it belongs to the main one; whether a pairing is left is asked
         // here, so that one made before the main thread gets to it does not keep the old chat. On the main thread it is done at once,
         // because Unpair starts the card loop again right after.
@@ -87,7 +100,9 @@ class AppGraph(
     }
 
     /** With the messages. What was saved to Downloads is the person's own and stays. */
-    private fun forgetFiles() {
+    private fun forgetShown() {
+        updates.clear()
+        UpdateAlerts.read(appContext) { true }
         uploads.clear()
         downloads.clear()
         view(null)

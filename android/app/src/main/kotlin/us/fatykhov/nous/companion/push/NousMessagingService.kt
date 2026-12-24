@@ -27,8 +27,9 @@ class NousMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val d = message.data
-        if (d["v"] != "1") return
         val graph = (application as NousApp).graph
+        if (d["type"] == "update") { UpdateAlerts.received(graph, d); return }   // it has no version
+        if (d["v"] != "1") return
         // A disconnected phone still has an initialised FirebaseApp until the
         // process dies; a push that races the deregistration must not post.
         if (!graph.settings.configured) return
@@ -61,7 +62,7 @@ internal fun announces(priority: Int, inFront: Boolean) = priority >= 2 || !inFr
  * Nous sends an alert once more after 10 seconds when it did not hear that the first one was taken. The same message within a
  * minute is that one: it neither sounds twice nor brings back what was swiped away. Other words for the same card are news.
  */
-private object Announced {
+internal object Announced {
     private val at = HashMap<Map<String, String>, Long>()
     @Synchronized fun already(message: Map<String, String>): Boolean {
         val now = SystemClock.elapsedRealtime()

@@ -34,6 +34,8 @@ class PushManager(private val context: Context, private val settings: Settings, 
         const val CHANNEL_APPROVALS = "approvals_v1"
         const val CHANNEL_UPDATES = "updates_v1"
         const val CHANNEL_GENERAL = "general_v1"
+        const val CHANNEL_REPORTS = "reports_v1"
+        const val CHANNEL_RESULTS = "results_v1"
         const val NOTIF_ID = 1
         fun channelFor(priority: Int) = when { priority >= 2 -> CHANNEL_APPROVALS; priority == 1 -> CHANNEL_UPDATES; else -> CHANNEL_GENERAL }
     }
@@ -132,7 +134,9 @@ class PushManager(private val context: Context, private val settings: Settings, 
     private fun ensureChannels() {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel(CHANNEL_APPROVALS, "Approvals", NotificationManager.IMPORTANCE_HIGH).apply { description = "Cards that need you" })
-        nm.createNotificationChannel(NotificationChannel(CHANNEL_UPDATES, "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Findings, failed runs, sweeps" })
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_UPDATES, "Cards", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Findings, failed runs, sweeps" })
         nm.createNotificationChannel(NotificationChannel(CHANNEL_GENERAL, "General", NotificationManager.IMPORTANCE_LOW).apply { description = "Everything else" })
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_RESULTS, "Warnings and results", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "What went wrong, and what you asked for in the chat" })
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_REPORTS, "Reports", NotificationManager.IMPORTANCE_LOW).apply { description = "Reports from work in the background, without a sound" })
     }
 }

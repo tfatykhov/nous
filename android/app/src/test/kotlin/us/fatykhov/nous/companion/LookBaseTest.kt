@@ -364,7 +364,7 @@ class LookBaseTest {
     }
 
     @Test fun the_bar_below_grows_with_its_words_and_the_count_stays_round() {
-        show { BottomBar(Route.Inbox, 2) { } }
+        show { BottomBar(Route.Inbox, 2, null) { } }
         val chat = rule.onNodeWithContentDescription("Chat"); val cards = rule.onNodeWithContentDescription("Cards, 2 need you"); val settings = rule.onNodeWithContentDescription("Settings")
         /** Width and height of the navy circle with the number in it. */
         fun count(): Pair<Float, Float> {

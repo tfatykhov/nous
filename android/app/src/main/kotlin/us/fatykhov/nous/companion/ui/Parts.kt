@@ -175,12 +175,12 @@ fun LivePill(connection: Connection, refused: Refusal?) {
 
 /** "Chat", "Cards" and "Settings", on these three screens. */
 @Composable
-fun BottomBar(route: Route, needsYou: Int, navigate: (Route) -> Unit) {
+fun BottomBar(route: Route, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
     Column(Modifier.fillMaxWidth().background(t.bg)) {
         Hairline()
         EvenRow(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Dimens.edge, vertical = 8.dp)) {
-            for (place in places(needsYou)) BarItem(place, place.route == route) { navigate(place.route) }
+            for (place in places(needsYou, unread)) BarItem(place, place.route == route) { navigate(place.route) }
         }
     }
 }
@@ -195,8 +195,8 @@ private fun BarItem(place: Place, current: Boolean, onClick: () -> Unit) {
             .then(if (current) Modifier.background(t.surface) else Modifier)
             .then(if (current && !t.light) Modifier.border(1.dp, t.border, CircleShape) else Modifier)
             .clickable(role = Role.Tab, onClick = onClick)
-            .heightIn(min = maxOf(Dimens.touch, countSize() + 20.dp))   // an item without a count is as high as one with it
-            .padding(horizontal = 6.dp, vertical = 10.dp)   // 6, so that three fit side by side at 200% text
+            .widthIn(min = Dimens.touch).heightIn(min = maxOf(Dimens.touch, countSize() + 20.dp))   // an item without a count is as high as one with it
+            .padding(horizontal = 6.dp, vertical = 10.dp)   // 6, so that they need few rows at 200% text
             .semantics(mergeDescendants = true) { selected = current; contentDescription = place.spoken },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {

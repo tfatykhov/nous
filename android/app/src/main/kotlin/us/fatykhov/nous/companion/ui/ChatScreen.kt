@@ -68,6 +68,8 @@ class ChatPlace {
     var following by mutableStateOf(true)
     /** The card that "Shown again further down" leads to, once its reply is on the screen and until the card is too. */
     var goTo by mutableStateOf<String?>(null)
+    /** The message field takes the keyboard, once. */
+    var write by mutableStateOf(false)
     /** The row at the top and how much of it has gone by, in a list of this width. */
     internal var reading: Reading? = null
 }
@@ -91,7 +93,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     val empty = rememberShown(chat) { chat().messages.isEmpty() && chat().entries.isEmpty() }
     // The chat takes no New chat where one has just begun, and a tap that does nothing would look broken.
     val fresh = rememberShown(chat) {
-        chat().run { entries.lastOrNull { it.waits || it.accepted }?.let { it.text == null } ?: messages.lastOrNull()?.let { it.role == "new" } ?: true }
+        chat().run { entries.lastOrNull { it.waits || it.accepted }?.let { it.text == null } ?: messages.lastOrNull { it.role != "result" }?.let { it.role == "new" } ?: true }
     }
     Box {
         Column(Modifier.fillMaxSize()) {
@@ -102,7 +104,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
                 action = if (state.open) { { BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { chat().newChat() } } } else null,
             )
             if (state.open || !empty) Conversation(graph, chat, place, openCard, Modifier.weight(1f))
-            if (state.open) Composer(graph, chat) else ChatClosed(chat, openCards, openSettings)
+            if (state.open) Composer(graph, chat, place) else ChatClosed(chat, openCards, openSettings)
         }
         Aloud(chat)
     }
@@ -238,7 +240,7 @@ private data class Heard(val messages: List<ChatMessage>, val working: List<Long
         val newest = before.messages.lastOrNull()?.id ?: 0
         // A reply may be there all at once. What is new below the newest known one is an older page.
         messages.lastOrNull { it.role != "user" && it.role != "new" && !it.running && (old[it.id]?.running ?: (it.id > newest)) }
-            ?.let { add(statusOf(it, open = true) ?: answered(it)) }
+            ?.let { add((it.parts.firstOrNull() as? ChatPart.Result)?.text ?: statusOf(it, open = true) ?: answered(it)) }
         if (working.any { it !in before.working }) add("Nous is working on it")
         if (step != null && which != before.which) add(step.label)
     }.joinToString(". ")

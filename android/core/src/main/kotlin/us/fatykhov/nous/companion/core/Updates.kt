@@ -45,6 +45,8 @@ class Updates(
     private val scope: CoroutineScope,
     private val parsing: CoroutineDispatcher = Dispatchers.Default,
     private val refused: () -> Unit = {},
+    /** The list is also read while nobody looks at it: a notification may stand for one that was read elsewhere. */
+    private val wanted: () -> Boolean = { false },
 ) {
     /** Null while the server has not said that it has updates. */
     var unread: Int? = null; private set
@@ -81,7 +83,7 @@ class Updates(
         if (this.unread == unread && this.rev == rev) return
         this.unread = unread
         this.rev = rev
-        if (visible && rowsRev != rev) load()
+        if (rowsRev != rev && (visible || wanted())) load()
         changed()
     }
 
@@ -118,7 +120,7 @@ class Updates(
             rowsRev = of
             loading = false
             changed()
-            if (visible && rev != of) load()
+            if (rev != of && (visible || wanted())) load()
         }
     }
 
@@ -132,9 +134,9 @@ class Updates(
             val answer = try { http.get("/updates/$id") } catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
             val got = answer?.takeIf { it.ok }?.let { res -> withContext(parsing) { try { report(res.body) } catch (_: Exception) { null } } }
             if (got == null) {
-                val gone = answer?.status == 404 && !answer.body.contains("CHAT_OFF")
+                val gone = answer?.status == 404 && answer.body.contains("\"NOT_FOUND\"")   // a proxy has a 404 too
                 trouble = if (gone) "This update is no longer kept." else "Could not load this update."
-                if (answer != null && !gone) refused()
+                if (answer != null && !gone && answer.status < 500) refused()
                 changed()
                 return@launch
             }
@@ -200,6 +202,9 @@ class Updates(
             val o = Json.parseToJsonElement(body).jsonObject
             return Report(update(o), o.getValue("parts").jsonArray.map { part(it.jsonObject, null, growing = false) })
         }
+
+        /** The rows in an answer of `/updates`. Throws when it is none. */
+        fun page(body: String): List<Update> = Page(Json.parseToJsonElement(body).jsonObject).updates
 
         private fun update(o: JsonObject) = Update(
             o.getValue("id").jsonPrimitive.long, o.text("kind"), o.text("source"), o.text("title"), o.text("preview"),

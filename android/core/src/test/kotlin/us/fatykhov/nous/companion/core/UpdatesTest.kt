@@ -25,9 +25,10 @@ class UpdatesTest {
     private fun page(ids: Iterable<Int>, more: Boolean, unread: Int) = res(200, """{"updates":[${ids.joinToString { row(it) }}],"more":$more,"unread":$unread}""")
 
     private var refused = 0
+    private var alerts = false
     private val answers = HashMap<String, () -> Http.Response>()
     private val http = ScriptedHttp { method, path -> (answers["$method $path"] ?: error("not expected: $method $path"))() }
-    private fun TestScope.updates() = Updates(http, backgroundScope, StandardTestDispatcher(testScheduler)) { refused++ }
+    private fun TestScope.updates() = Updates(http, backgroundScope, StandardTestDispatcher(testScheduler), refused = { refused++ }, wanted = { alerts })
     private fun ids(u: Updates) = u.rows.map { it.id.toInt() }
 
     @Test fun the_shared_example_is_read_opened_and_marked() = runTest {
@@ -64,6 +65,8 @@ class UpdatesTest {
         assertEquals(asked, http.log.size, "no news")
         u.onScreen(false); u.news(5, "c"); runCurrent()
         assertEquals(asked to 5, http.log.size to u.unread, "only the count, while nobody looks")
+        alerts = true; u.news(5, "d"); runCurrent()
+        assertTrue(http.log.size > asked, "a notification may stand for one that was read elsewhere")
     }
 
     @Test fun without_a_connection_the_list_stays_and_can_be_asked_again() = runTest {

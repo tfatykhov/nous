@@ -201,7 +201,8 @@ class Chat(
     private var kept = try { Kept(Json.parseToJsonElement(file.readText()).jsonObject) } catch (_: Exception) { Kept() }
         set(v) { field = v; write(); changed() }
 
-    private var visible = false
+    /** Its screen is there, so it is read. */
+    @Volatile var visible = false; private set
     private var loop: Job? = null
     private var older: Job? = null
     private var sender: Job? = null
@@ -382,7 +383,7 @@ class Chat(
     /** A new entry, unless it is a New chat directly after one, or in a chat that a read has shown to be empty. */
     private fun tap(text: String?, draft: String, files: List<Attached> = emptyList(), about: About? = null) {
         val last = underWay()
-        val newAlready = if (last != null) last.text == null else messages.lastOrNull()?.let { it.role == "new" } ?: (seen != null)
+        val newAlready = if (last != null) last.text == null else messages.lastOrNull { it.role != "result" }?.let { it.role == "new" } ?: (seen != null)
         val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs(), files = files.mapNotNull { it.file }, about = about).takeUnless { text == null && newAlready }
         newChatLost = false
         kept = Kept(draft, entries + listOfNotNull(entry), attached - files.toSet(), this.about.takeIf { it != about })

@@ -1,6 +1,7 @@
 package us.fatykhov.nous.companion.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,15 +30,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import us.fatykhov.nous.companion.core.About
 import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.ChatButton
@@ -90,7 +96,7 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
     val newest = buildMap { for (m in messages) for (p in m.parts) if (p is ChatPart.Surface) put(p.surfaceId, m.id) }
     val written = chat.beingWritten()
     val shown = messages.filterNot(chat::waitsItsTurn)
-    val last = shown.lastOrNull { it.role != "new" }.takeIf { chat.entries.all { it.text == null } }
+    val last = shown.lastOrNull { it.role != "new" && it.role != "result" }.takeIf { chat.entries.all { it.text == null } }
     val rows = shown.map { m ->
         val reply = replies[m.id]
         // Without a chat there is no news of a reply that still runs, so its times would go on for nothing.
@@ -120,6 +126,13 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
             dayBelow = if (days[i] != null && next != days[i]) next?.words() else null,
         )
     }
+}
+
+/** "Today", "Yesterday" or the date. */
+internal fun dayWords(day: LocalDate, today: LocalDate): String = when (day) {
+    today -> "Today"
+    today.minusDays(1) -> "Yesterday"
+    else -> day.format(if (day.year == today.year) DAY else DAY_AND_YEAR)
 }
 
 private val DAY = DateTimeFormatter.ofPattern("d MMMM", Locale.US)
@@ -163,7 +176,7 @@ internal fun ChatRowView(row: ChatRow, graph: AppGraph, chat: () -> Chat, place:
 private fun Day(day: String) = Quiet(day, Modifier.fillMaxWidth().semantics { heading() }, TextAlign.Center)
 
 @Composable
-private fun Quiet(text: String, modifier: Modifier = Modifier, align: TextAlign? = null) =
+internal fun Quiet(text: String, modifier: Modifier = Modifier, align: TextAlign? = null) =
     Text(text, modifier, style = NousType.small, color = LocalNousTheme.current.muted, textAlign = align)
 
 /** The owner's own words: at the right, exactly as typed. [below] is what is said about them. */
@@ -198,32 +211,37 @@ internal fun NewChatLine(atMs: Long?, modifier: Modifier = Modifier, below: @Com
 
 /** What the owner sent: the words, then the files, as on the web. [below] is what is said about it. */
 @Composable
-internal fun YourMessage(words: String, files: List<ChatPart.File>, graph: AppGraph, modifier: Modifier = Modifier, below: (@Composable () -> Unit)? = null) {
-    if (files.isNotEmpty()) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.End) {
-        if (words.isNotEmpty()) YourWords(words)
-        files.forEachIndexed { i, one -> Box(Modifier.fillMaxWidth(0.84f)) { ReplyFile(one.file, graph, mine = true, below = files.rowAt(i - 1)) } }
+internal fun YourMessage(words: String, files: List<ChatPart.File>, graph: AppGraph, modifier: Modifier = Modifier, about: ChatPart.About? = null, below: (@Composable () -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        if (about != null) AboutLine(about)
+        if (files.isEmpty()) YourWords(words, modifier, below ?: {})
+        else Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.End) {
+            if (words.isNotEmpty()) YourWords(words)
+            files.forEachIndexed { i, one -> Box(Modifier.fillMaxWidth(0.84f)) { ReplyFile(one.file, graph, mine = true, below = files.rowAt(i - 1)) } }
+        }
     }
-    if (files.isEmpty() || below != null) YourWords(if (files.isEmpty()) words else "", modifier, below ?: {})
+    if (files.isNotEmpty() && below != null) YourWords("", modifier, below)
 }
 
 @Composable
 private fun Question(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () -> Chat) {
     val words = message.parts.filterIsInstance<ChatPart.Text>().joinToString("\n\n") { it.text }
     val files = message.parts.filterIsInstance<ChatPart.File>()
-    val odd = message.parts.any { it !is ChatPart.Text && it !is ChatPart.File }
+    val about = message.parts.firstNotNullOfOrNull { it as? ChatPart.About }
+    val odd = message.parts.any { it !is ChatPart.Text && it !is ChatPart.File && it !is ChatPart.About }
     val said = @Composable {
         if (odd) Quiet(NEWER_APP)
         row.status?.let { Quiet(it) }
         // Its words end where the bubble ends, the button's own room lies beside it.
         if (row.again) NousButton(
-            { chat().sendAgain(words) }, Modifier.offset(x = 12.dp), enabled = rememberShown(chat) { chat().state == ChatState.LIVE },
+            { chat().sendAgain(words, about?.let { About(it.update, it.text.removePrefix("About: ")) }) }, Modifier.offset(x = 12.dp), enabled = rememberShown(chat) { chat().state == ChatState.LIVE },
             kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp),
         ) { Text("Send again") }
     }
-    YourMessage(words, files, graph, below = said.takeIf { odd || row.status != null || row.again })
+    YourMessage(words, files, graph, about = about, below = said.takeIf { odd || row.status != null || row.again })
 }
 
-private const val NEWER_APP = "This needs a newer app."
+internal const val NEWER_APP = "This needs a newer app."
 
 /** Nous's reply. A text and what is said about it are one stop for the screen reader, a card has stops of its own. */
 @Composable
@@ -240,7 +258,8 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
                 is ChatPart.Surface -> CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
                 is ChatPart.Chart -> ReplyChart(part.chart)
                 is ChatPart.File -> ReplyFile(part.file, graph, below = message.parts.rowAt(one.index - 1))
-                is ChatPart.Unknown -> Quiet(NEWER_APP)
+                is ChatPart.Result -> ResultLine(part)
+                is ChatPart.About, is ChatPart.Unknown -> Quiet(NEWER_APP)
             }
         }
         if (ended != null && parts.lastOrNull()?.value !is ChatPart.Text) End(ended, alone)
@@ -249,6 +268,34 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
             row.status.orEmpty(), row.at, row.steps, writing = message.activity == "writing", canStop = row.canStop && rememberShown(chat) { chat().button == ChatButton.STOP }, sign,
         ) else if (row.steps != null) StepsDone(row.steps, sign)
         else if (ended == null && alone != null) End(null, alone)
+    }
+}
+
+/** What the question is about: opens it. */
+@Composable
+private fun AboutLine(about: ChatPart.About) {
+    val open = LocalOpenUpdate.current
+    Box(
+        Modifier.fillMaxWidth(0.84f).wrapContentWidth(Alignment.End).clip(RoundedCornerShape(Dimens.tile)).clickable(onClickLabel = "open the update", role = Role.Button) { open(about.update) }
+            .heightIn(min = Dimens.touch).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.CenterEnd,
+    ) { Text(about.text, style = NousType.small, color = LocalNousTheme.current.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End) }
+}
+
+/** A task of the owner has ended: one line that opens its result. */
+@Composable
+private fun ResultLine(result: ChatPart.Result) {
+    val t = LocalNousTheme.current; val open = LocalOpenUpdate.current
+    Column {
+        Hairline()
+        Row(
+            Modifier.fillMaxWidth().clickable(onClickLabel = "open the result", role = Role.Button) { open(result.update) }.heightIn(min = Dimens.touch).padding(vertical = 6.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            Text(result.text, Modifier.weight(1f), style = NousType.rowValue, color = t.text)
+            Text("Open", Modifier.padding(horizontal = 12.dp).clearAndSetSemantics { }, style = NousType.label, color = t.accent)
+        }
+        Hairline()
     }
 }
 
@@ -263,7 +310,7 @@ private fun End(words: String?, sign: SignPlace?) {
 }
 
 @Composable
-private fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, status: String?, sign: SignPlace?, growing: Boolean) {
+internal fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, status: String?, sign: SignPlace?, growing: Boolean) {
     SelectionContainer {
         Box(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
             if (speaker) Box(Modifier.size(1.dp).semantics { contentDescription = "Nous:" })
