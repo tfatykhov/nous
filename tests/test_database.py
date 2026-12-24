@@ -80,6 +80,7 @@ async def test_all_tables_exist(db):
         ("nous_system", "memory_write_health_daily"),
         # F108 agent work view: one row per tool call, one row per turn (migration 100)
         ("nous_system", "tool_call_log"),
+        ("nous_system", "action_checks"),
         ("nous_system", "agent_turn_log"),
         # F108 agent work view: one row per model call, one row per HTTP attempt of a call (migration 101)
         ("nous_system", "model_call_log"),
