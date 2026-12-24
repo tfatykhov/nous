@@ -14,6 +14,9 @@ export interface Step {
   state: 'running' | 'done' | 'failed' | 'stopped';
   seconds: number;
   count: number;
+  /** The runs of Nous's browser in this step, or of a computer it uses, and how many pictures each has: 0 until the first
+   * one of a computer is there, and then with its size. */
+  views?: { run: string; count: number; source?: 'computer'; width?: number; height?: number }[];
 }
 
 export interface UpdateItem {
@@ -250,7 +253,7 @@ export class Chat {
   }
 
   private async read(query: string, signal: AbortSignal): Promise<Page> {
-    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1&updates=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
+    const page = await this.call<Page>(`/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1${query ? '&' + query : ''}`, 'GET', undefined, signal);
     signal.throwIfAborted(); // the loop was stopped while this answer came in
     if (!Array.isArray(page?.messages) || typeof page.rev !== 'string') throw new Error('not a page');
     if (page.unread != null) this.unread = page.unread;
@@ -307,6 +310,11 @@ export class Chat {
     return this.call<number>(`/conversation/files/${encodeURIComponent(id)}`, 'HEAD', undefined, signal);
   }
 
+  /** 200 while a picture of what Nous sees is kept, 410 afterwards. */
+  viewStatus({ run, n }: { run: string; n: number }) {
+    return this.call<number>(`/conversation/views/${encodeURIComponent(run)}/${n}`, 'HEAD');
+  }
+
   /**
    * One JSON call or HEAD, ended after `timeoutMs`, its body included. Throws Ended for the answers that stop the chat (see
    * Status), an ApiAnswerError for any other refusal of the chat, and a plain error when the chat has not answered.
@@ -324,6 +332,7 @@ export class Chat {
       // The server asks for the type on every POST, also without a body.
       if (method === 'POST') init.headers = { 'Content-Type': 'application/json' };
       if (body !== undefined) init.body = JSON.stringify(body);
+      if (method === 'HEAD') init.cache = 'no-store'; // whether it is still kept, not whether this browser holds a copy
       const res = await this.fetchImpl(path, init);
       if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400) || res.status === 401 || res.status === 403) {
         throw new Ended('signin');

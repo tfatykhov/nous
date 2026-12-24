@@ -3875,6 +3875,12 @@ class AgentRunner:
             )
             # Harness Phase 1a: exactly what the model is offered this turn.
             offered_names = frozenset(t["name"] for t in tools)
+            if _ctx.chat_delivery is not None and _ctx.chat_delivery.screens is not None and self._action_gate is None:
+                # The picture the server asks for by itself keeps to what this turn may call. With the action gate on
+                # there is none: that check belongs to a call the model made.
+                _ctx.chat_delivery.screens.may_ask = lambda tool: (
+                    tool_policy.mcp_client_violation(_ctx.kind, tool, offered_names) is None
+                )
             # F108: the offered tools whose own schema declares reason keep it in their input.
             own_reasons = own_reason_tools(tools) if self._settings.tool_reason_enabled else frozenset()
             # F120 On: the turn's window, when its calls defer tools (offered_names above stays every tool it may use).
@@ -6400,12 +6406,13 @@ class AgentRunner:
     _COMPANION_FORMAT_INSTRUCTIONS = """## Output Formatting (companion app)
 You are answering in the chat of the companion app. Format accordingly:
 
-- Shown: headings, **bold**, *italic*, `code`, code blocks, bullet and numbered lists, tables and links as [text](https://...).
-- Not shown: lists inside lists, quotes, rules, strikethrough, images and HTML.
+- Shown: headings, **bold**, *italic*, `code`, code blocks, bullet and numbered lists, quotes, tables and links as [text](https://...).
+- Not shown: lists inside lists, rules, strikethrough, images and HTML.
 - Answer a yes or no question in one sentence. Use a table for three or more items with two or more properties each.
   Keep cells short and use at most four columns. Do not repeat in words what the table shows.
 - Use show_chart for numbers over time, a comparison of up to 12 values, or up to four key figures.
   State the result in one sentence without repeating the numbers in the text.
+- Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
 - Use send_file for pictures, videos or files in this reply (no card or app needed, a path is not a link).
 - An app or card you make in this turn is shown inside your reply. Do not paste a link to it.
 - Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
@@ -6431,6 +6438,7 @@ For structured information, use this style:
 
 Rules:
 - When available, show_chart returns the lines to send.
+- Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
 - NEVER use markdown tables (| col | col |). Use bullet lists instead.
 - NEVER use ## headers in your response. Use emoji + **bold** for section headers.
 - Use bullet points (• or -) for all lists.
