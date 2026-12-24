@@ -182,10 +182,35 @@ them:
   Only `CHAT_OFF` means switched off. A client that has never had an answer of the chat may keep the way to it hidden
   (the server can be older than the chat), but asks again from time to time.
 
+## Quick questions
+
+Send `cards=1` on every read for a `card` part. Other clients and Telegram get the question, fields and numbered
+buttons as text. See [the shared examples](../../tests/fixtures/chat/cards.json) for exact parts, requests and answers.
+These questions appear only in the reply. They have no surface, alert or approval authority.
+
+Render the title, optional text, labels and options as plain text. A card has one to four buttons and up to four
+fields. Use the supplied ids for the button and field keys. Initialize fields from `start` when present. A text value
+is one nonblank line of up to 200 characters, a date is `YYYY-MM-DD`, a choice is one zero-based index, and ticks are
+an array of distinct zero-based indices, possibly empty. Submit every field, with no other message parameters.
+
+```json
+{"card":{"message":3,"id":"00000000-0000-4000-8000-000000000001","button":"b1","values":{}}}
+```
+
+POST this body to `/conversation/messages`. The server writes a complete user message in the current session using
+the stored question and labels. A 202 returns the reply id, including on an identical retry while open. A different
+answer gets 409 `CARD_ANSWERED`. An expired question gets 409 `CARD_CLOSED`. A missing or mismatched card gets
+404 `NO_CARD`. Keep the form and its values on 429 `BUSY`, 503 `NOT_SAVED` or a lost response.
+
+Only `state: open` accepts answers. At `open_until` (24 hours after creation) show “No longer open” locally, just
+as for `closed`. For `answered`, show “Answered” followed by the button label in `answer`. An incremental read
+can contain only the owner's message. Match its reserved `client_id` of `card:<uuid>` to the held question and use
+the text part's `answer` as the label. This also supersedes local expiry.
+
 ## Charts
 
 Send `charts=1` on every read to receive charts, including in older messages and replies made for Telegram. The web
-client sends `charts=1`, `tables=1` and `files=1`. Without exactly `charts=1`, a chart becomes a text part with its title
+client also requests tables, files, quick questions, views and updates. Without exactly `charts=1`, a chart becomes a text part with its title
 and a Markdown table. Only `tables=1` keeps that table. A client that sends neither option sees a list.
 
 ```json

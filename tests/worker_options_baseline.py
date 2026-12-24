@@ -51,6 +51,7 @@ NAMES = [
         "read_goal_file",
         "read_skill",
         "show_chart",  # only an owner chat stream offers charts
+        "ask_with_card",
     )
 ]
 

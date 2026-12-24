@@ -8,6 +8,7 @@
   // talk.svelte.ts; this is the screen. The rules of the format are in docs/reference/companion-chat.md.
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import Text from './catalog/Text.svelte';
+  import QuickCard, { type CardPart } from './QuickCard.svelte';
   import ChatFile, { type FilePart } from './ChatFile.svelte';
   import BrowserView, { pictureName, pictures, pictureUrl, shows, type Picture } from './BrowserView.svelte';
   import ChatUploads, { MAX_FILES, type Upload } from './ChatUploads.svelte';
@@ -54,6 +55,17 @@
   let loadingOlder = $state(false);
 
   // ---- what is going on ----
+  // A device may only see the new owner message, never another copy of the question.
+  const answers = $derived.by(() => {
+    const found = new Map<string, string>();
+    for (const message of chat.messages) {
+      if (message.role === 'user' && message.client_id?.startsWith('card:') && typeof message.parts[0]?.answer === 'string') {
+        found.set(message.client_id.slice(5), message.parts[0].answer);
+      }
+    }
+    return found;
+  });
+
   const running = $derived(chat.messages.filter((m) => m.role === 'assistant' && m.status === 'running'));
   /** The reply being made, as opposed to those that wait behind it. After New chat an older one can still be ending
    * beside it: the newer one counts. */
@@ -473,6 +485,10 @@
             {#each m.parts as part, i (i)}
               {#if part.type === 'text'}
                 <Text surfaceId="" tables streaming={m.status === 'running' && i === m.parts.length - 1} comp={{ id: `m${m.id}-${i}`, component: 'Text', text: part.text ?? '' }} />
+              {:else if part.type === 'card'}
+                {#key part.id}
+                  <QuickCard card={part as CardPart} message={m.id} answer={answers.get(String(part.id))} />
+                {/key}
               {:else if part.type === 'chart' && part.chart}
                 <ChatChart chart={part.chart} />
               {:else if part.type === 'file' || part.type === 'image' || part.type === 'video'}

@@ -29,7 +29,7 @@ _WORDS = {
         ("read_file", "write_file", "read_goal_file", "box_keep", "ingest_document"),
     ),
     "chart": ("Drawing a chart", "Drew a chart", ("show_chart",)),
-    "card": ("Building a card", "Built a card", ("compose_surface", "push_surface")),
+    "card": ("Building a card", "Built a card", ("compose_surface", "push_surface", "ask_with_card")),
     "send": ("Sending a file", "Sent a file", ("send_file",)),
     "helper": ("Waiting for a helper task", "Waited for a helper task", ("spawn_sync", "spawn_task")),
     "service": ("Using a connected service", "Used a connected service", ()),

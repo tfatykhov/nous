@@ -6410,6 +6410,7 @@ You are answering in the chat of the companion app. Format accordingly:
 - Not shown: lists inside lists, rules, strikethrough, images and HTML.
 - Answer a yes or no question in one sentence. Use a table for three or more items with two or more properties each.
   Keep cells short and use at most four columns. Do not repeat in words what the table shows.
+- Use ask_with_card for a small choice or form, never for approval. End there without repeating the options.
 - Use show_chart for numbers over time, a comparison of up to 12 values, or up to four key figures.
   State the result in one sentence without repeating the numbers in the text.
 - Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
@@ -6438,6 +6439,7 @@ For structured information, use this style:
 
 Rules:
 - When available, show_chart returns the lines to send.
+- Use ask_with_card for a small choice or form, never for approval. Send the lines it returns.
 - Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
 - NEVER use markdown tables (| col | col |). Use bullet lists instead.
 - NEVER use ## headers in your response. Use emoji + **bold** for section headers.

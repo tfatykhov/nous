@@ -1358,3 +1358,83 @@ describe('updates', () => {
     expect(list.mock.calls.at(-1)?.[0]).toBe(18);
   });
 });
+
+describe('a quick question inside a reply', () => {
+  const [pick, form] = fixture('cards.json');
+
+  it('keeps the still sign and the draft about a report separate from a card answer', async () => {
+    location.hash = '#/updates/18';
+    vi.spyOn(chat, 'report').mockResolvedValue(fixture('updates.json').detail);
+    vi.spyOn(chat, 'markRead').mockResolvedValue();
+    const send = vi.spyOn(chat, 'answerCard').mockResolvedValue();
+    const { container } = await show([message({ id: 3, parts: [pick.part] })]);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Ask about this' }));
+    expect(await screen.findByText('About: Garden plan')).toBeTruthy();
+    expect(container.querySelector('.reply svg.still')).toBeTruthy();
+    await type('Which pot?');
+    await fireEvent.click(button('Tuesday'));
+    expect(send).toHaveBeenCalledWith(pick.request.card);
+    expect(await screen.findByText('Answered: Tuesday')).toBeTruthy();
+    expect(chat.about?.title).toBe('Garden plan');
+    expect(field().value).toBe('Which pot?');
+  });
+
+  it.each([429, 503])('waits once, keeps all fields on %i and sends only positions', async (status) => {
+    let fail!: (reason: unknown) => void;
+    const post = vi.spyOn(chat, 'answerCard').mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValue(undefined);
+    await show([message({ id: 4, parts: [form.part] })]);
+    const place = screen.getByLabelText('Place') as HTMLInputElement;
+    expect(place.value).toBe('River park');
+    expect((screen.getByLabelText('Budget') as HTMLSelectElement).value).toBe('1');
+    await fireEvent.input(place, { target: { value: 'Lake park' } });
+    await fireEvent.input(screen.getByLabelText('Date'), { target: { value: '2035-06-10' } });
+    await fireEvent.change(screen.getByLabelText('Budget'), { target: { value: '0' } });
+    await fireEvent.click(screen.getByLabelText('Tea'));
+    await fireEvent.click(button('Make a plan'));
+    expect(post).toHaveBeenCalledWith(form.request.card);
+    expect(button('Suggest alternatives').hasAttribute('disabled')).toBe(true);
+    fail({ status, body: { error: { message: 'Try again.' } } });
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    chat.messages[0] = message({ id: 4, parts: [structuredClone(form.part)] });
+    await tick();
+    expect(place.value).toBe('Lake park');
+    await fireEvent.click(button('Make a plan'));
+    expect(post).toHaveBeenLastCalledWith(form.request.card);
+    expect(await screen.findByText('Answered: Make a plan')).toBeTruthy();
+  });
+
+  it('treats markup literally and notices an answer on another device from just the next page', async () => {
+    const { container } = await show([message({ parts: [{ ...pick.part, title: '<img src=x>' }] })]);
+    expect(screen.getByText('<img src=x>')).toBeTruthy();
+    expect(container.querySelector('form img')).toBeNull();
+    chat.messages.push(message({ role: 'user', client_id: 'card:' + pick.part.id,
+      parts: [{ type: 'text', text: pick.words, answer: 'Tuesday' }] }));
+    await tick();
+    expect(screen.getByText('Answered: Tuesday')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Thursday' })).toBeNull();
+    expect(container.querySelector('.reply svg.still')).toBeNull();
+  });
+
+  it('closes on the clock while the page stays open', async () => {
+    vi.useFakeTimers();
+    try {
+      await show([message({ parts: [{ ...pick.part, open_until: new Date(Date.now() + 1000).toISOString() }] })]);
+      expect(button('Tuesday')).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(1000);
+      await tick();
+      expect(screen.getByText('No longer open')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([['CARD_CLOSED', 'No longer open'], ['CARD_ANSWERED', 'Answered: on another device']])(
+    'honours %s even before the next page arrives', async (code, line) => {
+      vi.spyOn(chat, 'answerCard').mockRejectedValue({ status: 409, body: { error: { code } } });
+      await show([message({ parts: [pick.part] })]);
+      await fireEvent.click(button('Tuesday'));
+      expect(await screen.findByText(line)).toBeTruthy();
+    },
+  );
+});

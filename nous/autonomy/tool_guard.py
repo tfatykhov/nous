@@ -56,7 +56,9 @@ __all__ = [
 
 # Per-turn tools never registered with the dispatcher. Reports and decisions must be able to end their turns.
 # The owner's chart tool is never available to background work either.
-HARNESS_TOOLS: frozenset[str] = INTERNAL_ONLY_EXTRA_TOOLS | frozenset({"submit_final_report", "show_chart"})
+HARNESS_TOOLS: frozenset[str] = INTERNAL_ONLY_EXTRA_TOOLS | frozenset(
+    {"submit_final_report", "show_chart", "ask_with_card"}
+)
 
 # The three sources of a hold, as the refusal's event names them.
 OWNER = "owner"

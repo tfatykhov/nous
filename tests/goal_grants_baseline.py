@@ -89,6 +89,7 @@ SINCE = frozenset(
         "read_goal_file",
         "read_skill",
         "show_chart",  # only an owner chat stream offers charts
+        "ask_with_card",
     }
 )
 TOOLS: tuple[str, ...] = (*sorted(set(TOOL_CLASSES) - SINCE), UNKNOWN, MCP_ON, MCP_OFF, MCP_GONE)

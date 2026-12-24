@@ -50,6 +50,7 @@ TOOL_LABELS: Mapping[str, str] = MappingProxyType(
         "spawn_sync": "Start a task and wait",
         "spawn_task": "Start a task",
         "store_identity": "Change the identity",
+        "ask_with_card": "Ask a question",
         "show_chart": "Draw a chart",
         "submit_final_report": "Report the result",
         "task_assign": "Give a member a task",
