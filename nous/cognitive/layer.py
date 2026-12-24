@@ -504,6 +504,7 @@ class CognitiveLayer:
         if session_id not in self._session_metadata:
             meta = self._session_metadata[session_id] = SessionMetadata()
             meta.transcript = transcript_lines(turns, self._settings.transcript_message_max_chars)
+            meta.interactive_only = True  # the owner's chat stores only what the owner wrote
             for turn in turns:
                 self._note_user_input(meta, turn.user)
                 meta.total_assistant_chars += len(turn.assistant)
@@ -709,7 +710,7 @@ class CognitiveLayer:
         # 1b. Track user input for significance (005.5 Phase A)
         meta = self._session_metadata.setdefault(session_id, SessionMetadata())
         interactive = context_kind == "interactive" and not is_subtask and not is_background_session(session_id)
-        # A restored transcript has no turn origins. Only a wholly interactive transcript can be used as a unit.
+        # Only a wholly interactive transcript can be used as a unit.
         meta.interactive_only = interactive and (not meta.transcript or meta.interactive_only)
         self._note_user_input(meta, user_input)
         if writes_no_memory:

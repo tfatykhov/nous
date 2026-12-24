@@ -20,7 +20,7 @@ Nous extracts general principles from conversational corrections and keeps them 
 
 2. **Batch Correction Extractor** (`handlers/correction_extractor.py` — `CorrectionExtractor`)
    - Listens to `outcome_signals_detected` event
-   - Requires an episode, a conversation with only interactive turns and a `corrected` signal. Mixed sessions and restored histories without turn origins are skipped.
+   - Requires an episode, a conversation with only interactive turns and a `corrected` signal. Mixed sessions are skipped. The owner's chat restored after a restart counts as interactive.
    - Uses LLM micro-call with episode summary + transcript tail + evidence
    - Extracts principle, subject and confidence for a `correction_extraction` fact
 

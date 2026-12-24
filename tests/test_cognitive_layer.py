@@ -16,6 +16,7 @@ Key plan adjustments applied:
 """
 
 import uuid
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -337,6 +338,17 @@ async def test_generated_turn_cannot_repeat_an_owners_correction(cognitive, hear
     llm.assert_not_awaited()
     learn.assert_not_awaited()
     assert not cognitive._session_metadata[sid].interactive_only
+
+
+@pytest.mark.parametrize("kind, expected", [("interactive", True), ("continuation", False)])
+async def test_a_chat_restored_after_a_restart_still_counts_as_the_owners(cognitive, session, kind, expected):
+    from nous.heart.chat_transcript import ChatTurn
+
+    now = datetime.now(UTC)
+    await cognitive.restore_session("owner-chat", [ChatTurn("Hello", "Hi", now, now, False)])
+    assert cognitive._session_metadata["owner-chat"].interactive_only
+    await cognitive.pre_turn("nous-default", "owner-chat", "Wrong, use UTC", context_kind=kind, session=session)
+    assert cognitive._session_metadata["owner-chat"].interactive_only is expected
 
 
 @pytest.mark.parametrize("stream, platform, sid", [
