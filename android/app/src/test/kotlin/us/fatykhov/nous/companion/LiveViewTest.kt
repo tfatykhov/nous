@@ -58,6 +58,8 @@ class LiveViewTest {
     @Volatile private var status = "running"
     @Volatile private var rev = 1
     @Volatile private var gone = false
+    @Volatile private var broken = false
+    @Volatile private var slow = 0L
     private val jpeg = Buffer().also { Bitmap.createBitmap(1280, 800, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 80, it.outputStream()) }.readByteString()
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -66,7 +68,7 @@ class LiveViewTest {
                 return when {
                     path.startsWith("/conversation/views/") -> {
                         asked += path.removePrefix("/conversation/views/"); tokens += request.headers[DeviceToken.HEADER]
-                        if (gone) MockResponse.Builder().code(410).build() else MockResponse.Builder().code(200).setHeader("Content-Type", "image/jpeg").body(Buffer().write(jpeg)).build()
+                        if (gone) MockResponse.Builder().code(410).build() else if (broken) MockResponse.Builder().code(503).build() else MockResponse.Builder().code(200).headersDelay(slow, TimeUnit.MILLISECONDS).setHeader("Content-Type", "image/jpeg").body(Buffer().write(jpeg)).build()
                     }
                     path.startsWith("/conversation/messages") -> MockResponse.Builder().code(200).body(
                         """{"rev":"r$rev","reset":false,"more":false,"messages":[
@@ -132,8 +134,38 @@ class LiveViewTest {
         rule.onNodeWithContentDescription("Nous's computer, picture 1").getUnclippedBoundsInRoot().run { assertEquals(16 / 9f, width / height, 0.02f); assertTrue(left.value > 400) }
         rule.onNodeWithText("Cards").performClick()
         wait("the cards, and it stands under its step") { there("What Nous sees now") && !there("Hide") }
-        rule.runOnIdle { route = Route.Settings }
-        wait("Settings keeps the column") { there("What Nous sees now") && there("Settings") }
+    }
+
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun from_settings_the_cards_are_the_cards() {
+        says(step("browser", "running", """{"run":"0123456789ab","count":1}"""))
+        start(Route.Settings)
+        wait("Settings keeps the column") { there("What Nous sees now") && !there("Hide") }
+        rule.onNodeWithText("Cards").performClick()
+        rule.waitForIdle(); assertEquals(Route.Inbox, route); assertTrue(there("What Nous sees now") && !there("Hide"))
+    }
+
+    @Test fun a_lost_picture_is_asked_for_again() {
+        broken = true
+        says(step("browser", "running", """{"run":"0123456789ab","count":1}"""))
+        start()
+        wait("it was asked for") { asked.isNotEmpty() }
+        broken = false
+        wait("it comes without another one") { named("Nous's browser, picture 1") }
+    }
+
+    @Test fun large_on_a_slow_line_each_picture_comes_to_its_end_and_the_words_are_about_the_one_that_is_there() {
+        says(step("browser", "running", """{"run":"0123456789ab","count":1}"""))
+        start()
+        wait("the first") { named("Nous's browser, picture 1") }
+        rule.onNodeWithContentDescription("Nous's browser, picture 1").performClick()
+        wait("large") { there("Picture 1 of 1") }
+        slow = 700; asked.clear()
+        val seen = mutableSetOf<String>(); var n = 1; var next = 0L
+        wait("some of them, though each next one is there before the last has loaded") {
+            if (System.currentTimeMillis() > next) { next = System.currentTimeMillis() + 400; n++; says(step("browser", "running", """{"run":"0123456789ab","count":$n}""")) }
+            (1..n).forEach { if (there("Picture $it of $n")) seen += "$it" }
+            seen.size >= 4
+        }
     }
 
     @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun hidden_it_stays_away_for_this_reply() {

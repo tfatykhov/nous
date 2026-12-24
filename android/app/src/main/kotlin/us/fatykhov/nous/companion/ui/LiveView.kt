@@ -36,6 +36,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.lifecycle.Lifecycle
@@ -49,6 +51,7 @@ import us.fatykhov.nous.companion.data.FileSource
 import us.fatykhov.nous.companion.data.FileTrouble
 import us.fatykhov.nous.companion.data.Room
 import us.fatykhov.nous.companion.data.Seeing
+import us.fatykhov.nous.companion.data.Trouble
 
 /** What Nous sees now, wherever it stands. [last] is the picture that has loaded: it goes along from one place to the other. */
 @Stable
@@ -91,7 +94,11 @@ internal fun LivePicture(graph: AppGraph, live: LiveView, modifier: Modifier = M
         life.repeatOnLifecycle(Lifecycle.State.STARTED) {
             snapshotFlow { view.now.sights.lastOrNull() }.collect { sight ->
                 val into = view
-                if (sight != null && sight != into.last?.first) try { into.last = sight to graph.pictures.read(graph.copies, FileSource.of(sight), ROOM, keep = false) } catch (_: FileTrouble) {}   // the next one is on its way
+                while (sight != null && sight != into.last?.first) try { into.last = sight to graph.pictures.read(graph.copies, FileSource.of(sight), ROOM, keep = false) } catch (e: FileTrouble) {
+                    if (e.trouble != Trouble.LOST) break
+                    delay(3_000)
+                    if (view.now.sights.lastOrNull() != sight) break   // the next one is there
+                }
             }
         }
     }
@@ -99,11 +106,13 @@ internal fun LivePicture(graph: AppGraph, live: LiveView, modifier: Modifier = M
     val frame = modifier.aspectRatio(live.now.ratio).clip(shape).background(t.surfaceHover).border(1.dp, t.border, shape)
     if (live.last == null) Box(frame, Alignment.Center) { Text("${if (live.now.computer) "The screen" else "The page"} will appear here.", style = NousType.small, color = t.muted) }
     else AnimatedContent(
-        live.last, frame.clickable(onClickLabel = "Open the picture", role = Role.Image) { graph.seeing = Seeing(live.now.reply) },
+        live.last,
+        frame.clickable(onClickLabel = "Open the picture", role = Role.Image) { graph.seeing = Seeing(live.now.reply) }
+            .semantics { contentDescription = "${live.now.title}, picture ${live.now.sights.indexOf(live.last?.first) + 1}" },
         transitionSpec = { fadeIn(tween(200)) togetherWith ExitTransition.KeepUntilTransitionsFinished }, label = "live",
     ) { shown ->
         // A screen has things at every edge, and its shape can change.
-        if (shown != null) PictureView(shown.second, "${live.now.title}, picture ${live.now.sights.indexOf(shown.first) + 1}", Modifier.fillMaxSize(), if (shown.first.computer) ContentScale.Fit else ContentScale.Crop)
+        if (shown != null) PictureView(shown.second, null, Modifier.fillMaxSize(), if (shown.first.computer) ContentScale.Fit else ContentScale.Crop)
     }
 }
 

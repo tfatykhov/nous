@@ -29,7 +29,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -56,6 +58,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.ChatFile
+import us.fatykhov.nous.companion.core.Sight
 import us.fatykhov.nous.companion.core.sights
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.UrlOpener
@@ -83,9 +86,17 @@ internal fun SeenViewer(graph: AppGraph, seeing: Seeing) {
     if (all.isEmpty()) { LaunchedEffect(seeing) { graph.seeing = null }; return }
     val at = (seeing.at ?: all.lastIndex).coerceAtMost(all.lastIndex)
     val turn = { to: Int -> seeing.at = to.takeIf { seeing.kept != null || it < all.lastIndex } }
-    OnDark("Picture ${at + 1} of ${all.size}", { graph.seeing = null }) {
-        val sight = all[at]
-        LargePicture(graph, remember(sight) { FileSource.of(sight) }, "${sight.of}, picture ${at + 1}", gone = "These pictures were kept for 7 days.")
+    val wanted by rememberUpdatedState(all[at])
+    var loading by remember(seeing) { mutableStateOf(all[at]) }
+    /** What stands there, which the words are about. */
+    var there by remember(seeing) { mutableStateOf(all[at]) }
+    var ended by remember(seeing) { mutableStateOf<Sight?>(null) }
+    // One that was asked for comes at once. Those that follow the newest wait for the one on its way: on a slow line none would ever be there.
+    LaunchedEffect(seeing) { snapshotFlow { if (seeing.at != null || ended == loading) wanted else loading }.collect { loading = it } }
+    val number = all.indexOf(there) + 1
+    OnDark("Picture $number of ${all.size}", { graph.seeing = null }) {
+        val sight = loading
+        LargePicture(graph, remember(sight) { FileSource.of(sight) }, "${there.of}, picture $number", gone = "These pictures were kept for 7 days.") { ended = sight; there = sight }
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton("Previous", enabled = at > 0) { turn(at - 1) }
             TextButton("Next", enabled = at < all.lastIndex) { turn(at + 1) }
@@ -113,10 +124,11 @@ private fun OnDark(title: String, close: () -> Unit, action: @Composable () -> U
 }
 
 @Composable
-private fun ColumnScope.LargePicture(graph: AppGraph, source: FileSource, description: String, gone: String = "No longer kept") = BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
+private fun ColumnScope.LargePicture(graph: AppGraph, source: FileSource, description: String, gone: String = "No longer kept", ended: () -> Unit = {}) = BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
     val w = constraints.maxWidth; val h = constraints.maxHeight
     // Sharp when it is looked at closely, and as large as two screens at most. The same for both ways to hold the device.
     val look = rememberLook(graph, source, remember(w * h) { Room(MOST_PIXELS, MOST_PIXELS, most = 2L * w * h) })
+    if (look.picture != null || look.trouble != null) LaunchedEffect(look) { ended() }
     // The one before stays until this one is there.
     val before = remember { arrayOfNulls<Drawable>(1) }
     val picture = look.picture ?: before[0].takeIf { look.trouble == null }
