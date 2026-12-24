@@ -8,8 +8,8 @@
 // EventSource auto-reconnect can redeliver. Envelopes without a seq (direct
 // snapshot application) pass `null` and always apply.
 
-import { pendingActionOf, recomposedAfter } from './activity';
-import type { Activity, ActivityKind } from './activity';
+import { activityLabel, HOLD_WAIT_MS, pendingActionOf, pendingActivity, recomposedAfter, SEND_DELAY_MS } from './activity';
+import type { Activity, ActivityKind, CardStep } from './activity';
 import { absolute, getPointer, setPointer } from './pointer';
 
 export interface A2uiComponent {
@@ -75,16 +75,45 @@ export class SurfaceStore {
    * derived from the server's /meta/pendingAction stamp (activity.ts), so
    * it survives a reload — this record only covers the POST itself. */
   activity = $state<Record<string, Activity>>({});
-  /** When a surface's last call finished successfully — the header shows
-   * "updated just now" for DONE_FLASH_MS after it. */
   doneAt = $state<Record<string, number>>({});
+  lastWork = $state<Record<string, { label: string; startedAt: number }>>({});
+  problems = $state<Record<string, string>>({});
+  dismissed = $state<Record<string, string>>({});
+  cardSteps = $state<Record<string, CardStep>>({});
+
+  // A step may arrive from a new subscription. It never goes through apply/observe or the revision ledger.
+  cardStep(event: CardStep): void {
+    if (!event || typeof event.surfaceId !== 'string' || typeof event.taskId !== 'string') return;
+    const id = event.surfaceId;
+    const pending = pendingActionOf(this.surfaces[id]?.dataModel.meta);
+    if (!pending || pending.key !== event.taskId) return;
+    if (typeof event.step?.kind === 'string' && typeof event.step.label === 'string') this.cardSteps[id] = event;
+    else delete this.cardSteps[id];
+  }
+
+  currentActivity(id: string, now: number): Activity | null {
+    return this.activity[id] ?? pendingActivity(this.surfaces[id]?.dataModel.meta, now);
+  }
+
+  visibleActivity(id: string, now: number): Activity | null {
+    const current = this.currentActivity(id, now);
+    return current?.kind === 'send' && now - current.startedAt < SEND_DELAY_MS ? null : current;
+  }
+
+  dismissProblem(id: string): void {
+    delete this.doneAt[id];
+    delete this.problems[id];
+    const meta = this.surfaces[id]?.dataModel.meta as Record<string, unknown> | undefined;
+    this.dismissed[id] = String(meta?.actionError || pendingActionOf(meta)?.key || '');
+  }
+
   /** The `at` (epoch ms) of the /meta/pendingAction stamp last observed
    * on each surface — the tap an agent action started from. Recorded and
    * resolved in observe() at envelope arrival, so completion is detected
    * whether or not the app is on screen: a successful action is delivered
    * as deleteSurface + createSurface for the same id (the header is
    * destroyed and remounted), and the user may have focused another
-   * surface entirely. A header mounted later only READS doneAt. */
+   * surface entirely. A bar mounted later only reads doneAt. */
   tappedAt = $state<Record<string, number>>({});
   /** Identity (subtask_id) of the latest /meta/pendingAction stamp
    * observed on each surface, recorded in apply() — so it does not depend
@@ -270,6 +299,8 @@ export class SurfaceStore {
       // may never settle. tappedAt/doneAt stay: a replacement's
       // createSurface follows this and resolves them (observe).
       delete this.activity[envelope.deleteSurface.surfaceId];
+      delete this.cardSteps[envelope.deleteSurface.surfaceId];
+      delete this.problems[envelope.deleteSurface.surfaceId];
     }
   }
 
@@ -285,7 +316,7 @@ export class SurfaceStore {
    *   other. It COMPLETED only if the app was recomposed after the tap
    *   (recomposedAfter: the failure watcher clears the stamp and writes
    *   actionError without moving composedAt); doneAt carries the ARRIVAL
-   *   time, so a header mounted long after cannot flash for it.
+   *   time, so a bar mounted long after cannot flash for it.
    * - A record held for its model update: the surface now exists and its
    *   completion seq was applied, or a watermark covers it
    *   (settleModelHold) — the last patch has landed, the record ends as a
@@ -300,16 +331,23 @@ export class SurfaceStore {
     if (p) {
       if (this.stampSeen[surfaceId] !== p.key) {
         this.stampSeen[surfaceId] = p.key;
+        this.lastWork[surfaceId] = { label: p.label, startedAt: Date.parse(p.at) };
+        delete this.doneAt[surfaceId];
+        delete this.cardSteps[surfaceId];
+        delete this.problems[surfaceId];
+        delete this.dismissed[surfaceId];
         if (record?.holdFor === 'stamp') this.endActivity(surfaceId, false);
       }
       const at = Date.parse(p.at);
       if (Number.isFinite(at)) this.tappedAt[surfaceId] = at;
     } else {
+      delete this.cardSteps[surfaceId];
       const tapped = this.tappedAt[surfaceId];
       if (tapped !== undefined) {
         delete this.tappedAt[surfaceId];
         const composedAt = meta?.composedAt;
         if (typeof composedAt === 'string' && recomposedAfter(composedAt, tapped)) {
+          delete this.problems[surfaceId];
           this.doneAt[surfaceId] = Date.now();
         }
       }
@@ -332,6 +370,8 @@ export class SurfaceStore {
         delete this.surfaces[id];
         delete this.surfaceUpto[id];
         delete this.activity[id];
+        delete this.cardSteps[id];
+        delete this.problems[id];
         this.movedAt = performance.now();
       }
     }
@@ -374,32 +414,34 @@ export class SurfaceStore {
 
   /** Returns the record's token; pass it to endActivityIf to release only
    *  this record. */
-  beginActivity(surfaceId: string, kind: ActivityKind, id: string): number {
+  beginActivity(surfaceId: string, kind: ActivityKind, id: string, label?: string): number {
     const token = ++this.activitySeq;
+    this.dismissProblem(surfaceId);
     this.activity[surfaceId] = {
       kind,
       id,
       startedAt: Date.now(),
+      label: activityLabel(kind, label),
       token,
       stampSeenBefore: this.stampSeen[surfaceId],
       applied: [],
     };
-    // A new call supersedes the previous call's "updated just now" flash.
-    delete this.doneAt[surfaceId];
     return token;
   }
 
   /** End the surface's activity only if it is still the record `token`
    *  identifies. */
-  endActivityIf(surfaceId: string, token: number, ok: boolean): void {
-    if (this.activity[surfaceId]?.token === token) this.endActivity(surfaceId, ok);
+  endActivityIf(surfaceId: string, token: number, ok: boolean, problem = ''): void {
+    if (this.activity[surfaceId]?.token !== token) return;
+    if (problem) this.problems[surfaceId] = problem;
+    this.endActivity(surfaceId, ok);
   }
 
   /** The app.act POST succeeded. If a stamp has been observed since the
    *  record began, it already came — and may already have gone (the
    *  failure watcher can clear it before a slow response lands) — so the
    *  record ends now; otherwise it is held for the stamp (observe() ends
-   *  it on arrival, a mounted footer on timeout). Returns whether it is
+   *  it on arrival or timeout). Returns whether it is
    *  held; false also when the record is no longer `token`. */
   holdForStamp(surfaceId: string, token: number): boolean {
     const a = this.activity[surfaceId];
@@ -410,6 +452,7 @@ export class SurfaceStore {
     }
     a.holdSince = Date.now();
     a.holdFor = 'stamp';
+    this.releaseIfMissing(surfaceId, token);
     return true;
   }
 
@@ -429,7 +472,13 @@ export class SurfaceStore {
     }
     a.holdSince = Date.now();
     a.holdFor = 'model';
+    this.releaseIfMissing(surfaceId, token);
     return true;
+  }
+
+  private releaseIfMissing(id: string, token: number): void {
+    // The card can be off screen when the promised update times out.
+    setTimeout(() => this.endActivityIf(id, token, false, 'No update came'), HOLD_WAIT_MS);
   }
 
   /** Has the update `a`'s response promised landed? Exactly when the
@@ -450,8 +499,12 @@ export class SurfaceStore {
   }
 
   endActivity(surfaceId: string, ok: boolean): void {
+    const current = this.activity[surfaceId];
     delete this.activity[surfaceId];
-    if (ok) this.doneAt[surfaceId] = Date.now();
+    if (current && (ok || this.problems[surfaceId])) {
+      this.lastWork[surfaceId] = { label: activityLabel(current.kind, current.label), startedAt: current.startedAt };
+      if (ok) this.doneAt[surfaceId] = Date.now();
+    }
   }
 
   /** Success reached by another route (an agent action's recompose). */
@@ -465,6 +518,9 @@ export class SurfaceStore {
     this.movedAt = -Infinity;
     this.activity = {};
     this.doneAt = {};
+    this.lastWork = {};
+    this.problems = {};
+    this.dismissed = {};
     this.tappedAt = {};
     this.stampSeen = {};
     this.noticeOwner = {};
@@ -480,6 +536,7 @@ export class SurfaceStore {
    * began (by token). pruneAbsent drops records for surfaces the index no
    * longer lists. */
   resync(): void {
+    this.cardSteps = {};
     this.surfaces = {};
     this.movedAt = performance.now();
     this.lastSeq = 0;

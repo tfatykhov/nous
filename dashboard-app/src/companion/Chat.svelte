@@ -56,6 +56,8 @@
   let note = $state(''); // what went wrong with Stop or New chat
   let said = $state(''); // for a screen reader, one sentence at a time
   let root: HTMLElement | null = $state(null);
+  let composer: HTMLElement | undefined = $state();
+  let composerHeight = $state(0);
   let field: HTMLTextAreaElement | null = $state(null);
   let loadingOlder = $state(false);
 
@@ -373,9 +375,11 @@
   $effect(() => {
     if (typeof ResizeObserver !== 'function') return;
     const grown = new ResizeObserver(() => {
+      composerHeight = composer?.offsetHeight ?? 0;
       if (atEnd) toEnd();
     });
     grown.observe(document.body);
+    if (composer) grown.observe(composer);
     return () => grown.disconnect();
   });
 
@@ -627,7 +631,7 @@
   {/key}
 {/snippet}
 
-<div class="chat" bind:this={root}>
+<div class="chat" bind:this={root} style:--composer-height={composerHeight + 'px'}>
   {#if !reading}<h1 class="sr">Chat</h1>{/if}
   {#if chat.status === 'off'}
     <p class="state">The chat is switched off. <a href="#/">Back to the cards</a></p>
@@ -655,7 +659,7 @@
 
     {@render thread(chat.shown)}
 
-    <div class="composer">
+    <div class="composer" bind:this={composer}>
       {#if chat.status === 'signin'}
         <p class="line">Sign in again to chat.</p>
         <div class="row"><button class="btn primary" onclick={() => location.reload()}>Sign in</button></div>

@@ -8,7 +8,7 @@ const T0 = Date.parse('2026-08-29T13:34:00Z');
 describe('formatFreshness', () => {
   it('reads "just now" within the first minute and is not stale', () => {
     const f = formatFreshness('2026-08-29T13:34:00Z', T0 + 30_000, 3600);
-    expect(f.label).toBe('composed 13:34 UTC · just now');
+    expect(f.label).toBe('Updated 13:34 UTC · just now');
     expect(f.stale).toBe(false);
   });
 

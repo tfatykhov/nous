@@ -343,7 +343,7 @@ describe('figures are condensed through --figure-stretch (source contract, fix r
     ['DeltaListView', '.d'],
     ['DeltaListView', '.r'],
     ['DataTableView', 'td.end'],
-    ['AppHeaderView', '.elapsed'],
+    ['../CardWork', '.elapsed'],
     ['StatTile', '.value'],
   ])('%s %s', (name, sel) => {
     const at = style(name).indexOf(`${sel} {`);

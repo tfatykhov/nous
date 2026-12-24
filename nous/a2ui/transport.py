@@ -133,7 +133,11 @@ async def stream_events(
                     yield _frame(None, "control", {"type": "resync"})
                     return
                 seq, envelope = item
-                if delivered.mark(seq):
+                if seq is None:
+                    # Older clients ignore this named event. Never give it a cursor or mark a revision applied.
+                    yield _frame(None, "cardStep", envelope)
+                    last_byte = time.monotonic()
+                elif delivered.mark(seq):
                     yield _frame(seq, "a2ui", envelope)
                     last_byte = time.monotonic()
                 if delivered.overflowed:

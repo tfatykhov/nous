@@ -10,7 +10,7 @@
   // actions and function calls, so rapid refine clicks would 429.
   //
   // F092.4 activity indicator: every call is bracketed in the store
-  // (beginActivity / endActivityIf) so the header and the sections show
+  // (beginActivity / endActivityIf) so the work bar and the sections show
   // the same in-flight state; the pressed control itself carries a spinner
   // and a present-tense label. An agent action's activity outlives the POST
   // — the server's /meta/pendingAction stamp carries it from there.
@@ -24,7 +24,7 @@
   import { store } from '../store.svelte';
   import { transport } from '../transport';
   import { resolveDynamic } from '../functions';
-  import { HOLD_WAIT_MS, pendingActionOf, pendingIsFresh, responseSeq } from '../activity';
+  import { pendingActionOf, responseSeq } from '../activity';
   import type { ActivityKind } from '../activity';
   import type { Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
@@ -64,7 +64,7 @@
   // replaces the whole model and clears it; the timestamp is what makes a
   // dead watcher degrade to an honest "no update arrived" instead of an
   // infinite spinner. The parsing and the freshness rule live in
-  // activity.ts, shared with the header (codex on F092.2: one definition).
+  // activity.ts, shared with the work bar.
   const agentActions = $derived.by(() => {
     const raw = comp.agentActions;
     if (!Array.isArray(raw)) return [];
@@ -79,41 +79,13 @@
   let nowTick = $state(Date.now());
   $effect(() => {
     if (!pendingAction) return;
-    const t = setInterval(() => (nowTick = Date.now()), 10_000);
+    const t = setInterval(() => (nowTick = Date.now()), 1000);
     return () => clearInterval(t);
   });
-  const pendingFresh = $derived(pendingIsFresh(pendingAction, nowTick));
-  const actionError = $derived(typeof meta?.actionError === 'string' ? meta.actionError : '');
-
-  // What this SURFACE has in flight right now — refresh / refine / an
-  // agent action's POST (and, after it succeeds, the hold for the server
-  // stamp). Controls are matched by ID — two agent actions may share a
-  // label.
-  const activity = $derived(store.activity[surfaceId] ?? null);
-  const inFlight = $derived(activity !== null);
-  const locked = $derived(inFlight || closing || pendingFresh);
-  const actWorking = (id: string) =>
-    (pendingFresh && pendingAction?.id === id) || (activity?.kind === 'act' && activity.id === id);
-
-  // A successful HTTP response is not the end of a call. What it promises
-  // arrives over SSE, independently, and can land AFTER it: the server's
-  // pendingAction stamp for an agent action (a 200 only means the turn
-  // STARTED), the model patches for refresh / refine (ending on
-  // /meta/composedAt). Ending the record on the response would drop the
-  // rail, un-dim sections that still show the old model, flash "updated
-  // just now" over it, and re-enable the controls for that gap — where a
-  // second action tap is refused as already running. So the record is
-  // HELD (holdForStamp / holdForModel) and the STORE ends it when it
-  // observes the arrival; this effect is only the bound: past HOLD_WAIT_MS
-  // the controls release without claiming an update. Store-driven, so
-  // whichever footer is mounted runs it.
-  $effect(() => {
-    if (!activity || activity.holdSince === undefined) return;
-    const token = activity.token;
-    const remaining = activity.holdSince + HOLD_WAIT_MS - Date.now();
-    const t = setTimeout(() => store.endActivityIf(surfaceId, token, false), Math.max(0, remaining));
-    return () => clearTimeout(t);
-  });
+  const activity = $derived(store.currentActivity(surfaceId, nowTick));
+  const inFlight = $derived(!!store.activity[surfaceId]);
+  const locked = $derived(!!activity || closing);
+  const actWorking = (id: string) => activity?.kind === 'act' && activity.id === id;
 
   // No teardown release here: a route remount keeps the surface and must
   // keep the record, and when the surface itself goes (closed, pruned on
@@ -127,14 +99,15 @@
     error = store.justMoved();
     if (error) return;
     const id = surfaceId; // the prop moves on if another card opens during the wait
-    const token = store.beginActivity(id, 'act', actionId);
+    const token = store.beginActivity(id, 'act', actionId, agentActions.find(a => a.id === actionId)?.label);
+    let failure = '';
     let held = false;
     try {
       const res = await transport.postAction(id, 'app.act', comp.id, { actionId });
       if (res.ok) held = store.holdForStamp(id, token);
-      else error = res.message;
+      else failure = res.message || 'The action could not start.';
     } finally {
-      if (!held) store.endActivityIf(id, token, false);
+      if (!held) store.endActivityIf(id, token, false, failure);
     }
   }
 
@@ -144,13 +117,14 @@
     if (error) return;
     const sid = surfaceId; // the prop moves on if another card opens during the wait
     const token = store.beginActivity(sid, kind, id);
+    let failure = '';
     let held = false;
     try {
       const res = await transport.callAgentFunction(sid, name, args);
       if (res.ok) held = store.holdForModel(sid, token, responseSeq(res.value));
-      else error = res.message;
+      else failure = res.message || 'The card could not be updated.';
     } finally {
-      if (!held) store.endActivityIf(sid, token, false);
+      if (!held) store.endActivityIf(sid, token, false, failure);
     }
   }
 
@@ -247,14 +221,6 @@
       {armed ? 'sure? close' : 'close'}
     </button>
   </div>
-  {#if pendingAction && !pendingFresh}
-    <span class="stale">
-      "{pendingAction.label}" got no update — the agent may have failed; tap again to retry.
-    </span>
-  {/if}
-  {#if actionError}
-    <span class="err" role="alert">{actionError}</span>
-  {/if}
   {#if error}
     <span class="err" role="alert">{error}</span>
   {/if}
@@ -262,6 +228,7 @@
 
 <style>
   .app-footer {
+    --tap-min: 44px;
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
@@ -335,13 +302,6 @@
     .spin {
       animation: none;
     }
-  }
-  .stale {
-    color: var(--warn, var(--muted));
-    font-size: 0.8rem;
-  }
-  .ctl.quiet:hover:not(:disabled) {
-    color: var(--text);
   }
   .err {
     color: var(--crit);

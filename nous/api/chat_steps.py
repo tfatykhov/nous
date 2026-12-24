@@ -41,6 +41,16 @@ _KINDS = {name: kind for kind, (_, _, names) in _WORDS.items() for name in names
 _LIMIT = 40
 
 
+def tool_kind(name: str) -> str:
+    return "service" if name.startswith("mcp__") else _KINDS.get(name, "other")
+
+
+def card_step(name: str) -> dict[str, str]:
+    """Only fixed words may leave the dispatcher for a card, even for a connected tool."""
+    kind = tool_kind(name)
+    return {"kind": kind, "label": "Nous is working" if kind == "other" else _WORDS[kind][0]}
+
+
 def activity_name(name: str) -> str:
     """Keep known tool names for older clients, but never echo a name invented by the model."""
     if name in TOOL_CLASSES or name in CHANGED_TOOLS or name == LOADER_NAME or mcp_tool_background(name) is not None:
@@ -134,7 +144,7 @@ class Steps:
             return True
 
         name = event.tool_name
-        kind = "service" if name.startswith("mcp__") else _KINDS.get(name, "other")
+        kind = tool_kind(name)
         if thinking:
             self._close(now)
         elif active:

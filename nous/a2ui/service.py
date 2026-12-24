@@ -138,6 +138,10 @@ class SurfaceService:
         # the only notification, which is exactly the pre-F097 behaviour.
         self._push = push
         self._subscribers: set[asyncio.Queue] = set()
+        # Disposable status only. A process restart loses it, exactly like the worker running the tool.
+        self._steps: dict[tuple[str, str], dict[str, str]] = {}
+        self._cooling: set[tuple[str, str]] = set()
+        self._changed: set[tuple[str, str]] = set()
         self._pending_tasks: set[asyncio.Task] = set()
         # Called with (session_id, surface_id, title, kind) after each push. A dedup retry re-enters push_built, so
         # one push can call a listener twice.
@@ -1675,9 +1679,39 @@ class SurfaceService:
 
     # ------------------------------------------------------------ broadcast
 
+    def action_step(self, surface_id: str, task_id: str, step: dict[str, str] | None) -> None:
+        """A live hint for one pending action. No surface writes, outbox ids, or replay history."""
+        key = (surface_id, task_id)
+        if step is None:
+            self._steps.pop(key, None)
+        else:
+            self._steps[key] = step
+        if key in self._cooling:
+            self._changed.add(key)
+        else:
+            self._publish_step(key)
+
+    def _publish_step(self, key: tuple[str, str]) -> None:
+        self._cooling.add(key)
+        for queue in self._subscribers:
+            self._offer_step(queue, key)
+        asyncio.get_running_loop().call_later(1, self._ready_for_step, key)
+
+    def _ready_for_step(self, key: tuple[str, str]) -> None:
+        self._cooling.discard(key)
+        if key in self._changed:
+            self._changed.remove(key)
+            self._publish_step(key)  # coalesce to the latest value, including a clear
+
+    def _offer_step(self, queue: asyncio.Queue, key: tuple[str, str]) -> None:
+        if not queue.full():
+            queue.put_nowait((None, {"surfaceId": key[0], "taskId": key[1], "step": self._steps.get(key)}))
+
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=_SUBSCRIBER_QUEUE_SIZE)
         self._subscribers.add(q)
+        for key in self._steps:
+            self._offer_step(q, key)
         return q
 
     def unsubscribe(self, q: asyncio.Queue) -> None:

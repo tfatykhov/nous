@@ -499,6 +499,7 @@ class ToolDispatcher:
     ) -> None:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
+        self.action_step: Callable[[str, str, dict[str, str] | None], None] | None = None
         self._schemas: dict[str, dict[str, Any]] = {}  # P0-7 fix
         self._tool_schema_cache: dict[str, list[dict[str, Any]]] = {}  # F036
         self._tool_schema_cache_enabled = tool_schema_cache_enabled  # F036
@@ -717,6 +718,17 @@ class ToolDispatcher:
                 if problem is not None:
                     problems.append(problem)
         return problems
+
+    def _card_progress(self, ctx: ExecutionContext, tool: str | None) -> None:
+        if not (self.action_step and ctx.kind == "agent_action" and ctx.surface_id and ctx.subtask_id):
+            return
+        from nous.api.chat_steps import card_step
+
+        try:
+            self.action_step(ctx.surface_id, str(ctx.subtask_id), card_step(tool) if tool else None)
+        except Exception:
+            # This optional live hint cannot determine the outcome of a real tool call.
+            logger.warning("Could not publish a card step")
 
     async def dispatch(
         self,
@@ -966,9 +978,11 @@ class ToolDispatcher:
                 args = {**args, "_session_id": session_id}
             token = _outcome_var.set(outcome)
             try:
+                self._card_progress(ctx, name)
                 result = await handler(**args)  # P0-6: **kwargs unpacking
             finally:
                 _outcome_var.reset(token)
+                self._card_progress(ctx, None)
             # P1-1: Extract text from MCP-format response. is_error honors
             # the MCP field when a handler sets it (#179: run_python error
             # returns) — absent means success, as before.

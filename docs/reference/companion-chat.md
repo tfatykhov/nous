@@ -258,6 +258,13 @@ scale, dimensions and colours. A chart stays at its position in the reply, even 
   [shared cases](../../tests/fixtures/chat/charts.json) include the expected part or input error, text table,
   Telegram result, English screen reader sentence and rounded axis values in ascending order.
 
+## Work on an open app card
+
+For a card opened inside a reply, use the same [card stream and pending action
+rules](../features/F092.2-agent-actions.md#live-card-steps) as in Cards. Its
+`cardStep` events are separate from the reply's saved steps. Keep the bar
+inside the card above the composer, and below any open dialog.
+
 ## Reply progress
 
 The optional timeline sits beside `parts`. Continue to use `activity` when the timeline is absent. For example,

@@ -7,7 +7,7 @@
   import Renderer from '../Renderer.svelte';
   import { store } from '../store.svelte';
   import { resolveDynamic, toDisplayString } from '../functions';
-  import { pendingActionOf, pendingActivity } from '../activity';
+  import { pendingActionOf } from '../activity';
   import type { Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
 
@@ -41,15 +41,15 @@
   const ctx = $derived({ dataModel: store.surfaces[surfaceId]?.dataModel ?? {}, scope });
   // F092.4: while the app is working (footer call in flight, or a fresh
   // agent-action stamp) the data dims to 72% — visible, never hidden, and
-  // clearly about to change. Same definition of "working" as the header.
+  // clearly about to change. Same definition of "working" as the work bar.
   const meta = $derived((store.surfaces[surfaceId]?.dataModel as Record<string, unknown> | undefined)?.meta);
   let nowTick = $state(Date.now());
   $effect(() => {
     if (!pendingActionOf(meta)) return;
-    const t = setInterval(() => (nowTick = Date.now()), 10_000);
+    const t = setInterval(() => (nowTick = Date.now()), 1000);
     return () => clearInterval(t);
   });
-  const dimmed = $derived(store.activity[surfaceId] !== undefined || pendingActivity(meta, nowTick) !== null);
+  const dimmed = $derived(store.currentActivity(surfaceId, nowTick) !== null);
   const caption = $derived(toDisplayString(resolveDynamic(comp.caption, ctx)));
   // Accordion open state is renderer-local, exactly like Tabs selection: the
   // catalog gives Section no `open` property, so whether a section is

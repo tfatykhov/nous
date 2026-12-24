@@ -81,6 +81,24 @@ afterEach(() => {
 });
 
 describe('Transport — hydration-first connect', () => {
+  it('routes card steps outside the revision stream and forgets them on disconnect', async () => {
+    const stream = fakeStream();
+    const { impl } = fakeFetch(() => response({ latest_seq: 0, surfaces: [] }));
+    active = new Transport({ streamFactory: stream.factory, fetchImpl: impl });
+    await active.connect();
+    const surface = createEnvelope('card');
+    const pendingAction = { id: 'check', at: new Date().toISOString(), subtask_id: 'task' };
+    Object.assign(surface.createSurface.dataModel, { meta: { pendingAction } });
+    const events = stream.state.handlers!;
+    events.onA2ui(1, surface);
+    events.onCardStep({ surfaceId: 'card', taskId: 'task', step: { kind: 'search', label: 'Searching the web' } });
+    expect(store.cardSteps.card.step?.kind).toBe('search');
+    expect(store.lastSeq).toBe(1);
+    events.onError();
+    expect(store.cardSteps.card).toBeUndefined();
+    expect(store.currentActivity('card', Date.now())?.kind).toBe('act');
+  });
+
   it('prunes a local surface the live index no longer lists (zombie surface)', async () => {
     // The regression this exists for: we go offline, the surface resolves and
     // is deleted server-side, and the deleteSurface envelope ages out of the

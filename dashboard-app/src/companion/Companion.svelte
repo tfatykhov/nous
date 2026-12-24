@@ -11,6 +11,7 @@
   import Updates from './Updates.svelte';
   import { resolveDynamic, toDisplayString } from './functions';
   import InstallPrompt from './InstallPrompt.svelte';
+  import CardWork from './CardWork.svelte';
   import Renderer from './Renderer.svelte';
   import { store } from './store.svelte';
   import { transport } from './transport';
@@ -395,6 +396,7 @@
         aria-label={'Open ' + (chipName(surface) || chipLabel(surface)) + ' on its own'}>Open</a
       >
       <Renderer surfaceId={id} componentId="root" />
+      <CardWork surfaceId={id} />
     </section>
   {/if}
 {/snippet}
@@ -451,6 +453,7 @@
             onclick={closeDrawer}
           >
             {chipLabel(surface)}
+            <CardWork surfaceId={surface.surfaceId} row />
           </a>
         {/each}
       {/if}
@@ -466,6 +469,7 @@
             onclick={closeDrawer}
           >
             {chipLabel(surface)}
+            <CardWork surfaceId={surface.surfaceId} row />
           </a>
         {/each}
       {/if}
@@ -510,6 +514,7 @@
           <section class="surface" data-theme={focused.theme || null} aria-label={focused.surfaceId}>
             {#key focused.surfaceId}
               <Renderer surfaceId={focused.surfaceId} componentId="root" />
+              <CardWork surfaceId={focused.surfaceId} />
             {/key}
           </section>
         {:else}
@@ -537,6 +542,7 @@
                 <li>
                   <a class="app-row" href={'#/s/' + encodeURIComponent(surface.surfaceId)}>
                     <span class="app-name">{chipName(surface) || chipLabel(surface)}</span>
+                    <CardWork surfaceId={surface.surfaceId} row />
                     <span class="app-open">Open</span>
                   </a>
                 </li>

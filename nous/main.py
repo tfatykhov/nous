@@ -2245,6 +2245,7 @@ async def create_components(settings: Settings) -> dict:
         push_service = PushService(database, settings)
         owner_updates.push = push_service
         surface_service = SurfaceService(database, settings, heart=heart, push=push_service)
+        dispatcher.action_step = surface_service.action_step
         if memory_write_health_check is not None:
             # P4: the companion card with an Acknowledge button per tripped rule (priority 0, never a ping).
             memory_write_health_check.set_surface_service(surface_service)
