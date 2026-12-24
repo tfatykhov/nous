@@ -487,8 +487,11 @@ The FCM data object contains exactly three strings, for example
 `{"type":"update","id":"18","kind":"result"}`. Handle this type before the existing version check
 for cards. Only actively paired installations allowed to chat receive it. Fetch the detail with chat
 proof on opening. Keep reports silent. Use an audible alert for warnings and results. The server holds
-report alerts through quiet hours and checks unread status before delivery and retry. A restart can
-drop a deferred alert. Open the list on reconnect to catch up.
+report alerts through quiet hours and checks unread status before delivery and retry. A restart during
+quiet hours resumes unread report alerts from that window. If the server stays down past the end of
+quiet hours, the reports remain unread in the list and no catch-up alert is sent.
+FCM can hold update alerts for up to 24 hours. The phone checks the update by id and suppresses
+the alert if it knows the update has been read. Offline, it may still show a generic alert.
 
 Migration 165 creates `heart.owner_updates`. The server records updates only while chat is on and
 sweeps them after 365 days. Reading an update has no effect on the model's result inbox. The live

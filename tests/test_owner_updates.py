@@ -314,8 +314,7 @@ async def test_detail_uses_chat_chart_validation_and_leaves_invalid_text_alone(f
     assert chart["chart"]["title"] == "Seedlings"
 
 
-async def test_alerts_are_private_and_recheck_read_state_after_quiet_hours(feed, monkeypatch):
-    w = feed
+async def paired_push(w, monkeypatch):
     cfg = w.settings
     cfg.companion_proof_required = False
     async with w.db.session() as s:
@@ -337,10 +336,18 @@ async def test_alerts_are_private_and_recheck_read_state_after_quiet_hours(feed,
     monkeypatch.setattr(PushService, "configured", True)
     push._access_token = AsyncMock(return_value="local")
     push._round = AsyncMock(return_value=(1, []))
+    return push
+
+
+async def test_alerts_are_private_and_recheck_read_state_after_quiet_hours(feed, monkeypatch):
+    w = feed
+    cfg = w.settings
+    push = await paired_push(w, monkeypatch)
     await w.updates.record("key", "Goal", "Sensitive", "Report")
     (row,) = await rows(w)
     await push.notify_update(row.id, "warning")
-    _, recipients, data, _, high = push._round.await_args.args
+    _, recipients, data, ttl, high = push._round.await_args.args
+    assert ttl == 24 * 3600
     assert [r[1] for r in recipients] == ["device0"]
     fixture = json.loads((Path(__file__).parent / "fixtures/chat/updates.json").read_text())
     assert data == {**fixture["alert"], "kind": "warning", "id": str(row.id)} and high
@@ -355,6 +362,63 @@ async def test_alerts_are_private_and_recheck_read_state_after_quiet_hours(feed,
     monkeypatch.setattr("nous.a2ui.push.asyncio", SimpleNamespace(sleep=read_before_morning))
     await push.notify_update(row.id, "report")
     assert push._round.await_count == 1
+
+
+@pytest.mark.parametrize("chat_at_delivery", [True, False])
+async def test_restart_recovers_only_unread_reports_from_this_quiet_window(feed, monkeypatch, chat_at_delivery):
+    w = feed
+    cfg = w.settings
+    push = await paired_push(w, monkeypatch)
+    cfg.a2ui_push_enabled = True
+    cfg.heartbeat_quiet_start, cfg.heartbeat_quiet_end = 23, 8
+    restart = datetime(2026, 1, 2, 2, tzinfo=UTC)
+    start = restart - timedelta(hours=3)
+    morning = restart.replace(hour=8)
+
+    def row(key, at=start, kind="report", agent=cfg.agent_id):
+        return OwnerUpdate(agent_id=agent, source_key=key, created_at=at, kind=kind, source="Goal", title=key, body=key)
+
+    held, seen = row("held"), row("seen")
+    async with w.db.session() as s:
+        s.add_all(
+            [
+                held,
+                seen,
+                row("earlier", start - timedelta(seconds=1)),
+                row("new", restart),
+                row("warning", kind="warning"),
+                row("result", kind="result"),
+                row("other", agent=str(uuid4())),
+            ]
+        )
+        await s.commit()
+
+    clock = MagicMock()
+    clock.now.return_value = restart
+    monkeypatch.setattr("nous.heart.owner_updates.datetime", clock)
+    monkeypatch.setattr("nous.a2ui.push.datetime", clock)
+
+    async def sleep(delay):
+        assert delay == (morning - restart).total_seconds()
+        push._round.assert_not_awaited()
+        await api(w, "/updates/read", {"ids": [seen.id]})
+        cfg.companion_chat_enabled = chat_at_delivery
+        clock.now.return_value = morning
+
+    monkeypatch.setattr("nous.heart.owner_updates.asyncio", MagicMock(wraps=asyncio, sleep=sleep))
+    for _ in range(2):  # a second startup at the end of quiet hours must not repeat it
+        updates = OwnerUpdates(w.db, cfg)
+        updates.push = push
+        await asyncio.gather(*updates._tasks)
+        await updates.close()
+    if not chat_at_delivery:
+        push._round.assert_not_awaited()
+        return
+    push._round.assert_awaited_once()
+    _, recipients, data, ttl, high = push._round.await_args.args
+    assert [r[1] for r in recipients] == ["device0"]
+    assert data == {"type": "update", "kind": "report", "id": str(held.id)}
+    assert ttl == 86400 and not high
 
 
 async def test_slow_write_times_out_and_telegram_still_gets_the_message(feed, monkeypatch):
