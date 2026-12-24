@@ -3875,6 +3875,12 @@ class AgentRunner:
             )
             # Harness Phase 1a: exactly what the model is offered this turn.
             offered_names = frozenset(t["name"] for t in tools)
+            if _ctx.chat_delivery is not None and _ctx.chat_delivery.screens is not None and self._action_gate is None:
+                # The picture the server asks for by itself keeps to what this turn may call. With the action gate on
+                # there is none: that check belongs to a call the model made.
+                _ctx.chat_delivery.screens.may_ask = lambda tool: (
+                    tool_policy.mcp_client_violation(_ctx.kind, tool, offered_names) is None
+                )
             # F108: the offered tools whose own schema declares reason keep it in their input.
             own_reasons = own_reason_tools(tools) if self._settings.tool_reason_enabled else frozenset()
             # F120 On: the turn's window, when its calls defer tools (offered_names above stays every tool it may use).

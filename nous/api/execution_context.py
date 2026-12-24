@@ -16,6 +16,7 @@ from typing import Any, Literal, get_args
 from uuid import UUID
 
 from nous import team_task, worker_options
+from nous.api.chat_screens import Screens
 from nous.api.tool_classes import BOX_TOOLS
 from nous.brain.intentions import AUTHORITIES, AUTHORITY_INTERNAL, AUTHORITY_OWNER
 
@@ -109,6 +110,10 @@ class ChatDelivery:
 
     app: bool
     save: Callable[[str, bytes, str | None], Awaitable[str | None]] = field(repr=False, compare=False)
+    # Hears a browser run's id and how many pictures of its page it has. None: no pictures are taken.
+    view: Callable[[str, int], None] | None = field(default=None, repr=False, compare=False)
+    # Keeps the pictures of a computer that Nous uses through a connected service. None: none are taken.
+    screens: Screens | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

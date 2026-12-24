@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from nous.api.injection_screen import screen_tool_result
 from nous.api.tools import ToolDispatcher, _tool_error
-from nous.browser.loop import UnsupportedModelError, run_browser_task, validate_model
+from nous.browser.loop import OnView, UnsupportedModelError, run_browser_task, validate_model
 
 if TYPE_CHECKING:
     from nous.events import EventBus
@@ -54,8 +54,11 @@ def register_browser_tools(dispatcher: ToolDispatcher, settings: Any, bus: Event
         allowed_domains: list[str],
         start_url: str | None = None,
         max_steps: int = 30,
+        _on_view: OnView | None = None,  # set by the dispatcher in the owner's chat
     ) -> dict[str, Any]:
-        result = await run_browser_task(goal, allowed_domains, start_url, max_steps, settings=settings)
+        result = await run_browser_task(
+            goal, allowed_domains, start_url, max_steps, settings=settings, on_view=_on_view
+        )
         # F103: flag-only screen of the inner model's summary (it may echo injected page text);
         # a weak signal, since a hijacked model can write a clean-looking summary.
         await screen_tool_result(

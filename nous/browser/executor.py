@@ -38,6 +38,7 @@ FIND_LIMIT = 20
 _FIND_FIELD_WORDS = frozenset({"search", "box", "field", "input"})
 ACTION_TIMEOUT_MS = 10_000
 FINAL_SCREENSHOT_TIMEOUT_MS = 3_000
+VIEW_TIMEOUT_MS = 2_000
 NAV_TIMEOUT_MS = 30_000
 SCROLL_NOTCH_PX = 100
 
@@ -402,6 +403,21 @@ class BrowserExecutor:
             logger.warning("browser_task: final screenshot failed: %s", e)
             return None
         return str(path)
+
+    async def view(self) -> bytes | None:
+        """A JPEG of the active tab for the owner, or None while a page off the allowlist is in it. It only looks:
+        `_enforce_allowlist` would blank such a page here, and the next call would no longer report that it left."""
+        page = self.session.active_page
+
+        def allowed() -> bool:
+            frames = (f.url for f in page.frames)
+            return self.session.allowlist.allows(page.url) and not any(map(self.session.blocks, frames))
+
+        if not allowed():
+            return None
+        # caret="initial": the default hides the text cursor by adding a style to the page.
+        data = await page.screenshot(type="jpeg", quality=60, caret="initial", timeout=VIEW_TIMEOUT_MS)
+        return data if allowed() else None
 
     async def execute(self, name: str, input_: dict[str, Any]) -> list[dict[str, Any]]:
         if name in DISABLED_MEMBERS:

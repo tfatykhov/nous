@@ -32,7 +32,13 @@ import httpx
 
 from nous.api.anthropic_client import _ms_since, _retry_delay, _should_retry
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
-from nous.browser.executor import BrowserActionError, BrowserExecutor, ConfirmationRequired, consequential_url
+from nous.browser.executor import (
+    VIEW_TIMEOUT_MS,
+    BrowserActionError,
+    BrowserExecutor,
+    ConfirmationRequired,
+    consequential_url,
+)
 from nous.browser.session import (
     DEFAULT_PROXY_PORT,
     TEARDOWN_RESERVE_SECONDS,
@@ -55,6 +61,10 @@ _CALL_CONTEXT = CallContext(purpose="browser_task")
 KEEP_RUNS = 50
 KEEP_RUN_DAYS = 7
 _RUN_DIR = re.compile(r"[0-9a-f]{12}")
+# Pictures for the owner's chat (`_Views`).
+VIEW_EVERY_SECONDS = 1.0
+VIEWS_MAX = 40
+VIEW_WAIT_SECONDS = 0.2  # the longest an action waits for the picture of the one before it
 
 # The models the browser toolset accepts (browser-use tool docs, Compatibility).
 # The background model (default claude-sonnet-4-6, which the heartbeat falls back to) and the
@@ -148,9 +158,12 @@ class BrowserExecutorLike(Protocol):
 
     async def checked_final_url(self) -> str | None: ...
 
+    async def view(self) -> bytes | None: ...
+
 
 ApiCaller = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 BrowserFactory = Callable[[DomainAllowlist, Path], AbstractAsyncContextManager[BrowserExecutorLike]]
+OnView = Callable[[str, int], None]  # the run's id and how many pictures it has now
 
 
 def set_recorder(recorder: ModelCallRecorder | None) -> None:
@@ -407,8 +420,10 @@ async def run_browser_task(
     settings: Any,
     call_api: ApiCaller | None = None,
     browser_factory: BrowserFactory | None = None,
+    on_view: OnView | None = None,
 ) -> BrowserTaskResult:
-    """Run one browser task to a BrowserTaskResult. Never raises for task failures."""
+    """Run one browser task to a BrowserTaskResult. Never raises for task failures. With `on_view` the run keeps
+    pictures of its page for the owner and says so there; the result never mentions them."""
     run_id = uuid.uuid4().hex[:12]
     model = settings.browser_task_model
     clock = asyncio.get_running_loop()
@@ -465,7 +480,8 @@ async def run_browser_task(
             api = call_api or make_api_caller(settings, http, deadline=clock.time() + timeout, **recording)
             try:
                 await asyncio.wait_for(
-                    _run(goal, allowlist, start_url, steps_cap, model, api, factory, runs_dir / run_id, state), timeout
+                    _run(goal, allowlist, start_url, steps_cap, model, api, factory, runs_dir / run_id, state, on_view),
+                    timeout,
                 )
             except TimeoutError:
                 state.status = "timeout"
@@ -514,6 +530,68 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
+class _Views:
+    """The executor of a run whose page the owner watches. After each action a picture is taken beside the run,
+    mostly while the model thinks; the next action waits VIEW_WAIT_SECONDS for it at most. What fails or is skipped
+    here never reaches the run: the picture after a later action makes up for it, at last the one of `close`."""
+
+    def __init__(self, executor: BrowserExecutorLike, folder: Path, on_view: OnView) -> None:
+        self._executor = executor
+        self._folder = folder
+        self._on_view = on_view
+        self._count = 0
+        self._last = -VIEW_EVERY_SECONDS
+        self._due = False  # an action has run since the last picture
+        self._taking = False
+        self._task: asyncio.Task[None] | None = None
+
+    async def execute(self, name: str, input_: dict[str, Any]) -> list[dict[str, Any]]:
+        await self._settle(VIEW_WAIT_SECONDS)
+        try:
+            return await self._executor.execute(name, input_)
+        finally:
+            self._due = True
+            if self._count < VIEWS_MAX - 1:  # the last one is for the end of the run
+                self._task = asyncio.create_task(self._later())
+
+    async def _settle(self, seconds: float) -> None:
+        """End the picture task: one that is being taken gets `seconds` to finish, one still waiting its second none."""
+        if self._task is None:
+            return
+        if self._taking and seconds:
+            await asyncio.wait({self._task}, timeout=seconds)
+        self._task.cancel()
+
+    async def _later(self) -> None:
+        await asyncio.sleep(max(0.0, self._last + VIEW_EVERY_SECONDS - asyncio.get_running_loop().time()))
+        await self._take()
+
+    async def _take(self) -> None:
+        self._taking, self._due = True, False
+        self._last = asyncio.get_running_loop().time()
+        try:
+            data = await asyncio.wait_for(self._executor.view(), VIEW_TIMEOUT_MS / 1000)
+            if data:
+                path = self._folder / f"view-{self._count + 1:03d}.jpg"
+                await asyncio.to_thread(path.write_bytes, data)
+                self._count += 1
+                self._on_view(self._folder.name, self._count)
+        except Exception as e:
+            logger.debug("browser_task %s: no picture (%s)", self._folder.name, type(e).__name__)
+        finally:
+            self._taking = False
+
+    async def close(self) -> None:
+        """The run is over: finish the picture being taken, or take the one that was skipped."""
+        await self._settle(VIEW_TIMEOUT_MS / 1000)
+        if self._due and self._count < VIEWS_MAX:
+            await self._take()
+
+    def cancel(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+
+
 async def _run(
     goal: str,
     allowlist: DomainAllowlist,
@@ -524,14 +602,16 @@ async def _run(
     factory: BrowserFactory,
     artifacts_dir: Path,
     state: BrowserTaskResult,
+    on_view: OnView | None = None,
 ) -> None:
     """Fill `state` in place, so a timeout keeps the progress made so far. A failure while closing the
     browser after the task finished is logged and does not change its outcome."""
     finished = False
     try:
         async with factory(allowlist, artifacts_dir) as executor:
+            views = _Views(executor, artifacts_dir, on_view) if on_view else None
             try:
-                await _drive(goal, allowlist, start_url, max_steps, model, call_api, executor, state)
+                await _drive(goal, allowlist, start_url, max_steps, model, call_api, views or executor, state)
                 finished = True
             finally:
                 state.blocked_requests = executor.blocked_requests
@@ -541,6 +621,10 @@ async def _run(
                     state.left_allowlist = final is None
                     state.final_url = _bare_url(final) if final else ""
                     state.screenshot_path = await executor.final_screenshot(artifacts_dir / "final.png")
+                    if views:
+                        await views.close()
+                elif views:
+                    views.cancel()
     except Exception:
         if not finished:
             raise
@@ -554,7 +638,7 @@ async def _drive(
     max_steps: int,
     model: str,
     call_api: ApiCaller,
-    executor: BrowserExecutorLike,
+    executor: BrowserExecutorLike | _Views,
     state: BrowserTaskResult,
 ) -> None:
     opening = f"Goal: {goal}\nAllowed domains: {', '.join(sorted(allowlist.hosts))}"
