@@ -67,8 +67,9 @@ import us.fatykhov.nous.companion.data.Uploads
 
 /** The text field and its one button, and what goes with the message. The chat holds the text; the field adds only the cursor and the word that the keyboard is still at. */
 @Composable
-internal fun Composer(graph: AppGraph, chat: () -> Chat, uploads: Uploads = graph.uploads, modifier: Modifier = Modifier) {
+internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Modifier) {
     val t = LocalNousTheme.current
+    val uploads = graph.uploads
     val now = chat()
     var typed by remember { mutableStateOf(TextFieldValue()) }
     // Not what was typed last, but what the chat has put there or taken away: the cursor goes to its end.
@@ -84,7 +85,7 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, uploads: Uploads = grap
             "Attach up to five files per message.".takeIf { uploads.tooMany }, "Text files together may be up to 2 MB.".takeIf { now.textFilesTooLong },
         )
         Said(notices.joinToString("\n").ifEmpty { null }, Modifier.padding(bottom = 8.dp))
-        if (now.attached.isNotEmpty()) Column(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
+        if (now.attached.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
             for (one in now.attached) key(one.key) { AttachedRow(one, graph, uploads) }
         }
         val room = now.attached.size < MOST_FILES
