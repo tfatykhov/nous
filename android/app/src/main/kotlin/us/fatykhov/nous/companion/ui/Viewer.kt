@@ -41,7 +41,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -208,15 +207,13 @@ private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlay
     }
 }
 
-/** Where it is in the video or the sound, to jump in. Before its length is known it only keeps its room. */
+/** Where it is in the video or the sound, to jump in. */
 @Composable
 internal fun PositionLine(player: VideoPlayer, spoken: String) {
-    val t = LocalNousTheme.current; val known = player.length > 0
+    val t = LocalNousTheme.current
     Slider(
-        player.position.toFloat(), { player.seek(it.toInt()) },
-        if (known) Modifier.semantics { contentDescription = spoken; stateDescription = clock(player.position) } else Modifier.clearAndSetSemantics { }, enabled = known,
-        valueRange = 0f..player.length.coerceAtLeast(1).toFloat(),
-        colors = SliderDefaults.colors(thumbColor = t.accent, activeTrackColor = t.accent, inactiveTrackColor = t.border, disabledThumbColor = t.border, disabledInactiveTrackColor = t.border),
+        player.position.toFloat(), { player.seek(it.toInt()) }, Modifier.semantics { contentDescription = spoken; stateDescription = clock(player.position) },
+        valueRange = 0f..player.length.coerceAtLeast(1).toFloat(), colors = SliderDefaults.colors(thumbColor = t.accent, activeTrackColor = t.accent, inactiveTrackColor = t.border),
     )
 }
 

@@ -145,7 +145,7 @@ private fun ReplyPicture(file: ChatFile, saveable: Saveable, graph: AppGraph, mi
 /** Whether part [i] is a file that ends with a line. */
 internal fun List<ChatPart>.rowAt(i: Int) = (getOrNull(i) as? ChatPart.File)?.file?.let { it.kind != ChatFile.Kind.IMAGE && it.caption.isNullOrEmpty() } == true
 
-/** An audio file plays where it stands: the row of a file with Play before its name and the line of its time below. */
+/** An audio file plays where it stands: the row of a file with Play before its name and, once it was opened, the line of its time below. */
 @Composable
 private fun SoundRow(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: Boolean, below: Boolean) {
     val sound = remember(graph, saveable) { graph.sounds.of(saveable.source) }
@@ -164,7 +164,7 @@ private fun SoundRow(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: 
         if (broken || sound.trouble != null) Text(
             if (broken) "This audio cannot be played here." else if (sound.trouble == Trouble.NO_ROOM) NO_ROOM else "This audio could not be loaded.",
             Modifier.padding(bottom = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = LocalNousTheme.current.text,
-        ) else PositionLine(player, "Position in ${file.description}")
+        ) else if (player.length > 0) PositionLine(player, "Position in ${file.description}")
     }) { if (!broken) PlayButton("${if (stops) "Pause" else "Play"} audio: ${file.description}", { if (stops) graph.sounds.pause(sound) else graph.sounds.play(sound) }, stops) }
     if (player.playing) LaunchedEffect(player) { while (true) { player.tell(); delay(200) } }
 }

@@ -210,6 +210,7 @@ class FilesLookTest {
         show(talk)
         rule.onNodeWithText("MP3, 9 bytes").assertExists()
         assertNull("nothing begins by itself", graph.sounds.now)
+        rule.onNodeWithContentDescription("Position in talk.mp3").assertDoesNotExist()
         val player = play(talk)
         assertNull(graph.viewing)
         rule.onNodeWithText("of 1:05", substring = true).assertExists()
