@@ -563,6 +563,11 @@
      in a browser tab) and its navy fills the space behind the status text.
      Left/right insets cover landscape notches. */
   .app {
+    /* Resolve the fixed working bar palette here, outside per-card themes. */
+    --work-bg: var(--rail);
+    --work-text: var(--rail-focus);
+    --work-step: var(--rail-ink);
+    --work-plate: var(--rail-lift);
     --bar-h: calc(3.5rem + env(safe-area-inset-top));
   }
   .rail {

@@ -155,6 +155,7 @@
   async function close() {
     if (inFlight || closing) return;
     closing = true;
+    store.dismissProblem(surfaceId);
     error = '';
     try {
       const res = await transport.postAction(surfaceId, 'app.close', comp.id, {});

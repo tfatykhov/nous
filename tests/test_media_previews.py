@@ -45,7 +45,7 @@ def cache(db, tmp_path, monkeypatch):
     return chat.previews
 
 
-@pytest.mark.parametrize("mode", ["allowed", "unoffered", "gate", "private", "invalid"])
+@pytest.mark.parametrize("mode", ["allowed", "unoffered", "gate", "private", "invalid", "telegram"])
 async def test_picture_in_real_turn(db, tmp_path, monkeypatch, mode):
     w = World(db)
     w.app.state.owner_chat.files.root = tmp_path
@@ -80,6 +80,16 @@ async def test_picture_in_real_turn(db, tmp_path, monkeypatch, mode):
     w.model.script = script
     network = FakeServerBackend(lambda *a: http_response(body=b"not an image" if mode == "invalid" else image()))
     with fake_network(network):
+        if mode == "telegram":
+            picture = MagicMock(wraps=w.app.state.owner_chat.previews.picture)
+            monkeypatch.setattr(w.app.state.owner_chat.previews, "picture", picture)
+            await w.telegram("Show a picture", "test")
+            await w.settled()
+            assert PICTURE["url"] in str(w.model.payloads[-1]["messages"][-1])
+            assert [c.args[0].tool_name for c in recorder.record.call_args_list] == ["show_web_media"]
+            picture.assert_not_called()
+            assert not network.requests
+            return
         await w.say("Show a picture")
         await w.settled()
         assert "Shown." in str(w.model.payloads[-1]["messages"][-1])
@@ -134,7 +144,7 @@ async def test_permissions_and_switches(cache, monkeypatch):
 async def test_fixed_hosts_fallback_concurrency_and_cache(cache, caplog):
     def respond(address, line, headers):
         assert not {"cookie", "referer", "authorization"} & headers.keys()
-        if line.endswith("maxresdefault.jpg HTTP/1.1"):
+        if line.endswith(("maxresdefault.jpg HTTP/1.1", "sddefault.jpg HTTP/1.1")):
             return http_response(404)
         if headers["host"] == "vimeo.com":
             return http_response(body=b'{"thumbnail_url":"https://i.vimeocdn.com/pic.jpg","author":"unused"}')
@@ -157,12 +167,40 @@ async def test_fixed_hosts_fallback_concurrency_and_cache(cache, caplog):
         assert sorted((h["host"], line.split()[1]) for _, line, h in network.requests) == sorted(
             [
                 ("i.ytimg.com", "/vi/aBc_12-Def0/maxresdefault.jpg"),
+                ("i.ytimg.com", "/vi/aBc_12-Def0/sddefault.jpg"),
                 ("i.ytimg.com", "/vi/aBc_12-Def0/mqdefault.jpg"),
                 ("vimeo.com", "/api/oembed.json?url=https%3A%2F%2Fvimeo.com%2F123456789012"),
                 ("i.vimeocdn.com", "/pic.jpg"),
             ]
         )
         assert "aBc_12-Def0" not in caplog.text and "8.8.8.8" not in caplog.text
+
+
+@pytest.mark.parametrize("available", ["maxresdefault", "sddefault", "mqdefault"])
+async def test_only_youtube_sd_is_cropped_to_the_middle(cache, available):
+    picture = Image.new("RGB", (640, 480), "black")
+    picture.paste("red", (0, 60, 640, 420))
+    raw = io.BytesIO()
+    picture.save(raw, "JPEG")
+
+    def respond(address, line, headers):
+        if line.endswith(f"/{available}.jpg HTTP/1.1"):
+            return http_response(body=raw.getvalue())
+        return http_response(404)
+
+    network = FakeServerBackend(respond)
+    with fake_network(network):
+        result = await cache.video(YT)
+        assert result.status_code == 200
+        assert (await cache.video(YT)).body == result.body
+    with Image.open(io.BytesIO(result.body)) as saved:
+        if available == "sddefault":
+            assert saved.size == (640, 360)
+            assert min(saved.getpixel((320, y))[0] for y in (0, 359)) > 180
+            assert len(network.requests) == 2
+        else:
+            assert saved.size == (640, 480)
+            assert saved.getpixel((320, 0))[0] < 10
 
 
 async def test_keys_and_fixed_host_no_redirect(cache):

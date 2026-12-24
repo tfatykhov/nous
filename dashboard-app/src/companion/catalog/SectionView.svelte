@@ -40,8 +40,8 @@
   // the comparison window, a count. Bound or literal; absent ⇒ nothing.
   const ctx = $derived({ dataModel: store.surfaces[surfaceId]?.dataModel ?? {}, scope });
   // F092.4: while the app is working (footer call in flight, or a fresh
-  // agent-action stamp) the data dims to 72% — visible, never hidden, and
-  // clearly about to change. Same definition of "working" as the work bar.
+  // agent-action stamp) the section takes the theme's dim opacity.
+  // Same definition of "working" as the work bar.
   const meta = $derived((store.surfaces[surfaceId]?.dataModel as Record<string, unknown> | undefined)?.meta);
   let nowTick = $state(Date.now());
   $effect(() => {

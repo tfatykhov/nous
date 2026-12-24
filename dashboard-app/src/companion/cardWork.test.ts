@@ -63,6 +63,7 @@ describe('work on a card', () => {
     expect(second.textContent).not.toContain('Reading a web page');
     await vi.advanceTimersByTimeAsync(60000);
     expect(second.querySelector('.failed')?.textContent).toContain('No update came');
+    expect(second.querySelector('button')?.textContent).toBe('Close');
     await fireEvent.click(second.querySelector('button')!);
     expect(second.querySelector('.work-bar')).toBeNull();
   });

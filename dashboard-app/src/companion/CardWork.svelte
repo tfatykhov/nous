@@ -2,7 +2,6 @@
   import { store } from './store.svelte';
   import { activityLabel, DONE_FLASH_MS, formatElapsed, pendingActionOf } from './activity';
   import WorkSign from './WorkSign.svelte';
-  import IconView from './catalog/IconView.svelte';
 
   let { surfaceId, row = false }: { surfaceId: string; row?: boolean } = $props();
   let now = $state(Date.now());
@@ -65,9 +64,7 @@
         <span class="elapsed" aria-hidden="true">{formatElapsed(now - active.startedAt)}</span>
         <span class="track" aria-hidden="true"></span>
       {:else if problem}
-        <button type="button" aria-label="Dismiss update message" onclick={() => store.dismissProblem(surfaceId)}>
-          <IconView {surfaceId} comp={{ component: 'Icon', id: 'close', name: 'close' }} />
-        </button>
+        <button type="button" onclick={() => store.dismissProblem(surfaceId)}>Close</button>
       {/if}
     </div>
   {/if}
@@ -109,22 +106,22 @@
     .work-bar { bottom: calc(var(--composer-height, 0px) + max(.75rem, env(safe-area-inset-bottom))); }
   }
   .work-bar.working {
-    background: var(--rail);
-    border-color: var(--rail);
-    color: var(--rail-focus);
+    background: var(--work-bg, var(--surface));
+    border-color: var(--work-bg, var(--surface));
+    color: var(--work-text, var(--text));
   }
   .work-bar > :global(svg) { width: 44px; height: 44px; }
-  .working > :global(svg) { --sign-plate: var(--rail-lift); }
+  .working > :global(svg) { --sign-plate: var(--work-plate, var(--accent)); }
   .words { min-width: 0; flex: 1; overflow-wrap: anywhere; line-height: 1.35; }
   .words strong { display: block; font-size: .9375rem; font-weight: 600; }
   .words span { display: block; margin-top: .125rem; font-size: .875rem; }
-  .working .words span { color: var(--rail-ink); }
+  .working .words span { color: var(--work-step, var(--text)); }
   .elapsed { font-family: var(--font-numeric); font-stretch: var(--figure-stretch); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: .875rem; }
   .track {
     position: absolute;
     inset: auto 0 0;
     height: 3px;
-    background: color-mix(in srgb, var(--rail-ink) 20%, transparent);
+    background: color-mix(in srgb, var(--work-step, var(--text)) 20%, transparent);
   }
   .track::after {
     content: '';
@@ -140,14 +137,17 @@
     .track::after { animation: none; transform: translateX(142%); }
   }
   button {
-    display: grid;
-    place-items: center;
+    flex: none;
     min-width: 44px;
     min-height: 44px;
-    background: transparent;
-    border: 0;
-    border-radius: var(--radius-md);
-    color: inherit;
+    padding: .45rem .875rem;
+    font: inherit;
+    font-size: .875rem;
+    font-weight: 500;
+    background: var(--ctl-bg);
+    border: 1px solid var(--muted);
+    border-radius: var(--ctl-radius);
+    color: var(--text);
     cursor: pointer;
   }
   button:hover { background: var(--surface-hover); }
