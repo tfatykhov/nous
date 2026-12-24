@@ -59,6 +59,7 @@ class AppGraph(
     /** What Nous attached to its replies and what cards show, as far as it was looked at. */
     val copies = FileCopies(File(appContext.cacheDir, "chat-files"), { settings.baseUrl }, http.files, http.elsewhere, mainScope)
     val downloads = Downloads(appContext, copies, mainScope)
+    val sounds = Sounds(appContext, copies, mainScope)
     val pictures = Pictures()
     /** What the person attaches, on its way to Nous. */
     val uploads: Uploads = Uploads(appContext, http, copies, mainScope) { chat }
@@ -95,6 +96,9 @@ class AppGraph(
             val now = updates.unread to updates.rows
             if (now != told) { told = now; UpdateAlerts.read(appContext) { id -> now.first == 0 || now.second.any { it.id == id && !it.unread } } }
         }
+        // Another conversation: what plays has no button on the screen any more.
+        var talk: Long? = null
+        chat.onChange { chat.start?.let { if (talk != null && talk != it) sounds.stop(); talk = it } }
         // A refused token is dropped on a network thread, what goes with it belongs to the main one; whether a pairing is left is asked
         // here, so that one made before the main thread gets to it does not keep the old chat. On the main thread it is done at once,
         // because Unpair starts the card loop again right after.
@@ -119,6 +123,7 @@ class AppGraph(
         UpdateAlerts.forget(appContext)
         uploads.clear()
         downloads.clear()
+        sounds.clear()
         view(null)
         seeing = null
         watching = null

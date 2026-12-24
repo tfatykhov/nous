@@ -38,6 +38,9 @@ data class ChatFile(
     /** What another app may be told that it is, or null: then it is only saved. A program, a web page or an unknown file is never opened from here. */
     val openAs: String? get() = mediaType.takeIf { it in KINDS } ?: ENDINGS[name.substringAfterLast('.', "").lowercase()]
 
+    /** Played where it stands. A file from before the server knew sounds is one by its ending; the player finds out if that is wrong. */
+    val isSound: Boolean get() = kind == Kind.FILE && openAs?.startsWith("audio/") == true
+
     /** As the server writes it, for [of]. */
     fun toJson(): JsonObject = buildJsonObject {
         put("type", kind.name.lowercase()); put("id", id); put("name", name); put("media_type", mediaType); put("size", size)
@@ -51,6 +54,7 @@ data class ChatFile(
         private val KINDS = mapOf(
             "image/png" to "PNG", "image/jpeg" to "JPEG", "image/webp" to "WebP", "image/gif" to "GIF", "application/pdf" to "PDF",
             "video/mp4" to "MP4", "video/webm" to "WebM",
+            "audio/mpeg" to "MP3", "audio/mp4" to "M4A", "audio/wav" to "WAV", "audio/ogg" to "OGG", "audio/flac" to "FLAC",
         )
 
         /** For the files whose kind the server does not tell. */

@@ -80,6 +80,7 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
 
     override fun onStop(owner: LifecycleOwner) {
         inForeground = false
+        graph.sounds.stop()   // to play on without the app takes a service of its own
         graph.engine.stop()
         graph.http.cancelStream()
     }

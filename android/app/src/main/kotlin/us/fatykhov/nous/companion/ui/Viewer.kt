@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -199,15 +200,24 @@ private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlay
         ) { onSurface { surface, _, _ -> player.show(surface); surface.onDestroyed { player.show(null) } } }
     }
     if (player.state == VideoPlayer.State.READY) Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.edge)) {
-        Slider(
-            player.position.toFloat(), { player.seek(it.toInt()) }, Modifier.semantics { contentDescription = "Position"; stateDescription = clock(player.position) },
-            valueRange = 0f..player.length.coerceAtLeast(1).toFloat(), colors = SliderDefaults.colors(thumbColor = t.accent, activeTrackColor = t.accent, inactiveTrackColor = t.border),
-        )
+        PositionLine(player, "Position")
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text("${clock(player.position)} of ${clock(player.length)}", style = NousType.small, color = t.muted)
             NousButton({ if (player.playing) player.pause() else player.play() }, kind = ButtonKind.Primary) { Text(if (player.playing) "Pause" else "Play") }
         }
     }
+}
+
+/** Where it is in the video or the sound, to jump in. Before its length is known it only keeps its room. */
+@Composable
+internal fun PositionLine(player: VideoPlayer, spoken: String) {
+    val t = LocalNousTheme.current; val known = player.length > 0
+    Slider(
+        player.position.toFloat(), { player.seek(it.toInt()) },
+        if (known) Modifier.semantics { contentDescription = spoken; stateDescription = clock(player.position) } else Modifier.clearAndSetSemantics { }, enabled = known,
+        valueRange = 0f..player.length.coerceAtLeast(1).toFloat(),
+        colors = SliderDefaults.colors(thumbColor = t.accent, activeTrackColor = t.accent, inactiveTrackColor = t.border, disabledThumbColor = t.border, disabledInactiveTrackColor = t.border),
+    )
 }
 
 /** "1:05". */

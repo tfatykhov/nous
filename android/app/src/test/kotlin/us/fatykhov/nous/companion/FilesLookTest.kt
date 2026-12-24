@@ -43,6 +43,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowMediaPlayer
+import us.fatykhov.nous.companion.ui.saveable
+import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.core.ChatFile
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.VideoPlayer
@@ -187,6 +189,105 @@ class FilesLookTest {
         still.writeText("no picture"); graph.pictures.clear()
         rule.runOnIdle { shown = null }; show(video)
         wait { rule.onAllNodes(hasContentDescription("Play video: The workshop")).fetchSemanticsNodes().size == 1 }
+    }
+
+    private fun sound(name: String = "talk.mp3", n: Int = 7) = file(ChatFile.Kind.FILE, name, "audio/mpeg").copy(id = "00000000-0000-4000-8000-0000000000$n$n")
+        .also { File(graph.appContext.cacheDir, "chat-files/${it.id}").writeBytes(ByteArray(9)) }
+    private fun held(file: ChatFile) = graph.sounds.of(file.saveable().source)
+    /** The length has to come before the press. The clock of the test does not run on by itself while a sound plays. */
+    private fun play(file: ChatFile): VideoPlayer {
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(65_000, 0) }
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithContentDescription("Play audio: ${file.description}").performClick()
+        rule.waitUntil(5_000) { shadowOf(android.os.Looper.getMainLooper()).idle(); held(file).player.playing }
+        rule.mainClock.advanceTimeBy(300)
+        return held(file).player
+    }
+
+    @Test fun a_sound_plays_where_it_stands_and_nothing_is_saved() {
+        val talk = sound()
+        show(talk)
+        rule.onNodeWithText("MP3, 9 bytes").assertExists()
+        assertNull("nothing begins by itself", graph.sounds.now)
+        val player = play(talk)
+        assertNull(graph.viewing)
+        rule.onNodeWithText("of 1:05", substring = true).assertExists()
+        rule.onNodeWithContentDescription("Position in talk.mp3").assertExists()
+        rule.onNodeWithContentDescription("Save talk.mp3").assertExists()
+        rule.onNodeWithContentDescription("Pause audio: talk.mp3").performClick(); rule.mainClock.advanceTimeBy(300)
+        assertEquals(false, player.playing)
+        rule.onNodeWithContentDescription("Play audio: talk.mp3").assertExists()
+        assertEquals(0, FakeMedia.rows.size)
+    }
+
+    @Test fun another_sound_ends_the_one_before_which_keeps_its_place() {
+        val one = sound("one.mp3", 1); val two = sound("two.mp3", 2)
+        show(one)
+        val first = play(one)
+        rule.runOnIdle { first.pause(); first.seek(30_000); first.play() }
+        rule.runOnIdle { shown = two }; rule.mainClock.advanceTimeBy(300)
+        assertTrue("it plays on while its row is away", first.playing)
+        val second = play(two)
+        assertEquals(listOf(false, true), listOf(first.playing, second.playing))
+        rule.runOnIdle { graph.sounds.play(held(one)) }
+        rule.waitUntil(5_000) { shadowOf(android.os.Looper.getMainLooper()).idle(); first.playing }
+        assertEquals(false, second.playing)
+        assertTrue("at ${first.position}", first.position >= 30_000)
+    }
+
+    @Test fun a_sound_pauses_for_a_call_and_ends_when_the_app_is_left_or_the_chat_goes() {
+        val talk = sound()
+        show(talk)
+        val player = play(talk)
+        val focus = shadowOf(graph.appContext.getSystemService(android.media.AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
+        val heard = focus.javaClass.getMethod("getOnAudioFocusChangeListener").invoke(focus) as android.media.AudioManager.OnAudioFocusChangeListener
+        rule.runOnIdle { heard.onAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) }
+        assertEquals(false, player.playing)
+        rule.runOnIdle { heard.onAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN) }
+        assertEquals("only the person starts it again", false, player.playing)
+        rule.mainClock.advanceTimeBy(300)
+        play(talk)
+        rule.runOnIdle { graph.lifecycle.onStop(androidx.lifecycle.ProcessLifecycleOwner.get()) }
+        assertEquals(false, player.playing); assertNull(graph.sounds.now)
+        rule.mainClock.advanceTimeBy(300)
+        play(talk)
+        rule.runOnIdle { graph.chat.forget() }
+        assertEquals(false, player.playing); assertNull(graph.sounds.now)
+    }
+
+    @Test fun a_sound_that_is_paused_while_it_loads_does_not_begin_and_can_be_pressed_again() {
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(65_000, 1_000) }
+        val talk = held(sound())
+        rule.runOnIdle { graph.sounds.play(talk); graph.sounds.pause(talk) }
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3))
+        assertEquals(false, talk.player.playing); assertNull(graph.sounds.now)
+        // One that was open and is given back counts as loading again, not as ready: a second press ends the loading.
+        rule.runOnIdle { graph.sounds.play(talk) }
+        rule.waitUntil(5_000) { shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1)); talk.player.playing }
+        rule.runOnIdle { graph.sounds.stop() }
+        assertEquals(VideoPlayer.State.WAITING, talk.player.state)
+    }
+
+    @Test fun a_sound_that_cannot_be_played_says_so_and_can_be_saved() {
+        ShadowMediaPlayer.setMediaInfoProvider { null }   // the player refuses it
+        val talk = sound("song.mp3").copy(mediaType = "application/octet-stream")
+        show(talk)
+        rule.onNodeWithContentDescription("Play audio: song.mp3").performClick()
+        wait { rule.onAllNodesWithText("This audio cannot be played here.").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Save song.mp3").assertExists()
+        rule.onNodeWithContentDescription("Play audio: song.mp3").assertDoesNotExist()
+    }
+
+    @Test fun a_sound_that_does_not_come_can_be_asked_for_again_and_one_that_is_gone_says_so() {
+        val talk = sound()
+        File(graph.appContext.cacheDir, "chat-files/${talk.id}").delete()
+        show(talk)
+        rule.onNodeWithContentDescription("Play audio: talk.mp3").performClick()
+        wait { rule.onAllNodesWithText("This audio could not be loaded.").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Play audio: talk.mp3").assertExists()
+        rule.runOnIdle { held(talk).trouble = Trouble.GONE }
+        rule.onNodeWithText("No longer kept").assertExists()
+        rule.onNodeWithContentDescription("Play audio: talk.mp3").assertDoesNotExist(); rule.onNodeWithContentDescription("Save talk.mp3").assertDoesNotExist()
     }
 
     @Test fun the_end_of_the_chat_closes_the_large_view_and_removes_the_copies() {
