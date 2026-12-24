@@ -166,10 +166,11 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
             }
         }
     }
-    // A tap on Send, New chat or "Send again" shows as a newer entry.
+    // A tap on Send, New chat or "Send again" shows as a newer entry. The answer to a card is a message too.
     LaunchedEffect(place) {
-        var newest = chat().entries.lastOrNull()?.at ?: 0
-        snapshotFlow { chat().entries.lastOrNull()?.at ?: 0 }.collect { if (it > newest) { newest = it; place.following = true } }
+        fun last() = chat().run { maxOf(entries.lastOrNull()?.at ?: 0, answeredAt) }
+        var newest = last()
+        snapshotFlow { last() }.collect { if (it > newest) { newest = it; place.following = true } }
     }
     // Near the top, and again with each scroll there: the chat does not ask for a lost page by itself.
     LaunchedEffect(place) {
@@ -252,7 +253,7 @@ private data class Heard(val messages: List<ChatMessage>, val working: List<Long
     }.joinToString(". ")
 
     private fun answered(reply: ChatMessage): String {
-        val words = reply.parts.flatMap { part -> when (part) { is ChatPart.Text -> part.blocks.map { it.plain() }; is ChatPart.Chart -> listOf(part.chart.sentence); is ChatPart.File -> listOf(part.file.spoken); else -> emptyList() } }.joinToString("\n")
+        val words = reply.parts.flatMap { part -> when (part) { is ChatPart.Text -> part.blocks.map { it.plain() }; is ChatPart.Chart -> listOf(part.chart.sentence); is ChatPart.File -> listOf(part.file.spoken); is ChatPart.Card -> listOf(part.card.title); is ChatPart.WebMedia -> listOf(part.title); else -> emptyList() } }.joinToString("\n")
         return if (words.length < 300) "Nous has answered. $words" else "Nous has answered."
     }
 }

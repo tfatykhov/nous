@@ -115,5 +115,5 @@ fun VideoView(node: Node.Render) {
 }
 
 @Composable
-private fun TextOnButton(label: String, spoken: String?, onClick: () -> Unit) =
+internal fun TextOnButton(label: String, spoken: String?, onClick: () -> Unit) =
     NousButton(onClick, if (spoken == null) Modifier else Modifier.semantics { contentDescription = spoken }) { Text(label) }

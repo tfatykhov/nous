@@ -81,9 +81,11 @@ internal fun ReplyFile(file: ChatFile, graph: AppGraph, mine: Boolean = false, b
 @Composable
 internal fun stillRoom() = with(LocalDensity.current) { remember(density) { Room(Dimens.line.roundToPx(), 320.dp.roundToPx()) } }
 
-private fun BoxWithConstraintsScope.roomOf(file: ChatFile): DpSize {
-    val ratio = (file.width!! / file.height!!.toFloat()).coerceIn(0.2f, 5f)
-    val width = min(min(maxWidth, file.width!!.dp), 320.dp * ratio)
+private fun BoxWithConstraintsScope.roomOf(file: ChatFile) = roomOf(file.width!!, file.height!!)
+
+internal fun BoxWithConstraintsScope.roomOf(w: Int, h: Int): DpSize {
+    val ratio = (w / h.toFloat()).coerceIn(0.2f, 5f)
+    val width = min(min(maxWidth, w.dp), 320.dp * ratio)
     return DpSize(width, width / ratio)
 }
 

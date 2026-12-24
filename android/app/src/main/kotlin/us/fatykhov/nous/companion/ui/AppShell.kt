@@ -186,7 +186,7 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     // Where the owner wants one column and the window has room for two, the chat lends the second to what Nous sees. While they type
     // it neither comes nor goes: the field and its buttons stay where they are.
     var held by remember { mutableStateOf<LiveView?>(null) }
-    val typing = rememberShown(graph) { graph.chat.draft.isNotEmpty() } && WindowInsets.isImeVisible
+    val typing = rememberShown(graph) { graph.chat.run { draft.isNotEmpty() || filling } } && WindowInsets.isImeVisible
     val lends = !alone && chat && !own && route == Route.Chat && roomFor() == WindowLayout.TWO_PANES
     val lent = if (!lends || typing && held == null) null else live?.takeIf { it.mayStandBeside } ?: held?.takeIf { typing }
     SideEffect { held = lent }
