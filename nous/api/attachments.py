@@ -140,11 +140,41 @@ def open_picture(raw: bytes, media_type: str):
     return image
 
 
-def _model_picture(att: Attachment) -> dict:
-    """Only the model copy is scaled and rotated. A bad picture cannot sink the turn."""
+def _scaled_jpeg(image, limit: int) -> tuple[bytes, int, int]:
+    """Decode the first frame, orient it and copy only its pixels into a fresh JPEG."""
     from PIL import Image, ImageOps
 
-    from nous.mcp_client.images import LONG_EDGE, OUT_MAX_BYTES, _on_white, scale_greyscale
+    from nous.mcp_client.images import _on_white, scale_greyscale
+
+    edge = max(image.size)
+    if image.format == "JPEG" and edge > limit:
+        image.draft(None, tuple(max(1, n * limit // edge) for n in image.size))
+    image.thumbnail((limit, limit), Image.Resampling.LANCZOS)
+    picture = scale_greyscale(ImageOps.exif_transpose(image), Image)
+    if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
+        picture = _on_white(picture.convert("RGBA"), Image)
+    clean = Image.frombytes("RGB", picture.size, picture.convert("RGB").tobytes())
+    out = io.BytesIO()
+    clean.save(out, "JPEG", quality=85)
+    return out.getvalue(), clean.width, clean.height
+
+
+def preview_jpeg(raw: bytes, *, video: bool) -> tuple[bytes, int, int]:
+    """Use the upload checks plus the tighter pixel budget for outside images. Always re-encode."""
+    from nous.mcp_client.images import LONG_EDGE, PIXELS_MAX
+
+    media = sniff_media(raw[:12])
+    if media not in IMAGE_TYPES:
+        raise ValueError("Unsupported picture")
+    with open_picture(raw, media) as image:
+        if image.width * image.height > PIXELS_MAX:
+            raise ValueError("Too many pixels")
+        return _scaled_jpeg(image, 1280 if video else LONG_EDGE)
+
+
+def _model_picture(att: Attachment) -> dict:
+    """Only the model copy is scaled and rotated. A bad picture cannot sink the turn."""
+    from nous.mcp_client.images import LONG_EDGE, OUT_MAX_BYTES
 
     try:
         raw = base64.b64decode(att.data_base64)
@@ -153,15 +183,8 @@ def _model_picture(att: Attachment) -> dict:
             if edge <= LONG_EDGE and len(raw) <= OUT_MAX_BYTES and image.getexif().get(274, 1) == 1:
                 image.load()
                 return {"type": "base64", "media_type": att.media_type, "data": att.data_base64}
-            if image.format == "JPEG" and edge > LONG_EDGE:
-                image.draft(None, tuple(max(1, n * LONG_EDGE // edge) for n in image.size))
-            image.thumbnail((LONG_EDGE, LONG_EDGE), Image.Resampling.LANCZOS)
-            picture = scale_greyscale(ImageOps.exif_transpose(image), Image)
-            if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
-                picture = _on_white(picture.convert("RGBA"), Image)
-            out = io.BytesIO()
-            picture.convert("RGB").save(out, "JPEG", quality=85)
-            encoded = base64.b64encode(out.getvalue()).decode("ascii")
+            data, _, _ = _scaled_jpeg(image, LONG_EDGE)
+            encoded = base64.b64encode(data).decode("ascii")
             return {"type": "base64", "media_type": "image/jpeg", "data": encoded}
     except Exception:
         return {}

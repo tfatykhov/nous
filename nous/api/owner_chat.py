@@ -50,6 +50,7 @@ from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
 from nous.api.chat_steps import Steps, activity_name, interrupted
 from nous.api.execution_context import ChatDelivery
+from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
 from nous.heart.owner_updates import plain
@@ -107,6 +108,7 @@ class Turn:
     finished: bool = False  # its end is being saved
     card_shown: bool = False
     media_shown: int = 0
+    pending_preview: dict | None = None
     file_shown: bool = False  # the current send already placed a part in the reply
 
     def write(self, text: str) -> None:
@@ -172,6 +174,7 @@ class OwnerChat:
         self._db = database
         self._settings = settings
         self.files = chat_files.ChatFiles(database, settings.agent_id)
+        self.previews = MediaPreviews(self.files)
         self._runner = runner
         self._guard = guard
         self._surfaces = surfaces
@@ -535,7 +538,12 @@ class OwnerChat:
             return run
 
         screens = Screens(self._screens, place, view, lambda: not turn.finished)
-        return ChatDelivery(True, save, view, screens)
+
+        async def picture(url: str) -> bool:
+            turn.pending_preview = await self.previews.picture(url)
+            return turn.pending_preview is not None
+
+        return ChatDelivery(True, save, view, screens, picture)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
         """Only an admitted chat turn supplies these tools. POST /chat has no event stream to follow."""
@@ -574,6 +582,7 @@ class OwnerChat:
                 media = chat_media.normalize(data)
             except ValueError as exc:
                 return str(exc), True
+            turn.pending_preview = None
             turn.media_shown += 1
             return (chat_media.lines(media) if telegram else "Shown."), False
 
@@ -630,7 +639,11 @@ class OwnerChat:
             and turn.origin != "telegram"
         ):
             make = chat_card.part if event.tool_name == "ask_with_card" else chat_media.normalize
-            turn.parts.append(make(event.tool_input))
+            part = make(event.tool_input)
+            if part.get("kind") == "picture" and turn.pending_preview:
+                part["preview"] = turn.pending_preview
+                turn.pending_preview = None
+            turn.parts.append(part)
             turn.new_paragraph = text_ends = True
         elif event.type == "tool_run" and event.tool_name == "send_file":
             turn.file_shown = False
@@ -813,6 +826,10 @@ class OwnerChat:
         except Exception as exc:
             logger.warning("Could not sweep chat files (%s)", type(exc).__name__)
         await asyncio.to_thread(chat_screens.sweep, self._screens)
+        try:
+            await asyncio.to_thread(self.previews.sweep, before.timestamp())
+        except OSError:
+            logger.warning("Could not sweep media previews")
         async with self._db.session() as s:
             await s.execute(
                 delete(OwnerUpdate).where(
@@ -1259,6 +1276,9 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             preview=request.query_params.get("preview") == "1",
         )
 
+    async def picture_preview(request: Request) -> Response:
+        return await chat.previews.read_picture("picture-" + request.path_params["key"])
+
     async def view(request: Request) -> Response:
         return await chat.view(request.path_params["run_id"], request.path_params["n"])
 
@@ -1415,6 +1435,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         return JSONResponse({"ok": True}, status_code=202)
 
     return [
+        guard.chat_route("/companion/previews/picture-{key}", while_on(picture_preview), methods=["GET"]),
         guard.chat_route("/conversation/files", while_on(upload), methods=["POST"]),
         guard.chat_route("/conversation/files/{id}", while_on(file), methods=["GET"]),
         guard.chat_route("/conversation/views/{run_id}/{n}", while_on(view), methods=["GET"]),

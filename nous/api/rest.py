@@ -4313,6 +4313,12 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @companion.needed("/companion/previews/{key}")
+    async def video_preview(request: Request, caller: Caller) -> Response:
+        if _a2ui_services() is None:
+            return JSONResponse({"error": "A2UI not available"}, status_code=503)
+        return await owner_chat.previews.video(request.path_params["key"])
+
     @companion.needed("/a2ui/surfaces")
     async def a2ui_surfaces_index(request: Request, caller: Caller) -> JSONResponse:
         """GET /a2ui/surfaces — live-surface index for hydration (no nonces)."""
@@ -4775,6 +4781,8 @@ def create_app(
     )
     # F127: the owner's one chat. Always mounted: with companion_chat_enabled off the routes answer 404.
     routes.extend(build_owner_chat_routes(owner_chat, owner_guard))
+    # Picture keys match the stricter chat route first. The card route accepts only video keys.
+    routes.append(Route("/companion/previews/{key}", video_preview))
     # F111: the owner's /drop and /done of a commitment.
     routes.extend(
         build_commitment_routes(

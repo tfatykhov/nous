@@ -1,4 +1,4 @@
-"""Showing an address makes no server request. The browser gets to ask first."""
+"""Validation and display are local. An authorized web_fetch may separately add a picture."""
 
 import json
 import socket

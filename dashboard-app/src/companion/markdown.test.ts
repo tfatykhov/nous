@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { ALIGNED, parseInline, parseMarkdown, replyText, type BlockNode, type InlineNode } from './markdown';
 
@@ -364,8 +366,11 @@ describe('parseInline', () => {
     expect(parseInline('[`a](https://a.b) **b**')).toEqual([link('https://a.b', '`a'), text(' '), strong(text('b'))]);
   });
 
-  it('does NOT treat underscores as emphasis (snake_case survives)', () => {
-    expect(parseInline('com_nous_nonce')).toEqual([text('com_nous_nonce')]);
+  const emphasis: { input: string; expected: InlineNode[] }[] = JSON.parse(
+    readFileSync(join(__dirname, '../../../tests/fixtures/chat/emphasis.json'), 'utf8'),
+  );
+  it.each(emphasis)('handles single underscores in $input', ({ input, expected }) => {
+    expect(parseInline(input)).toEqual(expected);
   });
 
   it('leaves a bracket run that is not a link alone', () => {
