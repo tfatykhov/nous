@@ -192,9 +192,8 @@ private fun SeenButton(step: Step, graph: AppGraph, modifier: Modifier) {
 @Composable
 private fun Timed(words: String, style: TextStyle, ink: Color, bar: Color, longest: () -> Double, reason: String? = null, seconds: () -> Double) =
     Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        // The time stands below when both do not fit.
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(words, Modifier.padding(end = 12.dp), style = style, color = ink)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(words, Modifier.weight(1f), style = style, color = ink)
             Time(style, ink, seconds)
         }
         Canvas(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(LocalNousTheme.current.border)) {

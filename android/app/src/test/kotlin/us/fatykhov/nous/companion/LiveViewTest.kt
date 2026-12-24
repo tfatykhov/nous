@@ -89,6 +89,8 @@ class LiveViewTest {
     /** What stands above it in the conversation. */
     @Volatile private var earlier = ""
     @Volatile private var rev = 1
+    /** What stands below it. */
+    @Volatile private var next = ""
     /** The first message of the current conversation. */
     @Volatile private var begins = 1
     @Volatile private var gone = false
@@ -108,7 +110,7 @@ class LiveViewTest {
                     path.startsWith("/conversation/messages") -> MockResponse.Builder().code(200).body(
                         """{"rev":"r$rev","start":$begins,"reset":false,"more":false,"messages":[$earlier
                            {"id":101,"role":"user","origin":"app","status":"done","parts":[{"type":"text","text":"Look"}],"at":"2026-12-23T12:00:00+00:00"},
-                           {"id":102,"role":"assistant","origin":"app","status":"$status","reply_to":101,"parts":[],"at":"2026-12-23T12:00:01+00:00","steps":{"seconds":9,"items":[$steps]}}]}""",
+                           {"id":102,"role":"assistant","origin":"app","status":"$status","reply_to":101,"parts":[],"at":"2026-12-23T12:00:01+00:00","steps":{"seconds":9,"items":[$steps]}}$next]}""",
                     ).apply { if ("seen=" in path) headersDelay(200, TimeUnit.MILLISECONDS) }.build()
                     else -> MockResponse.Builder().code(404).build()
                 }
@@ -277,6 +279,40 @@ class LiveViewTest {
         wait("the steps of the first reply, and the picture in the chat") { there("What Nous did") && there("Read the list") && there("What Nous sees now") }
         rule.onAllNodesWithText("Details")[0].performClick()
         wait("the picture beside the chat again") { besideTheChat() && !there("What Nous did") }
+    }
+
+    /** Another question is asked, and its reply has no steps yet or the first one. */
+    private fun asksAgain(id: Int, first: String?) {
+        next += """,{"id":$id,"role":"user","origin":"app","status":"done","parts":[{"type":"text","text":"And $id?"}],"at":"2026-12-23T12:01:00+00:00"},
+            {"id":${id + 1},"role":"assistant","origin":"app","status":"running","reply_to":$id,"parts":[],"at":"2026-12-23T12:01:01+00:00","steps":${first?.let { """{"seconds":2,"items":[{"kind":"read","label":"$it","state":"running","seconds":1,"count":1}]}""" }}}"""
+        rev++
+    }
+
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun beside_the_chat_the_panel_goes_on_with_the_next_reply_from_its_first_step() {
+        says(step("read", "done"), ends = "done")
+        start(Route.Inbox)
+        wait("the reply") { there("Details") }
+        details(); wait("its steps") { there("What Nous did") }
+        asksAgain(103, null)
+        wait("the next question") { there("And 103?") }
+        rule.waitForIdle(); assertTrue("it has no step yet", there("What Nous did"))
+        next = ""; asksAgain(103, "Reading the list")
+        wait("its first step") { there(doing) && graph.details?.reply == 104L }
+        rule.onAllNodesWithText("Details")[0].performClick()
+        wait("the older one") { there("What Nous did") }
+        asksAgain(105, "Reading the plan")
+        wait("the one after that") { there("Reading the plan") }
+        rule.waitForIdle(); assertEquals("an older one stays", 102L, graph.details?.reply)
+    }
+
+    @Test fun over_the_chat_the_panel_stays_at_its_reply() {
+        says(step("read", "done"), ends = "done")
+        start()
+        wait("the reply") { there("Details") }
+        details(); wait("its steps") { there("What Nous did") }
+        asksAgain(103, "Reading the list")
+        wait("the next reply") { there("Reading the list") }
+        rule.waitForIdle(); assertEquals(102L, graph.details?.reply); assertTrue(there("What Nous did"))
     }
 
     @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun the_chat_alone_lends_its_column_to_the_panel() {

@@ -113,6 +113,7 @@ import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Details
 import us.fatykhov.nous.companion.data.Settings
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -204,6 +205,13 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     val steps = rememberShown(graph, asked) { asked?.let { d -> (if (d.past) graph.earlier.reader.rows else graph.chat.shown).find { it.id == d.reply } }?.takeIf { it.steps != null && graph.chat.state.open } }.takeIf { !alone && route == from }
     LaunchedEffect(asked, steps == null) { if (steps == null) graph.details = null }
     val stepsBeside = steps != null && !asked!!.past && chat && (own || route == Route.Chat && roomFor() == WindowLayout.TWO_PANES)
+    // Beside the chat, who watches the newest steps goes on with those of the next reply as soon as it has any.
+    val newest = rememberShown(graph) { graph.chat.shown.lastOrNull { it.steps != null }?.id }
+    val before = remember { arrayOf<Long?>(null) }
+    SideEffect {
+        if (stepsBeside && newest != null && newest != before[0] && steps?.id == before[0]) graph.details = Details(newest)
+        before[0] = newest
+    }
     val two = own || lent != null || reading || stepsBeside
     val opened = if (alone) null else route as? Route.Opened
     val beside = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
