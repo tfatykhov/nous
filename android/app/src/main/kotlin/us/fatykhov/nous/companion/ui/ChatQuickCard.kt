@@ -75,7 +75,7 @@ private fun OpenCard(card: QuickCard, message: Long, chat: () -> Chat) {
     // Only after a press: a card that the reader scrolls back to says nothing and moves nothing.
     LaunchedEffect(note, presses) { if (note != null && presses > 0) { list?.news = note; if (!held) list.scrollTo(view) } }
     // On the page itself and without a filled button: an approval looks different, and a press here approves nothing.
-    Column(Modifier.fillMaxWidth().border(1.dp, t.border, RoundedCornerShape(Dimens.card)).padding(16.dp), Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().border(1.dp, t.ctl, RoundedCornerShape(Dimens.card)).padding(16.dp), Arrangement.spacedBy(12.dp)) {
         Column(Modifier.semantics(mergeDescendants = true) { heading() }, Arrangement.spacedBy(2.dp)) {
             Quiet("Quick question")
             Text(card.title, style = NousType.cardTitle, color = t.text)
