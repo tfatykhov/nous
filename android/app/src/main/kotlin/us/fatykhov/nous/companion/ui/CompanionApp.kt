@@ -46,6 +46,8 @@ sealed interface Route {
     sealed interface Opened : Route { val from: Route }
     data class Surface(val id: String, override val from: Route = Inbox) : Opened
     data class Report(val id: Long, override val from: Route = Updates) : Opened
+    /** The conversations before the current one: their list, or one of them. In a wide window both. */
+    data class Earlier(val session: String? = null) : Opened { override val from get() = Chat }
 }
 
 @Composable
@@ -69,7 +71,9 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // Above the screens, so that a look at the cards changes nothing in the chat. A new connection begins at its end.
     val place = remember(configured) { ChatPlace() }
     val updatesPlace = remember(configured) { LazyListState() }
+    val earlierPlace = remember(configured) { EarlierPlace() }
     val bothFit = windowLayout(graph.settings) == WindowLayout.TWO_PANES
+    val listBeside = roomFor() == WindowLayout.TWO_PANES
     val chatState = rememberShown(graph) { graph.chat.state }
     // A lost answer says nothing about whether there is a chat: what the last one said still holds.
     val said = remember(configured) { arrayOf(chatState) }
@@ -89,20 +93,24 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // Draws the screen of any route, not only of the app's own: two can stand side by side.
     val screen: @Composable (Route) -> Unit = { shown ->
         when (shown) {
-            Route.Chat -> ChatScreen(graph, place, openCard = { navigate(Route.Surface(it, Route.Chat)) }, openCards = { navigate(Route.Inbox) }, openSettings = { navigate(Route.Settings) })
+            Route.Chat -> ChatScreen(graph, place, openCard = { navigate(Route.Surface(it, Route.Chat)) }, openCards = { navigate(Route.Inbox) }, openSettings = { navigate(Route.Settings) }, openEarlier = { navigate(Route.Earlier(it)) })
             // Beside the chat a card covers nothing but this list, so Back leads to the chat when the tablet is held upright.
             Route.Inbox -> InboxScreen(graph) { navigate(if (route == Route.Chat && it is Route.Surface) it.copy(from = Route.Chat) else it) }
             Route.Updates -> UpdatesScreen(graph, updatesPlace, openCards = { navigate(Route.Inbox) }) { navigate(Route.Report(it)) }
             is Route.Report -> key(shown.id) { ReportScreen(graph, shown.id, { navigate(shown.from) }, openCards = { navigate(Route.Inbox) }) { about -> graph.chat.about = about; place.write = true; if (!bothFit) navigate(Route.Chat) } }
             Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }) { navigate(home) }
+            is Route.Earlier -> if (shown.session == null && LocalHead.current != Head.BESIDE) EarlierScreen(graph, earlierPlace, (route as? Route.Earlier)?.session, { navigate(Route.Chat) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Earlier(it)) }
+                else ConversationScreen(graph, shown.session, earlierPlace, { navigate(Route.Earlier()) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Surface(it, shown)) }
             is Route.Surface -> key(shown.id) { SurfaceScreen(graph, shown.id) { navigate(shown.from) } }
         }
     }
     NousThemed(t) {
-        CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }, LocalOpenPairing provides openPairing, LocalOpenUpdate provides { navigate(Route.Report(it, Route.Chat)) }, LocalZone provides zone) {
+        CompositionLocalProvider(LocalOpenSettings provides { navigate(Route.Settings) }, LocalOpenPairing provides openPairing, LocalOpenUpdate provides { navigate(Route.Report(it, route as? Route.Earlier ?: Route.Chat)) }, LocalZone provides zone) {
             // Before the screens: what these have open goes first.
             val bothShown = route == Route.Inbox && chat && bothFit   // the cards beside the chat: Back leaves the app
             BackHandler(enabled = configured && !pairing && route !is Route.Opened && route != home && !bothShown) { navigate(home) }
+            // On a phone from a conversation to their list, and from there to the chat.
+            BackHandler(enabled = configured && !pairing && route is Route.Earlier) { navigate(if ((route as? Route.Earlier)?.session == null || listBeside) Route.Chat else Route.Earlier()) }
             AppShell(graph, route, alone = pairing || !configured, chat, navigate, rememberLive(graph)) { shown ->
                 if (pairing) PairScreen(graph, onBack = { pairing = false }) { pairing = false; configured = true }
                 else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }

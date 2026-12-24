@@ -1,0 +1,246 @@
+package us.fatykhov.nous.companion
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.Paired
+import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.ui.CompanionApp
+import us.fatykhov.nous.companion.ui.Route
+import java.net.InetAddress
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.Collections
+import java.util.concurrent.TimeUnit
+
+/** The current conversation alone in the chat, and the ones before it in "Earlier", against a real socket. */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = TestApp::class, sdk = [34], qualifiers = "w390dp-h844dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class EarlierScreenTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private val asked = Collections.synchronizedList(mutableListOf<String>())
+    private val today = LocalDate.now()
+    private fun at(day: LocalDate) = day.atTime(LocalTime.NOON).atZone(ZoneId.systemDefault()).toOffsetDateTime().toString()
+
+    private fun text(words: String) = """{"type":"text","text":"$words"}"""
+    private fun message(id: Int, role: String, session: String?, vararg parts: String, status: String = "done", origin: String = "phone") =
+        """{"id":$id,"role":"$role","origin":"$origin","status":"$status","reply_to":null,"client_id":null,"session":${session?.let { "\"$it\"" }},"at":"${at(today)}","activity":null,"steps":null,"parts":[${parts.joinToString()}]}"""
+    private val old = listOf(
+        message(1, "user", "old", text("Plan the garden")),
+        message(2, "assistant", "old", text("Here is a plan."),
+            """{"type":"surface","surface_id":"nous:chat:approval:1","title":"Order the seeds","kind":"approval","state":"open"}""",
+            """{"type":"surface","surface_id":"nous:chat:approval:2","title":"Order the pots","kind":"approval","state":"closed","message":"You approved this."}""",
+            """{"type":"card","id":"q1","title":"Which day?","text":null,"fields":[],"buttons":[{"id":"a","label":"Monday"}],"open_until":"2099-01-01T00:00:00+00:00","state":"open"}"""),
+    )
+    private val conversations = listOf(
+        """{"session":"old","first":1,"at":"${at(today)}","messages":2,"title":"The garden","telegram":false}""",
+        """{"session":"older","first":0,"at":"${at(today.minusDays(1))}","messages":1,"title":"A question from Telegram","telegram":true}""",
+    )
+    /** The status of the reply before the current conversation, or null when it is not in the answers. */
+    @Volatile private var reply: String? = null
+    @Volatile private var origin = "phone"
+    @Volatile private var fresh = false
+    @Volatile private var denied = false
+    private fun now() = if (fresh) listOf(message(5, "new", null)) else
+        listOfNotNull(reply?.let { message(2, "assistant", "old", text("Here is"), status = it, origin = origin) }) + message(3, "user", "now", text("Hello there")) + message(4, "assistant", "now", text("Hi, how can I help?"))
+    private fun json(body: String) = MockResponse.Builder().code(200).body(body).build()
+    private val server = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.target
+                asked += request.method + " " + path
+                return when {
+                    denied && path.startsWith("/conversation") -> MockResponse.Builder().code(403).body("""{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"This device may not chat."}}""").build()
+                    path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
+                    path.startsWith("/conversation/days") -> json("""{"days":{"$today":1}}""")
+                    path.startsWith("/conversation/messages?session=older") -> json("""{"rev":"r","start":3,"reset":false,"more":${"after=0" in path},"messages":${if ("after=0" in path) (101..160).map { message(it, "assistant", "older", text("Line $it")) } else listOf(message(161, "assistant", "older", text("The last line")))}}""")
+                    path.startsWith("/conversation/messages?session=old&") -> json("""{"rev":"r","start":3,"reset":false,"more":false,"messages":$old}""")
+                    request.method == "POST" -> { if (path == "/conversation/new") fresh = true; MockResponse.Builder().code(202).body("""{"ok":true}""").build() }
+                    path.startsWith("/conversation/messages") -> json("""{"rev":"r${now().size}$reply","start":${if (fresh) 5 else 3},"reset":false,"more":false,"messages":${now()}}""")
+                        .newBuilder().apply { if ("seen=" in path) headersDelay(300, TimeUnit.MILLISECONDS) }.build()
+                    else -> MockResponse.Builder().code(404).build()
+                }
+            }
+        }
+        start(InetAddress.getByName("127.0.0.1"), 0)
+    }
+    private lateinit var graph: AppGraph
+    private var route by mutableStateOf<Route>(Route.Chat)
+
+    @Before fun paired() {
+        ctx.applicationInfo.flags = ctx.applicationInfo.flags or ApplicationInfo.FLAG_DEBUGGABLE
+        graph = AppGraph(ctx, FakeBox(), cleartextPermitted = { true })
+        val base = "http://localhost:${server.port}"
+        graph.settings.baseUrl = base
+        assertTrue(graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), base))
+    }
+    @After fun close() { rule.runOnUiThread { graph.chat.forget() }; server.close() }
+
+    private fun start(at: Route = Route.Chat) { route = at; rule.setContent { CompanionApp(graph, route) { route = it } } }
+    private fun wait(what: String, done: () -> Boolean) = try { rule.waitUntil(10_000) { shadowOf(Looper.getMainLooper()).idle(); done() } } catch (e: Throwable) { throw AssertionError("never: $what", e) }
+    private fun there(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    private fun named(text: String) = rule.onAllNodesWithContentDescription(text).fetchSemanticsNodes().isNotEmpty()
+    private fun press(text: String) = rule.onNodeWithText(text).performClick()
+    private fun systemBack() = rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+    private fun posts() = asked.filter { it.startsWith("POST /conversation") }
+
+    @Test fun on_a_phone_from_the_chat_to_a_conversation_and_back() {
+        start()
+        wait("the chat") { there("Hi, how can I help?") }
+        rule.onNode(hasSetTextAction()).performTextInput("half a thought")
+        press("Earlier")
+        wait("the list") { there("The garden") }
+        assertTrue(there("Today") && there("Yesterday") && there("2 messages") && there("1 message") && there("Telegram"))
+        assertTrue("its news still comes", graph.chat.visible)
+        press("The garden")
+        wait("its messages") { there("Here is a plan.") }
+        assertFalse("there is no field", rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(there("Not answered") && there("You approved this."))
+        assertFalse("a question of old has no buttons", there("Monday"))
+        rule.onNode(hasText("Open in Cards")).performScrollTo().performClick()
+        assertEquals(Route.Surface("nous:chat:approval:1", Route.Earlier("old")), route)
+        rule.waitForIdle(); systemBack(); rule.waitForIdle()
+        assertEquals(Route.Earlier("old"), route)
+        press("Back"); assertEquals(Route.Earlier(), route)
+        rule.waitForIdle(); systemBack(); rule.waitForIdle(); assertEquals(Route.Chat, route)
+        wait("the draft") { there("half a thought") }
+        assertEquals(listOf(3L, 4L), graph.chat.messages.map { it.id })
+        assertEquals("reading sends nothing", emptyList<String>(), posts())
+    }
+
+    @Test fun a_long_conversation_opens_at_its_first_message_and_goes_on() {
+        start(Route.Earlier("older"))
+        wait("its first message") { there("Line 101") }
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Show more messages"))
+        press("Show more messages")
+        wait("the rest") { graph.earlier.reader.rows.size == 61 }
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("The last line"))
+        assertFalse(there("Show more messages"))
+    }
+
+    @Test fun a_day_is_chosen_in_the_calendar() {
+        start(Route.Earlier())
+        wait("the list") { there("The garden") }
+        rule.onNode(hasText("Yesterday") and hasClickAction()).performClick()
+        wait("nothing on that day") { there("No conversations on these days.") }
+        press("Choose dates")
+        rule.runOnIdle { graph.earlier.count(java.time.YearMonth.from(today), ZoneId.systemDefault()) }
+        // It opens at the days chosen before, which can lie in the month before.
+        if (today.dayOfMonth == 1) rule.onNodeWithContentDescription("Next month").performClick()
+        wait("the day") { named("Today, 1 conversation") }
+        rule.onNodeWithContentDescription("Next month").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Today, 1 conversation").performClick().assertIsSelected()
+        press("Show conversations")
+        wait("the list of that day") { there("The garden") }
+        assertTrue(asked.any { it.contains("&from=$today&to=$today") })
+        assertFalse("the calendar has gone", named("Next month"))
+        press("Show all")
+        rule.waitForIdle(); assertEquals(null, graph.earlier.days)
+    }
+
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun in_a_wide_window_list_and_conversation_stand_side_by_side() {
+        start()
+        wait("the chat") { there("Hi, how can I help?") }
+        press("Earlier")
+        wait("the list") { there("The garden") }
+        assertTrue(there("Choose a conversation to read."))
+        assertFalse("the chat has made room", there("Hi, how can I help?"))
+        rule.onNode(hasContentDescription("Chat") and isSelectable()).assertIsSelected()
+        press("The garden")
+        wait("its messages") { there("Here is a plan.") }
+        assertTrue("the list is still there", there("A question from Telegram"))
+        assertFalse(there("Hide"))
+        rule.waitForIdle(); systemBack(); rule.waitForIdle()
+        assertEquals(Route.Chat, route)
+        wait("the chat again") { there("Hi, how can I help?") && graph.chat.visible }
+    }
+
+    @Test fun a_new_chat_is_empty_and_the_old_reply_can_be_shown_or_stopped() {
+        reply = "running"
+        start()
+        val words = "Nous is still answering in the previous conversation."
+        wait("the notice") { there(words) }
+        assertFalse(there("Here is"))
+        rule.onNodeWithContentDescription("Stop the reply in the previous conversation").performClick()
+        wait("the stop") { posts() == listOf("POST /conversation/messages/2/stop") }
+        rule.onNodeWithContentDescription("Show the previous conversation").performClick()
+        wait("its messages") { there("Here is a plan.") }
+        assertEquals(Route.Earlier("old"), route)
+        val reads = asked.count { "session=old" in it }
+        reply = "stopped"
+        wait("the end of the reply is read") { asked.count { "session=old" in it } > reads }
+        rule.runOnIdle { route = Route.Chat }
+        wait("the chat") { there("Hi, how can I help?") }
+        press("New chat")
+        wait("an empty chat") { graph.chat.start == 5L && !there("Hi, how can I help?") }
+        assertFalse("no line for it", rule.onAllNodesWithText("New chat", substring = true).fetchSemanticsNodes().size > 1)
+        rule.onNodeWithText("New chat").assertIsNotEnabled()
+    }
+
+    @Test fun without_the_permission_nothing_is_left_and_a_check_brings_it_back() {
+        start(Route.Earlier("old"))
+        wait("its messages") { there("Here is a plan.") }
+        denied = true
+        wait("the notice") { there("Check again") }
+        assertEquals(ChatState.NOT_ALLOWED, graph.chat.state)
+        assertFalse(there("Here is a plan."))
+        denied = false
+        press("Check again")
+        wait("its messages again") { there("Here is a plan.") }
+    }
+
+    @Test fun a_reply_for_telegram_has_no_stop_and_history_goes_with_the_permission() {
+        reply = "running"; origin = "telegram"
+        start()
+        wait("the notice") { there("Nous is still answering in the previous conversation. That reply is for Telegram and can't be stopped here.") }
+        assertFalse(named("Stop the reply in the previous conversation"))
+        press("Earlier")
+        wait("the list") { graph.earlier.list.rows.size == 2 }
+        rule.runOnIdle { graph.chat.forget() }
+        assertEquals(ChatState.NOT_PAIRED, graph.chat.state)
+        assertEquals(emptyList<Any>(), graph.earlier.list.rows)
+        wait("the way to the settings") { there("Open Settings") }
+    }
+}
