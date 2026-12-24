@@ -14,6 +14,7 @@
 // Emphasis is `*…*` only, NOT `_…_`: agent text is full of snake_case
 // identifiers (com_nous_nonce, surface_id) that `_` emphasis would shred.
 
+import type { Part } from './talk.svelte';
 import { isSafeUrl } from './functions';
 
 export type InlineNode =
@@ -50,10 +51,10 @@ function plainWords(nodes: InlineNode[]): string {
 }
 
 /** Copy what the reader sees, without the quote marks, formatting or any buttons. */
-export function quoteText(blocks: BlockNode[]): string {
+export function plainText(blocks: BlockNode[]): string {
   return blocks.map(block => {
     switch (block.type) {
-      case 'quote': return quoteText(block.children);
+      case 'quote': return plainText(block.children);
       case 'codeblock': return block.value;
       case 'list':
         return block.items.map((line, i) =>
@@ -66,6 +67,15 @@ export function quoteText(blocks: BlockNode[]): string {
       default: return plainWords(block.children);
     }
   }).join('\n\n');
+}
+
+/** Only the reply's words and web links belong on the clipboard. */
+export function replyText(parts: readonly Part[]): string {
+  return parts.map(part => {
+    if (part.type === 'text') return plainText(parseMarkdown(part.text ?? '', { tables: true }));
+    if (part.type === 'web_media') return `${part.title}\n${part.url}`;
+    return '';
+  }).filter(words => words.trim()).join('\n\n');
 }
 
 // Reading time stays in step with the length of the text: `(?!\s)` keeps

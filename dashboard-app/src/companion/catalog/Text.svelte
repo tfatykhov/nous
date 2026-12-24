@@ -8,7 +8,7 @@
   import MarkdownInline from '../MarkdownInline.svelte';
   import { store } from '../store.svelte';
   import { flexGrow, resolveDynamic, toDisplayString } from '../functions';
-  import { parseMarkdown, quoteText, type BlockNode } from '../markdown';
+  import { parseMarkdown, plainText, type BlockNode } from '../markdown';
   import type { Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
 
@@ -70,7 +70,7 @@
         {#if nested}
           {@render draw(block.children, true)}
         {:else}
-          <ChatBlock value={quoteText(block.children)} text open={block.open}>
+          <ChatBlock value={plainText(block.children)} text open={block.open}>
             {@render draw(block.children, true)}
           </ChatBlock>
         {/if}

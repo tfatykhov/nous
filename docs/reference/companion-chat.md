@@ -98,6 +98,10 @@ examples](../../tests/fixtures/chat/tables.json). A numbered list starts with th
 can still occur (nested lists): show them as written, never drop them. The text of a `user` message is not
 Markdown: show it as it was typed.
 
+**Copy reply** sits before Show steps or beside the time on a finished reply. Join its plain text and web media
+titles and addresses in order with blank lines. Separate table cells with tabs. Omit steps, times, files, charts
+and cards. Hide Copy when nothing remains.
+
 **Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
 A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the
@@ -187,6 +191,8 @@ them:
 Send `cards=1` on every read for a `card` part. Other clients and Telegram get the question, fields and numbered
 buttons as text. See [the shared examples](../../tests/fixtures/chat/cards.json) for exact parts, requests and answers.
 These questions appear only in the reply. They have no surface, alert or approval authority.
+
+For open questions put “Quick question” above the title in muted text, on the page with a thin rounded border, no shadow and equally styled outline buttons.
 
 Render the title, optional text, labels and options as plain text. A card has one to four buttons and up to four
 fields. Use the supplied ids for the button and field keys. Initialize fields from `start` when present. A text value
