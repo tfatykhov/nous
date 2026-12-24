@@ -163,6 +163,7 @@ class UploadsTest {
         uploads.add(listOf(offered("long.pdf")))
         until("it is too long") { trouble() != null }
         assertEquals("This file is too large. The limit is 32 MB.", trouble())
+        assertEquals("nothing of it is kept", 0, File(ctx.cacheDir, "chat-uploads").list().orEmpty().size)
         assertEquals(0, asked.size)
     }
 
@@ -186,12 +187,16 @@ class UploadsTest {
         assertEquals("application/octet-stream", asked.single().headers["Content-Type"])
     }
 
-    /** Android does not always check what is in the list. */
+    /** Android does not always check what is in the list. With nothing left of it, the app says so. */
     @Test fun a_share_of_something_else_than_addresses_is_let_be() {
         graph.chat.onScreen(true)
         takeShared(graph, Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(android.os.Bundle(), other("a.jpg"))))
         untilAllAreThere()
         assertEquals(1, asked.size)
+        assertEquals(null, ShadowToast.getTextOfLatestToast())
+        takeShared(graph, Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(Uri.parse("file:///sdcard/a.jpg"))))
+        until("it is said") { ShadowToast.getTextOfLatestToast() == "Nothing was attached." }
+        assertEquals(1, attached.size)
     }
 
     @Test fun five_files_and_what_is_removed_does_not_come_back() {

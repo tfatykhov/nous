@@ -66,7 +66,8 @@ class Uploads(
 
     operator fun get(key: String): Upload? = running[key]
 
-    fun add(files: List<Uri>) {
+    /** False when nothing among [files] is another app's to give. */
+    fun add(files: List<Uri>): Boolean {
         tooMany = false
         // Only what another app offers. A path, or an address of this app, would name files of its own.
         val theirs = files.filter { it.scheme == "content" && context.packageName !in it.authority.orEmpty() }
@@ -82,6 +83,7 @@ class Uploads(
                 start(key)
             }
         }
+        return theirs.isNotEmpty()
     }
 
     fun retry(key: String) { if (running[key]?.trouble != null) start(key) }
@@ -117,8 +119,12 @@ class Uploads(
             before.join()
             val file = File(folder, key)
             if (!upload.copied || !file.exists()) {   // Android may empty the cache at any time
-                upload.trouble = copy(upload, file)
-                if (upload.trouble != null) return@launch
+                val why = copy(upload, file)
+                if (why != null) {
+                    withContext(Dispatchers.IO) { file.delete() }   // up to 100 MB of no use
+                    upload.trouble = why
+                    return@launch
+                }
                 upload.jpeg = making.withLock { withContext(Dispatchers.IO) { toJpeg(file) } }
                 upload.copied = true
             }

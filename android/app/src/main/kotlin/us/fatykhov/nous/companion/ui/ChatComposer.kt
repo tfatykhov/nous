@@ -85,7 +85,8 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
             "Attach up to five files per message.".takeIf { uploads.tooMany }, "Text files together may be up to 2 MB.".takeIf { now.textFilesTooLong },
         )
         Said(notices.joinToString("\n").ifEmpty { null }, Modifier.padding(bottom = 8.dp))
-        if (now.attached.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+        // The field and its button are measured first: in a low window the rows get what is left.
+        if (now.attached.isNotEmpty()) Column(Modifier.weight(1f, fill = false).fillMaxWidth().padding(bottom = 8.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
             for (one in now.attached) key(one.key) { AttachedRow(one, graph, uploads) }
         }
         val room = now.attached.size < MOST_FILES
