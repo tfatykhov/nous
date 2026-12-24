@@ -158,7 +158,9 @@ class QuickCardTest {
         var now = 0L
         val server = Server().apply { pages += page(reply(3, cases[0].getValue("part"))) }
         val chat = chat(server) { now }; val card = chat.card()
+        chat.fill(card, "f1", JsonNull); assertTrue(chat.filling)
         now = card.openUntil
+        assertEquals(false, chat.filling)
         assertEquals(listOf(true, false), listOf(card.open(now - 1), card.open(now)))
         chat.answer(3, card, card.buttons[0]); runCurrent()
         assertEquals(emptyList(), server.sent)

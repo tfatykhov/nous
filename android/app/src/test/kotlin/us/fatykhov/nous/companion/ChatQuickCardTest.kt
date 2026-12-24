@@ -212,6 +212,8 @@ class ChatQuickCardTest {
         rule.waitUntil(5_000) { rule.waitForIdle(); rule.onAllNodesWithText("Show picture", substring = true).fetchSemanticsNodes().isEmpty() && try { rule.onNodeWithContentDescription("Picture: The estuary").assertIsDisplayed(); true } catch (_: AssertionError) { false } }
         rule.onNodeWithContentDescription("Picture: The estuary").performClick(); rule.waitForIdle()
         assertEquals("The estuary.png", graph.viewing!!.file.name); assertEquals("image/png", graph.viewing!!.file.type)
+        rule.runOnIdle { graph.chat.forget() }
+        wait("Show picture from localhost")   // the press goes with the messages
         assertEquals(1, web.requestCount)
     }
 

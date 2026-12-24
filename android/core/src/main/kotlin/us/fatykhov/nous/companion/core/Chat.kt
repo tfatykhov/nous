@@ -226,8 +226,8 @@ class Chat(
     private var seenAfter = 0L
     /** What the owner has put into open cards, by the card's id. In memory only. */
     private val forms = HashMap<String, CardForm>()
-    /** Some card has been filled in and not sent. */
-    val filling: Boolean get() = forms.isNotEmpty()
+    /** Some card that is still open has been filled in and not sent. */
+    val filling: Boolean get() = forms.isNotEmpty() && messages.any { m -> m.parts.any { it is ChatPart.Card && it.card.id in forms && it.card.open(nowMs()) } }
     /** The answer to a card is on its way. */
     val answering: Boolean get() = forms.values.any { it.sending != null }
     private var answerJob: Job? = null
