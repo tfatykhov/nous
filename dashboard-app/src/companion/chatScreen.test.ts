@@ -880,6 +880,84 @@ describe('Chat steps', () => {
     expect(document.querySelector('#reply-details h2')?.textContent).toBe(heading);
   });
 
+  describe('when a short thinking step disappears', () => {
+    const thinking = () => running('thinking', { steps: { seconds: 1, items: [
+      { kind: 'think', label: 'Thinking', state: 'running', count: 1, seconds: 1, detail: null },
+    ] } });
+    const writing = (reply: Message): Message => ({ ...reply, activity: { state: 'writing' }, steps: null });
+    const contents = () => document.querySelector('#reply-details .contents')!.textContent!.trim();
+
+    beforeEach(() => {
+      vi.stubGlobal('innerWidth', 1600);
+      vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    });
+
+    it('keeps the panel at the reply through writing and the next tool', async () => {
+      const reply = thinking();
+      await show([reply]);
+      await fireEvent.click(button('Details'));
+      chat.messages = [writing(reply)];
+      await tick();
+      expect(contents()).toBe('The next step appears here.');
+      chat.messages = [{ ...reply, steps: replies[1].steps }];
+      await tick();
+      expect(contents()).toContain('Using the browser');
+    });
+
+    it('explains a quick reply that ends without a tool', async () => {
+      const reply = thinking();
+      await show([reply]);
+      await fireEvent.click(button('Details'));
+      chat.messages = [{ ...writing(reply), status: 'done', activity: null }];
+      await tick();
+      expect(screen.getByRole('complementary', { name: 'What Nous did' })).toBeTruthy();
+      expect(contents()).toBe('Nous took no steps for this reply.');
+    });
+
+    it('follows a new reply once and never jumps back to the older one', async () => {
+      const old = message({ steps: replies[0].steps });
+      await show([old]);
+      await fireEvent.click(button('Details'));
+      const next = thinking();
+      chat.messages = [old, next];
+      await tick();
+      expect(contents()).toContain('Thinking');
+      chat.messages = [old, writing(next)];
+      await tick();
+      expect(contents()).toBe('The next step appears here.');
+      chat.messages = [old, { ...writing(next), status: 'done' }];
+      await tick();
+      expect(contents()).toBe('Nous took no steps for this reply.');
+      chat.messages.push(running('tool', { steps: replies[1].steps }));
+      await tick();
+      expect(contents()).toContain('Using the browser');
+    });
+
+    it('closes the empty panel when leaving the chat', async () => {
+      const reply = thinking();
+      await show([reply]);
+      await fireEvent.click(button('Details'));
+      chat.messages = [writing(reply)];
+      await tick();
+      expect(contents()).toBe('The next step appears here.');
+      location.hash = '#/';
+      await vi.waitFor(() => expect(document.querySelector('#reply-details')).toBeNull());
+    });
+
+    it('respects an older selection when the latest step disappears and returns', async () => {
+      const old = message({ steps: replies[0].steps });
+      const next = thinking();
+      await show([old, next]);
+      await fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
+      chat.messages = [old, writing(next)];
+      await tick();
+      expect(contents()).toContain('Built a card');
+      chat.messages = [old, { ...next, steps: replies[1].steps }];
+      await tick();
+      expect(contents()).toContain('Built a card');
+    });
+  });
+
   it('keeps one panel beside the thread, switches replies and closes on New chat', async () => {
     vi.stubGlobal('innerWidth', 1600);
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
