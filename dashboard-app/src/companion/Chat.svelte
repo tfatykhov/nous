@@ -133,7 +133,9 @@
     if (next >= 0 && next < frames.length) viewing.at = next === frames.length - 1 ? null : next;
   }
 
-  const full = $derived(running.filter((m) => m.origin !== 'telegram').length >= 4);
+  const stoppable = $derived(chat.previous.filter(m => !m.telegram));
+  const previous = $derived(stoppable[0] ?? chat.previous[0]);
+  const full = $derived(running.filter((m) => m.origin !== 'telegram').length + stoppable.length >= 4);
   const length = $derived(text.length < NEAR ? 0 : [...text].length);
   const blank = $derived(text.trim() === '' && !uploads.length);
   /** What a Stop button does now, by the reply it ends; empty when no reply can be stopped from here. */
@@ -203,14 +205,16 @@
     refocus(e);
   }
 
-  async function stop() {
+  async function stop(id = current!.id) {
     note = '';
-    const id = current!.id;
-    if (!(await chat.stop(id)) && current?.id === id) note = 'Could not stop the reply. Try again.';
+    if (!(await chat.stop(id)) && (current?.id === id || previous?.id === id)) {
+      note = 'Could not stop the reply. Try again.';
+    }
   }
   // It is about the reply that was there: another one, or none, makes it untrue, and it would hide the other lines.
   $effect(() => {
     void current?.id;
+    void previous?.id;
     note = '';
   });
 
@@ -590,6 +594,17 @@
         <p class="line">Sign in again to chat.</p>
         <div class="row"><button class="btn primary" onclick={() => location.reload()}>Sign in</button></div>
       {:else}
+        {#if previous}
+          {#key previous.id}
+            <div class="previous">
+              <span role="status">Nous is still answering in the previous conversation.{previous.telegram ? ' ' + TELEGRAM : ''}</span>
+              {#if !previous.telegram}
+                <button class="link" onclick={() => stop(previous.id)}>Stop</button>
+              {/if}
+              <a class="link" href={'#/chat/earlier/' + encodeURIComponent(previous.session)}>Show</a>
+            </div>
+          {/key}
+        {/if}
         {#if chat.about}
           <div class="about">
             <span>About: {chat.about.title}</span>
@@ -825,6 +840,16 @@
   .state a {
     color: var(--accent);
   }
+  .previous {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--muted);
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
+  .previous span { flex: 1; }
+  .previous .link { min-width: 44px; justify-content: center; }
   .composer {
     position: sticky;
     bottom: 0;

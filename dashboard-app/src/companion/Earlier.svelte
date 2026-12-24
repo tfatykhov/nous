@@ -189,7 +189,8 @@
     overflow: auto; overscroll-behavior: contain; min-width: 0; padding: 0 0.25rem 2rem;
     scrollbar-width: thin;
   }
-  .reader { display: none; overflow-anchor: none; }
+  /* Contain the visually hidden speaker labels in the scrolling pane. */
+  .reader { position: relative; display: none; overflow-anchor: none; }
   .chosen .reader { display: block; }
   .chosen .index { display: none; }
   .heading, .filter, .filters { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }

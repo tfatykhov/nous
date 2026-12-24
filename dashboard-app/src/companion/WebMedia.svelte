@@ -37,7 +37,8 @@
   {:else if failed || video?.kind === 'none'}
     {@render link()}
   {:else}
-    <RemoteGate what={media.kind} hosts={[host]} key={src} size={video ? 'video' : 'largeFeature'} about={media.title}>
+    <RemoteGate what={media.kind} hosts={[host]} provider={video?.kind === 'embed' ? video.provider : undefined}
+      key={src} size={video ? 'video' : 'largeFeature'} about={media.title}>
       {#snippet children(focusAfterPress)}
         {#if video?.kind === 'embed'}
           <iframe

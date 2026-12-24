@@ -136,6 +136,8 @@ export class Chat {
   updatesRev = $state('');
   about = $state<About | null>(null);
   messages = $state<Message[]>([]);
+  /** Follow pre-boundary replies without keeping their contents in the live chat. */
+  previous = $state<{ id: number; session: string; telegram: boolean }[]>([]);
   pending = $state<Pending[]>([]);
   /** Set by the reading loop only ('loading' when the screen starts it); whatever else fails makes it read again. */
   status = $state<Status>('loading');
@@ -269,7 +271,7 @@ export class Chat {
   /** Lowest of: the highest id held (0 when empty), and one below the lowest reply still running. */
   private after(): number {
     const running = this.messages.filter((m) => m.status === 'running').map((m) => m.id - 1);
-    return Math.min(this.messages.at(-1)?.id ?? 0, ...running);
+    return Math.min(this.messages.at(-1)?.id ?? 0, ...running, ...this.previous.map(m => m.id - 1));
   }
 
   private async read(query: string, signal: AbortSignal): Promise<Page> {
@@ -393,6 +395,7 @@ export class Chat {
       this.base++;
       this.hasOlder = page.more;
       this.messages = [];
+      this.previous = [];
       // Accepted before the reset: if it is still there, the loop brings it. What did not get through stays the owner's.
       if (page.reset) this.pending = this.pending.filter((p) => p.state !== 'sent');
     }
@@ -403,6 +406,15 @@ export class Chat {
     // Match accepted sends even on a catch-up page that belongs entirely to the previous conversation.
     this.hold(page.messages);
     if (this.start) {
+      // A catch-up read may span several pages. A reply leaves only when its own row ends.
+      const previous = new Map(this.previous.map(m => [m.id, m]));
+      for (const m of this.messages) {
+        if (m.id >= this.start) break;
+        if (m.role === 'assistant' && m.status === 'running' && m.session) {
+          previous.set(m.id, { id: m.id, session: m.session, telegram: m.origin === 'telegram' });
+        } else previous.delete(m.id);
+      }
+      this.previous = [...previous.values()];
       this.messages = this.messages.filter(m => m.id >= this.start);
       if (this.messages[0]?.id === this.start) this.hasOlder = false;
     }
@@ -436,7 +448,7 @@ export class Chat {
       if (base !== this.base || (page.start !== undefined && page.start !== this.start)) return;
       if (!page.reset) this.hasOlder = page.more;
       this.take(page);
-      const running = page.messages.filter((m) => m.id >= this.start && m.status === 'running');
+      const running = page.messages.filter((m) => m.status === 'running');
       if (running.length > 0) {
         // It can have made a card since the loop's last answer, which then does not know it.
         const cards = running.flatMap((m) => m.parts).filter((part) => part.type === 'surface' && part.state !== 'closed');

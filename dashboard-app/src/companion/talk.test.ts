@@ -1211,7 +1211,7 @@ describe('the current conversation', () => {
     expect(c.shown).toEqual([s.get(132)]);
   });
 
-  it('changes at a Telegram turn while catching up without dropping waiting messages or following old work', async () => {
+  it('changes at a Telegram turn without dropping waiting messages or forgetting older work', async () => {
     const { c, s } = await live();
     c.pending = [{ clientId: 'still-here', text: 'waiting', at: 1, state: 'failed', final: false, error: '' }];
     s.add('assistant', 'thinking', { status: 'running' });
@@ -1225,6 +1225,10 @@ describe('the current conversation', () => {
     expect(ids(c)).toEqual([64, 65, 66]);
     expect(c.pending[0].text).toBe('waiting');
     expect(c.hasOlder).toBe(false);
+    expect(c.previous).toEqual([{ id: 3, session: 's1', telegram: false }]);
+    expect(s.reads.at(-1)?.get('after')).toBe('2');
+    s.finish(3);
+    await until(() => c.previous.length === 0 && s.waiting.length === 1);
     expect(s.reads.at(-1)?.get('after')).toBe('66');
   });
 });
@@ -1245,4 +1249,28 @@ it('reads an old session with the chat part switches without changing the live s
   expect(c.unread).toBe(4);
   expect(c.updatesRev).toBe('current');
   expect(c.openCards).toEqual(new Set(['current']));
+});
+
+it('polls from the earliest unfinished reply across New chat until each one ends', async () => {
+  const { s, c } = await live();
+  const first = s.add('assistant', 'old phone text', { origin: 'phone', status: 'running' });
+  const second = s.add('assistant', 'old Telegram text', { origin: 'telegram', status: 'running' });
+  s.note();
+  await until(() => c.shown.length === 4 && s.waiting.length === 1);
+  s.start = s.add('new', '', { origin: 'telegram' }).id;
+  s.note();
+  await until(() => c.previous.length === 2 && s.waiting.length === 1);
+  expect(c.shown).toEqual([]);
+  expect(c.previous).toEqual([
+    { id: first.id, session: 's1', telegram: false },
+    { id: second.id, session: 's1', telegram: true },
+  ]);
+  expect(s.reads.at(-1)?.get('after')).toBe(String(first.id - 1));
+  s.finish(first.id);
+  await until(() => c.previous.length === 1 && s.waiting.length === 1);
+  expect(s.reads.at(-1)?.get('after')).toBe(String(second.id - 1));
+  s.finish(second.id);
+  await until(() => c.previous.length === 0 && s.waiting.length === 1);
+  expect(s.reads.at(-1)?.get('after')).toBe(String(s.start));
+  expect(c.shown).toEqual([]);
 });

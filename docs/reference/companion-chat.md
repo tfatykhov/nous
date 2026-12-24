@@ -223,7 +223,9 @@ text. It rejects private IP literals, single-label names, localhost and names un
 can differ.
 
 Wait for a separate press on each item before making any request, including for a thumbnail. Ask again on reload.
-The [shared examples](../../tests/fixtures/chat/web-media.json) give the button host and the actual destination.
+The [shared examples](../../tests/fixtures/chat/web-media.json) give the request host and actual destination.
+For embedded players the web button says “Play video from YouTube” or “Play video from Vimeo”.
+For direct video and picture addresses, keep the host in the button label.
 YouTube and Vimeo use the same fixed embeds as the companion video view. Direct MP4 and WebM clips play in the
 reply. A picture can open in the large viewer. For an unsupported video (`src` is null) or a failed load, offer
 a link to the original site in a new tab with `rel="noopener noreferrer"`.
@@ -351,6 +353,12 @@ change of boundary. Keep the draft, pending messages and attachments separate fr
 New chat shows the empty screen at once when the marker arrives. A reply in the old session keeps running.
 An idle timeout alone leaves the last conversation visible until the first turn of the next session arrives
 from any device, including Telegram. Never set a local timer to clear the screen.
+
+Before discarding older rows, keep the ID, session and Telegram origin of each running reply. Include
+these IDs when computing the lowest running ID for polling. Clear each reference when its own reply
+ends. Show one notice above the field with Show linking to that session in Earlier. Offer Stop by reply
+ID only for a reply started by the companion or a phone, even when Telegram started the new chat.
+A fresh page can miss an older running reply outside its newest page. No extra lookup is needed.
 
 The loop, while the chat is on the screen:
 

@@ -52,7 +52,7 @@ beforeEach(async () => {
   localStorage.clear();
   store.reset();
   store.connection = 'live';
-  Object.assign(chat, { messages: [], pending: [], unread: 0, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
+  Object.assign(chat, { messages: [], previous: [], pending: [], unread: 0, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
   location.hash = '#/chat';
   await new Promise((r) => setTimeout(r, 0));
   clock = 10_000;
@@ -1524,7 +1524,9 @@ describe('web media in the reply', () => {
       expect(screen.getByText(part.title)).toBeTruthy();
       expect(container.querySelector('.reply :is(img, iframe, video)')).toBeNull();
       if (host) {
-        await fireEvent.click(button(`Show ${part.kind} from ${host}: ${part.title}`));
+        const site = host === 'www.youtube-nocookie.com' ? 'YouTube' : host === 'player.vimeo.com' ? 'Vimeo' : host;
+        const action = part.kind === 'video' ? 'Play video' : 'Show picture';
+        await fireEvent.click(button(`${action} from ${site}: ${part.title}`));
         const element = container.querySelector('.reply :is(img, iframe, video)')!;
         expect(element.getAttribute('src')).toBe(src);
         if (part.kind === 'picture') {
@@ -1556,10 +1558,10 @@ describe('web media in the reply', () => {
   }
 
   it('requires separate presses even for the same address, and again on reload', async () => {
-    const { part, host } = examples[1];
+    const { part } = examples[1];
     const row = message({ parts: [part, part] });
     const { container, unmount } = await show([row]);
-    const gates = () => screen.getAllByRole('button', { name: `Show video from ${host}: ${part.title}` });
+    const gates = () => screen.getAllByRole('button', { name: `Play video from YouTube: ${part.title}` });
     expect(gates()).toHaveLength(2);
     await fireEvent.click(gates()[0]);
     expect(gates()).toHaveLength(1);
@@ -1627,6 +1629,34 @@ describe('Earlier', () => {
     history.back();
     expect(await screen.findByLabelText('Message')).toBeTruthy();
     expect(field().value).toBe('tomorrow');
+  });
+
+  it('stops the previous reply by its own id and keeps the draft when it ends', async () => {
+    const stop = vi.spyOn(chat, 'stop').mockResolvedValue(true);
+    chat.previous = [{ id: 51, session: 'past', telegram: false }];
+    const { container } = await show([message({ role: 'new', origin: 'telegram', parts: [] })]);
+    await type('still typing');
+    expect(screen.getByText('Nous is still answering in the previous conversation.')).toBeTruthy();
+    expect(container.querySelector('.reply')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Show' }).getAttribute('href')).toBe('#/chat/earlier/past');
+    await fireEvent.click(button('Stop'));
+    expect(stop).toHaveBeenCalledWith(51);
+    expect(screen.getByText(/still answering/)).toBeTruthy();
+    chat.previous = [];
+    await tick();
+    expect(screen.queryByText(/still answering/)).toBeNull();
+    expect(field().value).toBe('still typing');
+  });
+
+  it('shows an earlier Telegram reply without offering a Stop the server would refuse', async () => {
+    chat.previous = [{ id: 52, session: 'past', telegram: true }];
+    vi.spyOn(chat, 'earlier').mockResolvedValue({ conversations: [entry], more: false });
+    const read = vi.spyOn(chat, 'conversation').mockResolvedValue(page([running()]));
+    await show();
+    expect(screen.getByText(/previous conversation\. This reply is for Telegram/)).toBeTruthy();
+    expect(screen.queryByText('Stop')).toBeNull();
+    await fireEvent.click(screen.getByRole('link', { name: 'Show' }));
+    await vi.waitFor(() => expect(read).toHaveBeenCalledWith('past', expect.any(AbortSignal), undefined));
   });
 
   it('retries offline reads and pages only within the chosen session', async () => {
