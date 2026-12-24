@@ -1150,7 +1150,7 @@ class Settings(BaseSettings):
     # produce low-quality summaries (per F051.5 summarize_episode skip).
     abandoned_recovery_min_transcript_chars: int = Field(
         default=50,
-        description="Transcripts shorter than this many characters are not summarized.",
+        description="Transcripts shorter than this many characters are not summarized. Below 50 it counts as 50.",
     )
 
     # F060.1 (2026-05-05): fallback to plain `summary` when `transcript` is
@@ -1165,7 +1165,7 @@ class Settings(BaseSettings):
     )
     abandoned_recovery_min_summary_chars: int = Field(
         default=20,
-        description="A short summary shorter than this many characters is not used.",
+        description="A short summary shorter than this many characters is not used. Below 50 it counts as 50.",
     )
 
     # F060.2 (2026-05-05): mark truly unrecoverable episodes as abandoned.

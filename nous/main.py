@@ -909,8 +909,8 @@ async def _resume_owner_chat(heart: Any, session_monitor: Any | None) -> None:
     logged and never stops the start; the sleep's recovery then finds those sessions."""
     try:
         async with asyncio.timeout(30):
-            replies = await heart.chat_history.settle()
-            sessions = await heart.chat_history.open_sessions() if session_monitor is not None else []
+            replies = await heart.chat_transcript.settle()
+            sessions = await heart.chat_transcript.open_sessions() if session_monitor is not None else []
         now = datetime.now(UTC)
         for session_id, last in sessions:
             session_monitor.resume(session_id, heart.agent_id, max((now - last).total_seconds(), 0.0))

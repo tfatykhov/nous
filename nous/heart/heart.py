@@ -33,7 +33,7 @@ from nous.config import Settings
 from nous.events import Event, EventBus, emit_after_commit
 from nous.heart.admission import AdmissionConfig, AdmissionController
 from nous.heart.censors import CensorManager
-from nous.heart.chat_history import ChatHistory
+from nous.heart.chat_transcript import ChatTranscript
 from nous.heart.episodes import EpisodeManager
 from nous.heart.facts import FactDeactivationReason, FactManager
 from nous.heart.job_runs import JobRunReader
@@ -97,7 +97,7 @@ class Heart:
         self.agent_id = settings.agent_id
         self._embeddings = embedding_provider
         self._owns_embeddings = owns_embeddings
-        self.chat_history = ChatHistory(database, settings.agent_id)  # F127
+        self.chat_transcript = ChatTranscript(database, settings.agent_id)  # F127
 
         # F023: Construct admission controller if enabled
         admission_controller = None

@@ -58,7 +58,7 @@ nous/
 │   │   ├── censors.py          # Guardrail censors
 │   │   ├── censor_actions.py   # F031: Censor action executor (read-only tools)
 │   │   ├── working_memory.py   # Short-term scratch space
-│   │   ├── chat_history.py     # The owner's chat read back from heart.chat_messages after a restart (F127)
+│   │   ├── chat_transcript.py  # The owner's chat read back from heart.chat_messages after a restart (F127)
 │   │   ├── search.py           # Full-text + vector search
 │   │   ├── subtasks.py         # Subtask CRUD operations
 │   │   ├── owner_updates.py    # Companion updates, delivery preferences and notifications after commit (migration 165)

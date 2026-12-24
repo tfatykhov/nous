@@ -198,7 +198,7 @@ async def test_fallback_to_summary_when_transcript_missing():
     handler = _make_handler(settings, summarizer=summarizer)
 
     ep1 = uuid4()
-    plain_summary = "User asked about NOUS_MAX_TOKENS configuration"
+    plain_summary = "User asked about the NOUS_MAX_TOKENS configuration setting"
     factory = _make_session_cm(
         [(ep1, None, plain_summary, None)],
         update_rowcount=0,
@@ -227,7 +227,7 @@ async def test_fallback_disabled_skips_when_only_summary():
 
     ep1 = uuid4()
     factory = _make_session_cm(
-        [(ep1, None, "User asked about NOUS_MAX_TOKENS configuration", None)],
+        [(ep1, None, "User asked about the NOUS_MAX_TOKENS configuration setting", None)],
         update_rowcount=0,
     )
     handler._heart.db.session = MagicMock(side_effect=factory)
@@ -527,7 +527,7 @@ async def test_summary_only_recovery_is_not_handed_to_fact_extraction():
     bus, extractor = _bus_with_fact_extractor(settings)
     handler._bus = bus
 
-    factory = _make_session_cm([(uuid4(), None, "User asked about NOUS_MAX_TOKENS configuration", None)])
+    factory = _make_session_cm([(uuid4(), None, "User asked about the NOUS_MAX_TOKENS configuration setting", None)])
     handler._heart.db.session = MagicMock(side_effect=factory)
 
     sleep_stats: dict = {}

@@ -1,4 +1,4 @@
-"""F127: the owner's chat outlives a restart of the server (nous/heart/chat_history.py).
+"""F127: the owner's chat outlives a restart of the server (nous/heart/chat_transcript.py).
 
 A ``Process`` is what one run of the server holds: real brain, heart, cognitive layer, runner, chat, event bus, session
 monitor and summarizer on the shared database; only the model is faked. A second one with the same agent is a restart.
@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from itertools import groupby
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -23,6 +24,7 @@ from nous.api.owner_chat import OwnerChat
 from nous.api.runner import AgentRunner
 from nous.brain import Brain
 from nous.cognitive import CognitiveLayer
+from nous.cognitive.ledger_store import detail_text
 from nous.config import Settings
 from nous.events import EventBus
 from nous.handlers.chat_repair import _missing, repair
@@ -31,9 +33,10 @@ from nous.handlers.fact_extractor import FactExtractor
 from nous.handlers.session_monitor import SessionTimeoutMonitor
 from nous.handlers.sleep_handler import SleepHandler
 from nous.heart import Heart
-from nous.heart.chat_history import ChatTurn, transcript_lines
+from nous.heart.chat_transcript import ChatTurn, transcript_lines
 from nous.main import _resume_owner_chat
-from nous.storage.models import ChatMessage, Episode, Fact
+from nous.observability.tool_calls import REPLY_TEXT_MAX_CHARS, TRIGGER_TEXT_MAX_CHARS
+from nous.storage.models import AgentTurnLog, ChatMessage, Episode, Fact
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.postgres_only]
 
@@ -212,7 +215,7 @@ async def test_turns_are_read_whole_with_mentions_for_what_is_not_text(world):
     await put(p, "s", "current question", [], status="running")
     await put(p, "other", "elsewhere", "elsewhere")
 
-    turns = await p.heart.chat_history.turns("s")
+    turns = await p.heart.chat_transcript.turns("s")
 
     assert [(t.user, t.assistant, t.used_tools) for t in turns] == [
         (
@@ -231,9 +234,9 @@ async def test_another_agent_and_a_session_without_rows_give_nothing(world, db, 
     await put(p, "s", "Hello", "Hi")
     stranger = Process(db, mock_embeddings, f"other-{uuid4().hex}")
 
-    assert await stranger.heart.chat_history.turns("s") == []
-    assert await p.heart.chat_history.turns("goal-session") == []
-    assert await stranger.heart.chat_history.open_sessions() == []
+    assert await stranger.heart.chat_transcript.turns("s") == []
+    assert await p.heart.chat_transcript.turns("goal-session") == []
+    assert await stranger.heart.chat_transcript.open_sessions() == []
 
 
 async def test_what_a_closed_episode_holds_is_read_only_when_asked(world):
@@ -252,8 +255,8 @@ async def test_what_a_closed_episode_holds_is_read_only_when_asked(world):
         await s.commit()
     await put(p, "s", "New", "New reply")
 
-    assert [t.user for t in await p.heart.chat_history.turns("s")] == ["New"]
-    assert [t.user for t in await p.heart.chat_history.turns("s", whole=True)] == ["Old", "New"]
+    assert [t.user for t in await p.heart.chat_transcript.turns("s")] == ["New"]
+    assert [t.user for t in await p.heart.chat_transcript.turns("s", whole=True)] == ["Old", "New"]
 
 
 # ---- a restart -------------------------------------------------------------------------------------------------------
@@ -339,7 +342,7 @@ async def test_a_session_nobody_writes_in_again_still_ends_and_is_summarized(wor
     reflection = after.model.prompts[0]
     assert "Which soil do tomatoes like?" in reflection and "About ha" in reflection
     assert session not in after.monitor._last_activity
-    assert await after.heart.chat_history.open_sessions() == []
+    assert await after.heart.chat_transcript.open_sessions() == []
 
 
 async def test_an_open_session_is_left_until_its_idle_time_has_passed(world):
@@ -368,7 +371,9 @@ async def test_a_second_end_changes_nothing(world):
 
 
 async def test_a_failure_at_start_is_logged_without_text_and_does_not_stop_it(caplog):
-    heart = SimpleNamespace(chat_history=SimpleNamespace(settle=AsyncMock(side_effect=RuntimeError("private words"))))
+    heart = SimpleNamespace(
+        chat_transcript=SimpleNamespace(settle=AsyncMock(side_effect=RuntimeError("private words")))
+    )
 
     await _resume_owner_chat(heart, MagicMock())
 
@@ -377,9 +382,9 @@ async def test_a_failure_at_start_is_logged_without_text_and_does_not_stop_it(ca
 
 async def test_a_session_of_a_goal_is_not_looked_up(world):
     p = await world()
-    p.heart.chat_history.turns = AsyncMock()
+    p.heart.chat_transcript.turns = AsyncMock()
     await p.runner._get_or_create_conversation("subtask-1")
-    p.heart.chat_history.turns.assert_not_awaited()
+    p.heart.chat_transcript.turns.assert_not_awaited()
 
 
 async def test_the_carried_frame_still_comes_back_from_the_database(world):
@@ -397,6 +402,50 @@ async def test_the_carried_frame_still_comes_back_from_the_database(world):
     after.cognitive._carried_frame_for = spy
     assert await after.say("One") == await after.say("Two") == session
     assert seen == [True, False]
+
+
+async def test_a_restart_never_mixes_two_sessions_in_time(world):
+    """The chat screen takes the newest run of one session as the current conversation (nous/api/chat_history.py)."""
+
+    async def age(p: Process, minutes: int) -> None:
+        async with p.db.session() as s:
+            await s.execute(
+                update(ChatMessage)
+                .where(ChatMessage.agent_id == p.settings.agent_id)
+                .values(updated_at=ChatMessage.updated_at - timedelta(minutes=minutes))
+            )
+            await s.commit()
+
+    p = await world()
+    first = await p.say("One")
+    p = await world()
+    assert await p.say("Still one") == first
+
+    # "New chat", and the restart comes before the first session has ended.
+    p.chat._end = AsyncMock()
+    await p.chat.start_new("companion")
+    p = await world()
+    assert first in p.monitor._last_activity
+    second = await p.say("Two")
+    assert second != first
+
+    # An idle session, then a newer one: both still open at the restart.
+    await age(p, 31)
+    p = await world()
+    third = await p.say("Three")
+    p = await world()
+    assert {second, third} <= set(p.monitor._last_activity)
+    assert await p.say("Still three") == third
+    await p.monitor._check_timeouts()  # the older ones end, and that adds no message
+    assert not (await p.episode(second)).active and (await p.episode(third)).active
+
+    async with p.db.session() as s:
+        rows = await s.scalars(
+            select(ChatMessage.session_id)
+            .where(ChatMessage.agent_id == p.settings.agent_id, ChatMessage.role != "new")
+            .order_by(ChatMessage.id)
+        )
+        assert [session for session, _ in groupby(rows)] == [first, second, third]
 
 
 # ---- with the state a compaction saved -------------------------------------------------------------------------------
@@ -472,10 +521,10 @@ async def test_the_reader_does_not_scan_a_year_of_messages(world, monkeypatch):
     p = await world()
     await put(p, "old", "Old", "Old reply")
     await put(p, "new", "New", "New reply")
-    monkeypatch.setattr("nous.heart.chat_history.SCAN_ROWS", 2)
-    assert await p.heart.chat_history.turns("old") == []
-    assert len(await p.heart.chat_history.turns("new")) == 1
-    assert len(await p.heart.chat_history.turns("old", whole=True)) == 1
+    monkeypatch.setattr("nous.heart.chat_transcript.SCAN_ROWS", 2)
+    assert await p.heart.chat_transcript.turns("old") == []
+    assert len(await p.heart.chat_transcript.turns("new")) == 1
+    assert len(await p.heart.chat_transcript.turns("old", whole=True)) == 1
 
 
 # ---- repairing a session that ended with a part ----------------------------------------------------------------------
@@ -552,4 +601,103 @@ async def test_a_session_still_open_is_not_repaired(world):
     session = await p.say("Hello")
     extractor = FactExtractor(p.heart, p.settings, None, p.model)
     report = await repair(p.heart, p.summarizer, extractor, session, apply=True)
-    assert report["result"] == "skipped: not exactly one closed episode"
+    assert report["result"] == "skipped: still open, the server ends it"
+
+
+async def log_turn(p: Process, session_id: str, trigger: str, reply: str | None, *, ago_hours: float, **row) -> None:
+    """A turn as the turn log keeps it, through the recorder's own cut."""
+    at = datetime.now(UTC) - timedelta(hours=ago_hours)
+    values = {"parent_session_id": None, "work_kind": "conversation", "context_kind": "interactive", **row}
+    async with p.db.session() as s:
+        s.add(
+            AgentTurnLog(
+                id=uuid4(),
+                agent_id=p.settings.agent_id,
+                session_id=session_id,
+                trigger_text=detail_text(trigger, TRIGGER_TEXT_MAX_CHARS),
+                reply_text=reply and detail_text(reply, REPLY_TEXT_MAX_CHARS),
+                started_at=at,
+                ended_at=at + timedelta(minutes=1),
+                **values,
+            )
+        )
+        await s.commit()
+
+
+async def set_episode(p: Process, session_id: str, **values) -> None:
+    async with p.db.session() as s:
+        await s.execute(
+            update(Episode)
+            .where(Episode.agent_id == p.settings.agent_id, Episode.session_id == session_id)
+            .values(**values)
+        )
+        await s.commit()
+
+
+LONG = "Tomatoes like loose soil. " + "Mix in compost and wait. " * 80 + "Never water at noon."
+
+
+async def test_the_turn_log_fills_the_start_of_a_transcript_without_facts(world, monkeypatch):
+    p = await world()
+    monkeypatch.setattr(p.settings, "episode_chunks_enabled", True)
+    monkeypatch.setitem(SUMMARY, "candidate_facts", [{"subject": "x", "content": "x is y", "category": "concept"}])
+    held = f"User: How deep?\n\nAssistant: Let me see. {LONG}"
+    await open_episode(p, "s", ago_hours=60)
+    ended = datetime.now(UTC) - timedelta(hours=50)
+    await set_episode(p, "s", active=False, ended_at=ended, outcome="success", transcript=held)
+    await log_turn(p, "s", "Which soil?", LONG, ago_hours=60)
+    await log_turn(p, "s", "check", "a background turn", ago_hours=59, context_kind="background")
+    await log_turn(p, "s", "help", "a helper's turn", ago_hours=59, parent_session_id="other")
+    await log_turn(p, "s", "Are you there?", None, ago_hours=58)
+    await log_turn(p, "s", "How deep?", f"Let me see. {LONG}", ago_hours=51)
+
+    dry = await repair(p.heart, p.summarizer, None, "s", apply=False)
+    assert (dry["source"], dry["turns"], dry["missing_turns"], dry["shortened_turns"]) == ("turn log", 3, 2, 1)
+    assert p.model.prompts == [] and (await p.episode("s")).transcript == held
+
+    done = await repair(p.heart, p.summarizer, None, "s", apply=True)
+
+    assert done["result"] == "repaired" and done["chunks"] > 0 and "facts" not in done
+    after = await p.episode("s")
+    start, _, rest = after.transcript.partition("\n\nUser: Are you there?")
+    assert start.startswith("User: Which soil?\n\nAssistant: Tomatoes like loose soil.")
+    assert "[shortened: the middle of this message was not kept]" in start and start.endswith("Never water at noon.")
+    assert rest == f"\n\nAssistant: [no reply]\n\n{held}"  # what was stored stays whole
+    assert (after.title, after.outcome, after.ended_at) == ("Garden plan", "success", ended)
+    assert len(p.model.prompts) == 1
+    async with p.db.session() as s:
+        assert not list(await s.scalars(select(Fact).where(Fact.agent_id == p.settings.agent_id)))
+    again = await repair(p.heart, p.summarizer, None, "s", apply=True)
+    assert again["result"] == "skipped: nothing is missing" and again["missing_later"] == 0
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param({}, id="open"),
+        pytest.param({"active": False, "outcome": "abandoned", "ended_at": datetime(2026, 1, 5, tzinfo=UTC)}, id="old"),
+        pytest.param({"active": False, "outcome": "abandoned"}, id="abandoned without an end"),
+    ],
+)
+async def test_an_episode_without_a_transcript_becomes_a_normal_closed_one(world, state):
+    p = await world()
+    await open_episode(p, "s", ago_hours=60)
+    await set_episode(p, "s", summary="hi", **state)
+    await log_turn(p, "s", "Which soil do tomatoes like?", "Loose soil.", ago_hours=59)
+
+    assert (await repair(p.heart, p.summarizer, None, "s", apply=True))["result"] == "repaired"
+
+    after = await p.episode("s")
+    assert after.transcript == "User: Which soil do tomatoes like?\n\nAssistant: Loose soil."
+    assert (after.active, after.outcome) == (False, "partial")
+    assert after.structured_summary["title"] == "Garden plan"
+    assert 3600 <= after.duration_seconds <= 3700  # to the end of the last turn
+
+
+async def test_a_conversation_of_today_is_left_to_the_server(world):
+    p = await world()
+    await open_episode(p, "s", ago_hours=2)
+    await log_turn(p, "s", "Which soil?", "Loose soil.", ago_hours=1)
+    report = await repair(p.heart, p.summarizer, None, "s", apply=True)
+    assert report["result"] == "skipped: still open, the server ends it"
+    assert (await p.episode("s")).transcript is None

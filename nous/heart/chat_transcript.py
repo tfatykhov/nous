@@ -60,7 +60,7 @@ def transcript_lines(turns: Iterable[ChatTurn], max_chars: int) -> list[str]:
     return [line for t in turns for line in (f"User: {t.user[:max_chars]}", f"Assistant: {t.assistant[:max_chars]}")]
 
 
-class ChatHistory:
+class ChatTranscript:
     def __init__(self, db: Any, agent_id: str) -> None:
         self._db = db
         self._agent_id = agent_id

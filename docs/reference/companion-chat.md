@@ -47,6 +47,8 @@ again. Nothing tells a client when that is: offer a button that reads again.
 | `steps` | Reply progress as described below. Null while queued, on old messages and when no steps remain. |
 | `parts` | The message itself, in reading order. |
 
+A restart of the server does not end a session: when it goes on, Nous still knows what was said in it.
+
 Every field is always there; one without a value is null, and `parts` may be empty. A reply that breaks off (`stopped`,
 `failed`, `interrupted`) keeps the parts it had, up to the last few seconds. A "new chat" marker, and a reply with a
 card that was closed since:
@@ -357,7 +359,7 @@ The loop, while the chat is on the screen:
    while a read waits: that read then ends at once with the 403, and carries no messages.
 7. Connection lost, a timeout, a server restart, or any 5xx (also 503 `PROOF_NOT_CHECKED`), whatever its body: wait a
    moment (a second or two, growing) and read again with the same `seen`. After a restart no message stays `running`: a
-   reply that was cut off reads as `interrupted`. The session goes on: Nous still knows what was said in it.
+   reply that was cut off reads as `interrupted`.
 8. Stop the loop and end its read when the chat is not on the screen. When it is again, go on at step 2 (at step 1 if
    you have no `seen`).
 

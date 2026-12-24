@@ -98,7 +98,7 @@ from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
 from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.config import Settings, owner_sends_on
 from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
-from nous.heart.chat_history import ChatTurn
+from nous.heart.chat_transcript import ChatTurn
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -7389,7 +7389,7 @@ Rules:
         if is_background_session(session_id):
             return []
         try:
-            return list(await self._heart.chat_history.turns(session_id))
+            return list(await self._heart.chat_transcript.turns(session_id))
         except Exception as exc:
             logger.warning("F127: the owner's chat could not be read for a session (%s)", type(exc).__name__)
             return []

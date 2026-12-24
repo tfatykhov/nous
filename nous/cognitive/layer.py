@@ -43,7 +43,7 @@ from nous.cognitive.usage_tracker import UsageTracker
 from nous.config import Settings
 from nous.events import Event, EventBus, new_event_id
 from nous.heart.censor_actions import CensorActionExecutor
-from nous.heart.chat_history import ChatTurn, transcript_lines
+from nous.heart.chat_transcript import ChatTurn, transcript_lines
 from nous.heart.heart import Heart
 from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
 from nous.heart.schemas import EpisodeInput, FactInput, OpenThread, WorkingMemoryItem

@@ -1043,7 +1043,7 @@ def _message(
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
-    if turn is None and status in ("running", "interrupted"):  # ChatHistory.settle leaves the steps as they were
+    if turn is None and status in ("running", "interrupted"):  # ChatTranscript.settle leaves the steps as they were
         status = "interrupted"
         steps = interrupted(steps)
     elif status == "running":
