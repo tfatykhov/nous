@@ -1,10 +1,7 @@
 // F092.4: micro-app activity indicator — the pure part.
 //
-// Three components render "the agent is working" for a micro-app: the header
-// (live stamp + rail), the footer (pressed control) and every section
-// (dimming). They must agree on WHAT counts as working, so the definitions
-// live here, once, and each view imports them — the F092.2 lesson was that
-// two inline copies of the pendingAction freshness rule drift apart.
+// The work bar, list, footer lock and section dimming share the store's currentActivity.
+// A step is just the second line of a running action. It never proves that a card changed.
 //
 // Two sources of activity:
 //   - refresh / refine: synchronous transport calls the footer brackets in
@@ -27,6 +24,7 @@ export interface Activity {
   id: string;
   /** Epoch ms; elapsed time is measured from here. */
   startedAt: number;
+  label?: string;
   /** Identity of the begin, handed back by `store.beginActivity` so the
    *  footer that began a record can release THAT record and no other —
    *  a late response from a destroyed footer must not end what the
@@ -38,8 +36,7 @@ export interface Activity {
    *  ('stamp'), or the model patches for refresh / refine ('model' — the
    *  response names the outbox seq of its last envelope, see `seq`). The
    *  record is HELD from this epoch ms for at most HOLD_WAIT_MS; the store
-   *  ends it when it observes the arrival, a mounted footer ends it on
-   *  timeout. On the record, not in a component, so it survives remounts. */
+   *  ends it on arrival or timeout. On the record, not in a component, so it survives remounts. */
   holdSince?: number;
   holdFor?: 'stamp' | 'model';
   /** The last stamp identity the store had observed for this surface when
@@ -77,16 +74,20 @@ export function responseSeq(value: unknown): number | undefined {
   return typeof seq === 'number' && Number.isInteger(seq) && seq > 0 ? seq : undefined;
 }
 
-/** Present-tense verb the header shows next to the elapsed time. */
-export const ACTIVITY_VERBS: Record<ActivityKind, string> = {
-  refresh: 'refreshing',
-  refine: 'rethinking layout',
-  act: 'agent working',
-  send: 'sending',
-};
+export const DONE_FLASH_MS = 4000;
+export const SEND_DELAY_MS = 1000;
 
-/** How long the "updated just now" flash stays after a successful call. */
-export const DONE_FLASH_MS = 3000;
+export interface CardStep {
+  surfaceId: string;
+  taskId: string;
+  step: { kind: string; label: string } | null;
+}
+
+export function activityLabel(kind: ActivityKind, label?: string): string {
+  if (kind === 'refresh') return 'Refreshing';
+  if (kind === 'refine') return 'Rethinking the layout';
+  return label || (kind === 'send' ? 'Sending' : 'Updating the card');
+}
 
 /** What a successful HTTP response promises — the pendingAction stamp for
  *  an agent action, the model patches for refresh / refine — arrives on a

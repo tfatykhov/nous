@@ -1544,3 +1544,83 @@ async def test_notify_text_becomes_the_ping_body(service, monkeypatch) -> None:
     # _schedule_bg keeps strong refs in _pending_tasks; drain them.
     await asyncio.gather(*list(service._pending_tasks))
     assert sent == [("dag · approve", sid, "dag · approve\nSend it?")]
+
+
+@pytest.mark.parametrize("outcome", ["done", "failed", "cancelled"])
+async def test_live_card_step_is_only_for_the_running_tool(service, no_lag, db, a2ui_settings, outcome):
+    import json
+    from types import SimpleNamespace
+
+    from nous.a2ui.transport import stream_events
+    from nous.api.execution_context import ExecutionContext
+    from nous.api.tools import ToolDispatcher
+
+    sid = await service.push_built(approval_gate(APPROVAL_PARAMS))
+    task = uuid.uuid4()
+    meta = {"pendingAction": {"id": "check", "subtask_id": str(task)}, "composedAt": "2026-01-01T00:00:00Z"}
+    await service.update_data(sid, "/meta", meta)
+    before = await service.snapshot(sid)
+    seq = await service.latest_seq()
+    ready, finish = asyncio.Event(), asyncio.Event()
+
+    async def search(query):
+        ready.set()
+        await finish.wait()
+        return {"content": [{"type": "text", "text": "private reply"}], "is_error": outcome == "failed"}
+
+    dispatcher = ToolDispatcher()
+    dispatcher.action_step = service.action_step
+    dispatcher.register("web_search", search, {"name": "web_search", "input_schema": {"type": "object"}})
+    subtask = SimpleNamespace(id=task, metadata_={"a2ui_surface_id": sid})
+    context = ExecutionContext.for_subtask(subtask, "test-session")
+    call = asyncio.create_task(dispatcher.dispatch("web_search", {"query": "private query"}, context=context))
+    await asyncio.wait_for(ready.wait(), 2)
+    # A client joining mid-tool gets current state. A new process knows nothing of the live step.
+    restarted = SurfaceService(db, a2ui_settings)
+    assert restarted.subscribe().empty()
+    frames = stream_events(service, since=seq, ping_interval=5)
+    try:
+        frame = await asyncio.wait_for(anext(frames), 2)
+        assert frame.startswith("event: cardStep\ndata: ")
+        assert json.loads(frame.split("data: ")[1]) == {
+            "surfaceId": sid,
+            "taskId": str(task),
+            "step": {"kind": "search", "label": "Searching the web"},
+        }
+        if outcome == "cancelled":
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        else:
+            finish.set()
+            assert (await call)[1] == (outcome == "failed")
+        cleared = await asyncio.wait_for(anext(frames), 3)
+        assert cleared.startswith("event: cardStep\ndata: ")
+        assert json.loads(cleared.split("data: ")[1])["step"] is None
+        assert service.subscribe().empty()
+        assert await service.latest_seq() == seq
+        assert await service.snapshot(sid) == before
+    finally:
+        finish.set()
+        await frames.aclose()
+
+
+async def test_live_steps_coalesce_per_task_and_contain_only_chat_words(service):
+    from nous.api.chat_steps import card_step
+
+    q = service.subscribe()
+    assert card_step("unrecognized_private_name") == {"kind": "other", "label": "Nous is working"}
+    assert card_step("mcp__private__call") == {"kind": "service", "label": "Using a connected service"}
+    service.action_step("first", "one", card_step("web_search"))
+    service.action_step("first", "one", None)
+    service.action_step("first", "one", card_step("bash"))
+    service.action_step("first", "one", card_step("web_fetch"))
+    service.action_step("second", "two", card_step("read_file"))
+    assert q.qsize() == 2
+    assert q.get_nowait()[1]["step"]["kind"] == "search"
+    assert q.get_nowait()[1]["step"]["kind"] == "file"
+    assert q.empty()
+    seq, last = await asyncio.wait_for(q.get(), 2)
+    assert seq is None
+    assert last == {"surfaceId": "first", "taskId": "one", "step": {"kind": "page", "label": "Reading a web page"}}
+    assert q.empty()

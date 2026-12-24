@@ -17,7 +17,7 @@ export function formatFreshness(
   const composedMs = Date.parse(composedAtIso);
   if (Number.isNaN(composedMs)) {
     // A stamp we cannot parse is worse than stale — say so, amber.
-    return { label: 'composed at unknown time', stale: true };
+    return { label: 'Update time unknown', stale: true };
   }
   const ageS = Math.max(0, (nowMs - composedMs) / 1000);
   const stale = ageS >= (staleAfterS > 0 ? staleAfterS : DEFAULT_STALE_AFTER_S);
@@ -34,5 +34,5 @@ export function formatFreshness(
   const composed = new Date(composedMs);
   const hh = String(composed.getUTCHours()).padStart(2, '0');
   const mm = String(composed.getUTCMinutes()).padStart(2, '0');
-  return { label: `composed ${hh}:${mm} UTC · ${ago}`, stale };
+  return { label: `Updated ${hh}:${mm} UTC · ${ago}`, stale };
 }

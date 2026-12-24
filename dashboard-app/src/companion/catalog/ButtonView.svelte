@@ -42,7 +42,7 @@
   const failures = $derived(runChecks(comp.checks as CheckRule[] | undefined, ctx));
   const variant = $derived(typeof comp.variant === 'string' ? comp.variant : 'default');
 
-  async function onClick() {
+  async function onClick(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
     error = store.justMoved();
     notice = '';
     if (error) return;
@@ -66,16 +66,20 @@
     }
     busy = true;
     const id = surfaceId; // the prop moves on if another card opens during the wait
-    const token = store.beginActivity(id, 'send', comp.id);
+    const token = store.beginActivity(id, 'send', comp.id, event.currentTarget.textContent?.trim());
+    let problem = '';
     try {
       const result = await transport.postAction(id, action.event.name, comp.id, resolved);
-      if (!result.ok) error = result.message || 'action failed';
+      if (store.visibleActivity(id, Date.now())?.token === token) {
+        if (result.ok) store.endActivityIf(id, token, true);
+        else problem = result.message || 'The action failed.';
+      } else if (!result.ok) error = result.message || 'action failed';
       else {
         notice = result.message || 'Done';
         store.noticeOwner[noticeGroup] = comp.id;
       }
     } finally {
-      store.endActivityIf(id, token, false);
+      store.endActivityIf(id, token, false, problem);
       busy = false;
     }
   }

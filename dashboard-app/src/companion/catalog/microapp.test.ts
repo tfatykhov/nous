@@ -9,6 +9,7 @@ import TimelineView from './TimelineView.svelte';
 import ModalView from './ModalView.svelte';
 import { store } from '../store.svelte';
 import { transport } from '../transport';
+import CardWork from '../CardWork.svelte';
 import { HOLD_WAIT_MS } from '../activity';
 
 // F092.1 micro-app adapter tests. Same harness discipline as phase2.test.ts:
@@ -192,7 +193,8 @@ describe('AppFooterView', () => {
     });
 
     expect((getByText('Rebalance') as HTMLButtonElement).disabled).toBe(false);
-    expect(container.querySelector('.stale')?.textContent).toContain('no update');
+    expect(container.querySelector('.stale')).toBeNull();
+    expect(render(CardWork, { props: { surfaceId: SURFACE } }).container.textContent).toContain('No update came');
   });
 
   it('derives the stale window from the stamp timeout_s, not a hardcoded client value', () => {
@@ -217,7 +219,8 @@ describe('AppFooterView', () => {
       actionError: 'Rebalance: the action failed',
     });
 
-    expect(container.querySelector('.err')?.textContent).toContain('the action failed');
+    expect(container.querySelector('.err')).toBeNull();
+    expect(render(CardWork, { props: { surfaceId: SURFACE } }).container.textContent).toContain('the action failed');
   });
 
   it('refine button calls app.refine with the option id over the RPC channel', async () => {
@@ -271,7 +274,7 @@ describe('AppFooterView', () => {
     vi.useRealTimers();
   });
 
-  it('paints a rejected call inline and stays interactive', async () => {
+  it('shows a rejected call once in the bar and stays interactive', async () => {
     vi.spyOn(transport, 'callAgentFunction').mockResolvedValue({
       ok: false,
       message: 'too many calls; slow down',
@@ -281,7 +284,9 @@ describe('AppFooterView', () => {
     await fireEvent.click(getByText('refresh'));
     await settle();
 
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('too many calls');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    const bar = render(CardWork, { props: { surfaceId: SURFACE } });
+    expect(bar.container.querySelector('.failed')?.textContent).toContain('too many calls');
     expect((getByText('refresh') as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -554,86 +559,78 @@ describe('TimelineView', () => {
 // ---------------------------------------------------------------------------
 
 describe('activity indicator', () => {
-  const header = {
-    id: 'header',
-    component: 'AppHeader',
-    title: 'T',
-    composedAt: { path: '/meta/composedAt' },
-    staleAfterS: 3600,
-  };
-
-  function renderHeader(meta: Record<string, unknown> = {}) {
+  function renderWork(meta: Record<string, unknown> = {}) {
     seedSurface({ meta: { composedAt: new Date().toISOString(), ...meta } });
-    return render(AppHeaderView, { props: { surfaceId: SURFACE, comp: header } });
+    return render(CardWork, { props: { surfaceId: SURFACE } });
   }
 
-  it('an in-flight refresh turns the stamp into a live status and shows the rail', async () => {
-    const { container } = renderHeader();
+  it('a refresh shows one live announcement, a running clock and a track', async () => {
+    const { container } = renderWork();
     // The live region exists BEFORE anything happens (a region inserted
     // together with its first message is not reliably announced) and
     // starts silent.
     const live = container.querySelector('[role="status"]')!;
     expect(live.getAttribute('aria-live')).toBe('polite');
     expect(live.textContent).toBe('');
-    expect(container.querySelector('.rail')).toBeNull();
+    expect(container.querySelector('.track')).toBeNull();
 
     store.beginActivity(SURFACE, 'refresh', 'refresh');
     await tick();
 
-    const stamp = container.querySelector('.stamp.working')!;
-    expect(stamp.textContent).toContain('refreshing');
+    const stamp = container.querySelector('.work-bar.working')!;
+    expect(stamp.textContent).toContain('Refreshing');
     expect(stamp.textContent).toMatch(/[0-9]+s/);
-    expect(container.querySelector('.rail')).not.toBeNull();
+    expect(container.querySelector('.track')).not.toBeNull();
     // The transition is announced once, by the same persistent region; the
     // ticking elapsed value is outside it, and the visible stamp is hidden
     // from assistive tech so the words are not read twice.
     expect(container.querySelector('[role="status"]')).toBe(live);
-    expect(live.textContent).toBe('refreshing');
+    expect(live.textContent).toBe('Refreshing. Nous is working');
     expect(live.querySelector('.elapsed')).toBeNull();
-    expect(stamp.getAttribute('aria-hidden')).toBe('true');
+    expect(stamp.querySelector('.elapsed')?.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('a refine names what is happening, and success flashes then returns the stamp', async () => {
-    const { container } = renderHeader();
+    const { container } = renderWork();
     store.beginActivity(SURFACE, 'refine', 'blockers');
     await tick();
-    expect(container.querySelector('.stamp.working')?.textContent).toContain('rethinking layout');
+    expect(container.querySelector('.work-bar.working')?.textContent).toContain('Rethinking the layout');
 
     store.endActivity(SURFACE, true);
     await tick();
-    expect(container.querySelector('.rail')).toBeNull();
-    expect(container.querySelector('.stamp.done')?.textContent).toContain('updated just now');
-    expect(container.querySelector('[role="status"]')?.textContent).toBe('updated just now');
+    expect(container.querySelector('.track')).toBeNull();
+    expect(container.querySelector('.work-bar.done')?.textContent).toContain('Updated');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('Updated');
 
     // A failed call must not claim an update.
     store.beginActivity(SURFACE, 'refresh', 'refresh');
     store.endActivity(SURFACE, false);
     await tick();
-    expect(container.querySelector('.stamp.done')).toBeNull();
+    expect(container.querySelector('.work-bar.done')).toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toBe('');
   });
 
-  it('a fresh agent-action stamp is "agent working" with elapsed time only, and goes amber when stale', async () => {
+  it('a fresh agent-action stamp is "Rebalance" with elapsed time only, and reports a missing update when stale', async () => {
     const at = new Date(Date.now() - 125_000).toISOString();
-    const { container } = renderHeader({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
-    const stamp = container.querySelector('.stamp.working')!;
-    expect(stamp.textContent).toContain('agent working');
+    const { container } = renderWork({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
+    const stamp = container.querySelector('.work-bar.working')!;
+    expect(stamp.textContent).toContain('Rebalance');
     expect(stamp.textContent).toContain('2m 0');
     expect(stamp.textContent).not.toContain('of');
-    expect(container.querySelector('.rail')).not.toBeNull();
+    expect(container.querySelector('.track')).not.toBeNull();
 
     cleanup();
     const staleAt = new Date(Date.now() - 10 * 60_000).toISOString();
-    const stale = renderHeader({ pendingAction: { id: 'rebalance', label: 'Rebalance', at: staleAt } });
-    expect(stale.container.querySelector('.rail')).toBeNull();
-    expect(stale.container.querySelector('.stamp.stale')?.textContent).toContain('no update after 5m');
-    expect(stale.container.querySelector('[role="status"]')?.textContent).toContain('no update after 5m');
+    const stale = renderWork({ pendingAction: { id: 'rebalance', label: 'Rebalance', at: staleAt } });
+    expect(stale.container.querySelector('.track')).toBeNull();
+    expect(stale.container.querySelector('.work-bar.failed')?.textContent).toContain('No update came');
+    expect(stale.container.querySelector('[role="status"]')?.textContent).toContain('No update came');
   });
 
   it('an agent action completes when the app is recomposed after the tap', async () => {
     const at = new Date(Date.now() - 5_000).toISOString();
-    const { container } = renderHeader({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
-    expect(container.querySelector('.stamp.working')).not.toBeNull();
+    const { container } = renderWork({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
+    expect(container.querySelector('.work-bar.working')).not.toBeNull();
 
     // The recompose replaces /meta wholesale: the stamp is gone AND
     // composedAt has moved past the tap.
@@ -642,27 +639,27 @@ describe('activity indicator', () => {
       updateDataModel: { surfaceId: SURFACE, path: '/meta', value: { composedAt: new Date().toISOString() } },
     } as never);
     await tick();
-    expect(container.querySelector('.stamp.done')?.textContent).toContain('updated just now');
-    expect(container.querySelector('[role="status"]')?.textContent).toBe('updated just now');
+    expect(container.querySelector('.work-bar.done')?.textContent).toContain('Updated');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('Updated');
   });
 
   it('a late recompose after the stamp went stale still counts as the update', async () => {
     const at = new Date(Date.now() - 10 * 60_000).toISOString();
-    const { container } = renderHeader({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
-    expect(container.querySelector('.stamp.stale')).not.toBeNull();
+    const { container } = renderWork({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
+    expect(container.querySelector('.work-bar.failed')).not.toBeNull();
 
     store.apply(null, {
       version: 'v1.0',
       updateDataModel: { surfaceId: SURFACE, path: '/meta', value: { composedAt: new Date().toISOString() } },
     } as never);
     await tick();
-    expect(container.querySelector('.stamp.done')?.textContent).toContain('updated just now');
+    expect(container.querySelector('.work-bar.done')?.textContent).toContain('Updated');
   });
 
   it('completion survives the dedup replacement that destroys and remounts the header', async () => {
     const at = new Date(Date.now() - 5_000).toISOString();
-    const header0 = renderHeader({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
-    expect(header0.container.querySelector('.stamp.working')).not.toBeNull();
+    const header0 = renderWork({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
+    expect(header0.container.querySelector('.work-bar.working')).not.toBeNull();
     expect(store.tappedAt[SURFACE]).toBe(Date.parse(at));
 
     // service.py delivers a successful recompose as deleteSurface +
@@ -684,15 +681,15 @@ describe('activity indicator', () => {
         metadata: { extensions: { com_nous_nonce: 'rotated-nonce' } },
       },
     } as never);
-    const header1 = render(AppHeaderView, { props: { surfaceId: SURFACE, comp: header } });
+    const header1 = render(CardWork, { props: { surfaceId: SURFACE } });
     await tick();
-    expect(header1.container.querySelector('.stamp.done')?.textContent).toContain('updated just now');
+    expect(header1.container.querySelector('.work-bar.done')?.textContent).toContain('Updated');
     expect(store.tappedAt[SURFACE]).toBeUndefined();
   });
 
   it('a recompose that lands while the app is off screen is timestamped on arrival, not on the next mount', async () => {
     const at = new Date(Date.now() - 5_000).toISOString();
-    renderHeader({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
+    renderWork({ pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 } });
     // The user focuses another surface: this header is unmounted.
     cleanup();
 
@@ -711,20 +708,20 @@ describe('activity indicator', () => {
     expect(store.doneAt[SURFACE]).toBeGreaterThan(Date.now() - 1_000);
     expect(store.tappedAt[SURFACE]).toBeUndefined();
 
-    // … so coming back later finds an ordinary stamp, not "updated just now".
+    // … so coming back later finds an ordinary stamp, not "Updated".
     store.doneAt[SURFACE] -= 60_000;
-    const { container } = render(AppHeaderView, { props: { surfaceId: SURFACE, comp: header } });
-    expect(container.querySelector('.stamp.done')).toBeNull();
+    const { container } = render(CardWork, { props: { surfaceId: SURFACE } });
+    expect(container.querySelector('.work-bar.done')).toBeNull();
   });
 
   it('a failed agent action never reads as updated: the watcher clears the stamp without recomposing', async () => {
     const composedAt = new Date(Date.now() - 60_000).toISOString();
     const at = new Date(Date.now() - 5_000).toISOString();
-    const { container } = renderHeader({
+    const { container } = renderWork({
       composedAt,
       pendingAction: { id: 'rebalance', label: 'Rebalance', at, timeout_s: 300 },
     });
-    expect(container.querySelector('.stamp.working')).not.toBeNull();
+    expect(container.querySelector('.work-bar.working')).not.toBeNull();
 
     // actions.py clears the stamp FIRST and writes actionError in a second
     // envelope. Neither state is a success: composedAt never moved.
@@ -733,19 +730,18 @@ describe('activity indicator', () => {
       updateDataModel: { surfaceId: SURFACE, path: '/meta/pendingAction', value: null },
     } as never);
     await tick();
-    expect(container.querySelector('.stamp.working')).toBeNull();
-    expect(container.querySelector('.rail')).toBeNull();
-    expect(container.querySelector('.stamp.done')).toBeNull();
+    expect(container.querySelector('.work-bar.working')).toBeNull();
+    expect(container.querySelector('.track')).toBeNull();
+    expect(container.querySelector('.work-bar.done')).toBeNull();
 
     store.apply(null, {
       version: 'v1.0',
       updateDataModel: { surfaceId: SURFACE, path: '/meta/actionError', value: 'Rebalance: the action failed' },
     } as never);
     await tick();
-    expect(container.querySelector('.stamp.done')).toBeNull();
-    expect(container.querySelector('[role="status"]')?.textContent).toBe('');
-    // The ordinary freshness stamp is back — a minute-old compose, not "just now".
-    expect(container.querySelector('.stamp')?.textContent).not.toContain('just now');
+    expect(container.querySelector('.work-bar.done')).toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Rebalance: the action failed');
+    expect(container.querySelector('.work-bar.failed')).not.toBeNull();
   });
 
   it('the pressed refresh control carries a spinner and a present-tense label while its call runs', async () => {
@@ -1260,7 +1256,8 @@ describe('activity indicator', () => {
     expect(store.doneAt[SURFACE]).toBeUndefined();
     expect((getByText('Go') as HTMLButtonElement).disabled).toBe(false);
     expect((getByText('refresh') as HTMLButtonElement).disabled).toBe(false);
-    expect(container.textContent).toContain('Go: the action failed');
+    expect(container.textContent).not.toContain('Go: the action failed');
+    expect(render(CardWork, { props: { surfaceId: SURFACE } }).container.textContent).toContain('Go: the action failed');
   });
 
   it('a footer destroyed while its POST is in flight releases its record; the late response resurrects nothing and clobbers no successor', async () => {

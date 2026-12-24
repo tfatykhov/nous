@@ -42,22 +42,26 @@ async def _provider(url: str, limit: int = VIDEO_BYTES) -> bytes | None:
     return response.content if response.status_code == 200 else None
 
 
-async def _video_bytes(key: str) -> bytes | None:
+async def _video_bytes(key: str) -> tuple[bytes | None, bool]:
     provider, video_id = key.split("-", 1)
     if provider == "youtube":
         base = f"https://i.ytimg.com/vi/{video_id}/"
-        return await _provider(base + "maxresdefault.jpg") or await _provider(base + "mqdefault.jpg")
+        for name in ("maxresdefault", "sddefault", "mqdefault"):
+            raw = await _provider(f"{base}{name}.jpg")
+            if raw:
+                return raw, name == "sddefault"
+        return None, False
 
     info = await _provider(f"https://vimeo.com/api/oembed.json?url=https%3A%2F%2Fvimeo.com%2F{video_id}", 64_000)
     if not info:
-        return None
+        return None, False
     url = json.loads(info)["thumbnail_url"]
     if not isinstance(url, str) or not url.isprintable() or "\\" in url:
-        return None
+        return None, False
     parsed = urlsplit(url)
     if parsed.scheme != "https" or parsed.netloc != "i.vimeocdn.com":
-        return None
-    return await _provider(url)
+        return None, False
+    return await _provider(url), False
 
 
 class MediaPreviews:
@@ -110,8 +114,8 @@ class MediaPreviews:
         with self._writes:
             self._trim(CACHE_BYTES, before)
 
-    def _store(self, key: str, raw: bytes) -> tuple[bytes, int, int]:
-        data, width, height = preview_jpeg(raw, video=not key.startswith("picture-"))
+    def _store(self, key: str, raw: bytes, *, crop_sd: bool = False) -> tuple[bytes, int, int]:
+        data, width, height = preview_jpeg(raw, video=not key.startswith("picture-"), crop_sd=crop_sd)
         with self._writes:
             self.files.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.root.mkdir(mode=0o700, exist_ok=True)
@@ -162,9 +166,9 @@ class MediaPreviews:
                 return cached
             async with self._slots:
                 async with asyncio.timeout(8):
-                    raw = await _video_bytes(key)
+                    raw, crop_sd = await _video_bytes(key)
                 if raw:
-                    data, _, _ = await asyncio.to_thread(self._store, key, raw)
+                    data, _, _ = await asyncio.to_thread(self._store, key, raw, crop_sd=crop_sd)
                     return data
         except (safe_fetch.FetchUnavailable, TimeoutError):
             retry = 60

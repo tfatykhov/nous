@@ -3,6 +3,7 @@ import { render, fireEvent, cleanup } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import AppFooterView from './catalog/AppFooterView.svelte';
 import MemoryGraphView from './catalog/MemoryGraphView.svelte';
+import CardWork from './CardWork.svelte';
 import Companion from './Companion.svelte';
 import Renderer from './Renderer.svelte';
 import { store, SurfaceStore } from './store.svelte';
@@ -166,6 +167,7 @@ describe('a press right after the change is not sent', () => {
         comp: { id: 'footer', component: 'AppFooter', agentActions: [{ id: 'go', label: 'Go' }] },
       },
     });
+    const work = render(CardWork, { props: { surfaceId: SURFACE } }).container;
     let seq = 0;
     for (const press of ['Go', 'refresh', 'sure? close']) {
       if (press === 'sure? close') await fireEvent.click(getByText('close'));
@@ -179,7 +181,8 @@ describe('a press right after the change is not sent', () => {
       if (press === 'sure? close') await fireEvent.click(getByText('close'));
       await fireEvent.click(getByText(press));
       await settle();
-      expect(getByRole('alert').textContent, press).toBe('sent');
+      const reason = press === 'sure? close' ? getByRole('alert') : work.querySelector('.failed .words span');
+      expect(reason?.textContent, press).toBe('sent');
       expect(post.mock.calls.length + call.mock.calls.length, press).toBe(seq);
     }
   });

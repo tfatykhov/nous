@@ -13,9 +13,11 @@
 // events synchronously.
 
 import { store } from './store.svelte';
+import type { CardStep } from './activity';
 
 export interface StreamHandlers {
   onA2ui(seq: number | null, envelope: unknown): void;
+  onCardStep(data: CardStep): void;
   onControl(data: { type: string }): void;
   onError(): void;
   /** Fires when the SSE connection actually OPENS — construction is not
@@ -36,6 +38,7 @@ const defaultStreamFactory: StreamFactory = (url, handlers) => {
     const seq = e.lastEventId ? Number(e.lastEventId) : null;
     handlers.onA2ui(seq, JSON.parse(e.data));
   });
+  es.addEventListener('cardStep', (e: MessageEvent) => handlers.onCardStep(JSON.parse(e.data)));
   es.addEventListener('control', (e: MessageEvent) => {
     handlers.onControl(JSON.parse(e.data));
   });
@@ -147,6 +150,7 @@ export class Transport {
           this.received++;
           store.apply(seq, envelope as never);
         },
+        onCardStep: (data) => store.cardStep(data),
         onControl: (data) => {
           if (data.type === 'resync') void this.reconnect();
         },
@@ -180,6 +184,7 @@ export class Transport {
           // oauth2-proxy expired-session case, where auto-reconnect
           // would chase a login redirect forever.)
           store.connection = 'error';
+          store.cardSteps = {};
           this.stream?.close();
           this.stream = null;
           this.cycleLater();

@@ -233,11 +233,14 @@ on that item authorizes the client to contact the player or original site. Ask a
   or `vimeo-` plus 1–12 ASCII digits. Never send the full address or title in this request. Use the same proof
   as for card reads. Reserve a 16:9 button and load its picture near the viewport. On a cache miss Nous asks
   YouTube's image host, or asks Vimeo for the thumbnail address and reads it only from `i.vimeocdn.com`.
+  For YouTube, Nous tries the maximum resolution, SD and medium thumbnails in order. It crops only
+  the SD image to the middle 16:9 before saving. Clients use the returned picture as is.
   A press opens the usual fixed embed. Keep “Play video from YouTube” or “Play video from Vimeo” followed by
   the title as the accessible name. Direct MP4 and WebM files still wait behind a button naming the host.
 - A chat picture can include `"preview": {"key": "picture-<32 lowercase hex digits>", "width": 640, "height": 480}`.
   Both dimensions are positive integers in pixels, at most 1568. When the tool runs in the app, Nous can fetch
-  the original once under that turn's `web_fetch` permissions. If refused or unsuccessful the field is absent.
+  the original once under that turn's `web_fetch` permissions. Telegram turns send links without a picture fetch.
+  If refused or unsuccessful the field is absent.
   Use chat proof to read this key. A read never contacts the original site. Show the JPEG at its own aspect
   ratio, within the reply width and 340 px high on web. Open the same JPEG in the viewer on a press.
   Keep a separate link to the original. Missing or invalid metadata keeps the “Show picture from” button.
@@ -282,6 +285,13 @@ scale, dimensions and colours. A chart stays at its position in the reply, even 
 - Offer a numeric table for each chart. Show it immediately if a plot cannot be drawn. The
   [shared cases](../../tests/fixtures/chat/charts.json) include the expected part or input error, text table,
   Telegram result, English screen reader sentence and rounded axis values in ascending order.
+
+## Work on an open app card
+
+For a card opened inside a reply, use the same [card stream and pending action
+rules](../features/F092.2-agent-actions.md#live-card-steps) as in Cards. Its
+`cardStep` events are separate from the reply's saved steps. Keep the bar
+inside the card above the composer, and below any open dialog.
 
 ## Reply progress
 

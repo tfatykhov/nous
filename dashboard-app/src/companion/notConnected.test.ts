@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, fireEvent, cleanup } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import CardWork from './CardWork.svelte';
 import Companion from './Companion.svelte';
 import Renderer from './Renderer.svelte';
 import { store } from './store.svelte';
@@ -56,18 +57,23 @@ describe('a press while the stream is not open', () => {
     const { container, getByText, queryAllByRole } = render(Renderer, {
       props: { surfaceId: SURFACE, componentId: 'root' },
     });
+    const work = render(CardWork, { props: { surfaceId: SURFACE } }).container;
     const alerts = () => queryAllByRole('alert').map((a) => a.textContent);
 
     await fireEvent.click(getByText('Approve'));
     await fireEvent.click(container.querySelector('g.node')!);
     await fireEvent.click(getByText('Go'));
     await settle();
-    expect(alerts()).toEqual([SENTENCE, SENTENCE, SENTENCE]);
+    expect(alerts()).toEqual([SENTENCE, SENTENCE]);
+    expect(work.querySelector('.failed .words span')?.textContent).toBe(SENTENCE);
+    await fireEvent.click(work.querySelector('button')!);
     await fireEvent.click(getByText('refresh'));
     await settle();
+    expect(work.querySelector('.failed .words span')?.textContent).toBe(SENTENCE);
     await fireEvent.click(getByText('close'));
     await fireEvent.click(getByText('sure? close'));
     await settle();
+    expect(work.querySelector('.failed')).toBeNull();
     expect(alerts()).toEqual([SENTENCE, SENTENCE, SENTENCE]);
     expect(sent).not.toHaveBeenCalled();
 

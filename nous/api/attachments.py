@@ -140,7 +140,7 @@ def open_picture(raw: bytes, media_type: str):
     return image
 
 
-def _scaled_jpeg(image, limit: int) -> tuple[bytes, int, int]:
+def _scaled_jpeg(image, limit: int, *, crop_sd: bool = False) -> tuple[bytes, int, int]:
     """Decode the first frame, orient it and copy only its pixels into a fresh JPEG."""
     from PIL import Image, ImageOps
 
@@ -153,13 +153,19 @@ def _scaled_jpeg(image, limit: int) -> tuple[bytes, int, int]:
     picture = scale_greyscale(ImageOps.exif_transpose(image), Image)
     if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
         picture = _on_white(picture.convert("RGBA"), Image)
+    if crop_sd:
+        # YouTube's SD thumbnail contains a widescreen picture centered inside a 4:3 frame.
+        height = max(1, picture.width * 9 // 16)
+        if height < picture.height:
+            top = (picture.height - height) // 2
+            picture = picture.crop((0, top, picture.width, top + height))
     clean = Image.frombytes("RGB", picture.size, picture.convert("RGB").tobytes())
     out = io.BytesIO()
     clean.save(out, "JPEG", quality=85)
     return out.getvalue(), clean.width, clean.height
 
 
-def preview_jpeg(raw: bytes, *, video: bool) -> tuple[bytes, int, int]:
+def preview_jpeg(raw: bytes, *, video: bool, crop_sd: bool = False) -> tuple[bytes, int, int]:
     """Use the upload checks plus the tighter pixel budget for outside images. Always re-encode."""
     from nous.mcp_client.images import LONG_EDGE, PIXELS_MAX
 
@@ -169,7 +175,7 @@ def preview_jpeg(raw: bytes, *, video: bool) -> tuple[bytes, int, int]:
     with open_picture(raw, media) as image:
         if image.width * image.height > PIXELS_MAX:
             raise ValueError("Too many pixels")
-        return _scaled_jpeg(image, 1280 if video else LONG_EDGE)
+        return _scaled_jpeg(image, 1280 if video else LONG_EDGE, crop_sd=crop_sd)
 
 
 def _model_picture(att: Attachment) -> dict:
