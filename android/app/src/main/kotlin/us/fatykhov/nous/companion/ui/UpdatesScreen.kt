@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,16 +54,33 @@ import us.fatykhov.nous.companion.data.AppGraph
 import java.time.Instant
 import java.time.LocalDate
 
-/** The day of [update] where the device is, or null for a time that cannot be read. */
+/** The day of a moment (ISO 8601) where the device is, or null for one that cannot be read. */
 @Composable
-private fun dayOf(update: Update): LocalDate? = ActivityRules.parseIsoMs(update.createdAt)?.let { Instant.ofEpochMilli(it).atZone(LocalZone.current).toLocalDate() }
+internal fun dayOf(at: String): LocalDate? = ActivityRules.parseIsoMs(at)?.let { Instant.ofEpochMilli(it).atZone(LocalZone.current).toLocalDate() }
 
 /** A tablet shows the list for days. */
 @Composable
-private fun today(): LocalDate {
+internal fun today(): LocalDate {
     val zone = LocalZone.current; val life = LocalLifecycleOwner.current
     val today by produceState(LocalDate.now(zone), zone, life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { value = LocalDate.now(zone); delay(30_000) } } }
     return today
+}
+
+/** The [rows] in one block for each of their [days], under its name. */
+internal fun <T> LazyListScope.byDay(rows: List<T>, days: List<LocalDate?>, today: LocalDate, key: (T) -> Any, row: @Composable (T) -> Unit) = itemsIndexed(rows, key = { _, it -> key(it) }) { i, one ->
+    val t = LocalNousTheme.current
+    val first = i == 0 || days[i - 1] != days[i]; val last = i == rows.lastIndex || days[i + 1] != days[i]
+    Column(Modifier.widthIn(max = LocalLine.current).fillMaxWidth()) {
+        if (first) Text(
+            days[i]?.let { dayWords(it, today) } ?: "At an unknown time",
+            Modifier.padding(top = if (i == 0) 0.dp else 24.dp, bottom = 8.dp).semantics { heading() }, style = NousType.group, color = t.text,
+        )
+        val top = if (first) Dimens.card else 0.dp; val low = if (last) Dimens.card else 0.dp
+        Column(Modifier.clip(RoundedCornerShape(top, top, low, low)).background(t.surface)) {
+            if (!first) Hairline(Modifier.padding(horizontal = 16.dp))
+            row(one)
+        }
+    }
 }
 
 /** What work in the background has brought, by days, the newest first. */
@@ -86,7 +104,7 @@ internal fun UpdatesScreen(graph: AppGraph, list: LazyListState, openCards: () -
         if (updates.failed) Trouble("Could not load updates.") { graph.updates.load() }
         else if (updates.readFailed) Trouble("Could not mark as read.") { graph.updates.markAgain() }
         val today = today()
-        val days = rows.map { dayOf(it) }
+        val days = rows.map { dayOf(it.createdAt) }
         // The list holds on to the row at its top, and a new one would come in unseen above it.
         DisposableEffect(rows.firstOrNull()?.id) {
             if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
@@ -102,20 +120,7 @@ internal fun UpdatesScreen(graph: AppGraph, list: LazyListState, openCards: () -
                     Modifier.widthIn(max = LocalLine.current).fillMaxWidth(), style = NousType.body, color = t.muted,
                 )
             }
-            itemsIndexed(rows, key = { _, it -> it.id }) { i, update ->
-                val first = i == 0 || days[i - 1] != days[i]; val last = i == rows.lastIndex || days[i + 1] != days[i]
-                Column(Modifier.widthIn(max = LocalLine.current).fillMaxWidth()) {
-                    if (first) Text(
-                        days[i]?.let { dayWords(it, today) } ?: "At an unknown time",
-                        Modifier.padding(top = if (i == 0) 0.dp else 24.dp, bottom = 8.dp).semantics { heading() }, style = NousType.group, color = t.text,
-                    )
-                    val top = if (first) Dimens.card else 0.dp; val low = if (last) Dimens.card else 0.dp
-                    Column(Modifier.clip(RoundedCornerShape(top, top, low, low)).background(t.surface)) {
-                        if (!first) Hairline(Modifier.padding(horizontal = 16.dp))
-                        UpdateRow(update) { open(update.id) }
-                    }
-                }
-            }
+            byDay(rows, days, today, { it.id }) { update -> UpdateRow(update) { open(update.id) } }
             if (updates.more) item(key = "older") { TextButton("Load older updates", enabled = !updates.loading) { graph.updates.loadOlder() } }
         }
     }
@@ -146,7 +151,7 @@ private fun About(update: Update, unread: String?, time: String?) {
 }
 
 @Composable
-private fun Trouble(words: String, again: () -> Unit) = Box(Modifier.fillMaxWidth(), Alignment.TopCenter) {
+internal fun Trouble(words: String, again: () -> Unit) = Box(Modifier.fillMaxWidth(), Alignment.TopCenter) {
     FlowRow(Modifier.widthIn(max = LocalLine.current + Dimens.edge * 2).fillMaxWidth().padding(start = Dimens.edge, end = 4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         Text(words, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = LocalNousTheme.current.crit)
         TextButton("Try again", again)
@@ -178,7 +183,7 @@ internal fun ReportScreen(graph: AppGraph, id: Long, onBack: () -> Unit, openCar
             Column(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(4.dp)) {
                 Text(update.title, Modifier.semantics { heading() }, style = NousType.headline, color = t.text)
                 val time = ActivityRules.parseIsoMs(update.createdAt)?.let { Words.clock(it, LocalZone.current) }
-                About(update, null, listOfNotNull(dayOf(update)?.let { dayWords(it, today()) }, time).joinToString(", "))
+                About(update, null, listOfNotNull(dayOf(update.createdAt)?.let { dayWords(it, today()) }, time).joinToString(", "))
             }
             for (part in report.parts) when (part) {
                 is ChatPart.Text -> ReplyText(part, graph, speaker = false, status = null, sign = null, copy = null, growing = false)

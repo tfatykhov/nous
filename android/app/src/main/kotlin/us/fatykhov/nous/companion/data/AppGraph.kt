@@ -21,6 +21,7 @@ import us.fatykhov.nous.companion.lastCrash
 import us.fatykhov.nous.companion.push.Notifications
 import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.core.Chat
+import us.fatykhov.nous.companion.core.Earlier
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.SecretBox
 import us.fatykhov.nous.companion.core.SurfaceStore
@@ -78,6 +79,11 @@ class AppGraph(
     val updates: Updates = Updates(http, mainScope, refused = { chat.retry() }, wanted = { UpdateAlerts.shown(appContext) })
         .apply { onChange { updateChanges.intValue++ } }
         get() = field.also { updateChanges.intValue }
+    private val earlierChanges = mutableIntStateOf(0)
+    /** Read like the chat. In memory only. */
+    val earlier: Earlier = Earlier(http, mainScope, steadyMs = SystemClock::elapsedRealtime) { chat.retry() }
+        .apply { onChange { earlierChanges.intValue++ } }
+        get() = field.also { earlierChanges.intValue }
 
     init {
         var told: Pair<Int?, List<Update>>? = null
@@ -105,6 +111,7 @@ class AppGraph(
     /** With the messages. What was saved to Downloads is the person's own and stays. */
     private fun forgetShown() {
         updates.clear()
+        earlier.clear()
         UpdateAlerts.forget(appContext)
         uploads.clear()
         downloads.clear()

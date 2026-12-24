@@ -306,10 +306,9 @@
   const showingUpdates = $derived(route.view === 'updates');
   const earlier = $derived(route.view === 'chat' ? route.earlier : undefined);
   const hasList = $derived(feed.length > 1 && !showingUpdates && earlier === undefined);
-  // What Nous sees stands beside the chat from the width of the chat (720px), the picture (420px) and the space around.
-  // While Updates takes that room, it stands under its step.
+  // Only the live chat reserves space for Details. Earlier needs both its list and its reader.
   let width = $state(0);
-  const roomy = $derived(wide && !showingUpdates && width >= (hasList ? 1430 : 1190));
+  const roomy = $derived(wide && earlier === undefined && !showingUpdates && width >= (hasList ? 1430 : 1190));
   const barTitle = $derived(
     !wide && hasList && focused ? chipName(focused) || chipLabel(focused) : '',
   );
@@ -490,7 +489,7 @@
   {#if wide && route.view === 'updates' && store.connection !== 'refused'}
     <aside class="reports" aria-label="Background work"><Updates id={route.id} /></aside>
   {/if}
-  <div class="shell" class:chatting={route.view === 'chat' || (wide && showingUpdates)} class:roomy={roomy && earlier === undefined} class:history={earlier !== undefined} inert={drawerUp ? true : undefined}>
+  <div class="shell" class:chatting={route.view === 'chat' || (wide && showingUpdates)} class:roomy class:history={earlier !== undefined} inert={drawerUp ? true : undefined}>
     <InstallPrompt />
 
     <main>
@@ -503,7 +502,7 @@
         </p>
         <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
       {:else if route.view === 'chat' || (wide && showingUpdates)}
-        <Chat {card} {roomy} {earlier} />
+        <Chat {card} {roomy} {earlier} {showingUpdates} />
       {:else if route.view === 'updates'}
         <Updates id={route.id} />
       {:else if route.view === 'surface'}

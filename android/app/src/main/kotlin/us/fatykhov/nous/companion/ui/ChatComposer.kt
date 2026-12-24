@@ -69,7 +69,7 @@ import us.fatykhov.nous.companion.data.Uploads
 
 /** The text field and its one button, and what goes with the message. The chat holds the text; the field adds only the cursor and the word that the keyboard is still at. */
 @Composable
-internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Modifier, place: ChatPlace? = null) {
+internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Modifier, place: ChatPlace? = null, showEarlier: (String) -> Unit = {}) {
     val t = LocalNousTheme.current
     val uploads = graph.uploads
     val now = chat()
@@ -89,6 +89,7 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
             "Attach up to five files per message.".takeIf { uploads.tooMany }, "Text files together may be up to 2 MB.".takeIf { now.textFilesTooLong },
         )
         Said(notices.joinToString("\n").ifEmpty { null }, Modifier.padding(bottom = 8.dp))
+        StillAnswering(chat, showEarlier)
         now.about?.let { about ->
             Row(Modifier.fillMaxWidth().heightIn(min = Dimens.touch), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Text(about.label, Modifier.weight(1f), style = NousType.rowValue, color = t.text, maxLines = 2, overflow = TextOverflow.Ellipsis)

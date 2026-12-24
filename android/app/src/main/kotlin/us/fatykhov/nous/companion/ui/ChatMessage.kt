@@ -88,11 +88,13 @@ internal data class ChatRow(
     val dayAbove: String? = null,
     /** The day that begins with the next row. It hangs here, and above only on the very first row, so an older page changes no row that is there already. */
     val dayBelow: String? = null,
+    /** From an earlier conversation: for reading only. */
+    val past: Boolean = false,
 )
 
 /** The messages, then what was tapped here and is not among them yet. */
 internal fun chatRows(chat: Chat): List<ChatRow> {
-    val messages = chat.messages
+    val messages = chat.shown
     val replies = messages.associateBy { it.replyTo }
     val newest = buildMap { for (m in messages) for (p in m.parts) if (p is ChatPart.Surface) put(p.surfaceId, m.id) }
     val written = chat.beingWritten()
@@ -116,6 +118,16 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
         )
     } + chat.entries.map { ChatRow(it.clientId, it.at, entry = it) }
+    return withDays(rows, chat.hasOlder)
+}
+
+/** The messages of an earlier conversation, as they were when they were read. [more] follow them. */
+internal fun pastRows(messages: List<ChatMessage>, more: Boolean): List<ChatRow> = withDays(messages.map { m ->
+    val working = m.running && m.steps == null
+    ChatRow(m.id, ActivityRules.parseIsoMs(m.at), m, status = statusOf(m, open = true).takeIf { !m.running || working }, working = working, steps = m.steps, sign = !more && m === messages.last() && m.role != "user" && !m.running, past = true)
+}, hasOlder = false)
+
+private fun withDays(rows: List<ChatRow>, hasOlder: Boolean): List<ChatRow> {
     val zone = ZoneId.systemDefault()   // asked each time: a phone travels
     val days = rows.map { row -> row.at?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } }
     val thisYear = LocalDate.now(zone).year
@@ -123,7 +135,7 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
     return rows.mapIndexed { i, row ->
         val next = days.getOrNull(i + 1)
         row.copy(
-            dayAbove = if (i == 0 && !chat.hasOlder) days[i]?.words() else null,
+            dayAbove = if (i == 0 && !hasOlder) days[i]?.words() else null,
             dayBelow = if (days[i] != null && next != days[i]) next?.words() else null,
         )
     }
@@ -258,10 +270,10 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
         for (one in parts) key(one.index) {
             when (val part = one.value) {
                 is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = ended.takeIf { one == parts.last() }, alone, copy, growing = message.running && one == parts.last())
-                is ChatPart.Surface -> CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
+                is ChatPart.Surface -> if (row.past) PastCard(part, openCard) else CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
                 is ChatPart.Chart -> ReplyChart(part.chart)
                 is ChatPart.File -> ReplyFile(part.file, graph, below = message.parts.rowAt(one.index - 1))
-                is ChatPart.Card -> ReplyCard(part.card, message.id, place, chat)
+                is ChatPart.Card -> if (row.past && part.card.open(System.currentTimeMillis())) QuietCard(part.card.title, "Not answered") else ReplyCard(part.card, message.id, place, chat)
                 is ChatPart.WebMedia -> ReplyWebMedia(part, "${message.id}/${one.index}", graph)
                 is ChatPart.Result -> ResultLine(part)
                 is ChatPart.About, is ChatPart.Unknown -> Quiet(NEWER_APP)

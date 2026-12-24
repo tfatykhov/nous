@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
         Route.Inbox -> "inbox"
         Route.Settings -> "settings"
         is Route.Surface -> "s:${route.id}"
+        is Route.Earlier -> "e:${route.session.orEmpty()}"
     }
 
     private fun routeOf(saved: String?, from: String? = null): Route = when {
@@ -62,6 +63,7 @@ class MainActivity : ComponentActivity() {
         saved == "updates" -> Route.Updates
         saved != null && saved.startsWith("u:") -> Route.Report(saved.removePrefix("u:").toLong(), routeOf(from))
         saved == "settings" -> Route.Settings
+        saved != null && saved.startsWith("e:") -> Route.Earlier(saved.removePrefix("e:").ifEmpty { null })
         saved != null && saved.startsWith("s:") -> Route.Surface(saved.removePrefix("s:"), routeOf(from))
         else -> Route.Chat
     }

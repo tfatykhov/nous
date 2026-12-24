@@ -190,13 +190,7 @@ class Updates(
         changed()
     }
 
-    private suspend fun ask(request: suspend () -> Http.Response): JsonObject? {
-        val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); return null }
-        currentCoroutineContext().ensureActive()
-        val body = if (res.ok) withContext(parsing) { try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null } } else null
-        if (body == null && res.status < 500) refused()
-        return body
-    }
+    private suspend fun ask(request: suspend () -> Http.Response) = askJson(parsing, refused, request)
 
     private class Page(o: JsonObject) {
         val updates = o.getValue("updates").jsonArray.map { update(it.jsonObject) }
@@ -219,4 +213,13 @@ class Updates(
             o.text("created_at"), (o["read_at"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
         )
     }
+}
+
+/** What a good answer holds, or null. [refused] is called when Nous answered with something else. */
+internal suspend fun askJson(parsing: CoroutineDispatcher, refused: () -> Unit, request: suspend () -> Http.Response): JsonObject? {
+    val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); return null }
+    currentCoroutineContext().ensureActive()
+    val body = if (res.ok) withContext(parsing) { try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null } } else null
+    if (body == null && res.status < 500) refused()
+    return body
 }

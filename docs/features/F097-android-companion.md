@@ -291,7 +291,8 @@ Every screen has a bar at the top with a title and, after Connect and Pair, the 
 3. **Cards** (`InboxScreen`) — three groups. "Needs you" has every surface of priority 2 and above, and of priority 1 when it is not a micro-app, drawn whole with its buttons; the bar at the bottom shows how many there are. While the list is open, such a card keeps its place and a new one comes last. "Also from Nous" has the other cards and "Apps" the micro-apps, as rows with the time of the last update; with two or more apps, "Apps" also has "Close all" (R15). When approvals do not alert, a line says why (§6.6).
 4. **Open card** (`SurfaceScreen`) — the renderer, following R16. The bar has "Back", the name of a micro-app ("Card" for any other surface), and the time of its last update or what Nous is doing with it ("Refreshing, 3s"). When Nous wrote every figure of a micro-app itself, one line at its top says "Figures from Nous, not from a data source"; when that is so for some sections only, the line stands under their titles (the web marks each with "model-supplied"). A micro-app ends with its actions, "Refresh" and "Close for good", which asks first.
 5. **Settings** — this device (name, address, "Remove this device"), whether it may answer cards and chat, notifications with "Send a test", "Connection details" (last problem, reconnects, last seq, installation, push status, registration, and the last crash, which stays on the phone until the owner presses "Send"), "Open web companion", "Licences", the version.
-6. **Chat** (`ChatScreen`) — where the app opens (§7.6): the messages, the field with its one button, and "New chat" in the bar. A card opened from a reply leads back to it.
+6. **Chat** (`ChatScreen`) — where the app opens (§7.6): the messages, the field with its one button, and "Earlier" and "New chat" in the bar. A card opened from a reply leads back to it.
+7. **Earlier** (`EarlierScreen`, `ConversationScreen`) — the conversations before the current one, for reading (§7.6). In a wide window the list and the conversation stand side by side, on a phone one at a time.
 
 In all of them a card behaves the same:
 
@@ -335,6 +336,7 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 
 - **Only while the chat is on screen** and the app is in front. Leaving ends the read that waits for news, and no other follows.
 - The first read brings the newest page. Each further one names what the app has seen, and the server holds it for up to 20 s until something changes. So a reply grows on the screen while Nous writes it. Earlier messages load as the reader nears the top; meanwhile the screen says "Loading earlier".
+- **Only the current conversation.** Every page says where it begins (`start`). What lies before that is let go after the sent messages have been matched with it, so New chat gives an empty screen, on every device. The app never decides this by its own clock. With a server that does not send `start`, the messages before a New chat stay above a line "New chat".
 - **A page counts as a whole or not at all,** or a message could be missing without a word. A lost read goes out again after 1, 2, 4 … 30 s, and at once when the network changes.
 - What the app does not know stays visible: an unknown role as a plain message, an unknown part as "This needs a newer app."
 - **Messages are held in memory only.** On disk (`chat.json` in `noBackupFilesDir`) are the draft with the uploaded files that wait with it and what has not been sent, and in the cache the files that were looked at or are being uploaded.
@@ -380,9 +382,19 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 
 **New chat and Stop**
 
-- **New chat** (the button, or a typed `/new`) starts a new conversation, for Telegram too. It waits in the same queue as a message and is repeated like one, with an id of its own. One that never reached Nous, or that Nous refused, is dropped, and a notice says so: later it would cut the conversation in the wrong place. What was written after it waits for a tap of its own, because it was meant for the new conversation. The old messages stay above the line "New chat", and a reply that is still being written goes on there. The draft stays as well, so the app does not ask first. Directly after another one, or in an empty chat, the button is paused and a typed `/new` does nothing.
+- **New chat** (the button, or a typed `/new`) starts a new conversation, for Telegram too. It waits in the same queue as a message and is repeated like one, with an id of its own. One that never reached Nous, or that Nous refused, is dropped, and a notice says so: later it would cut the conversation in the wrong place. What was written after it waits for a tap of its own, because it was meant for the new conversation. The old messages go to Earlier. While a reply there is still being written, a line above the message field says so, with "Show", which opens that conversation, and "Stop", unless it was asked for in Telegram. The draft stays, so the app does not ask first. Directly after another one, or in an empty chat, the button is paused and a typed `/new` does nothing.
 - **One button beside the field:** Send with text in it, also while Nous writes; Stop with an empty field, while a reply is being written that was not asked for in Telegram.
 - **Stop means the reply that is being written at the moment of the tap,** never one that waits its turn. Without an answer it goes to the same reply again while the chat is on screen. The button pauses until the list shows the end, so a second tap does not stop the next reply. For half a second after Send a tap on Stop does nothing, so a double tap on Send does not stop the reply.
+
+**Earlier**
+
+By the contract of [Earlier conversations](../reference/companion-chat.md#earlier-conversations). `Earlier.kt` in the core holds the list and the open conversation in memory only, apart from the chat: what the chat shows, where it reads on and what waits to be sent stay as they are.
+
+- **The list** has the days as headings, the newest first, and stands for the days of the device's time zone. "Today", "Yesterday", "Last 7 days" and "Choose dates" narrow it. In the calendar only days with a conversation can be pressed: one day, or the first and the last.
+- **A conversation opens at its first message** and loads on with "Show more messages". It is read anew each time it comes back on the screen, as far as it was open, because a card in it can have ended.
+- **For reading only:** no field and no Stop. A quick question without an answer says "Not answered". A card shows its title with "Open in Cards", where it is answered.
+- **Back** leads from a card to the conversation, from there on a phone to the list, and then to the chat with its draft. The places in the list and in the conversation stay.
+- **It goes with the messages:** when the pairing ends or this device may no longer chat.
 
 **What Nous sees**
 

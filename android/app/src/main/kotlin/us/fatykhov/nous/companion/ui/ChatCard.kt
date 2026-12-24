@@ -102,13 +102,13 @@ private fun KeepRowUnderPopUp() {
     }
 }
 
-/** A place where nothing is left to do. For a screen reader it is one stop. */
+/** A place where nothing is left to do, or only the way to where it can be done: then [line] is in the colour of buttons. For a screen reader it is one stop. */
 @Composable
-internal fun QuietCard(title: String, line: String, modifier: Modifier = Modifier) {
+internal fun QuietCard(title: String, line: String, modifier: Modifier = Modifier, leads: Boolean = false) {
     val t = LocalNousTheme.current
     NousCard(modifier.semantics(mergeDescendants = true) {}, quiet = true, gap = 0.dp) {
         Text(title, style = NousType.appRow, color = t.text)
-        if (line.isNotEmpty()) Text(line, style = NousType.small, color = t.muted)
+        if (line.isNotEmpty()) Text(line, style = if (leads) NousType.label else NousType.small, color = if (leads) t.accent else t.muted)
     }
 }
 
