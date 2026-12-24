@@ -2,6 +2,7 @@ package us.fatykhov.nous.companion
 
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -126,6 +127,13 @@ class WebVideoTest {
         rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED); assertTrue(seen.wasOnResumeCalled()); assertFalse(seen.wasDestroyCalled())
         rule.onNodeWithText("Close").performClick(); rule.waitForIdle()
         assertNull(graph.watching); assertTrue(seen.wasDestroyCalled()); assertTrue(seen.wasClearCacheCalled()); assertNull(web())
+    }
+
+    @Test fun it_is_closed_on_the_way_back_after_more_than_a_minute() {
+        val web = open("https://youtu.be/Abcd1234_ef"); val seen = shadowOf(web); val app = rule.activityRule.scenario
+        fun away(ms: Long) { app.moveToState(Lifecycle.State.CREATED); SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + ms); app.moveToState(Lifecycle.State.RESUMED); rule.waitForIdle() }
+        away(50_000); away(50_000); assertNotNull("each time counts for itself", graph.watching); assertFalse(seen.wasDestroyCalled())
+        away(61_000); assertNull(graph.watching); assertTrue(seen.wasDestroyCalled()); assertNull(web())
     }
 
     @Test fun it_ends_with_the_messages() {

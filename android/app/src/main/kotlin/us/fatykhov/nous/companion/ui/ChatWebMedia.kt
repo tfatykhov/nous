@@ -40,7 +40,7 @@ internal fun ReplyWebMedia(media: ChatPart.WebMedia, key: String, graph: AppGrap
     Text(media.title, style = NousType.rowValue, color = LocalNousTheme.current.text)
     when (val found = remember(media, base) { if (media.video) CardMedia.video(media.url, base) else CardMedia.picture(media.url, base) }) {
         null -> OpenSite(media, graph)
-        is CardMedia.Page -> "Play video from ${found.host}".let { label -> TextOnButton(label, "$label: ${media.title}") { graph.watching = Watching(found, media.title) } }
+        is CardMedia.Page -> "Play video from ${found.name}".let { label -> TextOnButton(label, "$label: ${media.title}") { graph.watching = Watching(found, media.title) } }
         is CardMedia.File -> {
             val file = remember(found, media) { saveable(found, media) }
             val once = key to media.url

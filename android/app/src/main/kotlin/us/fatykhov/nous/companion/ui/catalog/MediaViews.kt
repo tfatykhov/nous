@@ -95,7 +95,7 @@ fun VideoView(node: Node.Render) {
     val posterUrl = host.text(node.props["posterUrl"], node.scope)
     val media = remember(url, base) { CardMedia.video(url, base) }
     if (media == null) { Text("Video unavailable", style = NousType.small, color = t.muted); return }
-    if (media is CardMedia.Page) { TextOnButton("Play video from ${media.host}", null) { graph.watching = Watching(media, media.name) }; return }
+    if (media is CardMedia.Page) { TextOnButton("Play video from ${media.name}", null) { graph.watching = Watching(media, media.name) }; return }
     media as CardMedia.File
     val poster = remember(posterUrl, base) { CardMedia.picture(posterUrl, base) }
     val hosts = listOfNotNull(media.host, poster?.host).distinct()

@@ -243,11 +243,12 @@ class ChatQuickCardTest {
         rule.setContent { NousThemed(Themes.day) { ReplyWebMedia(one, "3/0", graph) } }
         for ((media, case) in items zip words) {
             val host = (case.getValue("host") as JsonPrimitive).contentOrNull
-            val button = if (host == null) "Open video.example.org" else if (media.video) "Play video from $host" else "Show picture from $host"
+            val site = mapOf("www.youtube-nocookie.com" to "YouTube", "player.vimeo.com" to "Vimeo")[host]
+            val button = if (host == null) "Open video.example.org" else if (media.video) "Play video from ${site ?: host}" else "Show picture from $host"
             rule.runOnIdle { one = media }; rule.waitForIdle()
             rule.onNodeWithText(media.title).assertIsDisplayed(); rule.onNodeWithText(button).assertIsDisplayed()
             if (host == null) { rule.onNodeWithText(button).performClick(); assertEquals(media.url, opened()) }
-            if (host == "www.youtube-nocookie.com" || host == "player.vimeo.com") {
+            if (site != null) {
                 assertNull(graph.watching); rule.onNodeWithText(button).performClick()
                 rule.runOnIdle { assertEquals(case.getValue("src"), JsonPrimitive(graph.watching!!.page.player)); graph.watching = null }
             }

@@ -12,10 +12,7 @@ sealed interface CardMedia {
     /** A file, fetched without the device token. [host] is null for Nous's own address, else the one to name before it is asked. */
     data class File(val url: HttpUrl, val host: String?) : CardMedia
     /** A video of YouTube or Vimeo: the page of its [player], and the [url] of its own page, which is opened outside the app. Both are built from the id alone. */
-    data class Page(val url: String, val name: String, val player: String) : CardMedia {
-        /** What a press asks first. */
-        val host: String get() = player.substringAfter("://").substringBefore('/')
-    }
+    data class Page(val url: String, val name: String, val player: String) : CardMedia
 
     companion object {
         private const val MAX_LENGTH = 2_048

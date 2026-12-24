@@ -425,9 +425,9 @@ By the contract of [Pictures and videos from the web](../reference/companion-cha
 - **The request carries nothing of this device:** neither its token nor a cookie. A redirect is not followed. What cannot be shown offers "Open <host>", which leaves the app.
 - A picture then stands in the reply, and a tap opens it large. MP4 and WebM play in the app's own player on the whole screen. YouTube and Vimeo play in their own player on the whole screen, by the rules below.
 
-**Videos of YouTube and Vimeo** (`ui/WebVideo.kt`). The button names the host of the player ("Play video from www.youtube-nocookie.com"), and `data/CardMedia.kt` builds its address from the id of the video alone.
+**Videos of YouTube and Vimeo** (`ui/WebVideo.kt`). The button names the site ("Play video from YouTube"), and `data/CardMedia.kt` builds its address from the id of the video alone.
 
-- **A web view for one visit.** It is made on the press and destroyed on Close, on Back, and when the pairing or the messages go. A tapped notification or a share closes it too. In the background it stands still, its sound too. When the app is in front again, YouTube's player goes on by itself.
+- **A web view for one visit.** It is made on the press and destroyed on Close, on Back, and when the pairing or the messages go. A tapped notification or a share closes it too. In the background it stands still, its sound too. When the app is in front again, YouTube's player goes on by itself. After more than a minute away the player is closed instead, and the chat stands where it was.
 - **Closed off.** Cookies, page storage, files, location and other windows are off, every permission is refused, and nothing of the app can be reached from the page. The cache is cleared on closing, and what the page kept in another way when the app starts anew. No token and no address of Nous goes along.
 - **Only the player is a page there.** Another address opens outside the app, after a tap. Vimeo may load its own player again, after its check for robots.
 - **What the sites learn:** the id of the app, which YouTube asks for as the referrer and which Android adds to every request of a web view (`X-Requested-With`), also to the hosts from which the players load; and what a browser sends. The name of the browser leaves out the model of the device.

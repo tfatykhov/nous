@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -74,8 +75,11 @@ private fun Player(graph: AppGraph, page: CardMedia.Page, again: () -> Unit) {
         Modifier.aspectRatio(16 / 9f),
         onRelease = { it.removeAllViews(); look.end() },
     )
-    // In the background it stands still, its sound too.
-    LifecycleStartEffect(look.web) { look.web?.onResume(); onStopOrDispose { look.web?.onPause() } }
+    // In the background it stands still, its sound too. YouTube's player goes on by itself on the way back, which surprises after a while: then it is closed.
+    LifecycleStartEffect(look.web) {
+        if (look.leftAt.let { it != null && SystemClock.elapsedRealtime() - it > AWAY_MS }) graph.watching = null else look.web?.onResume()
+        onStopOrDispose { look.leftAt = SystemClock.elapsedRealtime(); look.web?.onPause() }
+    }
     BackHandler(look.full != null) { look.leaveFull() }
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window
     if (look.full != null && window != null) DisposableEffect(window) {
@@ -86,10 +90,14 @@ private fun Player(graph: AppGraph, page: CardMedia.Page, again: () -> Unit) {
     }
 }
 
+private const val AWAY_MS = 60_000L
+
 private class PlayerLook {
     var web by mutableStateOf<WebView?>(null)
     var there by mutableStateOf(false)
     var broken by mutableStateOf(false)
+    /** When the app was last left, on the clock that also runs while the device sleeps. */
+    var leftAt: Long? = null
     /** What the player shows on the whole screen, after a press on its own button. */
     var full by mutableStateOf<View?>(null); private set
     var leaveFull: () -> Unit = {}
