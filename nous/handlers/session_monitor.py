@@ -137,6 +137,13 @@ class SessionTimeoutMonitor:
         self._global_last_activity = now
         self._sleep_emitted = False
 
+    def resume(self, session_id: str, agent_id: str, idle_seconds: float) -> None:
+        """F127: at start, track a session that the process before left open, so that it ends as any other. It counts
+        as idle since its last message; a session already seen here keeps its own time. Not activity: the global
+        timers stay."""
+        self._last_activity.setdefault(session_id, time.monotonic() - idle_seconds)
+        self._last_agent.setdefault(session_id, agent_id)
+
     async def _on_session_ended(self, event: Event) -> None:
         """Clean up tracking when session ends (explicit or timeout). P1-4 fix."""
         if event.session_id:

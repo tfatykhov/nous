@@ -25,8 +25,9 @@ import copy
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
-from sqlalchemy import and_, func, literal_column, null, or_, select
+from sqlalchemy import and_, func, literal_column, null, or_, select, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,13 +37,15 @@ from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.handlers import LLMClient, call_background_llm_structured
 from nous.handlers.consolidation_audit import ConsolidationAuditor, preview
+from nous.handlers.episode_summarizer import MIN_TEXT_CHARS
 from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
+from nous.heart.chat_transcript import transcript_lines
 from nous.heart.facts import latest_statement_time, mark_fact_inactive
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected
 from nous.heart.temporal import Interval, exact_day_dates_on, merge_safe_members
+from nous.storage.models import Episode, Fact
 from nous.storage.models import Event as EventRow
-from nous.storage.models import Fact
 from nous.tool_markup import clean_model_text
 
 logger = logging.getLogger(__name__)
@@ -2789,7 +2792,8 @@ class SleepHandler:
         try:
             min_age = int(self._settings.abandoned_recovery_min_age_hours)
             max_per_cycle = int(self._settings.abandoned_recovery_max_per_cycle)
-            min_transcript = int(self._settings.abandoned_recovery_min_transcript_chars)
+            # Never below what summarize_episode takes: a row it refuses must be one that Loop B marks.
+            min_transcript = max(int(self._settings.abandoned_recovery_min_transcript_chars), MIN_TEXT_CHARS)
             fallback_enabled = bool(
                 getattr(
                     self._settings,
@@ -2797,12 +2801,15 @@ class SleepHandler:
                     True,
                 )
             )
-            min_summary = int(
-                getattr(
-                    self._settings,
-                    "abandoned_recovery_min_summary_chars",
-                    20,
-                )
+            min_summary = max(
+                int(
+                    getattr(
+                        self._settings,
+                        "abandoned_recovery_min_summary_chars",
+                        20,
+                    )
+                ),
+                MIN_TEXT_CHARS,
             )
             mark_enabled = bool(
                 getattr(
@@ -2871,6 +2878,8 @@ class SleepHandler:
                 # summary fallback, or skip.
                 source: str | None = None
                 source_kind: str | None = None
+                if not transcript or len(transcript) < min_transcript:
+                    transcript = await self._chat_transcript(ep_id, ep_session_id) or transcript
                 if transcript and len(transcript) >= min_transcript:
                     source = transcript
                     source_kind = "transcript"
@@ -2979,7 +2988,7 @@ class SleepHandler:
                     await session.commit()
 
             # Loop B — F060.2 mark abandoned. Targets rows with no usable
-            # content AND age >= mark_age_days. Cheap SQL UPDATE; can clear
+            # content (exactly what Loop A skips) AND age >= mark_age_days. Cheap SQL UPDATE; can clear
             # a large legacy backlog quickly.
             if mark_enabled and not self._interrupted:
                 unrecoverable = """
@@ -2989,7 +2998,7 @@ class SleepHandler:
                       AND structured_summary IS NULL
                       AND started_at < now() - make_interval(days => :days)
                       AND (transcript IS NULL OR length(transcript) < :min_t)
-                      AND (summary IS NULL OR length(summary) < :min_s)
+                      AND (NOT :fallback OR summary IS NULL OR length(summary) < :min_s)
                     ORDER BY started_at ASC
                     LIMIT :lim
                 """
@@ -3009,6 +3018,7 @@ class SleepHandler:
                             "days": mark_age_days,
                             "min_t": min_transcript,
                             "min_s": min_summary,
+                            "fallback": fallback_enabled,
                             "lim": mark_max,
                         },
                     )
@@ -3049,6 +3059,29 @@ class SleepHandler:
                 exc_info=True,
             )
             return False
+
+    async def _chat_transcript(self, episode_id: UUID, session_id: str | None) -> str | None:
+        """F127: the transcript of an open episode of the owner's chat, from the stored messages, and kept on the
+        episode. None for any other session, whose messages are stored nowhere."""
+        if not session_id:
+            return None
+        try:
+            turns = await self._heart.chat_transcript.turns(session_id)
+            lines = transcript_lines(turns, self._settings.transcript_message_max_chars)
+            if not lines:
+                return None
+            transcript = "\n\n".join(lines)
+            async with self._heart.db.session() as session:
+                await session.execute(
+                    update(Episode)
+                    .where(Episode.id == episode_id, Episode.ended_at.is_(None))
+                    .values(transcript=transcript)
+                )
+                await session.commit()
+            return transcript
+        except Exception as exc:
+            logger.warning("F127: chat not read for episode %s (%s)", episode_id, type(exc).__name__)
+            return None
 
     async def _phase_relink_open_episodes(self, sleep_stats: dict) -> bool:
         """F057: Backfill F022 episode-graph edges the live linker missed.

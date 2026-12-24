@@ -1050,12 +1050,11 @@ def _message(
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
-    if status == "running":
-        if turn is None:
-            status = "interrupted"
-            steps = interrupted(steps)
-        else:
-            activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
+    if turn is None and status in ("running", "interrupted"):  # ChatTranscript.settle leaves the steps as they were
+        status = "interrupted"
+        steps = interrupted(steps)
+    elif status == "running":
+        activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
     shown = [_shown_part(row.role, part, states, tables, charts, files, answers, media) for part in parts]

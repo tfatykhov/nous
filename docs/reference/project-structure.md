@@ -58,6 +58,7 @@ nous/
 │   │   ├── censors.py          # Guardrail censors
 │   │   ├── censor_actions.py   # F031: Censor action executor (read-only tools)
 │   │   ├── working_memory.py   # Short-term scratch space
+│   │   ├── chat_transcript.py  # The owner's chat read back from heart.chat_messages after a restart (F127)
 │   │   ├── search.py           # Full-text + vector search
 │   │   ├── subtasks.py         # Subtask CRUD operations
 │   │   ├── owner_updates.py    # Companion updates, delivery preferences and notifications after commit (migration 165)
@@ -90,6 +91,7 @@ nous/
 │   │   ├── decision_reviewer.py   # Automated decision review
 │   │   ├── strategy_card_distiller.py # Reasoning Maps L1: distils a strategy card from a reviewed decision (NOUS_STRATEGY_CARDS_ENABLED)
 │   │   ├── session_monitor.py     # Session timeout monitoring
+│   │   ├── chat_repair.py         # One-off: completes a chat session that ended with only a part of its transcript
 │   │   ├── sleep_handler.py       # Sleep/reflection handler (its `tool_notes` phase runs `ToolNotesReview`; counts under `sleep_stats["tool_notes"]`)
 │   │   ├── subtask_worker.py      # Async subtask execution
 │   │   ├── schedule_guard.py      # F107: run-level guard for scheduled script jobs (a schedule's `metadata.guard` names an entry of the `NOUS_SCHEDULE_GUARD_COMMANDS` allowlist, which runs before the model turn; `exit0_quiet`: exit 0 + empty stdout + empty stderr completes the run without one in `mode: skip`; the default `shadow` mode only records it, and `acted_signals` defines whether the model acted)

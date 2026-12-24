@@ -1,0 +1,707 @@
+"""F127: the owner's chat outlives a restart of the server (nous/heart/chat_transcript.py).
+
+A ``Process`` is what one run of the server holds: real brain, heart, cognitive layer, runner, chat, event bus, session
+monitor and summarizer on the shared database; only the model is faked. A second one with the same agent is a restart.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from itertools import groupby
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select, text, update
+
+from nous.api.anthropic_client import StreamEvent
+from nous.api.models import ApiResponse, Conversation, Message
+from nous.api.owner_chat import OwnerChat
+from nous.api.runner import AgentRunner
+from nous.brain import Brain
+from nous.cognitive import CognitiveLayer
+from nous.cognitive.ledger_store import detail_text
+from nous.config import Settings
+from nous.events import EventBus
+from nous.handlers.chat_repair import _missing, repair
+from nous.handlers.episode_summarizer import EpisodeSummarizer
+from nous.handlers.fact_extractor import FactExtractor
+from nous.handlers.session_monitor import SessionTimeoutMonitor
+from nous.handlers.sleep_handler import SleepHandler
+from nous.heart import Heart
+from nous.heart.chat_transcript import ChatTurn, transcript_lines
+from nous.main import _resume_owner_chat
+from nous.observability.tool_calls import REPLY_TEXT_MAX_CHARS, TRIGGER_TEXT_MAX_CHARS
+from nous.storage.models import AgentTurnLog, ChatMessage, Episode, Fact
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.postgres_only]
+
+SUMMARY = {"title": "Garden plan", "summary": "They planned a garden.", "key_points": [], "candidate_facts": []}
+
+RUNNING = {
+    "seconds": 3.0,
+    "items": [
+        {"kind": "search", "label": "Searching the web", "detail": None, "state": "running", "seconds": 3.0, "count": 1}
+    ],
+}
+
+
+class Model:
+    """Answers a chat turn with "re: <message>", and any other call with the summary."""
+
+    def __init__(self) -> None:
+        self.chats: list[list[tuple[str, str]]] = []
+        self.prompts: list[str] = []
+
+    async def stream(self, payload: dict[str, Any], **_kw: Any):
+        seen = [(m["role"], _flat(m["content"])) for m in payload["messages"]]
+        self.chats.append(seen)
+        yield StreamEvent(type="text_delta", text=f"re: {seen[-1][1]}")
+        yield StreamEvent(type="done", stop_reason="end_turn")
+
+    async def call(self, payload: dict[str, Any], **_kw: Any) -> ApiResponse:
+        self.prompts.append(_flat(payload["messages"][-1]["content"]))
+        return ApiResponse(content=[{"type": "text", "text": json.dumps(SUMMARY)}], stop_reason="end_turn", usage={})
+
+    async def close(self) -> None: ...
+
+
+def _flat(content: Any) -> str:
+    return content if isinstance(content, str) else "".join(b.get("text", "") for b in content)
+
+
+class Process:
+    def __init__(self, db: Any, embeddings: Any, agent: str) -> None:
+        self.db = db
+        self.settings = Settings(
+            _env_file=None,
+            ANTHROPIC_API_KEY="test-key",
+            agent_id=agent,
+            telegram_chat_id="42",
+            companion_chat_enabled=True,
+            session_idle_timeout=1800,
+            episode_chunks_enabled=False,
+        )
+        self.model, self.bus = Model(), EventBus()
+        self.brain = Brain(db, self.settings, embeddings)
+        self.heart = Heart(db, self.settings, embeddings, owns_embeddings=False)
+        self.cognitive = CognitiveLayer(self.brain, self.heart, self.settings, "", bus=self.bus)
+        self.summarizer = EpisodeSummarizer(self.heart, self.brain, self.settings, self.bus, self.model)
+        self.monitor = SessionTimeoutMonitor(self.bus, self.settings, cognitive=self.cognitive, heart=self.heart)
+        self.runner = AgentRunner(self.cognitive, self.brain, self.heart, self.settings)
+        dispatcher = MagicMock()
+        dispatcher.available_tools.return_value = []
+        self.runner.set_dispatcher(dispatcher)
+        self.runner._api = self.model
+        self.runner._session_monitor = self.monitor
+        self.monitor._runner = self.runner
+        self.chat = OwnerChat(database=db, settings=self.settings, runner=self.runner, guard=MagicMock())
+
+    async def start(self) -> Process:
+        await self.bus.start()
+        await _resume_owner_chat(self.heart, self.monitor)
+        return self
+
+    async def say(self, message: str) -> str:
+        """One turn of the chat, to its end. The session it ran in."""
+        reply = await self.chat.send(message, None)
+        turn = self.chat._turns[reply]
+        await turn.task
+        return turn.session_id
+
+    async def episode(self, session_id: str) -> Episode:
+        async with self.db.session() as s:
+            found = await s.scalars(
+                select(Episode).where(Episode.agent_id == self.settings.agent_id, Episode.session_id == session_id)
+            )
+            return found.one()
+
+
+@pytest.fixture
+async def world(db, mock_embeddings):
+    """Makes processes of one agent."""
+    agent = f"restart-{uuid4().hex}"
+    made: list[Process] = []
+
+    async def process() -> Process:
+        made.append(Process(db, mock_embeddings, agent))
+        return await made[-1].start()
+
+    yield process
+    for p in made:
+        await p.bus.stop()
+
+
+async def put(
+    p: Process,
+    session_id: str,
+    question: list | str,
+    answer: list | str,
+    *,
+    status: str = "done",
+    ago: float = 0,
+    steps: dict | None = None,
+    took: float = 0,
+) -> int:
+    """A stored turn, ``ago`` seconds old. The id of its reply."""
+    at = datetime.now(UTC) - timedelta(seconds=ago)
+
+    def parts(said: list | str) -> list:
+        return [{"type": "text", "text": said}] if isinstance(said, str) else said
+
+    async with p.db.session() as s:
+        row = {"agent_id": p.settings.agent_id, "origin": "companion", "session_id": session_id, "created_at": at}
+        asked = ChatMessage(role="user", parts=parts(question), updated_at=at, **row)
+        s.add(asked)
+        await s.flush()
+        reply = ChatMessage(
+            role="assistant",
+            parts=parts(answer),
+            status=status,
+            steps=steps,
+            reply_to=asked.id,
+            updated_at=at + timedelta(seconds=took),
+            **row,
+        )
+        s.add(reply)
+        await s.commit()
+        return reply.id
+
+
+async def open_episode(p: Process, session_id: str, *, ago_hours: float = 0) -> None:
+    async with p.db.session() as s:
+        s.add(
+            Episode(
+                agent_id=p.settings.agent_id,
+                session_id=session_id,
+                summary="hi",
+                started_at=datetime.now(UTC) - timedelta(hours=ago_hours),
+            )
+        )
+        await s.commit()
+
+
+def said(messages: list[Message]) -> list[tuple[str, str]]:
+    return [(m.role, m.content) for m in messages]
+
+
+# ---- the reader ------------------------------------------------------------------------------------------------------
+
+
+async def test_turns_are_read_whole_with_mentions_for_what_is_not_text(world):
+    p = await world()
+    chart = {"kind": "figures", "title": "Rain", "items": [{"label": "secret", "value": "1"}]}
+    await put(
+        p,
+        "s",
+        [{"type": "text", "text": "Look"}, {"type": "image", "name": "bed.png", "caption": "no"}],
+        [
+            {"type": "text", "text": "Here"},
+            {"type": "chart", "chart": chart},
+            {"type": "card", "title": "Which bed?", "fields": [], "buttons": []},
+            {"type": "surface", "surface_id": "x", "title": "Planner", "kind": "app"},
+            {"type": "web_media", "kind": "video", "title": "Digging", "url": "https://example.com/v"},
+            {"type": "something new"},
+        ],
+        steps={"seconds": 1, "items": [{"kind": "think"}, {"kind": "chart"}]},
+    )
+    await put(p, "s", "Stop here", "Half an ans", status="stopped")
+    await put(p, "s", "And now", [], status="failed")
+    await put(p, "s", "hidden", "hidden", status="deleted")
+    await put(p, "s", "current question", [], status="running")
+    await put(p, "other", "elsewhere", "elsewhere")
+
+    turns = await p.heart.chat_transcript.turns("s")
+
+    assert [(t.user, t.assistant, t.used_tools) for t in turns] == [
+        (
+            "Look\n\n[Picture: bed.png]",
+            "Here\n\n[Chart: Rain]\n\n[Card: Which bed?]\n\n[Card: Planner]\n\n[Web media: Digging]",
+            True,
+        ),
+        ("Stop here", "Half an ans", False),
+        ("And now", "[no reply: failed]", False),
+    ]
+    assert transcript_lines(turns[1:2], 6) == ["User: Stop h", "Assistant: Half a"]
+
+
+async def test_another_agent_and_a_session_without_rows_give_nothing(world, db, mock_embeddings):
+    p = await world()
+    await put(p, "s", "Hello", "Hi")
+    stranger = Process(db, mock_embeddings, f"other-{uuid4().hex}")
+
+    assert await stranger.heart.chat_transcript.turns("s") == []
+    assert await p.heart.chat_transcript.turns("goal-session") == []
+    assert await stranger.heart.chat_transcript.open_sessions() == []
+
+
+async def test_what_a_closed_episode_holds_is_read_only_when_asked(world):
+    p = await world()
+    await put(p, "s", "Old", "Old reply", ago=600)
+    async with p.db.session() as s:
+        s.add(
+            Episode(
+                agent_id=p.settings.agent_id,
+                session_id="s",
+                summary="x",
+                active=False,
+                ended_at=datetime.now(UTC) - timedelta(seconds=300),
+            )
+        )
+        await s.commit()
+    await put(p, "s", "New", "New reply")
+
+    assert [t.user for t in await p.heart.chat_transcript.turns("s")] == ["New"]
+    assert [t.user for t in await p.heart.chat_transcript.turns("s", whole=True)] == ["Old", "New"]
+
+
+# ---- a restart -------------------------------------------------------------------------------------------------------
+
+
+async def test_after_a_restart_the_next_message_sees_the_earlier_ones_once(world):
+    before = await world()
+    session = await before.say("Which soil do tomatoes like?")
+    await before.say("Remember this: the bed is two metres long")
+
+    after = await world()
+    assert await after.say("How many plants fit?") == session
+
+    assert after.model.chats == [
+        [
+            ("user", "Which soil do tomatoes like?"),
+            ("assistant", "re: Which soil do tomatoes like?"),
+            ("user", "Remember this: the bed is two metres long"),
+            ("assistant", "re: Remember this: the bed is two metres long"),
+            ("user", "How many plants fit?"),
+        ]
+    ]
+    meta = after.cognitive._session_metadata[session]
+    untouched = before.cognitive._session_metadata[session]
+    assert meta.transcript[:4] == untouched.transcript
+    assert len(meta.transcript) == 6 and meta.turn_count == 3
+    assert meta.has_explicit_remember
+    assert meta.total_user_chars == untouched.total_user_chars + len("How many plants fit?")
+    assert after.cognitive._active_episodes[session] == before.cognitive._active_episodes[session]
+
+
+async def test_the_episode_that_ends_after_a_restart_has_the_whole_transcript(world):
+    before = await world()
+    session = await before.say("Which soil do tomatoes like?")
+    after = await world()
+    await after.say("How many plants fit?")
+
+    await after.runner.end_conversation(session)
+
+    episode = await after.episode(session)
+    assert episode.ended_at is not None
+    assert episode.transcript == "\n\n".join(
+        [
+            "User: Which soil do tomatoes like?",
+            "Assistant: re: Which soil do tomatoes like?",
+            "User: How many plants fit?",
+            "Assistant: re: How many plants fit?",
+        ]
+    )
+
+
+async def test_a_session_nobody_writes_in_again_still_ends_and_is_summarized(world):
+    before = await world()
+    session = await before.say("Which soil do tomatoes like?")
+    await before.say("How deep?")
+    cut_off = await put(before, session, "And how wide?", "About ha", status="running", steps=RUNNING)
+    async with before.db.session() as s:  # yesterday's chat
+        await s.execute(
+            update(ChatMessage)
+            .where(ChatMessage.agent_id == before.settings.agent_id)
+            .values(updated_at=ChatMessage.updated_at - timedelta(days=1))
+        )
+        await s.commit()
+
+    after = await world()
+    async with after.db.session() as s:
+        reply = await s.get(ChatMessage, cut_off)
+        assert reply.status == "interrupted"
+        assert reply.updated_at < datetime.now(UTC) - timedelta(hours=23)  # it does not keep the session alive
+    page = await after.chat.page()
+    assert page["messages"][-1]["steps"]["items"][-1]["state"] == "stopped"
+    await after.monitor._check_timeouts()
+
+    async def summarized() -> Episode:
+        while not (episode := await after.episode(session)).structured_summary:
+            await asyncio.sleep(0.02)
+        return episode
+
+    episode = await asyncio.wait_for(summarized(), 10)
+    assert episode.ended_at is not None and not episode.active
+    assert episode.title == "Garden plan"
+    assert "How deep?" in episode.transcript and episode.transcript.endswith("Assistant: About ha")
+    reflection = after.model.prompts[0]
+    assert "Which soil do tomatoes like?" in reflection and "About ha" in reflection
+    assert session not in after.monitor._last_activity
+    assert await after.heart.chat_transcript.open_sessions() == []
+
+
+async def test_an_open_session_is_left_until_its_idle_time_has_passed(world):
+    before = await world()
+    session = await before.say("Which soil do tomatoes like?")
+    after = await world()
+
+    await after.monitor._check_timeouts()
+
+    assert (await after.episode(session)).ended_at is None
+    assert after.monitor.get_stats()["sessions"][session]["idle_seconds"] < 60
+    assert after.monitor.get_stats()["global_idle_seconds"] < 60
+
+
+async def test_a_second_end_changes_nothing(world):
+    p = await world()
+    session = await p.say("Which soil do tomatoes like?")
+    await p.say("How deep?")
+    await p.say("How wide?")
+    await p.runner.end_conversation(session)
+
+    await p.runner.end_conversation(session)
+
+    assert sum(prompt.startswith("Here is a conversation to review") for prompt in p.model.prompts) == 1
+    assert session not in p.cognitive._session_metadata
+
+
+async def test_a_failure_at_start_is_logged_without_text_and_does_not_stop_it(caplog):
+    heart = SimpleNamespace(
+        chat_transcript=SimpleNamespace(settle=AsyncMock(side_effect=RuntimeError("private words")))
+    )
+
+    await _resume_owner_chat(heart, MagicMock())
+
+    assert "RuntimeError" in caplog.text and "private words" not in caplog.text
+
+
+async def test_a_session_of_a_goal_is_not_looked_up(world):
+    p = await world()
+    p.heart.chat_transcript.turns = AsyncMock()
+    await p.runner._get_or_create_conversation("subtask-1")
+    p.heart.chat_transcript.turns.assert_not_awaited()
+
+
+async def test_the_carried_frame_still_comes_back_from_the_database(world):
+    """F110: a restored session is known to the layer, but its first turn here is still the first."""
+    before = await world()
+    session = await before.say("Which soil do tomatoes like?")
+    after = await world()
+    seen = []
+    carried = after.cognitive._carried_frame_for
+
+    async def spy(session_id, first_in_process, s):
+        seen.append(first_in_process)
+        return await carried(session_id, first_in_process, s)
+
+    after.cognitive._carried_frame_for = spy
+    assert await after.say("One") == await after.say("Two") == session
+    assert seen == [True, False]
+
+
+async def test_a_restart_never_mixes_two_sessions_in_time(world):
+    """The chat screen takes the newest run of one session as the current conversation (nous/api/chat_history.py)."""
+
+    async def age(p: Process, minutes: int) -> None:
+        async with p.db.session() as s:
+            await s.execute(
+                update(ChatMessage)
+                .where(ChatMessage.agent_id == p.settings.agent_id)
+                .values(updated_at=ChatMessage.updated_at - timedelta(minutes=minutes))
+            )
+            await s.commit()
+
+    p = await world()
+    first = await p.say("One")
+    p = await world()
+    assert await p.say("Still one") == first
+
+    # "New chat", and the restart comes before the first session has ended.
+    p.chat._end = AsyncMock()
+    await p.chat.start_new("companion")
+    p = await world()
+    assert first in p.monitor._last_activity
+    second = await p.say("Two")
+    assert second != first
+
+    # An idle session, then a newer one: both still open at the restart.
+    await age(p, 31)
+    p = await world()
+    third = await p.say("Three")
+    p = await world()
+    assert {second, third} <= set(p.monitor._last_activity)
+    assert await p.say("Still three") == third
+    await p.monitor._check_timeouts()  # the older ones end, and that adds no message
+    assert not (await p.episode(second)).active and (await p.episode(third)).active
+
+    async with p.db.session() as s:
+        rows = await s.execute(
+            select(ChatMessage.session_id, ChatMessage.id)
+            .where(ChatMessage.agent_id == p.settings.agent_id, ChatMessage.role != "new")
+            .order_by(ChatMessage.id)
+        )
+        runs = [(session, next(run).id) for session, run in groupby(rows, key=lambda row: row.session_id)]
+    assert [session for session, _ in runs] == [first, second, third]
+    assert (await p.chat.page())["start"] == runs[-1][1]
+
+
+# ---- with the state a compaction saved -------------------------------------------------------------------------------
+
+SAVED = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
+
+
+def stored(name: str, asked: int, ended: int) -> ChatTurn:
+    """A turn asked and last saved so many seconds after the state was saved."""
+    return ChatTurn(name, f"re {name}", SAVED + timedelta(seconds=asked), SAVED + timedelta(seconds=ended), False)
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        pytest.param([stored("a", -90, -80), stored("b", -5, 10), stored("c", 20, 30)], id="saved in the middle of b"),
+        pytest.param([stored("a", -90, -80), stored("b", -5, -5), stored("c", 20, 30)], id="and b was cut off"),
+        pytest.param([stored("a", -90, -80), stored("b", -5, 10), stored("c", -1, 30)], id="and c was waiting"),
+    ],
+)
+async def test_only_what_came_after_a_compaction_is_added(turns):
+    kept = [("user", "[summary]"), ("assistant", "ok"), ("user", "b")]
+    conversation = Conversation(session_id="s", messages=[Message(role=r, content=c) for r, c in kept])
+
+    AgentRunner._add_chat_turns(conversation, turns, SAVED)
+
+    assert said(conversation.messages) == [*kept, ("assistant", "re b"), ("user", "c"), ("assistant", "re c")]
+
+
+async def test_a_compaction_that_nothing_followed_gets_its_reply():
+    conversation = Conversation(session_id="s", messages=[Message(role="user", content="b")])
+    AgentRunner._add_chat_turns(conversation, [stored("a", -90, -80), stored("b", -5, -5)], SAVED)
+    assert said(conversation.messages) == [("user", "b"), ("assistant", "re b")]
+
+
+async def test_the_saved_state_is_kept_and_continued(world):
+    p = await world()
+    await put(p, "s", "Before", "re Before", ago=600)
+    await put(p, "s", "During", "re During", ago=60, took=120)
+    await p.heart.save_conversation_state(
+        p.settings.agent_id, "s", "the summary", [{"role": "user", "content": "[summary] and During"}], 1, 1
+    )
+
+    conversation = await p.runner._get_or_create_conversation("s")
+
+    assert said(conversation.messages) == [("user", "[summary] and During"), ("assistant", "re During")]
+    assert conversation.summary == "the summary" and conversation.compaction_count == 1
+    assert len(p.cognitive._session_metadata["s"].transcript) == 4  # the transcript is whole
+
+
+# ---- the sleep -------------------------------------------------------------------------------------------------------
+
+
+async def test_the_sleep_takes_a_missing_transcript_from_the_chat(world):
+    p = await world()
+    await open_episode(p, "s", ago_hours=30)
+    await open_episode(p, "not-a-chat", ago_hours=30)
+    await put(p, "s", "Which soil do tomatoes like?", "Loose soil with much compost.", ago=30 * 3600)
+    sleep = SleepHandler(p.brain, p.heart, p.settings, p.bus, llm_client=None)
+    sleep._episode_summarizer = p.summarizer
+    stats: dict = {}
+
+    assert await sleep._phase_recover_abandoned_episodes(stats)
+
+    episode = await p.episode("s")
+    assert episode.transcript == "User: Which soil do tomatoes like?\n\nAssistant: Loose soil with much compost."
+    assert episode.structured_summary["title"] == "Garden plan"
+    assert stats["episodes_recovered_full_transcript"] == 1
+    assert (await p.episode("not-a-chat")).transcript is None
+
+
+async def test_the_reader_does_not_scan_a_year_of_messages(world, monkeypatch):
+    p = await world()
+    await put(p, "old", "Old", "Old reply")
+    await put(p, "new", "New", "New reply")
+    monkeypatch.setattr("nous.heart.chat_transcript.SCAN_ROWS", 2)
+    assert await p.heart.chat_transcript.turns("old") == []
+    assert len(await p.heart.chat_transcript.turns("new")) == 1
+    assert len(await p.heart.chat_transcript.turns("old", whole=True)) == 1
+
+
+# ---- repairing a session that ended with a part ----------------------------------------------------------------------
+
+
+async def test_a_session_that_ended_with_a_part_is_repaired_once(world, monkeypatch):
+    p = await world()
+    monkeypatch.setattr(p.settings, "episode_chunks_enabled", True)
+    fact = {"subject": "garden bed", "content": "The garden bed is two metres long", "category": "concept"}
+    monkeypatch.setitem(SUMMARY, "candidate_facts", [fact])
+    await put(p, "s", "The bed is two metres long", "Noted, two metres it is.", ago=900)
+    tail = "I looked it up: one plant every fifty centimetres, so four plants."
+    await put(p, "s", "How many plants fit?", [{"type": "text", "text": f"Let me look.\n\n{tail}"}], ago=600)
+    held = f"User: How many plants fit?\n\nAssistant: {tail}"  # live, only the text after the last tool is kept
+    async with p.db.session() as s:
+        s.add(
+            Episode(
+                agent_id=p.settings.agent_id,
+                session_id="s",
+                summary="x",
+                active=False,
+                ended_at=datetime.now(UTC),
+                transcript=held,
+                structured_summary={"title": "Plants"},
+            )
+        )
+        await s.commit()
+    episode = await p.episode("s")
+    await p.summarizer._chunk_and_store_transcript(episode.id, p.settings.agent_id, held)
+    extractor = FactExtractor(p.heart, p.settings, None, p.model)
+
+    async def run(apply: bool) -> dict:
+        return await repair(p.heart, p.summarizer, extractor, "s", apply=apply)
+
+    async def chunks() -> str:
+        async with p.db.session() as s:
+            found = await s.scalars(
+                text("SELECT content FROM heart.episode_chunks WHERE episode_id = :e ORDER BY chunk_index"),
+                {"e": episode.id},
+            )
+            return "|".join(found)
+
+    dry = await run(False)
+    assert (dry["result"], dry["turns"], dry["missing_turns"]) == ("would repair", 2, 1)
+    assert p.model.prompts == [] and (await p.episode("s")).transcript == held
+
+    done = await run(True)
+
+    assert (done["result"], done["facts"]) == ("repaired", 1)
+    whole, part = p.model.prompts
+    assert "two metres" in whole and tail in whole
+    assert "two metres" in part and tail not in part
+    after = await p.episode("s")
+    assert after.transcript.startswith("User: The bed is two metres long") and after.transcript.endswith(tail)
+    assert after.title == "Garden plan" and after.ended_at == episode.ended_at
+    assert (await chunks()).count("Noted, two metres it is.") == 1
+    async with p.db.session() as s:
+        facts = list(await s.scalars(select(Fact).where(Fact.agent_id == p.settings.agent_id)))
+    assert [(f.content, f.source_episode_id) for f in facts] == [(fact["content"], episode.id)]
+
+    assert (await run(True))["result"] == "skipped: nothing is missing"
+    assert len(p.model.prompts) == 2
+
+
+async def test_a_short_message_said_twice_is_missing_once():
+    turns = [stored(name, 0, 0) for name in ("yes", "a", "yes", "b")]
+    held = "\n\n".join(transcript_lines(turns[2:], 100))
+    assert _missing(turns, held, 100) == turns[:2]
+    assert _missing(turns, "", 100) == turns
+
+
+async def test_a_session_still_open_is_not_repaired(world):
+    p = await world()
+    session = await p.say("Hello")
+    extractor = FactExtractor(p.heart, p.settings, None, p.model)
+    report = await repair(p.heart, p.summarizer, extractor, session, apply=True)
+    assert report["result"] == "skipped: still open, the server ends it"
+
+
+async def log_turn(p: Process, session_id: str, trigger: str, reply: str | None, *, ago_hours: float, **row) -> None:
+    """A turn as the turn log keeps it, through the recorder's own cut."""
+    at = datetime.now(UTC) - timedelta(hours=ago_hours)
+    values = {"parent_session_id": None, "work_kind": "conversation", "context_kind": "interactive", **row}
+    async with p.db.session() as s:
+        s.add(
+            AgentTurnLog(
+                id=uuid4(),
+                agent_id=p.settings.agent_id,
+                session_id=session_id,
+                trigger_text=detail_text(trigger, TRIGGER_TEXT_MAX_CHARS),
+                reply_text=reply and detail_text(reply, REPLY_TEXT_MAX_CHARS),
+                started_at=at,
+                ended_at=at + timedelta(minutes=1),
+                **values,
+            )
+        )
+        await s.commit()
+
+
+async def set_episode(p: Process, session_id: str, **values) -> None:
+    async with p.db.session() as s:
+        await s.execute(
+            update(Episode)
+            .where(Episode.agent_id == p.settings.agent_id, Episode.session_id == session_id)
+            .values(**values)
+        )
+        await s.commit()
+
+
+LONG = "Tomatoes like loose soil. " + "Mix in compost and wait. " * 80 + "Never water at noon."
+
+
+async def test_the_turn_log_fills_the_start_of_a_transcript_without_facts(world, monkeypatch):
+    p = await world()
+    monkeypatch.setattr(p.settings, "episode_chunks_enabled", True)
+    monkeypatch.setitem(SUMMARY, "candidate_facts", [{"subject": "x", "content": "x is y", "category": "concept"}])
+    held = f"User: How deep?\n\nAssistant: Let me see. {LONG}"
+    await open_episode(p, "s", ago_hours=60)
+    ended = datetime.now(UTC) - timedelta(hours=50)
+    await set_episode(p, "s", active=False, ended_at=ended, outcome="success", transcript=held)
+    await log_turn(p, "s", f"Which soil? {LONG}", LONG, ago_hours=60)
+    await log_turn(p, "s", "check", "a background turn", ago_hours=59, context_kind="background")
+    await log_turn(p, "s", "help", "a helper's turn", ago_hours=59, parent_session_id="other")
+    await log_turn(p, "s", "Are you there?", None, ago_hours=58)
+    await log_turn(p, "s", "How deep?", f"Let me see. {LONG}", ago_hours=51)
+
+    dry = await repair(p.heart, p.summarizer, None, "s", apply=False)
+    assert (dry["source"], dry["turns"], dry["missing_turns"], dry["shortened_texts"]) == ("turn log", 3, 2, 2)
+    assert p.model.prompts == [] and (await p.episode("s")).transcript == held
+
+    done = await repair(p.heart, p.summarizer, None, "s", apply=True)
+
+    assert done["result"] == "repaired" and done["chunks"] > 0 and "facts" not in done
+    after = await p.episode("s")
+    start, _, rest = after.transcript.partition("\n\nUser: Are you there?")
+    assert start.startswith("User: Which soil? Tomatoes like loose soil.")
+    assert start.count("[shortened: the middle of this message was not kept]") == 2 and start.endswith(
+        "Never water at noon."
+    )
+    assert rest == f"\n\nAssistant: [no reply]\n\n{held}"  # what was stored stays whole
+    assert (after.title, after.outcome, after.ended_at) == ("Garden plan", "success", ended)
+    assert len(p.model.prompts) == 1
+    async with p.db.session() as s:
+        assert not list(await s.scalars(select(Fact).where(Fact.agent_id == p.settings.agent_id)))
+    again = await repair(p.heart, p.summarizer, None, "s", apply=True)
+    assert again["result"] == "skipped: nothing is missing" and again["missing_later"] == 0
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param({}, id="open"),
+        pytest.param({"active": False, "outcome": "abandoned", "ended_at": datetime(2026, 1, 5, tzinfo=UTC)}, id="old"),
+        pytest.param({"active": False, "outcome": "abandoned"}, id="abandoned without an end"),
+    ],
+)
+async def test_an_episode_without_a_transcript_becomes_a_normal_closed_one(world, state):
+    p = await world()
+    await open_episode(p, "s", ago_hours=60)
+    await set_episode(p, "s", summary="hi", **state)
+    await log_turn(p, "s", "Which soil do tomatoes like?", "Loose soil.", ago_hours=59)
+
+    assert (await repair(p.heart, p.summarizer, None, "s", apply=True))["result"] == "repaired"
+
+    after = await p.episode("s")
+    assert after.transcript == "User: Which soil do tomatoes like?\n\nAssistant: Loose soil."
+    assert (after.active, after.outcome) == (False, "partial")
+    assert after.structured_summary["title"] == "Garden plan"
+    assert 3600 <= after.duration_seconds <= 3700  # to the end of the last turn
+
+
+async def test_a_conversation_of_today_is_left_to_the_server(world):
+    p = await world()
+    await open_episode(p, "s", ago_hours=2)
+    await log_turn(p, "s", "Which soil?", "Loose soil.", ago_hours=1)
+    report = await repair(p.heart, p.summarizer, None, "s", apply=True)
+    assert report["result"] == "skipped: still open, the server ends it"
+    assert (await p.episode("s")).transcript is None

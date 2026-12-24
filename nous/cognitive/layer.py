@@ -43,6 +43,7 @@ from nous.cognitive.usage_tracker import UsageTracker
 from nous.config import Settings
 from nous.events import Event, EventBus, new_event_id
 from nous.heart.censor_actions import CensorActionExecutor
+from nous.heart.chat_transcript import ChatTurn, transcript_lines
 from nous.heart.heart import Heart
 from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
 from nous.heart.schemas import EpisodeInput, FactInput, OpenThread, WorkingMemoryItem
@@ -467,8 +468,8 @@ class CognitiveLayer:
         the session (``classify_ingress``), so a write later in the SAME turn already sees it.
 
         Only a session ``pre_turn`` has started is recorded: no metadata is created here (an approved
-        action's ``proposal-*`` session never gets one, and F110 reads its presence as a turn already
-        seen in this process). Nothing with the mode off. Never raises: recording must not change a turn.
+        action's ``proposal-*`` session never gets one). Nothing with the mode off. Never raises: recording
+        must not change a turn.
         """
         if not self._outside_tagging_on():
             return
@@ -485,6 +486,31 @@ class CognitiveLayer:
         """The tools that brought outside content into this session so far (a copy; empty if none)."""
         meta = self._session_metadata.get(session_id)
         return list(meta.outside_tools) if meta is not None else []
+
+    @staticmethod
+    def _note_user_input(meta: SessionMetadata, user_input: str) -> None:
+        """What a message of the user adds to the session's significance (005.5)."""
+        meta.total_user_chars += len(user_input)
+        # Check for explicit remember request
+        if any(kw in user_input.lower() for kw in ("remember this", "remember that", "don't forget", "save this")):
+            meta.has_explicit_remember = True
+
+    async def restore_session(self, session_id: str, turns: list[ChatTurn]) -> None:
+        """F127: after a restart, take the session up again from the stored turns of the owner's chat: its metadata
+        as pre_turn and post_turn had left it, and its open episode. A session known to this process keeps its own.
+
+        Not restored: ``outside_tools`` (the chat keeps kinds of steps, not tool names or their input).
+        """
+        if session_id not in self._session_metadata:
+            meta = self._session_metadata[session_id] = SessionMetadata()
+            meta.transcript = transcript_lines(turns, self._settings.transcript_message_max_chars)
+            for turn in turns:
+                self._note_user_input(meta, turn.user)
+                meta.total_assistant_chars += len(turn.assistant)
+                meta.turn_count += 1
+                if turn.used_tools:
+                    meta.tools_used.add("restored")  # the names are not kept, only read as "some tool was used"
+        await self.warm_active_episode(session_id)
 
     async def warm_active_episode(self, session_id: str) -> str | None:
         """Populate the in-memory map from DB if it's empty for this session.
@@ -675,19 +701,17 @@ class CognitiveLayer:
         """
         # CR-4: refresh this session's activity stamp BEFORE sweeping, so an
         # active session is never evicted, then sweep orphaned sessions.
+        # F110: no stamp yet means this is the session's first turn in this process. Not read from the metadata:
+        # restore_session fills that before the first turn, and the carried frame must still come from the database.
+        _first_in_process = session_id not in self._session_last_activity
         self._session_last_activity[session_id] = time.monotonic()
         self._sweep_stale_sessions()
 
         # 1b. Track user input for significance (005.5 Phase A)
-        # F110: no metadata yet means this is the session's first turn in this process.
-        _first_in_process = session_id not in self._session_metadata
         meta = self._session_metadata.setdefault(session_id, SessionMetadata())
-        meta.total_user_chars += len(user_input)
+        self._note_user_input(meta, user_input)
         if writes_no_memory:
             meta.writes_no_memory = True
-        # Check for explicit remember request
-        if any(kw in user_input.lower() for kw in ("remember this", "remember that", "don't forget", "save this")):
-            meta.has_explicit_remember = True
 
         # 006: Transcript capture
         meta.transcript.append(f"User: {user_input[:self._settings.transcript_message_max_chars]}")

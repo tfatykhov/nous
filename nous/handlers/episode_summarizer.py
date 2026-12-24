@@ -35,6 +35,9 @@ from nous.heart.temporal import exact_day_dates_on
 
 logger = logging.getLogger(__name__)
 
+# A shorter text is not summarized. The sleep's recovery retires the episodes this leaves without a summary.
+MIN_TEXT_CHARS = 50
+
 
 def _neutralize(value: object) -> str:
     """Strip delimiter syntax from text interpolated into a delimited block.
@@ -358,7 +361,7 @@ class EpisodeSummarizer:
             if episode.structured_summary is not None:
                 logger.debug("F051.5: episode %s already summarized, skipping", episode_id)
                 return None
-            if not transcript or len(transcript) < 50:
+            if not transcript or len(transcript) < MIN_TEXT_CHARS:
                 logger.debug("F051.5: episode %s transcript too short, skipping", episode_id)
                 return None
             decision_context = await self._build_decision_context(str(episode_id))

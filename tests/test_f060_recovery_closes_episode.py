@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,6 +24,7 @@ from sqlalchemy import select, text
 
 from nous.brain.graph_constants import episode_dead_sql, episode_decisions_query, episode_live_sql
 from nous.config import Settings
+from nous.handlers.episode_summarizer import EpisodeSummarizer
 from nous.handlers.sleep_handler import SleepHandler
 from nous.heart import Heart
 from nous.storage.models import Episode
@@ -527,3 +528,33 @@ async def _decisions_in_session(db, agent_id, session_id) -> set[UUID]:
             {"a": agent_id, "sid": session_id},
         )
         return {r[0] for r in rows.all()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [True, False])
+@pytest.mark.parametrize("chars", [30, 49, 50])
+async def test_every_old_episode_is_recovered_or_retired(db, chars, fallback):
+    """Between 20 and 49 characters the fallback took a summary, the summarizer refused it and nothing marked it."""
+    agent_id = f"f060-{uuid4().hex[:8]}"
+    settings = _settings(agent_id)
+    object.__setattr__(settings, "abandoned_recovery_summary_fallback_enabled", fallback)
+    summarizer = EpisodeSummarizer(Heart(db, settings), MagicMock(), settings, None, MagicMock())
+    summarizer._build_decision_context = AsyncMock(return_value="")
+    summarizer._generate_summary = AsyncMock(return_value={"title": "recovered"})
+    try:
+        old = await _seed_episode(db, agent_id, "old", hours_ago=8 * 24)
+        recent = await _seed_episode(db, agent_id, "recent", hours_ago=30)
+        async with db.session() as s:
+            await s.execute(
+                text("UPDATE heart.episodes SET summary = :s WHERE agent_id = :a"), {"s": "x" * chars, "a": agent_id}
+            )
+            await s.commit()
+
+        assert await _handler(db, settings, summarizer)._phase_recover_abandoned_episodes({})
+
+        usable = fallback and chars >= 50
+        assert (await _row(db, old)).outcome == ("partial" if usable else "abandoned")
+        assert (await _row(db, recent)).outcome == ("partial" if usable else None)  # too young to retire
+        assert summarizer._generate_summary.await_count == (2 if usable else 0)
+    finally:
+        await _cleanup(db, agent_id)
