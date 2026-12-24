@@ -133,7 +133,8 @@
   // A panel beside the chat goes on with the next reply, unless the owner opened an older one.
   let lastWithSteps = 0;
   $effect.pre(() => {
-    const last = chat.messages.findLast((m) => m.steps?.items.length);
+    // A short thinking step can disappear when writing begins. Keep this reply in place until a newer one has steps.
+    const last = chat.messages.findLast((m) => m.id === lastWithSteps || m.steps?.items.length);
     if (!last || last.id === lastWithSteps) return;
     if (roomy && !reading && untrack(() => selected)?.id === lastWithSteps) selected = last;
     lastWithSteps = last.id;
@@ -630,12 +631,16 @@
   </div>
   {#key reply.id}
     <div class="contents" bind:this={scroll}>
-      {#if watching === reply.id}
-        <h3>{title}</h3>
-        {@render browser()}
+      {#if !reply.steps?.items.length}
+        <p>{reply.status === 'running' ? 'The next step appears here.' : 'Nous took no steps for this reply.'}</p>
+      {:else}
+        {#if watching === reply.id}
+          <h3>{title}</h3>
+          {@render browser()}
+        {/if}
+        <Steps list steps={reply.steps} live={reply.status === 'running'} elapsed={current?.id === reply.id ? elapsed : 0}
+          onpictures={(kept, button) => enlarge({ kept, reply: 0, at: 0 }, button)} />
       {/if}
-      <Steps list steps={reply.steps} live={reply.status === 'running'} elapsed={current?.id === reply.id ? elapsed : 0}
-        onpictures={(kept, button) => enlarge({ kept, reply: 0, at: 0 }, button)} />
     </div>
   {/key}
 {/snippet}
