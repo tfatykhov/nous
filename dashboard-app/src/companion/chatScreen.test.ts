@@ -860,6 +860,26 @@ describe('Chat steps', () => {
     expect(open.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it.each([
+    ['the newest reply beside the chat goes on with the next one', 1600, 1, 'What Nous is doing'],
+    ['an older reply beside the chat stays', 1600, 0, 'What Nous did'],
+    ['a sheet stays on its reply', 800, 1, 'What Nous did'],
+  ])('Details of %s', async (_, width, opened, heading) => {
+    const roomy = width === 1600;
+    vi.stubGlobal('innerWidth', width);
+    vi.stubGlobal('matchMedia', () => ({ matches: roomy, addEventListener() {}, removeEventListener() {} }));
+    const old = [message({ steps: replies[0].steps }), message({ steps: replies[0].steps })];
+    await show(old);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[opened]);
+    const next = running('tool', { steps: undefined });
+    chat.messages = [...old, next];
+    await tick();
+    expect(document.querySelector('#reply-details h2')?.textContent).toBe('What Nous did');
+    chat.messages = [...old, { ...next, steps: replies[1].steps }];
+    await tick();
+    expect(document.querySelector('#reply-details h2')?.textContent).toBe(heading);
+  });
+
   it('keeps one panel beside the thread, switches replies and closes on New chat', async () => {
     vi.stubGlobal('innerWidth', 1600);
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));

@@ -128,6 +128,15 @@
     selected = undefined;
   });
 
+  // A panel beside the chat goes on with the next reply, unless the owner opened an older one.
+  let lastWithSteps = 0;
+  $effect.pre(() => {
+    const last = chat.messages.findLast((m) => m.steps?.items.length);
+    if (!last || last.id === lastWithSteps) return;
+    if (roomy && !reading && untrack(() => selected)?.id === lastWithSteps) selected = last;
+    lastWithSteps = last.id;
+  });
+
   // A sheet takes one Back press without changing the conversation hash.
   function sheet(dialog: HTMLDialogElement) {
     const follow = !reading && atEnd;

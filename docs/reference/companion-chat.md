@@ -299,6 +299,8 @@ the data, final summaries and panel rows. Ignore the old live summary and earlie
 - **Details** toggles one reply at a time. Choosing another reply replaces the contents. Expose expanded
   state and identify the controlled panel. Keep the chat width and scroll position. Use the same behavior
   in Earlier. Close on New chat, on a change of conversation and when leaving the chat.
+- A panel beside the chat that shows the newest reply with steps goes on with the next reply once that
+  one has its first step. A panel opened on an older reply stays there. A sheet stays on its reply.
 - On wide screens reserve space beside the chat. On the web the panel is 420px wide. When it cannot
   fit, show a modal sheet from the right, full width up to 720px. Move focus into it, keep the page
   behind it still and inert, and return focus to Details on Close, Escape or Back. Back dismisses the
