@@ -7402,7 +7402,8 @@ Rules:
         conversation, saved_at = await self._load_saved_conversation(session_id)
         if turns := await self._chat_turns(session_id):
             conversation = conversation or Conversation(session_id=session_id)
-            self._add_chat_turns(conversation, turns, saved_at)
+            shown = await attachment_store.with_saved_paths(turns, session_id, self._settings)
+            self._add_chat_turns(conversation, shown, saved_at)
             await self._cognitive.restore_session(session_id, turns)
             logger.info("F127: session rebuilt from %d turn(s) of the owner's chat", len(turns))
         return conversation

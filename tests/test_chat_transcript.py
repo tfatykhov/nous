@@ -7,7 +7,9 @@ monitor and summarizer on the shared database; only the model is faked. A second
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
 from types import SimpleNamespace
@@ -19,7 +21,8 @@ import pytest
 from sqlalchemy import select, text, update
 
 from nous.api.anthropic_client import StreamEvent
-from nous.api.models import ApiResponse, Conversation, Message
+from nous.api.attachment_store import persist_attachment
+from nous.api.models import ApiResponse, Attachment, Conversation, Message
 from nous.api.owner_chat import OwnerChat
 from nous.api.runner import AgentRunner
 from nous.brain import Brain
@@ -705,3 +708,102 @@ async def test_a_conversation_of_today_is_left_to_the_server(world):
     report = await repair(p.heart, p.summarizer, None, "s", apply=True)
     assert report["result"] == "skipped: still open, the server ends it"
     assert (await p.episode("s")).transcript is None
+
+
+# ---- files the owner sent --------------------------------------------------------------------------------------------
+
+
+def sent(name: str, data: bytes, media_type: str = "image/png") -> dict:
+    """The part of a stored message for a file (nous/api/chat_files.py ``part``)."""
+    kind = "image" if media_type.startswith("image/") else "file"
+    return {"type": kind, "id": str(uuid4()), "name": name, "media_type": media_type, "size": len(data)}
+
+
+async def save(p: Process, session_id: str, name: str, data: bytes, media_type: str = "image/png") -> str:
+    """The file in the workspace, as a live turn saves it. Its path."""
+    att = Attachment(name, media_type, base64.b64encode(data).decode(), len(data))
+    path = await persist_attachment(att, session_id=session_id, settings=p.settings)
+    assert path
+    return path
+
+
+@pytest.fixture
+async def files(world, tmp_path):
+    p = await world()
+    p.settings.attachments_dir = str(tmp_path / "attachments")
+    p.settings.attachments_persist = True
+    return p
+
+
+async def asked(p: Process, session_id: str = "s") -> list[str]:
+    conversation = await p.runner._get_or_create_conversation(session_id)
+    return [m.content for m in conversation.messages if m.role == "user"]
+
+
+async def test_a_restored_conversation_says_where_the_owners_files_are(files):
+    p = files
+    picture = await save(p, "s", "bed.png", b"one")
+    plan = await save(p, "s", "plan.pdf", b"%PDF-", "application/pdf")
+    notes = await save(p, "s", "notes.txt", b"compost", "text/plain")
+    await save(p, "other", "fence.png", b"elsewhere")
+    text = {"type": "text", "text": "Look"}
+    await put(p, "s", [text, sent("bed.png", b"one"), sent("plan.pdf", b"%PDF-", "application/pdf")], "Nice")
+    await put(p, "s", [sent("notes.txt", b"compost", "text/plain")], [sent("answer.png", b"one")])
+    await put(p, "s", [sent("fence.png", b"elsewhere")], "Where?")
+
+    assert await asked(p) == [
+        f"Look\n\n[Attached image: bed.png — saved at {picture}]\n\n[Attached document: plan.pdf — saved at {plan}]",
+        f"[Attached file: notes.txt — saved at {notes}]",
+        "[Picture: fence.png]",  # saved for another session only
+    ]
+    transcript = "\n".join(p.cognitive._session_metadata["s"].transcript)
+    assert "[Picture: bed.png]" in transcript and "saved at" not in transcript  # a live one has no path either
+
+
+async def test_files_of_one_name_are_told_apart_by_size_then_by_order(files):
+    p = files
+    first = await save(p, "s", "image.png", b"aaa")
+    longer = await save(p, "s", "image.png", b"longer")
+    second = await save(p, "s", "image.png", b"bbb")
+    for path, at in ((second, 3), (longer, 2), (first, 1)):
+        os.utime(path, (at, at))
+    await put(p, "s", [sent("image.png", b"longer"), sent("image.png", b"aaa")], "One")
+    await put(p, "s", [sent("image.png", b"bbb")], "Two")
+    await put(p, "s", [sent("image.png", b"never saved")], "Three")
+
+    label = "[Attached image: image.png — saved at {}]"
+    assert await asked(p) == [
+        f"{label.format(longer)}\n\n{label.format(first)}",
+        label.format(second),
+        "[Picture: image.png]",
+    ]
+
+
+async def test_odd_characters_in_a_name_are_found_again(files):
+    p = files
+    name = "../Bed: a*b  «north» __ 100%.png"
+    path = await save(p, "s", name, b"one")
+    await put(p, "s", [sent(name, b"one")], "Nice")
+    assert await asked(p) == [f"[Attached image: ../Bed: a*b «north» __ 100%.png — saved at {path}]"]
+
+
+@pytest.mark.parametrize("case", ["nothing saved", "persistence off", "failure", "a link"])
+async def test_without_a_saved_file_the_mention_stays_short(files, monkeypatch, caplog, case):
+    p = files
+    if case != "nothing saved":
+        path = await save(p, "s", "bed.png", b"one")
+    if case == "persistence off":
+        p.settings.attachments_persist = False
+    if case == "failure":
+        monkeypatch.setattr("nous.api.attachment_store.os.scandir", MagicMock(side_effect=OSError("private words")))
+    if case == "a link":
+        outside = os.path.join(p.settings.attachments_root, "..", "outside.png")
+        os.replace(path, outside)
+        try:
+            os.symlink(os.path.abspath(outside), path)
+        except OSError:
+            pytest.skip("this account may not make links")
+    await put(p, "s", [sent("bed.png", b"one")], "Nice")
+    assert await asked(p) == ["[Picture: bed.png]"]
+    assert "private words" not in caplog.text
+    assert ("not looked up (OSError)" in caplog.text) == (case == "failure")
