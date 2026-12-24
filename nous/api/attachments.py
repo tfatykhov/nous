@@ -144,7 +144,7 @@ def _model_picture(att: Attachment) -> dict:
     """Only the model copy is scaled and rotated. A bad picture cannot sink the turn."""
     from PIL import Image, ImageOps
 
-    from nous.mcp_client.images import LONG_EDGE, OUT_MAX_BYTES, _on_white
+    from nous.mcp_client.images import LONG_EDGE, OUT_MAX_BYTES, _on_white, scale_greyscale
 
     try:
         raw = base64.b64decode(att.data_base64)
@@ -156,7 +156,7 @@ def _model_picture(att: Attachment) -> dict:
             if image.format == "JPEG" and edge > LONG_EDGE:
                 image.draft(None, tuple(max(1, n * LONG_EDGE // edge) for n in image.size))
             image.thumbnail((LONG_EDGE, LONG_EDGE), Image.Resampling.LANCZOS)
-            picture = ImageOps.exif_transpose(image)
+            picture = scale_greyscale(ImageOps.exif_transpose(image), Image)
             if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
                 picture = _on_white(picture.convert("RGBA"), Image)
             out = io.BytesIO()
@@ -212,20 +212,15 @@ def sanitize_blocks_for_storage(content: "str | list[dict]", attachments: "list[
     """
     if isinstance(content, str):
         return content
-    atts = attachments or []
-    media = [a for a in atts if a.content_type in ("image", "document")]
-    text_files = [a for a in atts if a.content_type == "text_file"]
-    mi = ti = 0
+    # build_content_blocks emits one block per supported attachment, even a picture that fell back to text.
+    atts = [a for a in attachments or [] if a.content_type in ("image", "document", "text_file")]
     parts: list[dict] = []
-    for block in content:
+    for index, block in enumerate(content):
+        att = atts[index] if index < len(atts) else None
         bt = block.get("type") if isinstance(block, dict) else None
         if bt in ("image", "document"):
-            att = media[mi] if mi < len(media) else None
-            mi += 1
             parts.append({"type": "text", "text": _ref_label(att, bt)})
         elif bt == "text" and str(block.get("text", "")).startswith(_TEXT_FILE_SENTINEL):
-            att = text_files[ti] if ti < len(text_files) else None
-            ti += 1
             parts.append({"type": "text",
                           "text": _ref_label(att, "file") if att else "[Attached file ingested]"})
         elif bt == "text":

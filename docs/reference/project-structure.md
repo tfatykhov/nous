@@ -60,6 +60,7 @@ nous/
 │   │   ├── working_memory.py   # Short-term scratch space
 │   │   ├── search.py           # Full-text + vector search
 │   │   ├── subtasks.py         # Subtask CRUD operations
+│   │   ├── owner_updates.py    # Companion updates, delivery preferences and notifications after commit (migration 165)
 │   │   ├── result_inbox.py     # F098: channel-keyed result inbox (store, subtask/DAG writers, pre_turn formatting)
 │   │   ├── result_reconciler.py  # F098: repairs lost inbox writes (the inbox passes: subtask and DAG); Phase C adds the memory pass; F099 adds the intentions pass (closes finished work and stopped schedules); F099 Phase 2c adds `repair_missing_results` and ContinuationWakePass
 │   │   ├── result_memory.py    # F098 Phase C: a finished subtask result becomes an episode + marked chunks (log, writer, reconciler pass)
@@ -113,7 +114,7 @@ nous/
 │   │   ├── pending_filter.py   # F116: kind, age and supersession filters of the self-initiated check's pending items (off/shadow/on each)
 │   │   ├── tuner.py            # F034.3 self-tuning pass
 │   │   ├── quiet_hours.py      # F099: in_quiet_hours / quiet_hours_end, shared by the heartbeat and the owner pushes
-│   │   ├── commitment_watcher.py # F111 PR B1: the overdue watcher — one Telegram ping per overdue commitment, claim/finalize/release, dead-man line
+│   │   ├── commitment_watcher.py # F111 PR B1: the overdue watcher, one reminder per overdue commitment through Updates and Telegram, claim/finalize/release, dead-man line
 │   │   ├── send_result.py      # F111 PR B1: SendResult (SENT / NOT_SENT / UNKNOWN) of a Telegram send
 │   │   └── schemas.py          # Finding, CheckResult, HeartbeatResult
 │   ├── identity/               # Agent identity system (F018)

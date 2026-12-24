@@ -38,6 +38,7 @@ from nous.cancel_provenance import dag_cancel_line
 from nous.config import Settings
 from nous.dag.approval import approval_line, is_answered_approval, stopped_at_approval
 from nous.events import Event
+from nous.heart.owner_updates import OwnerUpdates, mute_telegram
 from nous.heart.result_inbox import ResultInboxStore, record_dag_result
 from nous.storage.models import ExecutionDAG
 
@@ -124,7 +125,9 @@ class DAGResultDelivery:
         http: httpx.AsyncClient | None = None,
         inbox: ResultInboxStore | None = None,
         intentions: IntentionStore | None = None,
+        updates: OwnerUpdates | None = None,
     ) -> None:
+        self._updates = updates
         self._settings = settings
         self._agent_id = agent_id
         self._bus = bus
@@ -421,6 +424,18 @@ class DAGResultDelivery:
         because retrying against a channel that does not exist would loop
         until the attempt cap for every DAG.
         """
+        if self._updates:
+            kind = "report" if dag.status == "completed" else "warning"
+            stored = await self._updates.record(
+                f"dag:{dag.id}:g{dag.delivery_generation}",
+                "Workflow",
+                dag.name,
+                summary,
+                kind=kind,
+                session_id=dag.origin_session_id if dag.source == "conversation" else None,
+            )
+            if stored and mute_telegram(self._settings, kind):
+                return LegResult("telegram", ok=True, required=False)
         token = self._settings.telegram_bot_token
         chat_id = self._settings.telegram_chat_id
         if not token or not chat_id:

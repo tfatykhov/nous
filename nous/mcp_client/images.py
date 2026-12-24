@@ -76,6 +76,14 @@ class OutsideImage:
         return f"[image: {IMAGE_TYPES[self.media_type]} {self.width}x{self.height}]"
 
 
+def scale_greyscale(source: Any, image_module: Any) -> Any:
+    """Keep the high byte of 16-bit grey pixels. Direct RGB conversion clips everything above 255."""
+    if source.mode not in ("I;16", "I;16L", "I;16B"):
+        return source
+    high = slice(0, None, 2) if source.mode == "I;16B" else slice(1, None, 2)
+    return image_module.frombytes("L", source.size, source.tobytes()[high])
+
+
 def prepare_image(data: Any, media_type: Any) -> OutsideImage | str:
     """``data`` (base64, as a server's image item carries it) of the declared ``media_type`` as an image to send,
     or why it is left out (a fixed phrase that completes "image omitted: ...")."""
@@ -113,13 +121,9 @@ def prepare_image(data: Any, media_type: Any) -> OutsideImage | str:
             source.load()  # the first frame, decoded whole: a damaged body fails here
             alpha = source.mode in ("RGBA", "LA", "PA") or "transparency" in source.info
             wanted = "RGBA" if alpha and declared == "image/png" else "RGB"
-            if source.mode in ("I;16", "I;16L", "I;16B"):  # 16 bits a pixel: the high byte, not a clipped value
-                high = slice(0, None, 2) if source.mode == "I;16B" else slice(1, None, 2)
-                work = Image.frombytes("L", source.size, source.tobytes()[high])
-            elif source.mode in ("RGB", "RGBA", "L", "LA") and "transparency" not in source.info:
-                work = source  # scaled as it is: no second copy of a large image
-            else:
-                work = source.convert(wanted)  # a palette, a colour key, CMYK: scaled as the colours they stand for
+            work = scale_greyscale(source, Image)
+            if work.mode not in ("RGB", "RGBA", "L", "LA") or "transparency" in work.info:
+                work = work.convert(wanted)  # a palette, a colour key, CMYK: scaled as the colours they stand for
             if max(work.size) > LONG_EDGE:
                 work.thumbnail((LONG_EDGE, LONG_EDGE), Image.Resampling.LANCZOS)
             if work.mode != wanted:

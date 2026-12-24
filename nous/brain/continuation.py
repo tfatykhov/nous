@@ -320,7 +320,13 @@ async def insert_inbox_row(
         .on_conflict_do_nothing(index_elements=INBOX_SOURCE_KEY)
     )
     result = await session.execute(stmt)
-    return row_id if result.rowcount else None
+    if not result.rowcount:
+        return None
+    if msg_type == MSG_REPORT and source_kind == SOURCE_INTENTION_REPORT:
+        updates = session.info.get("owner_updates")
+        if updates is not None:
+            await updates.report(session, agent_id, row_id, channel, intention_id, title, body)
+    return row_id
 
 
 OwnLimits = Callable[[AsyncSession, str, Iterable[UUID]], Awaitable[Mapping[UUID, ChainLimits]]]
