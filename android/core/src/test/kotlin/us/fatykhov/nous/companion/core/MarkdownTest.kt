@@ -230,4 +230,22 @@ class MarkdownTest {
         assertEquals(listOf(Code("a.py")), Markdown.parseInline("[`a.py`](a.py)"))
         assertEquals(listOf(Text("empty")), Markdown.parseInline("[empty]()"))
     }
+
+    @Test fun what_is_copied_has_the_words_without_the_marks() {
+        val quote = Markdown.parse("""
+            > ## The *kiln*
+            > It is **free** from `Tuesday` on,
+            > see [the plan](https://example.org/plan).
+            >
+            > - the large bowls
+            > - the **tiles**
+            >
+            > 3. Load
+            > 4. Fire
+            >
+            > > a > b
+        """.trimIndent(), quotes = true)
+        assertEquals("The kiln\n\nIt is free from Tuesday on,\nsee the plan (https://example.org/plan).\n\n- the large bowls\n- the tiles\n\n3. Load\n4. Fire\n\na > b", quote.copied())
+        assertEquals("https://example.org", listOf(Block.Paragraph(listOf(Link("https://example.org", listOf(Text("https://example.org")))))).copied())
+    }
 }

@@ -48,7 +48,7 @@ class ReplyFenceTest {
     private val draft = "Hi Ann,\n\nthe kiln is free from Tuesday on, so we can fire the large bowls then, if the glaze is dry.\n\nBob"
 
     private fun show(text: String, reply: Boolean = true, growing: Boolean = false) = rule.setContent { NousThemed(Themes.day) { Box(Modifier.width(360.dp)) {
-        MarkdownBlocks(Markdown.parse(text, tables = true), Themes.day.text, NousType.body, reply = reply, growing = growing) { }
+        MarkdownBlocks(Markdown.parse(text, tables = true, quotes = true), Themes.day.text, NousType.body, reply = reply, growing = growing) { }
     } } }
     private fun layout(text: String) = mutableListOf<TextLayoutResult>().also { rule.onNodeWithText(text).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
     private fun copied() = rule.activity.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
@@ -104,6 +104,21 @@ class ReplyFenceTest {
         rule.onAllNodesWithContentDescription("Copy this code")[0].assertIsEnabled()
         rule.onAllNodesWithContentDescription("Copy this code")[1].assertIsNotEnabled().performClick()
         assertEquals(null, copied())
+    }
+
+    @Test fun a_quote_is_copied_as_words_and_only_the_outermost_one() {
+        show("Here:\n\n> Hi, it's **Bob**.\n>\n> > Are you in?\n\nAnd:\n\n> Be", growing = true)
+        val buttons = rule.onAllNodesWithContentDescription("Copy this quote")
+        buttons.assertCountEquals(2)
+        buttons[1].assertIsNotEnabled()
+        buttons[0].assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals("Hi, it's Bob.\n\nAre you in?", copied())
+        assertEquals("at the right", 360f, buttons[0].getUnclippedBoundsInRoot().right.value, 1f)
+    }
+
+    @Test fun a_card_keeps_its_quote() {
+        show("> Hi", reply = false)
+        rule.onAllNodesWithText("Copy").assertCountEquals(0)
     }
 
     @Test fun a_card_keeps_its_code_block() {
