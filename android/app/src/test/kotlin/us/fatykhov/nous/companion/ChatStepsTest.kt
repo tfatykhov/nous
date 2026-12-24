@@ -96,6 +96,13 @@ class ChatStepsTest {
         assertTrue("beside the words where there is room", bounds("20 sec").left > bounds("Searching the web for a very long time in many places").right)
     }
 
+    @Test @Config(fontScale = 2f) fun with_very_large_letters_details_stands_below_the_step() {
+        steps = of(13.0, step("Searching the web for a cabin", 11.0, "running"))
+        line()
+        assertTrue(bounds("Details").top >= bounds("13 sec").bottom); assertEquals(bounds("13 sec").left.value, bounds("Details").left.value, 1f)
+        assertTrue("the whole rest of the line is for the step", bounds("Searching the web for a cabin").right > 320.dp)
+    }
+
     @Test fun a_slow_step_says_so() {
         steps = of(59.0, step("Using the browser", 59.0, "running"))
         line()
