@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -35,6 +36,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Paired
@@ -95,7 +97,8 @@ class UpdatesScreenTest {
     @After fun close() { rule.runOnUiThread { graph.chat.forget() }; server.close() }
 
     private fun start(at: Route = Route.Chat) { route = at; rule.setContent { CompanionApp(graph, route) { route = it } } }
-    private fun wait(what: String, done: () -> Boolean) = try { rule.waitUntil(10_000) { done() } } catch (e: Throwable) { throw AssertionError("never: $what", e) }
+    /** Without a screen nobody else runs what waits on the main thread. */
+    private fun wait(what: String, done: () -> Boolean) = try { rule.waitUntil(10_000) { shadowOf(Looper.getMainLooper()).idle(); done() } } catch (e: Throwable) { throw AssertionError("never: $what", e) }
     private fun there(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     private fun named(text: String) = rule.onAllNodesWithContentDescription(text).fetchSemanticsNodes().isNotEmpty()
 
