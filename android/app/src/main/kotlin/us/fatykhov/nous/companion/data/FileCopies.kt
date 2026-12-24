@@ -41,6 +41,8 @@ class FileTrouble(val trouble: Trouble) : Exception(trouble.name)
 class FileSource private constructor(val key: String, internal val path: String?, internal val url: HttpUrl?, internal val size: Long?) {
     companion object {
         fun of(file: ChatFile) = FileSource(file.id, "/conversation/files/${file.id}", null, file.size)
+        /** One picture out of a video, or null. */
+        fun still(file: ChatFile) = if (file.preview) FileSource("${file.id}-still", "/conversation/files/${file.id}?preview=1", null, null) else null
         fun of(card: CardMedia.File) = FileSource("card-" + card.url.toString().encodeUtf8().sha256().hex(), null, card.url, null)
     }
 }
