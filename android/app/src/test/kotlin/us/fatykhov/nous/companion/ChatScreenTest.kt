@@ -81,6 +81,7 @@ import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.Markdown
+import us.fatykhov.nous.companion.core.QuickCard
 import us.fatykhov.nous.companion.core.Step
 import us.fatykhov.nous.companion.core.Steps
 import us.fatykhov.nous.companion.data.AppGraph
@@ -1072,6 +1073,16 @@ class ChatScreenTest {
         aMomentLater()
         hold(listOf(yours(1, "q"), reply(2, text("Here."), ChatPart.Chart(ChatChart.Figures("Week", listOf(ChatChart.Item("Fired", "42", "", "")))), text("Done."))))
         assertEquals(listOf("Nous has answered. Here.\nWeek, Fired 42.\nDone."), aloud())
+    }
+
+    @Test fun a_quick_question_is_said_as_one_while_it_is_open() {
+        open()
+        fun card(state: String) = ChatPart.Card(QuickCard("c", "When?", null, emptyList(), listOf(QuickCard.Button("b1", "Now")), Long.MAX_VALUE, state, null))
+        hold(listOf(yours(1, "q"), growing(2))); aMomentLater()
+        val first = listOf(yours(1, "q"), reply(2, card("open")))
+        hold(first); assertEquals(listOf("Nous has answered. Quick question: When?"), aloud()); aMomentLater()
+        hold(first + yours(3, "and?") + growing(4)); aMomentLater()
+        hold(first + yours(3, "and?") + reply(4, card("answered"))); assertEquals(listOf("Nous has answered. When?"), aloud())
     }
 
     @Test fun a_quote_is_said_as_one() {

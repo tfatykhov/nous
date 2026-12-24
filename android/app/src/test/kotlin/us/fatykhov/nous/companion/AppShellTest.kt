@@ -438,7 +438,7 @@ class AppShellTest {
         show()
         awaitTalk()
         rule.onNodeWithContentDescription(FIELD).performClick().performTextInput("Als")
-        repeat(3) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(200f, 700f) } }
+        rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(200f, 700f) }
         fun first() = (1..40).first { nodes(hasText("message $it")).any { node -> node.boundsInRoot.height > 0 } }
         val before = first()
         go(Route.Surface(TRIP, Route.Chat))
