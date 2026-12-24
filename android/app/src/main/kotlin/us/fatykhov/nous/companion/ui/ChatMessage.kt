@@ -121,10 +121,10 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
     return withDays(rows, chat.hasOlder)
 }
 
-/** The messages of an earlier conversation, as they were when they were read. */
-internal fun pastRows(messages: List<ChatMessage>): List<ChatRow> = withDays(messages.map { m ->
+/** The messages of an earlier conversation, as they were when they were read. [more] follow them. */
+internal fun pastRows(messages: List<ChatMessage>, more: Boolean): List<ChatRow> = withDays(messages.map { m ->
     val working = m.running && m.steps == null
-    ChatRow(m.id, ActivityRules.parseIsoMs(m.at), m, status = statusOf(m, open = true).takeIf { !m.running || working }, working = working, steps = m.steps, sign = m === messages.last() && m.role != "user" && !m.running, past = true)
+    ChatRow(m.id, ActivityRules.parseIsoMs(m.at), m, status = statusOf(m, open = true).takeIf { !m.running || working }, working = working, steps = m.steps, sign = !more && m === messages.last() && m.role != "user" && !m.running, past = true)
 }, hasOlder = false)
 
 private fun withDays(rows: List<ChatRow>, hasOlder: Boolean): List<ChatRow> {

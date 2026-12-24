@@ -80,6 +80,7 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
         if (chatOpen) graph.earlier.load(zone)
         onPauseOrDispose { }
     }
+    val named = mapOf("Today" to Days(today, today), "Yesterday" to today.minusDays(1).let { Days(it, it) }, "Last 7 days" to Days(today.minusDays(6), today))
     var choosing by rememberSaveable { mutableStateOf(false) }
     val earlier = graph.earlier; val list = earlier.list; val rows = list.rows
     fun show(days: Days?) { choosing = false; place.list.requestScrollToItem(0); graph.earlier.load(zone, days) }
@@ -95,17 +96,12 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
             item(key = "days") {
                 Column(Modifier.widthIn(max = LocalLine.current).fillMaxWidth().padding(bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((name, of) in listOf("Today" to Days(today, today), "Yesterday" to today.minusDays(1).let { Days(it, it) }, "Last 7 days" to Days(today.minusDays(6), today)))
-                            Filter(name, earlier.days == of) { show(of) }
+                        for ((name, of) in named) Filter(name, earlier.days == of) { show(of) }
                         Filter("Choose dates", choosing) { choosing = !choosing }
+                        if (earlier.days != null) TextButton("Show all") { show(null) }
                     }
                     if (choosing) Calendar(graph, today) { show(it) }
-                    earlier.days?.let {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(wordsOf(it, today), Modifier.weight(1f), style = NousType.rowValue, color = t.text)
-                            TextButton("Show all") { show(null) }
-                        }
-                    }
+                    earlier.days?.takeIf { it !in named.values }?.let { Text(wordsOf(it, today), style = NousType.rowValue, color = t.text) }
                 }
             }
             byDay(rows, days, today, { it.session }) { one -> ConversationRow(one, one.session == shown) { open(one.session) } }
@@ -222,7 +218,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
     }
     val earlier = graph.earlier; val reader = earlier.reader
     val here = earlier.session == session
-    val rows = remember(reader.rows, here, LocalZone.current) { if (here) pastRows(reader.rows) else emptyList() }
+    val rows = remember(reader.rows, reader.more, here, LocalZone.current) { if (here) pastRows(reader.rows, reader.more) else emptyList() }
     val at = remember(session) { place.reader(session) }
     Column(Modifier.fillMaxSize()) {
         TopBar(earlier.list.rows.firstOrNull { it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
@@ -233,7 +229,8 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
             PaddingValues(Dimens.edge), verticalArrangement = Arrangement.spacedBy(messageGap), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             items(rows, key = { it.key }) { ChatRowView(it, graph, { graph.chat }, at, {}, openCard) }
-            item(key = "end") {
+            // Another key once there are rows: the list holds on to a key, and would open at its end.
+            item(key = if (rows.isEmpty()) "none" else "end") {
                 if (rows.isEmpty() && !reader.failed) Text(
                     if (!here || reader.loading) "Loading messages." else "This conversation is no longer kept.",
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.body, color = t.muted,
@@ -249,5 +246,5 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
 internal fun PastCard(part: ChatPart.Surface, open: (String) -> Unit) {
     val title = part.title.ifBlank { "Card" }
     if (part.state == "closed") QuietCard(title, part.message ?: "This is no longer available.")
-    else QuietCard(title, "Open in Cards", Modifier.clip(RoundedCornerShape(Dimens.card)).clickable(onClickLabel = "open it", role = Role.Button) { open(part.surfaceId) })
+    else QuietCard(title, "Open in Cards", Modifier.clip(RoundedCornerShape(Dimens.card)).clickable(onClickLabel = "open it", role = Role.Button) { open(part.surfaceId) }, leads = true)
 }

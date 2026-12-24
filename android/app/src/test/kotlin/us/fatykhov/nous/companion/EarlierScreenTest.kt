@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import mockwebserver3.Dispatcher
@@ -91,7 +93,8 @@ class EarlierScreenTest {
                 return when {
                     path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
                     path.startsWith("/conversation/days") -> json("""{"days":{"$today":1}}""")
-                    path.startsWith("/conversation/messages?session=old") -> json("""{"rev":"r","start":3,"reset":false,"more":false,"messages":$old}""")
+                    path.startsWith("/conversation/messages?session=older") -> json("""{"rev":"r","start":3,"reset":false,"more":${"after=0" in path},"messages":${if ("after=0" in path) (101..160).map { message(it, "assistant", "older", text("Line $it")) } else listOf(message(161, "assistant", "older", text("The last line")))}}""")
+                    path.startsWith("/conversation/messages?session=old&") -> json("""{"rev":"r","start":3,"reset":false,"more":false,"messages":$old}""")
                     request.method == "POST" -> { if (path == "/conversation/new") fresh = true; MockResponse.Builder().code(202).body("""{"ok":true}""").build() }
                     path.startsWith("/conversation/messages") -> json("""{"rev":"r${now().size}$reply","start":${if (fresh) 5 else 3},"reset":false,"more":false,"messages":${now()}}""")
                         .newBuilder().apply { if ("seen=" in path) headersDelay(300, TimeUnit.MILLISECONDS) }.build()
@@ -143,6 +146,16 @@ class EarlierScreenTest {
         wait("the draft") { there("half a thought") }
         assertEquals(listOf(3L, 4L), graph.chat.messages.map { it.id })
         assertEquals("reading sends nothing", emptyList<String>(), posts())
+    }
+
+    @Test fun a_long_conversation_opens_at_its_first_message_and_goes_on() {
+        start(Route.Earlier("older"))
+        wait("its first message") { there("Line 101") }
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Show more messages"))
+        press("Show more messages")
+        wait("the rest") { graph.earlier.reader.rows.size == 61 }
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("The last line"))
+        assertFalse(there("Show more messages"))
     }
 
     @Test fun a_day_is_chosen_in_the_calendar() {
