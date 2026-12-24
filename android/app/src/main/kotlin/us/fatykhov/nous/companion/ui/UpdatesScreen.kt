@@ -181,7 +181,7 @@ internal fun ReportScreen(graph: AppGraph, id: Long, onBack: () -> Unit, openCar
                 About(update, null, listOfNotNull(dayOf(update)?.let { dayWords(it, today()) }, time).joinToString(", "))
             }
             for (part in report.parts) when (part) {
-                is ChatPart.Text -> ReplyText(part, graph, speaker = false, status = null, sign = null, growing = false)
+                is ChatPart.Text -> ReplyText(part, graph, speaker = false, status = null, sign = null, copy = null, growing = false)
                 is ChatPart.Chart -> ReplyChart(part.chart)
                 else -> Quiet(NEWER_APP)
             }

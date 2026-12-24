@@ -99,9 +99,9 @@ private fun StepsNow(steps: Steps, since: () -> Double, canStop: Boolean, live: 
     }
 }
 
-/** One line for a reply that has ended, which opens to all its steps with a bar for the time of each. */
+/** One line for a reply that has ended, which opens to all its steps with a bar for the time of each. "Copy" stands in it for [copy]. */
 @Composable
-internal fun StepsDone(steps: Steps, sign: SignPlace? = null, graph: AppGraph? = null) {
+internal fun StepsDone(steps: Steps, sign: SignPlace? = null, graph: AppGraph? = null, copy: String? = null) {
     val t = LocalNousTheme.current
     var open by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -111,7 +111,10 @@ internal fun StepsDone(steps: Steps, sign: SignPlace? = null, graph: AppGraph? =
                 Text(steps.summary, style = NousType.small, color = t.muted)
             }
             // Its words end where the line ends, or begin under those of the summary.
-            StepsButton(if (open) "Hide steps" else "Show steps", Modifier.padding(start = 8.dp).offset(x = 12.dp)) { open = !open }
+            Row(Modifier.padding(start = 8.dp).offset(x = 12.dp)) {
+                if (copy != null) CopyReply(copy)
+                StepsButton(if (open) "Hide steps" else "Show steps", Modifier) { open = !open }
+            }
         }
         if (open) {
             val longest = maxOf(steps.rest, steps.items.maxOf { it.seconds })

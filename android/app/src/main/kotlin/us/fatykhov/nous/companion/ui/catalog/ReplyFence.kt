@@ -57,7 +57,7 @@ internal fun ReplyFence(block: Block.CodeBlock, words: TextStyle, whole: Boolean
 
 /** [spoken] says what is copied: there can be several. */
 @Composable
-internal fun Copy(spoken: String, whole: Boolean, words: () -> String) {
+internal fun Copy(spoken: String, whole: Boolean, modifier: Modifier = Modifier, words: () -> String) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(0) }   // counts, so that another press begins the two seconds anew
     LaunchedEffect(copied) { if (copied > 0) { delay(2_000); copied = 0 } }
@@ -66,7 +66,7 @@ internal fun Copy(spoken: String, whole: Boolean, words: () -> String) {
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nous", words()))
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) copied++   // from Android 13 on the system says it
         },
-        enabled = whole, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp),
+        modifier, enabled = whole, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp),
     ) {
         if (copied > 0) Text("Copied", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         else Text("Copy", Modifier.semantics { contentDescription = spoken })
