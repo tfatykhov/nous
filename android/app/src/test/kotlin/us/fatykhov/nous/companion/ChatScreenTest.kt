@@ -88,7 +88,6 @@ import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.ChatPlace
 import us.fatykhov.nous.companion.ui.ChatScreen
 import us.fatykhov.nous.companion.ui.NousThemed
-import us.fatykhov.nous.companion.ui.SinceAsked
 import us.fatykhov.nous.companion.ui.Themes
 import java.io.File
 import java.net.InetAddress
@@ -298,29 +297,19 @@ class ChatScreenTest {
         rule.onNodeWithText("Send again").assertIsNotEnabled()
     }
 
-    @Test fun the_time_since_the_question_counts_in_steps_of_ten_seconds() {
-        var now = 1_000_000_000_000L
-        val at = now - 45_000
-        rule.setContent { NousThemed(Themes.day) { SinceAsked(at) { now } } }
-        rule.onNodeWithText("40 seconds since you asked").assertExists()
-        fun later(ms: Long) { now += ms; rule.mainClock.advanceTimeBy(ms); rule.waitForIdle() }
-        later(5_000)
-        rule.onNodeWithText("50 seconds since you asked").assertExists()
-        later(10_000)
-        rule.onNodeWithText("1 minute since you asked").assertExists()
-        later(60_000)
-        rule.onNodeWithText("2 minutes since you asked").assertExists()
-    }
+    /** How many times of more than 40 seconds are there. */
+    private fun times() = (41..59).sumOf { count("$it sec") }
 
     @Test fun only_work_that_goes_on_shows_the_time_since_the_question() {
         val asked = Instant.ofEpochMilli(System.currentTimeMillis() - 41_000).toString()
         open()
         hold(listOf(reply(2, status = "running", activity = "tool", at = asked)))
-        rule.onNodeWithText("40 seconds since you asked").assertExists()
+        assertEquals(1, times())
+        rule.onAllNodesWithText("Details").assertCountEquals(0)
         hold(listOf(reply(2, text("some text"), status = "running", activity = "writing", at = asked)))
-        rule.onNodeWithText("40 seconds since you asked").assertExists()
+        assertEquals(1, times())
         hold(listOf(reply(2, status = "stopped", at = asked)))
-        rule.onAllNodesWithText("since you asked", substring = true).assertCountEquals(0)
+        assertEquals(0, times())
     }
 
     @Test fun a_running_reply_under_chat_off_says_it_will_be_finished() {
@@ -331,7 +320,7 @@ class ChatScreenTest {
             hold(talk, state)
             rule.onNodeWithText("so far").assertIsDisplayed()
             says("Nous finishes this reply. You see it when chat is on again.")
-            rule.onAllNodesWithText("since you asked", substring = true).assertCountEquals(0)
+            assertEquals(0, times())
         }
         hold(talk, ChatState.NOT_CONNECTED)
         says("Nous is working on it")
@@ -395,8 +384,8 @@ class ChatScreenTest {
             copy().assertCountEquals(2); copy()[0].assertHeightIsAtLeast(48.dp).performClick(); assertEquals("some words", taken())
             copy()[1].performClick(); assertEquals("more $i", taken())
         }
-        // Beside the words for the end, and before the steps.
-        assertTrue(copy()[0].getUnclippedBoundsInRoot().right <= rule.onNodeWithText("Show steps").getUnclippedBoundsInRoot().left)
+        // Beside the words for the end, and before "Details".
+        assertTrue(copy()[0].getUnclippedBoundsInRoot().right <= rule.onNodeWithText("Details").getUnclippedBoundsInRoot().left)
     }
 
     @Test fun the_moving_sign_turns_into_the_still_one() {
@@ -417,40 +406,21 @@ class ChatScreenTest {
         open()
         hold(listOf(yours(1, "q"), running))
         says()
-        rule.onAllNodesWithText("since you asked", substring = true).assertCountEquals(0)
-        assertTrue(top("so far") < top("Nous is working"))
-        rule.onNodeWithText("press Stop", substring = true).assertDoesNotExist()
+        assertEquals("the server's time", 0, times())
+        assertTrue(top("so far") < top("Searching the web"))
+        rule.onNodeWithText("Details").assertExists()
 
         hold(listOf(yours(1, "q"), running.copy(steps = null)))
         says("Nous is working on it")
 
         hold(listOf(yours(1, "q"), running), ChatState.OFF)
         says("Nous finishes this reply. You see it when chat is on again.")
-        assertEquals(0, count("Nous is working"))
+        assertEquals(0, count("Searching the web") + count("Details"))
 
         hold(listOf(yours(1, "q"), running.copy(status = "stopped", steps = steps(searching.copy(state = "stopped")))))
         says("Stopped")
         assertEquals(1, count("1 step, 20 sec."))
     }
-
-    @Test fun only_the_reply_that_stop_ends_speaks_of_stop() {
-        val slow = searching.copy(seconds = 70.0)
-        val old = reply(2, status = "running").copy(steps = steps(slow))
-        hold(listOf(yours(1, "q"), old))
-        open()
-        assertEquals(1, count("This step is taking long. You can wait or press Stop."))
-        rule.runOnIdle { held.draft = "Als" }
-        assertEquals("the button is Send now", 1, count("This step is taking long."))
-        rule.runOnIdle { held.draft = "" }
-        assertEquals(1, count("This step is taking long. You can wait or press Stop."))
-        hold(listOf(yours(1, "q"), old, newChat(3), yours(4, "next"), reply(5, status = "running").copy(session = "s-2", steps = steps(searching))))
-        assertEquals(0, count("This step is taking long. You can wait or press Stop."))
-        assertEquals(1, count("This step is taking long."))
-        hold(listOf(yours(1, "q"), old.copy(origin = "telegram")))
-        assertEquals(1, count("This step is taking long."))
-    }
-
-    // ------------------------------------------------------------------ New chat
 
     @Test fun old_reply_grows_above_the_new_chat_line() {
         fun talk(old: ChatMessage) = listOf(yours(1, "q"), old, newChat(3, "2026-12-22T14:05:00+00:00"), yours(4, "next"))
@@ -660,10 +630,6 @@ class ChatScreenTest {
     }
 
     @Test fun the_numbers_of_the_last_chart_open_where_one_reads() = opensWhereOneReads("Show numbers", "Hide numbers", reply(20, plot))
-
-    @Test fun the_steps_of_the_last_reply_open_where_one_reads() = opensWhereOneReads(
-        "Show steps", "Hide steps", reply(20, text("some text")).copy(steps = Steps(74.0, List(30) { Step("page", "Read page $it", null, "done", 2.0, 1) }, 0)),
-    )
 
     @Test fun a_finger_that_rests_at_the_end_does_not_stop_the_following() {
         val talk = talk(1L..30L) + yours(31, "a long one")

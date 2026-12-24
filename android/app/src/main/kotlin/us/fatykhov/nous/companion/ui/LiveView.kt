@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -48,6 +49,7 @@ import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.Live
 import us.fatykhov.nous.companion.core.Sight
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Details
 import us.fatykhov.nous.companion.data.FileSource
 import us.fatykhov.nous.companion.data.FileTrouble
 import us.fatykhov.nous.companion.data.Room
@@ -60,28 +62,28 @@ internal class LiveView(val now: Live, private val seen: Seen, private val hidde
     var last by seen::picture
     /** Gone for this reply. */
     fun hide() = hidden(now.reply)
-    /** The column is wanted for something else: for this reply it stands under its step. */
-    fun toStep() = moved(now.reply)
+    /** The column is wanted for something else: for this reply it stands in the chat. */
+    fun toChat() = moved(now.reply)
 }
 
 internal class Seen { var picture by mutableStateOf<Pair<Sight, Drawable>?>(null) }
 
-/** What the chat knows of it: under its step it is drawn only while it does not stand [beside] the chat. */
+/** What the chat knows of it: under the line of its reply it is drawn only while it stands neither [beside] the chat nor in the panel of the steps. */
 internal data class LiveInChat(val view: LiveView, val beside: Boolean)
 
 internal val LocalLive = compositionLocalOf<LiveInChat?> { null }
 
-/** There while Nous uses its browser or a computer, and for 3 seconds after. */
+/** There while Nous uses its browser or a computer, and for 3 seconds after. What was hidden still stands in the panel of the steps. */
 @Composable
 internal fun rememberLive(graph: AppGraph): LiveView? {
-    val using = rememberShown(graph) { graph.chat.usingAScreen()?.id ?: 0L }
+    val using = rememberShown(graph) { graph.chat.run { if (state.open) usingAScreen()?.id else null } ?: 0L }
     var watched by remember { mutableLongStateOf(0L) }
     var hidden by rememberSaveable { mutableLongStateOf(0L) }
     var moved by rememberSaveable { mutableLongStateOf(0L) }
     LaunchedEffect(using) { if (using == 0L) delay(3_000); watched = using }
-    val now = rememberShown(graph, watched) { graph.chat.messages.find { it.id == watched }?.let(Live::of) }?.takeIf { it.reply != hidden } ?: return null
+    val now = rememberShown(graph, watched) { graph.chat.messages.find { it.id == watched }?.let(Live::of) }?.takeIf { it.reply != hidden || it.reply == graph.details?.reply } ?: return null
     val seen = remember(now.reply, now.computer) { Seen() }
-    return remember(now, seen, moved) { LiveView(now, seen, { hidden = it }, { moved = it }, mayStandBeside = now.reply != moved) }
+    return remember(now, seen, moved, hidden) { LiveView(now, seen, { hidden = it }, { moved = it }, mayStandBeside = now.reply != moved && now.reply != hidden) }
 }
 
 /** The picture in the shape of what it shows. Its place is there before the first one, and one stays until the next has loaded. */
@@ -119,11 +121,18 @@ internal fun LivePicture(graph: AppGraph, live: LiveView, modifier: Modifier = M
 
 private val ROOM = Room(1_600, 1_600)
 
-/** Under its step. */
+/** Under the line of its reply. */
 @Composable
-internal fun LiveUnderStep(graph: AppGraph, live: LiveView, modifier: Modifier) = Column(modifier, Arrangement.spacedBy(4.dp)) {
+internal fun LiveUnderLine(graph: AppGraph, live: LiveView) = Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     LivePicture(graph, live, Modifier.width(280.dp))
     Text("What Nous sees now", style = NousType.small, color = LocalNousTheme.current.muted)
+}
+
+/** As wide as its place, and never so high that nothing else is seen. */
+@Composable
+internal fun LiveLarge(graph: AppGraph, live: LiveView) {
+    val high = LocalWindowInfo.current.containerDpSize.height * 0.7f
+    BoxWithConstraints(Modifier.fillMaxWidth()) { LivePicture(graph, live, Modifier.width(min(maxWidth, high * live.now.ratio))) }
 }
 
 /** Beside the chat, with the reason of the step below it. */
@@ -131,8 +140,9 @@ internal fun LiveUnderStep(graph: AppGraph, live: LiveView, modifier: Modifier) 
 internal fun LiveScreen(graph: AppGraph, live: LiveView, hide: () -> Unit) = Column(Modifier.fillMaxSize()) {
     TopBar(live.now.title, onBack = hide)
     Page(gap = 12.dp) {
-        val high = LocalWindowInfo.current.containerDpSize.height * 0.7f
-        BoxWithConstraints(Modifier.fillMaxWidth()) { LivePicture(graph, live, Modifier.width(min(maxWidth, high * live.now.ratio))) }
+        LiveLarge(graph, live)
         live.now.reason?.let { Text(it, style = NousType.body, color = LocalNousTheme.current.text) }
+        // A reply from before New chat has no line in the chat, and so no panel.
+        if (rememberShown(graph, live.now.reply) { graph.chat.shown.any { it.id == live.now.reply } }) DetailsButton(open = false, Modifier.offset(x = (-12).dp)) { graph.details = Details(live.now.reply) }
     }
 }
