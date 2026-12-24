@@ -2,6 +2,7 @@ package us.fatykhov.nous.companion.core
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -19,6 +20,7 @@ class ChatFileTest {
             val file = ChatFile.of(part.getValue("type").jsonPrimitive.content, part)!!
             assertEquals(case.getValue("meta").jsonPrimitive.content, file.info, name)
             assertEquals(case.getValue("description").jsonPrimitive.content, file.description, name)
+            assertEquals(case["seconds"]?.jsonPrimitive?.int, file.seconds, name)
         }
     }
 

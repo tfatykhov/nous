@@ -740,6 +740,16 @@ class AppShellTest {
         rule.onNodeWithContentDescription("Settings").assertExists()   // the bar of a phone goes, the rail stays
     }
 
+    @Test fun on_a_phone_on_its_side_the_field_beats_the_heading() {
+        window = DpSize(760.dp, 360.dp); route = Route.Chat
+        show(edges(top = 28, keyboard = 235))
+        rule.onNodeWithContentDescription("Settings").assertExists()   // the rail, not the bar of a phone
+        awaitChat()
+        val field = rule.onNodeWithContentDescription(FIELD)
+        assertTrue("the field is whole", with(rule.density) { field.fetchSemanticsNode().size.height.toDp() } >= 48.dp)
+        assertTrue("and above the keyboard", field.getUnclippedBoundsInRoot().let { it.top >= 28.dp && it.bottom <= 125.dp })
+    }
+
     // ---------------------------------------------- the order of a screen reader
 
     /** The head stands outside the part that scrolls, which is a group of its own. Without a group around both, the two heads would be read before the two pages. */
