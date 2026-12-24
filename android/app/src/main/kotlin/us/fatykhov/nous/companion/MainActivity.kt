@@ -37,17 +37,19 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         takeShared((application as NousApp).graph, intent)
         // Back from the card leads to the chat only if that, or a card opened from it, is what the card now covers.
-        route = routeFor(intent, when (val r = route) { Route.Chat -> r; is Route.Surface -> r.from; else -> Route.Inbox })
+        route = routeFor(intent, when (val r = route) { Route.Chat -> r; is Route.Opened -> r.from; else -> Route.Inbox })
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("route", nameOf(route))
-        (route as? Route.Surface)?.let { outState.putString("from", nameOf(it.from)) }
+        (route as? Route.Opened)?.let { outState.putString("from", nameOf(it.from)) }
     }
 
     private fun nameOf(route: Route): String = when (route) {
         Route.Chat -> "chat"
+        Route.Updates -> "updates"
+        is Route.Report -> "u:${route.id}"
         Route.Inbox -> "inbox"
         Route.Settings -> "settings"
         is Route.Surface -> "s:${route.id}"
@@ -55,18 +57,24 @@ class MainActivity : ComponentActivity() {
 
     private fun routeOf(saved: String?, from: String? = null): Route = when {
         saved == "inbox" -> Route.Inbox
+        saved == "updates" -> Route.Updates
+        saved != null && saved.startsWith("u:") -> Route.Report(saved.removePrefix("u:").toLong(), routeOf(from))
         saved == "settings" -> Route.Settings
         saved != null && saved.startsWith("s:") -> Route.Surface(saved.removePrefix("s:"), routeOf(from))
         else -> Route.Chat
     }
 
-    /** A notification tap carries `nouscompanion://s/<id>` (only to make PendingIntents distinct). */
+    /** A notification tap carries `nouscompanion://s/<id>` for a card, `nouscompanion://u/<id>` for an update and `nouscompanion://u` for their list. */
     private fun routeFor(intent: Intent?, from: Route): Route {
         if (isShare(intent)) return Route.Chat
         val data = intent?.data ?: return route
         if (data.scheme == "nouscompanion" && data.host == "s") {
             val id = data.pathSegments.firstOrNull() ?: return Route.Inbox
             return Route.Surface(id, from)
+        }
+        if (data.scheme == "nouscompanion" && data.host == "u") {
+            val id = data.pathSegments.firstOrNull()?.toLongOrNull() ?: return Route.Updates
+            return Route.Report(id, if (from == Route.Chat) from else Route.Updates)
         }
         return route
     }

@@ -154,6 +154,7 @@ private fun Notifications(graph: AppGraph) {
     val why = if (rings && !mayAnswer(graph)) NoAlerts.NOT_PAIRED else graph.push.noAlerts(rings)
     var sending by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
+    val openAndroids = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }
     val large = largeText()
     val wide = if (large) Modifier.fillMaxWidth() else Modifier
     val edge = if (large) 16.dp else 12.dp   // nearer to a button that stands at the right
@@ -173,7 +174,11 @@ private fun Notifications(graph: AppGraph) {
             if (why == null || why == NoAlerts.NOT_SENT) NousButton(onClick = { sending = true; result = ""; scope.launch { result = sendTest(graph); sending = false } }, modifier = wide, busy = sending) {
                 if (why == null) Text("Send a test", Modifier.semantics { contentDescription = "Send a test notification" }) else Text("Check again")
             }
-            if (!rings) NousButton(onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }, modifier = wide) { Text("Open notification settings") }
+            if (!rings) NousButton(onClick = openAndroids, modifier = wide) { Text("Open notification settings") }
+        }
+        if (rings) FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+            Text("Android decides what makes a sound and what the locked screen shows.", style = NousType.small, color = t.muted, modifier = Modifier.padding(end = 12.dp))
+            NousButton(onClick = openAndroids, kind = ButtonKind.Borderless, contentPadding = PaddingValues(0.dp)) { Text("Open notification settings") }
         }
         Outcome(if (why == null && result == STILL_OFF) "" else result, t.muted, PaddingValues(top = 12.dp))
     }

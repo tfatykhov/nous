@@ -139,7 +139,7 @@ class AppShellTest {
     @get:Rule val rule = createComposeRule()
     private val ends = CountDownLatch(1)
     /** What the chat's first read gets: forty messages, the second last a reply with the app in it. */
-    private val conversation = MockResponse.Builder().body("""{"rev":"r1","reset":false,"more":false,"messages":[${(1..40).joinToString { """
+    private val conversation = MockResponse.Builder().body("""{"rev":"r1","unread":0,"updates_rev":"u1","reset":false,"more":false,"messages":[${(1..40).joinToString { """
         {"id":$it,"role":"${if (it % 2 == 1) "user" else "assistant"}","origin":"companion","status":"done","reply_to":null,"client_id":null,"session":"s","at":"2126-12-22T14:00:00+00:00","activity":null,
         "parts":[{"type":"text","text":"message $it${if (it == 20) (1..900).joinToString(" ", " ") { n -> "word $n" } else ""}"}${if (it == 38) """,{"type":"surface","surface_id":"$TRIP","title":"$TITLE","kind":"micro_app","state":"open"}""" else ""}]}""" }}]}""").build()
     @Volatile private var talk = conversation
@@ -618,7 +618,7 @@ class AppShellTest {
         for (place in listOf(Route.Inbox, Route.Settings)) {
             go(place); turn(ON_A_PHONE)
             val bar = items()
-            assertEquals("the bar at $place", listOf("Chat" to false, CARDS to (place == Route.Inbox), "Settings" to (place == Route.Settings)), bar)
+            assertEquals("the bar at $place", listOf("Chat" to false, "Updates" to false, CARDS to (place == Route.Inbox), "Settings" to (place == Route.Settings)), bar)
             for (size in listOf(UPRIGHT, DpSize(850.dp, 390.dp))) { turn(size); assertEquals("the rail at $place, $size", bar, items()) }
             turn(SIDEWAYS)
             assertEquals("the chat is there anyway", bar.drop(1), items())
@@ -783,10 +783,10 @@ class AppShellTest {
                         Route.Inbox -> InboxScreen(graph) { }
                         Route.Settings -> SettingsScreen(graph) { }
                         is Route.Surface -> SurfaceScreen(graph, r.id) { }
-                        Route.Chat -> error("not drawn here")
+                        else -> error("not drawn here")
                     }
                 }
-                if (bar) BottomBar(route, 1) { }
+                if (bar) BottomBar(route, 1, 0) { }
             }
         }
     }

@@ -125,6 +125,7 @@ object NousType {
     val row = style(15, 400, 1.4f)
     val rowValue = style(15, 650, 1.4f)
     val small = style(14, 400, 1.45f)
+    val smallStrong = style(14, 650, 1.45f)              // "Unread", "Warning"
     val pill = style(13, 550, 1.4f)
     val count = style(13, 650, 1.4f)
     val figure = style(22, 700, 1.25f, family = FontFamily(archivo(700, width = 82f)))

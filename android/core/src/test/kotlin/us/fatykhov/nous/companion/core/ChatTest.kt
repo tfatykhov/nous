@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -43,7 +44,7 @@ private class ChatServer(vararg answers: Pair<String, Http.Response?>) {
     }
     val log: List<String> get() = http.log.map(::asked)
     /** Every read asks for tables and charts, so that is checked here once and left out. */
-    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(26).also { assertTrue(line == "$it?tables=1&charts=1&files=1" || line == "$it&tables=1&charts=1&files=1", line) }
+    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(36).also { assertTrue(line == "$it?tables=1&charts=1&files=1&updates=1" || line == "$it&tables=1&charts=1&files=1&updates=1", line) }
     /** What was sent, each as its text (null for a New chat) and its client_id. */
     val sent get() = http.bodies.map { Json.parseToJsonElement(it).jsonObject }.map { it["text"]?.stringOrNull to it["client_id"]?.stringOrNull }
     fun answer(request: String, with: Http.Response?) { left.value += request to with }
@@ -527,8 +528,8 @@ class ChatTest {
     }
 
     @Test fun not_allowed_clears_the_conversation_and_keeps_draft_and_unsent() = runTest {
-        val unsent = """{"client_id":"b","text":"And this","at":2,"reply_id":null,"refusal":null}"""
-        file.writeText("""{"draft":"More","entries":[{"client_id":"a","text":"Yes","at":1,"reply_id":104,"refusal":null},$unsent]}""")
+        val unsent = """{"client_id":"b","text":"And this","at":2,"reply_id":null,"refusal":null,"about":{"update":18,"title":"Garden plan"}}"""
+        file.writeText("""{"draft":"More","about":{"update":19,"title":"Kiln log"},"entries":[{"client_id":"a","text":"Yes","at":1,"reply_id":104,"refusal":null},$unsent]}""")
         val server = ChatServer(LIST to page("first-page"))
         val chat = chat(server)
         chat.onScreen(true); runCurrent()
@@ -540,6 +541,7 @@ class ChatTest {
         for (one in listOf(chat, chat(ChatServer()))) {
             assertEquals("More", one.draft)
             assertEquals(listOf("b"), one.entries.map { it.clientId })
+            assertEquals(listOf(About(19, ""), About(18, "")), listOf(one.about, one.entries.single().about), "the name of an update is not the owner's own word")
         }
         chat.onScreen(false); chat.onScreen(true); runCurrent()
         assertEquals(LIST, server.log.last(), "back on screen, a first read")
@@ -802,6 +804,46 @@ class ChatTest {
         assertEquals(false to ChatButton.SEND, chat.textFilesTooLong to chat.button)
         chat.attach(attachment(4, "text/plain", 1))
         assertEquals(true to ChatButton.SEND_OFF, chat.textFilesTooLong to chat.button)
+    }
+
+    @Test fun a_question_about_an_update_names_it_with_every_try_and_loses_nothing() = runTest {
+        val server = ChatServer(LIST to page("first-page"), SEND to null, SEND to error(400, "BAD_REQUEST"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        val garden = About(18, "Garden plan")
+        chat.about = garden
+        assertEquals(ChatButton.SEND_OFF, chat.button, "a label alone is no question")
+        assertEquals(garden, chat(ChatServer()).about, "kept with the draft")
+        chat.send("Which pot?"); runCurrent()
+        assertNull(chat.about)
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(listOf(18L, 18L), server.http.bodies.map { Json.parseToJsonElement(it).jsonObject["update"]!!.jsonPrimitive.long })
+        assertEquals(1, server.sent.toSet().size)
+        val refused = chat(ChatServer()).entries.single()
+        assertEquals("Words for BAD_REQUEST." to garden, refused.refusal to refused.about)
+        chat.about = About(19, "Another")
+        chat.takeBack(refused.clientId)
+        assertEquals(listOf(refused), chat.entries, "another one is chosen already")
+        chat.about = null
+        chat.takeBack(refused.clientId)
+        assertEquals("Which pot?" to garden, chat.draft to chat.about)
+        chat.newChat()
+        assertEquals(garden, chat.about, "it waits for the message after it")
+        chat.sendAgain("And when?", garden)
+        assertEquals(garden to garden, chat.about to chat.entries.last().about, "Send again leaves the draft alone")
+    }
+
+    @Test fun the_shared_example_of_a_result_and_a_label_is_read() = runTest {
+        val shared = Json.parseToJsonElement(File("../../tests/fixtures/chat/updates.json").readText()).jsonObject
+        val heard = mutableListOf<Pair<Int, String>>()
+        val asked = """{"id":73,"role":"user","origin":"companion","status":"done","at":"2026-12-23T12:01:00+00:00","parts":${shared["asked_parts"]}}"""
+        val body = shared["chat"]!!.jsonObject.toMutableMap().also { it["messages"] = JsonArray(it["messages"]!!.jsonArray + Json.parseToJsonElement(asked)) }
+        val chat = Chat(ChatServer(LIST to res(200, JsonObject(body).toString())).http, file, backgroundScope, StandardTestDispatcher(testScheduler), { currentTime }, { true }, onUpdates = { n, rev -> heard += n to rev })
+        chat.onScreen(true); runCurrent()
+        assertEquals(listOf(1 to "example-1"), heard)
+        assertEquals(ChatPart.Result("Finished: Garden plan", 18), chat.messages.first().parts.single())
+        assertEquals(ChatPart.About("About: Garden plan", 18), chat.messages.last().parts.first())
+        assertNull(chat.beingWritten())
     }
 
     @Test fun what_nous_says_to_an_upload() {

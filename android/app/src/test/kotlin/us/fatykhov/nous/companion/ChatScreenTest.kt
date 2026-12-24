@@ -732,7 +732,7 @@ class ChatScreenTest {
     @Test fun older_messages_are_asked_for_near_the_top() {
         hold(talk(51L..100L), hasOlder = true)
         open()
-        fun olderPages() = asked.count { it.endsWith("?before=51&tables=1&charts=1&files=1") }
+        fun olderPages() = asked.count { it.endsWith("?before=51&tables=1&charts=1&files=1&updates=1") }
         assertEquals(0, olderPages())
         repeat(12) { list.performTouchInput { swipeDown() }; rule.waitForIdle() }
         assertEquals("one at a time", 1, olderPages())

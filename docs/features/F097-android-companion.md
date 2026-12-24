@@ -227,7 +227,7 @@ Telegram and FCM both fire by default; `NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=false`
 
 - **App in the foreground** (`ProcessLifecycleOwner` STARTED): priority 0 and 1 post no system notification, because the live UI already shows the surface. Priority 2 and above always posts one: the app may have no connection, or have just been left.
 - **`surface`:** ignored if tombstoned, or if the same message came within the last minute. Otherwise `notify(tag = surface_id, id = 1)`:
-  - on versioned channels `approvals_v1` (priority 2 and above, high), `updates_v1` (1, default), `general_v1` (0, low);
+  - on versioned channels `approvals_v1` (priority 2 and above, high), `updates_v1` (1, default, shown as "Cards"), `general_v1` (0, low), and for Updates (§7.6) `results_v1` ("Warnings and results", default) and `reports_v1` ("Reports", low);
   - with `setTimeoutAfter(expires_at − now)` when present;
   - the tap is an **explicit** `PendingIntent` to `MainActivity` (`FLAG_IMMUTABLE`), whose data URI `nouscompanion://s/<id>` exists only to make each intent distinct. It is not an exported intent filter; there is no public scheme.
   - `MainActivity` is `singleTop` and handles `onNewIntent`.
@@ -382,6 +382,17 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 - **New chat** (the button, or a typed `/new`) starts a new conversation, for Telegram too. It waits in the same queue as a message and is repeated like one, with an id of its own. One that never reached Nous, or that Nous refused, is dropped, and a notice says so: later it would cut the conversation in the wrong place. What was written after it waits for a tap of its own, because it was meant for the new conversation. The old messages stay above the line "New chat", and a reply that is still being written goes on there. The draft stays as well, so the app does not ask first. Directly after another one, or in an empty chat, the button is paused and a typed `/new` does nothing.
 - **One button beside the field:** Send with text in it, also while Nous writes; Stop with an empty field, while a reply is being written that was not asked for in Telegram.
 - **Stop means the reply that is being written at the moment of the tap,** never one that waits its turn. Without an answer it goes to the same reply again while the chat is on screen. The button pauses until the list shows the end, so a second tap does not stop the next reply. For half a second after Send a tap on Stop does nothing, so a double tap on Send does not stop the reply.
+
+**Updates**
+
+What work in the background has brought, by the contract of [Updates](../reference/companion-chat.md#updates). `Updates.kt` in the core holds the list and the open report in memory only: the list can be read without a connection while the app runs, and no report is written to disk.
+
+- **A place of its own** between Chat and Cards, with the count of what is unread. It is there only when the server has Updates and this device may chat. With two columns the list stands beside the chat.
+- **The list** has the days as headings. An unread row is bold and says "Unread", a warning says "Warning". "Mark all as read" goes up to the newest row shown, so that one which came since stays unread. Whether one is read is the server's to say, for every device.
+- **A report** opens in full, drawn by the parts of a reply: text, tables, charts, text with "Copy". Opening it marks it as read. "Ask about this" leads into the chat, with "About: <title>" above the message field until it is sent or removed; the message sent carries the same line, which opens the report.
+- **A finished task** of the owner is one line in the chat that opens its result.
+- **No timer of its own:** every read of the chat brings the count and a mark that changes with the updates. A new mark reads the list again while it is on the screen or while a notification of an update stands.
+- **Notifications** (`UpdateAlerts.kt`). The push carries the id and the kind only. The app asks our own server for the title and the first lines, and without an answer within eight seconds says "Nous has an update". Nothing is shown for one that was read already, that is gone or that this device may not see, nor while the app is in front with its chat live. Reports are silent, warnings and results have a sound; several stand as one group. For the locked screen each has the neutral line, which Android shows where the owner lets it hide private content. One that was read on any device goes at the next contact with the server. Settings has a button to Android's page for all of this.
 
 **Cards inside replies**
 

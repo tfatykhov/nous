@@ -37,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -67,7 +69,7 @@ import us.fatykhov.nous.companion.data.Uploads
 
 /** The text field and its one button, and what goes with the message. The chat holds the text; the field adds only the cursor and the word that the keyboard is still at. */
 @Composable
-internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Modifier) {
+internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Modifier, place: ChatPlace? = null) {
     val t = LocalNousTheme.current
     val uploads = graph.uploads
     val now = chat()
@@ -77,6 +79,8 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
     SideEffect { typed = shown }
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
+    val field = remember { FocusRequester() }
+    if (place?.write == true) LaunchedEffect(place) { field.requestFocus(); place.write = false }
     val stop = now.button == ChatButton.STOP || now.button == ChatButton.STOP_OFF
 
     UnderMessages(modifier) {
@@ -85,6 +89,12 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
             "Attach up to five files per message.".takeIf { uploads.tooMany }, "Text files together may be up to 2 MB.".takeIf { now.textFilesTooLong },
         )
         Said(notices.joinToString("\n").ifEmpty { null }, Modifier.padding(bottom = 8.dp))
+        now.about?.let { about ->
+            Row(Modifier.fillMaxWidth().heightIn(min = Dimens.touch), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Text(about.label, Modifier.weight(1f), style = NousType.rowValue, color = t.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                TextButton("Remove", spoken = "Remove ${about.label}") { chat().about = null }
+            }
+        }
         // The field and its button are measured first: in a low window the rows get what is left.
         if (now.attached.isNotEmpty()) Column(Modifier.weight(1f, fill = false).fillMaxWidth().padding(bottom = 8.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
             for (one in now.attached) key(one.key) { AttachedRow(one, graph, uploads) }
@@ -105,7 +115,7 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
                     }
                 },
                 // With typed text there is no name: TalkBack would step through the name instead of the text.
-                modifier = Modifier.weight(1f).heightIn(Dimens.touch, 160.dp).semantics { if (shown.text.isEmpty()) contentDescription = "Message to Nous" },
+                modifier = Modifier.weight(1f).focusRequester(field).heightIn(Dimens.touch, 160.dp).semantics { if (shown.text.isEmpty()) contentDescription = "Message to Nous" },
                 textStyle = NousType.body.copy(color = t.text),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 interactionSource = source,
@@ -186,7 +196,7 @@ internal fun EntryRow(graph: AppGraph, chat: () -> Chat, entry: ChatEntry) {
     LaunchedEffect(entry.clientId) { delay(1_000); slow = true }
 
     // Only into a field that is there and empty: else the text would be out of sight, or what is typed would be lost.
-    val takesBack = entry.refusal != null && now.state.open && now.draft.isBlank() && now.attached.isEmpty()
+    val takesBack = entry.refusal != null && now.state.open && now.draft.isBlank() && now.attached.isEmpty() && now.about == null
     val words = when {
         takesBack -> "${entry.refusal}\nTap to change it"
         entry.refusal != null -> entry.refusal + if (now.state.open) "\nSend or clear what is in the message field first." else ""
@@ -206,5 +216,5 @@ internal fun EntryRow(graph: AppGraph, chat: () -> Chat, entry: ChatEntry) {
         Text(words, color = if (entry.waits) t.muted else t.crit, style = NousType.small)
     }}
     val text = entry.text
-    if (text == null) NewChatLine(entry.at, modifier, below ?: {}) else YourMessage(text, entry.files.map { ChatPart.File(it) }, graph, modifier, below)
+    if (text == null) NewChatLine(entry.at, modifier, below ?: {}) else YourMessage(text, entry.files.map { ChatPart.File(it) }, graph, modifier, entry.about?.let { ChatPart.About(it.label, it.update) }, below)
 }

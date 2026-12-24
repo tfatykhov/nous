@@ -20,6 +20,7 @@ import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -62,6 +63,10 @@ data class ChatMessage(
 sealed interface ChatPart {
     /** [blocks] is [text] read as Markdown. What the owner wrote is shown as typed, so from [text]. */
     data class Text(val text: String, val blocks: List<Block>) : ChatPart
+    /** The update that the owner's question is about; [text] names it. */
+    data class About(val text: String, val update: Long) : ChatPart
+    /** A task of the owner has ended; [update] is its result. */
+    data class Result(val text: String, val update: Long) : ChatPart
     /** A card or app; [message] is the sentence to show in its place once [state] is `closed`. */
     data class Surface(val surfaceId: String, val title: String, val kind: String, val state: String, val message: String?) : ChatPart
     data class Chart(val chart: ChatChart) : ChatPart
@@ -91,6 +96,8 @@ data class ChatEntry(
     val setAside: Boolean = false,
     /** What was attached, in the order in which it was picked. */
     val files: List<ChatFile> = emptyList(),
+    /** The update it asks about. */
+    val about: About? = null,
 ) {
     /** It is being sent, or is next in line: [Chat.busy] says how it goes on. */
     val waits: Boolean get() = !accepted && refusal == null && !setAside
@@ -98,6 +105,11 @@ data class ChatEntry(
 
 /** A file beside the draft. [file] is null until Nous has it: how that goes on is the app's to know, under [key]. */
 data class Attached(val key: String, val name: String, val file: ChatFile? = null)
+
+/** An update that was chosen with "Ask about this". The [title] is empty once this device may not see it any more. */
+data class About(val update: Long, val title: String) {
+    val label get() = if (title.isEmpty()) "About an update" else "About: $title"
+}
 
 /** The one button beside the text field. */
 enum class ChatButton {
@@ -147,6 +159,8 @@ class Chat(
     private val steadyMs: () -> Long = nowMs,
     /** The messages have gone, because the pairing has ended or this device may not chat: so must what was fetched for them. */
     private val onCleared: () -> Unit = {},
+    /** How many updates are unread, and a mark that changes with any of them. Only from a server that has updates. */
+    private val onUpdates: (unread: Int, rev: String) -> Unit = { _, _ -> },
 ) {
     /** By rising id, and only what a read has brought. What a read leaves as it was stays the same object. */
     var messages: List<ChatMessage> = emptyList(); private set
@@ -168,6 +182,10 @@ class Chat(
         set(v) { kept = kept.copy(draft = v) }
     /** What goes with the draft, in the order in which it was picked. */
     val attached: List<Attached> get() = kept.attached
+    /** What the draft asks about. */
+    var about: About?
+        get() = kept.about
+        set(v) { kept = kept.copy(about = v) }
     /** In the order of the taps, to be shown below [messages]. */
     val entries: List<ChatEntry> get() = kept.entries
     /** What waits is being sent. */
@@ -185,7 +203,8 @@ class Chat(
     private var kept = try { Kept(Json.parseToJsonElement(file.readText()).jsonObject) } catch (_: Exception) { Kept() }
         set(v) { field = v; write(); changed() }
 
-    private var visible = false
+    /** Its screen is there, so it is read. */
+    @Volatile var visible = false; private set
     private var loop: Job? = null
     private var older: Job? = null
     private var sender: Job? = null
@@ -333,16 +352,16 @@ class Chat(
     fun send() {
         if (!ready()) return
         stopFrom = nowMs() + SECOND_TAP_MS
-        if (draft.trim().equals("/new", ignoreCase = true)) tap(null, draft = "") else tap(draft, draft = "", attached)
+        if (draft.trim().equals("/new", ignoreCase = true)) tap(null, draft = "") else tap(draft, draft = "", attached, about, left = null)
     }
 
     fun newChat() = tap(null, draft)
 
     /** The text of a message whose reply broke off without a word, sent as a new message. A second tap makes no second one. */
-    fun sendAgain(text: String) {
-        val same = entries.lastOrNull { it.refusal == null }?.takeIf { it.text == text && it.files.isEmpty() }
+    fun sendAgain(text: String, about: About? = null) {
+        val same = entries.lastOrNull { it.refusal == null }?.takeIf { it.text == text && it.files.isEmpty() && it.about?.update == about?.update }
         when {
-            same == null -> tap(text, draft)
+            same == null -> tap(text, draft, about = about)
             same.setAside -> retry(same.clientId)
             else -> sendWaiting()
         }
@@ -358,18 +377,18 @@ class Chat(
     /** A tap on a refused message: moves its text and files into the field, unless something is there. */
     fun takeBack(clientId: String) {
         val entry = entries.firstOrNull { it.clientId == clientId } ?: return
-        if (entry.refusal != null && draft.isBlank() && attached.isEmpty()) kept = Kept(entry.text.orEmpty(), entries - entry, entry.files.map { Attached(it.id, it.name, it) })
+        if (entry.refusal != null && draft.isBlank() && attached.isEmpty() && about == null) kept = Kept(entry.text.orEmpty(), entries - entry, entry.files.map { Attached(it.id, it.name, it) }, entry.about)
     }
 
     private fun underWay() = entries.lastOrNull { it.waits || it.accepted }
 
     /** A new entry, unless it is a New chat directly after one, or in a chat that a read has shown to be empty. */
-    private fun tap(text: String?, draft: String, files: List<Attached> = emptyList()) {
+    private fun tap(text: String?, draft: String, files: List<Attached> = emptyList(), about: About? = null, left: About? = this.about) {
         val last = underWay()
-        val newAlready = if (last != null) last.text == null else messages.lastOrNull()?.let { it.role == "new" } ?: (seen != null)
-        val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs(), files = files.mapNotNull { it.file }).takeUnless { text == null && newAlready }
+        val newAlready = if (last != null) last.text == null else messages.lastOrNull { it.role != "result" }?.let { it.role == "new" } ?: (seen != null)
+        val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs(), files = files.mapNotNull { it.file }, about = about).takeUnless { text == null && newAlready }
         newChatLost = false
-        kept = Kept(draft, entries + listOfNotNull(entry), attached - files.toSet())
+        kept = Kept(draft, entries + listOfNotNull(entry), attached - files.toSet(), left)
         sendWaiting()
     }
 
@@ -407,6 +426,7 @@ class Chat(
         val body = buildJsonObject {
             entry.text?.let { put("text", it) }
             if (entry.files.isNotEmpty()) putJsonArray("files") { entry.files.forEach { add(it.id) } }
+            entry.about?.let { put("update", it.update) }
             put("client_id", entry.clientId)
         }.toString()
         val answer = ask { http.postJson(path, body) }
@@ -567,10 +587,10 @@ class Chat(
 
     private suspend fun fetch(query: String): Page? {
         // With these the server sends tables and charts as they are; without, it makes lists and tables of them.
-        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1&files=1") } ?: return null
+        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1&files=1&updates=1") } ?: return null
         val body = answer.body ?: return null
         val held = messages
-        return withContext(parsing) { try { Page(body, held.associateBy { it.id }, answer.at) } catch (_: Exception) { null } }?.also { pageRead = true }
+        return withContext(parsing) { try { Page(body, held.associateBy { it.id }, answer.at) } catch (_: Exception) { null } }?.also { pageRead = true; if (it.unread != null && it.updatesRev != null) onUpdates(it.unread, it.updatesRev) }
     }
 
     /**
@@ -604,7 +624,8 @@ class Chat(
         if (end == ChatState.NOT_ALLOWED) {
             clear()
             onCleared()
-            kept = kept.copy(entries = entries.filter { !it.accepted })
+            // The words are the owner's, the name of an update is not.
+            kept = kept.copy(entries = entries.filter { !it.accepted }.map { it.copy(about = it.about?.copy(title = "")) }, about = about?.copy(title = ""))
         }
         giveUp()
         say(end, answer.message)
@@ -641,12 +662,12 @@ fun uploadAnswer(res: Http.Response): Pair<ChatFile?, String> {
 }
 
 /** What the file holds. Of the attached files only those that Nous has: of another, the app that was ended has nothing left. An accepted New chat is held in memory only: a new start of the app finds its marker in the list. */
-private data class Kept(val draft: String = "", val entries: List<ChatEntry> = emptyList(), val attached: List<Attached> = emptyList()) {
+private data class Kept(val draft: String = "", val entries: List<ChatEntry> = emptyList(), val attached: List<Attached> = emptyList(), val about: About? = null) {
     constructor(o: JsonObject) : this(o.text("draft"), o.getValue("entries").jsonArray.map { it.jsonObject }.map { e ->
         val replyId = e["reply_id"]?.jsonPrimitive?.longOrNull
         ChatEntry(e.text("client_id"), e["text"]?.stringOrNull, e.getValue("at").jsonPrimitive.long, replyId != null, replyId,
-            e["refusal"]?.stringOrNull, e["set_aside"]?.jsonPrimitive?.booleanOrNull == true, files(e["files"]))
-    }, files(o["attached"]).map { Attached(it.id, it.name, it) })
+            e["refusal"]?.stringOrNull, e["set_aside"]?.jsonPrimitive?.booleanOrNull == true, files(e["files"]), about(e["about"]))
+    }, files(o["attached"]).map { Attached(it.id, it.name, it) }, about(o["about"]))
 
     fun toJson(): String = buildJsonObject {
         put("draft", draft)
@@ -655,12 +676,17 @@ private data class Kept(val draft: String = "", val entries: List<ChatEntry> = e
                 put("client_id", e.clientId); put("text", e.text); put("at", e.at); put("reply_id", e.replyId)
                 put("refusal", e.refusal); put("set_aside", e.setAside)
                 if (e.files.isNotEmpty()) putJsonArray("files") { e.files.forEach { add(it.toJson()) } }
+                e.about?.let { put("about", it.toJson()) }
             }
         }
         val there = attached.mapNotNull { it.file }
         if (there.isNotEmpty()) putJsonArray("attached") { there.forEach { add(it.toJson()) } }
+        about?.let { put("about", it.toJson()) }
     }.toString()
 }
+
+private fun About.toJson() = buildJsonObject { put("update", update); put("title", title) }
+private fun about(of: JsonElement?): About? = (of as? JsonObject)?.let { o -> (o["update"] as? JsonPrimitive)?.longOrNull?.let { About(it, o["title"]?.stringOrNull.orEmpty()) } }
 
 private fun files(of: JsonElement?): List<ChatFile> = (of as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { ChatFile.of(it["type"]?.stringOrNull.orEmpty(), it) }
 
@@ -669,6 +695,8 @@ private class Page(o: JsonObject, held: Map<Long, ChatMessage>, at: Long) {
     val rev = o.text("rev")
     val reset = o.getValue("reset").jsonPrimitive.boolean
     val more = o.getValue("more").jsonPrimitive.boolean
+    val unread = (o["unread"] as? JsonPrimitive)?.intOrNull
+    val updatesRev = o["updates_rev"]?.stringOrNull
     val messages = o.getValue("messages").jsonArray.map { message(it.jsonObject, held, at) }
     init { require(!more || messages.isNotEmpty()) { "more messages, but none to read on from" } }
 }
@@ -688,12 +716,19 @@ private fun message(o: JsonObject, held: Map<Long, ChatMessage>, at: Long): Chat
         session = o["session"]?.stringOrNull,
         at = o.text("at"),
         activity = (o["activity"] as? JsonObject)?.get("state")?.stringOrNull,
-        parts = parts.mapIndexed { i, part -> part(part.jsonObject, old?.parts?.getOrNull(i), growing = running && i == parts.lastIndex) },
+        parts = parts.mapIndexed { i, part -> linked(o.text("role"), part.jsonObject) ?: part(part.jsonObject, old?.parts?.getOrNull(i), growing = running && i == parts.lastIndex) },
         steps = Steps.of(o["steps"], at)?.orHeld(old?.steps),
     ).orHeld(old)
 }
 
-private fun part(o: JsonObject, old: ChatPart?, growing: Boolean): ChatPart = when (val type = o.text("type")) {
+/** A part that names an update, or null. */
+private fun linked(role: String, o: JsonObject): ChatPart? {
+    val update = (o["update"] as? JsonPrimitive)?.longOrNull ?: return null
+    val text = o["text"]?.stringOrNull ?: return null
+    return if (o["type"]?.stringOrNull == "about") ChatPart.About(text, update) else if (role == "result") ChatPart.Result(text, update) else null
+}
+
+internal fun part(o: JsonObject, old: ChatPart?, growing: Boolean): ChatPart = when (val type = o.text("type")) {
     "text" -> {
         val blocks = (old as? ChatPart.Text)?.blocks
         ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing, quotes = true).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) })
@@ -721,4 +756,4 @@ private fun ChatMessage.keepingClosed(old: ChatMessage?): ChatMessage {
 /** The object already held when the new one is equal: a screen that compares by identity then draws only what changed. */
 private fun <T : Any> T.orHeld(old: T?): T = old?.takeIf { it == this } ?: this
 
-private fun JsonObject.text(key: String): String = requireNotNull(getValue(key).stringOrNull) { key }
+internal fun JsonObject.text(key: String): String = requireNotNull(getValue(key).stringOrNull) { key }

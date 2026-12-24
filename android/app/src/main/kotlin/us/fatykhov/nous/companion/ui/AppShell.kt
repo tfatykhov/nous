@@ -153,9 +153,9 @@ private val covered: WindowInsets
 
 /** The chat is read by its own screen, which is missing while there is no chat: on each return and once a minute, so that its column comes without a restart. */
 @Composable
-private fun AskForTheChat(graph: AppGraph) {
+private fun AskForTheChat(graph: AppGraph, again: Boolean = true) {
     var minute by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { delay(60_000); minute++ } }
+    if (again) LaunchedEffect(Unit) { while (true) { delay(60_000); minute++ } }
     LifecycleResumeEffect(graph, minute) {
         graph.chat.onScreen(true)
         onPauseOrDispose { graph.chat.onScreen(false) }
@@ -177,14 +177,18 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
     val layout = windowLayout(graph.settings)
     val wide = !alone && layout != WindowLayout.PHONE
     val two = !alone && chat && layout == WindowLayout.TWO_PANES
-    val card = if (alone) null else route as? Route.Surface
+    val opened = if (alone) null else route as? Route.Opened
     val beside = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
     val waiting = graph.store.ordered().count(::needsYou)
     if (!alone && !chat && layout == WindowLayout.TWO_PANES && route != Route.Chat && graph.store.connection == Connection.LIVE) AskForTheChat(graph)
+    // Until the first answer nothing is known, and the bar would change its items at every start. A server without updates says nothing of them.
+    val unread = rememberShown(graph, chat) { if (chat) graph.updates.unread ?: 0.takeIf { graph.chat.state != ChatState.LIVE } else null }
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-        if (wide) Rail(graph, card?.from ?: route, two, chatAlone = route == Route.Chat, waiting, navigate)
+        if (wide) Rail(graph, if (two && route is Route.Report) Route.Updates else opened?.from ?: route, two, chatAlone = route == Route.Chat, waiting, unread, navigate)
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
+            // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
+            if (!alone && chat && !two && (route == Route.Updates || route is Route.Report)) AskForTheChat(graph, again = false)
             val direction = LocalLayoutDirection.current; val end = covered.only(WindowInsetsSides.End)
             val room = maxWidth - with(LocalDensity.current) { (end.getLeft(this, direction) + end.getRight(this, direction)).toDp() }
             // The place under the finger. It is kept as a share only when the finger lets go; another window begins without it.
@@ -192,19 +196,19 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
             // Not a function: two references to a local one are equal, whatever they hold, and the handle would go on with the old room.
             val chatNow = { fit(dragged ?: graph.settings.chatShare?.let { room * it } ?: chatWidth(room), room) }
             val chatPane = chatNow()
-            val bar = card == null && !wide && !alone && !WindowInsets.isImeVisible   // the keyboard needs the room more
+            val bar = opened == null && !wide && !alone && !WindowInsets.isImeVisible   // the keyboard needs the room more
             val low = if (bar) Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)) else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
             Column(if (wide) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier) {
                 // The status bar has light signs over its whole width, so it is navy above the pale panes too.
                 if (wide) Spacer(Modifier.fillMaxWidth().background(t.bar).windowInsetsTopHeight(WindowInsets.safeDrawing))
                 Box(Modifier.weight(1f).then(if (wide) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier)) { Row {
                     if (two || route == Route.Chat) Pane(
-                        if (wide) Head.PANE else Head.BAR, if (two) chatPane else room, shownBeside = card?.id,
+                        if (wide) Head.PANE else Head.BAR, if (two) chatPane else room, shownBeside = (opened as? Route.Surface)?.id,
                         modifier = (if (two) Modifier.width(chatPane).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier.weight(1f)).then(low),
                     ) { screen(Route.Chat) }
                     if (two) VerticalDivider(thickness = 1.dp, color = t.border)
                     if (beside != Route.Chat) Pane(
-                        if (two && card != null) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
+                        if (two && opened != null) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
                         line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low),
                     ) { screen(beside) }
                 }
@@ -218,7 +222,7 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
                         },
                     )
                 }
-                if (bar) BottomBar(route, waiting, navigate)
+                if (bar) BottomBar(route, waiting, unread, navigate)
             }
         }
     }
@@ -300,11 +304,14 @@ private fun Pane(head: Head, width: Dp, modifier: Modifier, shownBeside: String?
 }
 
 /** One item of the bar below and of the rail. */
-internal class Place(val name: String, val route: Route, val count: Int = 0) {
-    val spoken get() = if (count == 0) name else "$name, $count ${if (count == 1) "needs" else "need"} you"
+internal class Place(val name: String, val route: Route, val count: Int = 0, private val counted: String = if (count == 1) "needs you" else "need you") {
+    val spoken get() = if (count == 0) name else "$name, $count $counted"
 }
 
-internal fun places(needsYou: Int) = listOf(Place("Chat", Route.Chat), Place("Cards", Route.Inbox, needsYou), Place("Settings", Route.Settings))
+/** [unread] is null where there are no updates. */
+internal fun places(needsYou: Int, unread: Int?) = listOfNotNull(
+    Place("Chat", Route.Chat), unread?.let { Place("Updates", Route.Updates, it, "unread") }, Place("Cards", Route.Inbox, needsYou), Place("Settings", Route.Settings),
+)
 
 /** A count is as wide as it is high, so that one digit stands in a circle in every text size. */
 @Composable
@@ -312,14 +319,14 @@ internal fun countSize(): Dp = with(LocalDensity.current) { (NousType.count.font
 
 @Composable
 internal fun Count(count: Int, ground: Color, ink: Color) =
-    Text("$count", style = NousType.count, color = ink, textAlign = TextAlign.Center, modifier = Modifier.background(ground, CircleShape).widthIn(min = countSize()).padding(horizontal = 6.dp, vertical = 2.dp))
+    Text(if (count > 99) "99+" else "$count", style = NousType.count, color = ink, textAlign = TextAlign.Center, modifier = Modifier.background(ground, CircleShape).widthIn(min = countSize()).padding(horizontal = 6.dp, vertical = 2.dp))
 
 /**
  * The items of the bar at the side of a wide window, and at the lower end the state of the connection. 112 wide, or what the longest row needs.
  * With [two] panes the chat is always there, so the items are what can stand beside it.
  */
 @Composable
-private fun Rail(graph: AppGraph, current: Route, two: Boolean, chatAlone: Boolean, needsYou: Int, navigate: (Route) -> Unit) {
+private fun Rail(graph: AppGraph, current: Route, two: Boolean, chatAlone: Boolean, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
     // Room for the longest word of any state. Else the rail, and every pane with it, would get wider and narrower with the connection.
     val word = rememberTextMeasurer().measure("Connecting", NousType.pill).size.width
@@ -335,7 +342,7 @@ private fun Rail(graph: AppGraph, current: Route, two: Boolean, chatAlone: Boole
             Text("Nous", style = NousType.railTitle, color = t.barInk, modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 16.dp).semantics { heading() })
             // As wide as the rail is without it, so that a second pane does not make the rail wider.
             if (two) Text("Beside the chat", style = NousType.small, color = t.barSoft, modifier = Modifier.padding(horizontal = 10.dp).width(least - 40.dp))
-            for (place in places(needsYou)) if (!two || place.route != Route.Chat) RailItem(place, place.route == current || two && place.route == Route.Inbox && current == Route.Chat) { navigate(place.route) }
+            for (place in places(needsYou, unread)) if (!two || place.route != Route.Chat) RailItem(place, place.route == current || two && place.route == Route.Inbox && current == Route.Chat) { navigate(place.route) }
         }
         Box(Modifier.padding(start = 20.dp, top = Dimens.edge).width(least - 22.dp)) {
             // The chat has a connection of its own. Where both can be seen, the one that is not live speaks.
