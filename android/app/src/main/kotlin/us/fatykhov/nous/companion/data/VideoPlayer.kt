@@ -12,8 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 
-/** What covers the screen. [player] is null for a picture. */
-class Viewing(val file: Saveable, val description: String, val player: VideoPlayer? = null)
+/** What covers the screen. [player] is null for a picture. [still] stands in its place until the video does. */
+class Viewing(val file: Saveable, val description: String, val player: VideoPlayer? = null, val still: FileSource? = null)
 
 /**
  * Android's own player on a file that is there. Its calls fail in any state it does not expect, so each one is caught. On the main

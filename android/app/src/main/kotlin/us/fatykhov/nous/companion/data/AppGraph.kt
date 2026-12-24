@@ -56,6 +56,8 @@ class AppGraph(
     val copies = FileCopies(File(appContext.cacheDir, "chat-files"), { settings.baseUrl }, http.files, http.elsewhere, mainScope)
     val downloads = Downloads(appContext, copies, mainScope)
     val pictures = Pictures()
+    /** What the person attaches, on its way to Nous. */
+    val uploads: Uploads = Uploads(appContext, http, copies, mainScope) { chat }
     /** The picture or video that covers the screen. Kept here, so that a video goes on when the screen is built again. */
     var viewing by mutableStateOf<Viewing?>(null); private set
     /** The card and the other address that the person let it show something from. Asked again when the app starts anew. */
@@ -86,6 +88,7 @@ class AppGraph(
 
     /** With the messages. What was saved to Downloads is the person's own and stays. */
     private fun forgetFiles() {
+        uploads.clear()
         downloads.clear()
         view(null)
         pictures.clear()

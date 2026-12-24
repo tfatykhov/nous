@@ -17,7 +17,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -168,6 +171,22 @@ class FilesLookTest {
         rule.mainClock.autoAdvance = true
         rule.onNodeWithText("Close").performClick(); rule.waitForIdle()
         assertNull(graph.viewing); assertEquals(false, player.playing)
+    }
+
+    @Test fun a_video_with_a_still_stands_like_a_picture_and_can_be_saved() {
+        val video = file(ChatFile.Kind.VIDEO, "clip.mp4", "video/mp4", 1280, 720, "The workshop").copy(seconds = 84, preview = true)
+        val still = File(graph.appContext.cacheDir, "chat-files/${video.id}-still").apply { writeBytes(png(1280, 720)) }
+        show(video)
+        val play = rule.onNodeWithContentDescription("Play video: The workshop, 1:24")
+        play.assertWidthIsEqualTo(358.dp).assertHeightIsEqualTo((358 / 16f * 9).dp)
+        rule.onNodeWithContentDescription("Save clip.mp4").assertExists()
+        play.performClick()
+        assertEquals(still.name, graph.viewing!!.still!!.key)
+        rule.runOnIdle { graph.view(null) }
+        // An older server, or a picture that is not there: the row with its own button.
+        still.writeText("no picture"); graph.pictures.clear()
+        rule.runOnIdle { shown = null }; show(video)
+        wait { rule.onAllNodes(hasContentDescription("Play video: The workshop")).fetchSemanticsNodes().size == 1 }
     }
 
     @Test fun the_end_of_the_chat_closes_the_large_view_and_removes_the_copies() {

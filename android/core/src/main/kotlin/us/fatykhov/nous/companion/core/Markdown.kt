@@ -272,3 +272,25 @@ object Markdown {
         return blocks
     }
 }
+
+/** The words to use elsewhere, without any mark: a line between two blocks, a link with its address behind it. */
+fun List<Block>.copied(): String = joinToString("\n\n") { b ->
+    when (b) {
+        is Block.Heading -> b.children.words()
+        is Block.Paragraph -> b.children.words()
+        is Block.ListBlock -> b.items.withIndex().joinToString("\n") { (i, item) -> (if (b.ordered) "${b.start + i}. " else "- ") + item.words() }
+        is Block.CodeBlock -> b.value
+        is Block.Quote -> b.blocks.copied()
+        is Block.Table -> (listOf(b.header) + b.cells).joinToString("\n") { row -> row.joinToString("\t") { it.words() } }
+    }
+}
+
+private fun List<Inline>.words(): String = joinToString("") {
+    when (it) {
+        is Inline.Text -> it.value
+        is Inline.Code -> it.value
+        is Inline.Strong -> it.children.words()
+        is Inline.Em -> it.children.words()
+        is Inline.Link -> it.children.words().let { words -> if (words == it.href) words else "$words (${it.href})" }
+    }
+}

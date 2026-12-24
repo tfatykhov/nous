@@ -47,6 +47,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -67,6 +68,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.Http
+import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.ChatClosed
 import us.fatykhov.nous.companion.ui.ChatNotice
 import us.fatykhov.nous.companion.ui.Composer
@@ -133,6 +135,7 @@ class ChatComposerTest {
     private val held by lazy { start() }
     private val chat = { changes.intValue; held }
     private var view: View? = null
+    private val graph by lazy { AppGraph(ApplicationProvider.getApplicationContext()) }
 
     /** The rule lets the clock run out at the end of a test; a chat that still asks every 30 s would never let it. */
     @After fun leave() = held.onScreen(false)
@@ -144,9 +147,9 @@ class ChatComposerTest {
     @Composable private fun Parts() {
         view = LocalView.current
         Column {
-            for (e in chat().entries) EntryRow(chat, e)
+            for (e in chat().entries) EntryRow(graph, chat, e)
             ChatNotice(chat)
-            if (chat().state.open) Composer(chat) else ChatClosed(chat, { cards++ }, { settings++ })
+            if (chat().state.open) Composer(graph, chat) else ChatClosed(chat, { cards++ }, { settings++ })
         }
     }
 
@@ -297,7 +300,7 @@ class ChatComposerTest {
 
     @Test @Config(qualifiers = "w360dp-h640dp-xxhdpi") fun large_text_360_wide_send_is_reachable() {
         show {
-            DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(2f)) { Column(Modifier.height(300.dp)) { Composer(chat) } }
+            DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(2f)) { Column(Modifier.height(300.dp)) { Composer(graph, chat) } }
         }
         field().performTextInput("Add the museum tickets for Sunday, and leave out the hotel. ".repeat(20))
         button("Send").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
@@ -364,7 +367,7 @@ class ChatComposerTest {
         rule.onNodeWithText("$sentence\nTap to change it").assertIsDisplayed()
 
         field().performTextInput("Something new")
-        rule.onNodeWithText("$sentence\nSend or clear what you typed first.").assertIsDisplayed().assertHasNoClickAction()
+        rule.onNodeWithText("$sentence\nSend or clear what is in the message field first.").assertIsDisplayed().assertHasNoClickAction()
         rule.onNodeWithText("A long story").performClick()
         assertEquals("Something new", held.draft)
         assertEquals("A long story", held.entries.single().text)
@@ -406,7 +409,7 @@ class ChatComposerTest {
         server.send = { refused(413, "TOO_LONG", "Too long.") }
         show {
             DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(2f)) {
-                LazyColumn { items(chat().entries.size) { EntryRow(chat, chat().entries[it]) } }
+                LazyColumn { items(chat().entries.size) { EntryRow(graph, chat, chat().entries[it]) } }
             }
         }
         held.send()

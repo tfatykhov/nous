@@ -6,25 +6,32 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
+import okio.source
 import us.fatykhov.nous.companion.core.Http
+import us.fatykhov.nous.companion.core.encodeURIComponent
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * `:core.Http` over OkHttp (spec §7.3). Four clients: the stream (45 s read
+ * `:core.Http` over OkHttp (spec §7.3). Five clients: the stream (45 s read
  * = 3× the 15 s keepalive, no call timeout), `/a2ui/call` (200 s: refine
  * runs up to three 60 s compose rounds), a read of the chat that waits for
- * news (30 s: with `seen` the server answers after 22 s at the latest) and
- * everything else (15 s). The stream never sends `Last-Event-ID` (R2) and
+ * news (30 s: with `seen` the server answers after 22 s at the latest), an
+ * upload (60 s) and everything else (15 s). The stream never sends `Last-Event-ID` (R2) and
  * returns on any failure.
  *
- * All four share one [DeviceTokenInterceptor] and follow no redirect: a 3xx
+ * All five share one [DeviceTokenInterceptor] and follow no redirect: a 3xx
  * is the answer, so the device token never travels with a redirect. [base]
  * is only for tests (a trusted test certificate).
  */
@@ -46,6 +53,8 @@ class OkHttpTransport(
     private val call = plain.newBuilder().readTimeout(200, TimeUnit.SECONDS).build()
     private val news = plain.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
     private val stream = plain.newBuilder().readTimeout(45, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build()
+    /** The server looks into the whole file before it answers. */
+    private val uploads = plain.newBuilder().readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build()
     @Volatile private var activeStream: Call? = null
 
     private fun url(path: String) = settings.baseUrl + path
@@ -59,6 +68,30 @@ class OkHttpTransport(
         val client = if (path == "/a2ui/call") call else plain
         val req = Request.Builder().url(url(path)).post(body.toRequestBody("application/json".toMediaType())).build()
         return client.newCall(req).await()
+    }
+
+    /** One file for the next message, as it is. [draft] names those that wait with it. [onPercent] comes from another thread. */
+    suspend fun upload(file: File, name: String, type: String?, draft: List<String>, onPercent: (Int) -> Unit): Http.Response {
+        val bytes = file.asRequestBody(type?.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType())
+        val counted = object : RequestBody() {
+            override fun contentType() = bytes.contentType()
+            override fun contentLength() = bytes.contentLength()
+            override fun writeTo(sink: BufferedSink) {
+                var sent = 0L
+                file.source().use { from ->
+                    while (true) {
+                        val n = from.read(sink.buffer, 64 * 1024)
+                        if (n < 0) break
+                        sink.emitCompleteSegments()
+                        sent += n
+                        onPercent((100 * sent / contentLength().coerceAtLeast(1)).toInt())
+                    }
+                }
+            }
+        }
+        val req = Request.Builder().url(url("/conversation/files")).header("X-Nous-Filename", encodeURIComponent(name))
+            .apply { if (draft.isNotEmpty()) header("X-Nous-Draft-Files", draft.joinToString(",")) }.post(counted).build()
+        return uploads.newCall(req).await()
     }
 
     override suspend fun putJson(path: String, body: String): Http.Response {
