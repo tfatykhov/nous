@@ -372,6 +372,15 @@ def test_platform_formatting_instructions(split, platform, present, absent):
     assert "## Memory" in text or not split  # the cognitive sections stay
 
 
+def test_quick_questions_are_reserved_for_decisions_in_the_app_and_optional_in_telegram():
+    app = _prompt_text(True, "companion")
+    assert "only when you cannot go on without the owner's decision" in app
+    assert "Otherwise ask in words." in app
+    telegram = _prompt_text(True, "telegram")
+    assert "When available, ask_with_card returns the lines to send." in telegram
+    assert "Use ask_with_card" not in telegram
+
+
 def test_companion_instructions_are_the_same_text_in_both_ways_of_building():
     tiers = _prompt_text(True, "companion")
     flat = _prompt_text(False, "companion")

@@ -1,0 +1,40 @@
+[
+  {
+    "input": {"title": "When should we meet?", "buttons": ["Tuesday", "Thursday"]},
+    "part": {
+      "type": "card", "id": "00000000-0000-4000-8000-000000000001", "title": "When should we meet?",
+      "fields": [], "buttons": [{"id": "b1", "label": "Tuesday"}, {"id": "b2", "label": "Thursday"}],
+      "open_until": "2035-06-04T12:00:00+00:00", "state": "open"
+    },
+    "fallback": "When should we meet?\n1. Tuesday\n2. Thursday",
+    "request": {"card": {"message": 3, "id": "00000000-0000-4000-8000-000000000001", "button": "b1", "values": {}}},
+    "words": "Answer to \"When should we meet?\": Tuesday"
+  },
+  {
+    "input": {
+      "title": "Plan the picnic", "text": "Choose the details for a short itinerary.",
+      "fields": [
+        {"kind": "text", "label": "Place", "start": "River park"},
+        {"kind": "date", "label": "Date"},
+        {"kind": "choice", "label": "Budget", "options": ["$25", "$50", "$75"], "start": 1},
+        {"kind": "ticks", "label": "Bring", "options": ["Blanket", "Games", "Tea"], "start": [0]}
+      ],
+      "buttons": ["Make a plan", "Suggest alternatives"]
+    },
+    "part": {
+      "type": "card", "id": "00000000-0000-4000-8000-000000000002", "title": "Plan the picnic",
+      "text": "Choose the details for a short itinerary.",
+      "fields": [
+        {"id": "f1", "kind": "text", "label": "Place", "start": "River park"},
+        {"id": "f2", "kind": "date", "label": "Date"},
+        {"id": "f3", "kind": "choice", "label": "Budget", "options": ["$25", "$50", "$75"], "start": 1},
+        {"id": "f4", "kind": "ticks", "label": "Bring", "options": ["Blanket", "Games", "Tea"], "start": [0]}
+      ],
+      "buttons": [{"id": "b1", "label": "Make a plan"}, {"id": "b2", "label": "Suggest alternatives"}],
+      "open_until": "2035-06-04T12:00:00+00:00", "state": "open"
+    },
+    "fallback": "Plan the picnic\nChoose the details for a short itinerary.\nPlace:\nDate:\nBudget: $25, $50, $75\nBring: Blanket, Games, Tea\n1. Make a plan\n2. Suggest alternatives",
+    "request": {"card": {"message": 4, "id": "00000000-0000-4000-8000-000000000002", "button": "b1", "values": {"f1": "Lake park", "f2": "2035-06-10", "f3": 0, "f4": [0, 2]}}},
+    "words": "Answer to \"Plan the picnic\": Make a plan\nPlace: Lake park\nDate: 2035-06-10\nBudget: $25\nBring: Blanket, Tea"
+  }
+]

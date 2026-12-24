@@ -202,6 +202,8 @@ NEITHER = {
     "send_email",
     "send_file",
     "show_chart",
+    "show_web_media",
+    "ask_with_card",
     "submit_final_report",
     "team_status",
     "web_fetch",

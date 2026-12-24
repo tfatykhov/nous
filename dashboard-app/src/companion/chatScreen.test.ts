@@ -1358,3 +1358,152 @@ describe('updates', () => {
     expect(list.mock.calls.at(-1)?.[0]).toBe(18);
   });
 });
+
+describe('a quick question inside a reply', () => {
+  const [pick, form] = fixture('cards.json');
+
+  it('keeps the still sign and the draft about a report separate from a card answer', async () => {
+    location.hash = '#/updates/18';
+    vi.spyOn(chat, 'report').mockResolvedValue(fixture('updates.json').detail);
+    vi.spyOn(chat, 'markRead').mockResolvedValue();
+    const send = vi.spyOn(chat, 'answerCard').mockResolvedValue();
+    const { container } = await show([message({ id: 3, parts: [pick.part] })]);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Ask about this' }));
+    expect(await screen.findByText('About: Garden plan')).toBeTruthy();
+    expect(container.querySelector('.reply svg.still')).toBeTruthy();
+    await type('Which pot?');
+    await fireEvent.click(button('Tuesday'));
+    expect(send).toHaveBeenCalledWith(pick.request.card);
+    expect(await screen.findByText('Answered: Tuesday')).toBeTruthy();
+    expect(chat.about?.title).toBe('Garden plan');
+    expect(field().value).toBe('Which pot?');
+  });
+
+  it.each([429, 503])('waits once, keeps all fields on %i and sends only positions', async (status) => {
+    let fail!: (reason: unknown) => void;
+    const post = vi.spyOn(chat, 'answerCard').mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValue(undefined);
+    await show([message({ id: 4, parts: [form.part] })]);
+    const place = screen.getByLabelText('Place') as HTMLInputElement;
+    expect(place.value).toBe('River park');
+    expect((screen.getByLabelText('Budget') as HTMLSelectElement).value).toBe('1');
+    await fireEvent.input(place, { target: { value: 'Lake park' } });
+    await fireEvent.input(screen.getByLabelText('Date'), { target: { value: '2035-06-10' } });
+    await fireEvent.change(screen.getByLabelText('Budget'), { target: { value: '0' } });
+    await fireEvent.click(screen.getByLabelText('Tea'));
+    await fireEvent.click(button('Make a plan'));
+    expect(post).toHaveBeenCalledWith(form.request.card);
+    expect(button('Suggest alternatives').hasAttribute('disabled')).toBe(true);
+    fail({ status, body: { error: { message: 'Try again.' } } });
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    chat.messages[0] = message({ id: 4, parts: [structuredClone(form.part)] });
+    await tick();
+    expect(place.value).toBe('Lake park');
+    await fireEvent.click(button('Make a plan'));
+    expect(post).toHaveBeenLastCalledWith(form.request.card);
+    expect(await screen.findByText('Answered: Make a plan')).toBeTruthy();
+  });
+
+  it('treats markup literally and notices an answer on another device from just the next page', async () => {
+    const { container } = await show([message({ parts: [{ ...pick.part, title: '<img src=x>' }] })]);
+    expect(screen.getByText('<img src=x>')).toBeTruthy();
+    expect(container.querySelector('form img')).toBeNull();
+    chat.messages.push(message({ role: 'user', client_id: 'card:' + pick.part.id,
+      parts: [{ type: 'text', text: pick.words, answer: 'Tuesday' }] }));
+    await tick();
+    expect(screen.getByText('Answered: Tuesday')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Thursday' })).toBeNull();
+    expect(container.querySelector('.reply svg.still')).toBeNull();
+  });
+
+  it.each([['closed', 'No longer open'], ['answered', 'Answered: Tuesday']])(
+    'keeps the question above its %s status when it is the whole reply', async (state, line) => {
+      const { container } = await show([message({ parts: [{ ...pick.part, state, answer: state === 'answered' ? 'Tuesday' : undefined }] })]);
+      const status = container.querySelector('.reply [role="status"]')!;
+      expect(status.textContent).toBe(line);
+      expect(status.previousElementSibling?.textContent).toBe(pick.part.title);
+      expect(container.querySelector('.reply form')).toBeNull();
+    },
+  );
+
+  it('closes on the clock while the page stays open', async () => {
+    vi.useFakeTimers();
+    try {
+      await show([message({ parts: [{ ...pick.part, open_until: new Date(Date.now() + 1000).toISOString() }] })]);
+      expect(button('Tuesday')).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(1000);
+      await tick();
+      expect(screen.getByText('No longer open')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([['CARD_CLOSED', 'No longer open'], ['CARD_ANSWERED', 'Answered: on another device']])(
+    'honours %s even before the next page arrives', async (code, line) => {
+      vi.spyOn(chat, 'answerCard').mockRejectedValue({ status: 409, body: { error: { code } } });
+      await show([message({ parts: [pick.part] })]);
+      await fireEvent.click(button('Tuesday'));
+      expect(await screen.findByText(line)).toBeTruthy();
+    },
+  );
+});
+
+describe('web media in the reply', () => {
+  const examples = fixture('web-media.json');
+  for (const { part, host, src } of examples) {
+    it('names only the destination and waits before loading ' + part.title, async () => {
+      const { container } = await show([message({ parts: [part] })]);
+      expect(screen.getByText(part.title)).toBeTruthy();
+      expect(container.querySelector('.reply :is(img, iframe, video)')).toBeNull();
+      if (host) {
+        await fireEvent.click(button(`Show ${part.kind} from ${host}: ${part.title}`));
+        const element = container.querySelector('.reply :is(img, iframe, video)')!;
+        expect(element.getAttribute('src')).toBe(src);
+        if (part.kind === 'picture') {
+          const modal = container.querySelector('dialog')!;
+          modal.showModal = () => modal.setAttribute('open', '');
+          await fireEvent.load(element);
+          expect(screen.getByRole('dialog', { name: part.title })).toBe(modal);
+          await fireEvent.error(element);
+        } else if (src.includes('youtube-nocookie') || src.includes('vimeo')) {
+          expect(element.tagName).toBe('IFRAME');
+          expect(element.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox');
+          expect(element.getAttribute('allow')).toBe('encrypted-media; picture-in-picture; fullscreen');
+          expect(element.getAttribute('referrerpolicy')).toBe('strict-origin-when-cross-origin');
+          expect(element.getAttribute('loading')).toBe('lazy');
+          expect(element.hasAttribute('allowfullscreen')).toBe(true);
+          return;
+        } else {
+          expect(element.tagName).toBe('VIDEO');
+          expect(element.hasAttribute('controls')).toBe(true);
+          expect(element.hasAttribute('playsinline')).toBe(true);
+          await fireEvent.error(element);
+        }
+      }
+      const link = screen.getByRole('link', { name: 'Open ' + part.site });
+      expect(link.getAttribute('href')).toBe(part.url);
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    });
+  }
+
+  it('requires separate presses even for the same address, and again on reload', async () => {
+    const { part, host } = examples[1];
+    const row = message({ parts: [part, part] });
+    const { container, unmount } = await show([row]);
+    const gates = () => screen.getAllByRole('button', { name: `Show video from ${host}: ${part.title}` });
+    expect(gates()).toHaveLength(2);
+    await fireEvent.click(gates()[0]);
+    expect(gates()).toHaveLength(1);
+    expect(container.querySelectorAll('iframe')).toHaveLength(1);
+    unmount();
+    await show([row]);
+    expect(gates()).toHaveLength(2);
+  });
+
+  it('never turns an unsafe scheme into a link or image', async () => {
+    const { container } = await show([message({ parts: [{ ...examples[0].part, url: 'javascript:void(0)' }] })]);
+    expect(container.querySelector('.reply :is(a, img, iframe, video)')).toBeNull();
+  });
+});

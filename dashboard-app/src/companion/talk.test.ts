@@ -237,8 +237,8 @@ describe('reading', () => {
     const s = new Server();
     const c = start(s);
     await until(() => c.status === 'live' && s.waiting.length === 1);
-    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1'], ['files', '1'], ['views', '1'], ['updates', '1']]);
-    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1' && q.get('updates') === '1')).toBe(true);
+    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1'], ['files', '1'], ['views', '1'], ['updates', '1'], ['cards', '1'], ['media', '1']]);
+    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1' && q.get('updates') === '1' && q.get('cards') === '1' && q.get('media') === '1')).toBe(true);
     expect(s.reads[1].get('after')).toBe('0');
     expect(s.reads[1].get('seen')).toBe(s.rev);
   });
@@ -286,7 +286,7 @@ describe('reading', () => {
     s.mode = 'on';
     await until(() => c.status === 'live');
     expect(ids(c)).toEqual([1, 2, 3]);
-    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 5 && q.get('views') === '1' && q.get('updates') === '1' && q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1'))).toBe(true); // first read again, no seen
+    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 7 && q.get('media') === '1' && q.get('cards') === '1' && q.get('views') === '1' && q.get('updates') === '1' && q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1'))).toBe(true); // first read again, no seen
   });
 
   it('keeps the old seen when a page in the middle fails, and goes on from the highest id held', async () => {
@@ -1172,4 +1172,17 @@ it('keeps the update id across retries and sends subsequent messages without it'
   c.send('Another thing');
   await until(() => c.pending.length === 0);
   expect(s.posts[2]).not.toHaveProperty('update');
+});
+
+it('posts only the quick answer even with a question about a report waiting', async () => {
+  const send = vi.fn().mockResolvedValue(Response.json({ id: 12 }, { status: 202 }));
+  const c = new Chat({ fetchImpl: send });
+  c.about = { id: 99, title: 'Notes' };
+  const card = { id: 'x', message: 10, button: 'b2', values: { f1: [1, 2] } };
+  await c.answerCard(card);
+  expect(send).toHaveBeenCalledWith('/conversation/messages', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ card }),
+  }));
+  expect(c.pending).toEqual([]);
+  expect(c.about.id).toBe(99);
 });
