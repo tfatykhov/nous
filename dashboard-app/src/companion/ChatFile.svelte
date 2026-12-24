@@ -29,6 +29,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import IconView from './catalog/IconView.svelte';
+  import LargeView from './LargeView.svelte';
 
   let { file }: { file: FilePart } = $props();
   const url = $derived('/conversation/files/' + encodeURIComponent(file.id));
@@ -55,12 +56,11 @@
     video?.focus();
   }
 
-  let dialog = $state<HTMLDialogElement>();
+  let large = $state<LargeView>();
   let opener = $state<HTMLButtonElement>();
   let failed = $state(false);
   let gone = $state(false);
   let attempt = $state(0);
-  let open = $state(false);
   const source = $derived(url + (attempt ? '?retry=' + attempt : ''));
 
   // A media error can also mean a lost connection. Only a 404 establishes that the copy is gone.
@@ -117,22 +117,17 @@
     </div>
   {:else}
     <figure>
-      <button class="picture" bind:this={opener} onclick={() => { open = true; dialog?.showModal(); }} aria-haspopup="dialog"
+      <button class="picture" bind:this={opener} onclick={() => large?.show()} aria-haspopup="dialog"
         style:width={Math.min(file.width, 320 * file.width / file.height) + 'px'}>
         <img src={source} alt={description}
           width={file.width} height={file.height} onerror={() => failed = true} />
       </button>
       {#if file.caption}<figcaption>{file.caption}</figcaption>{/if}
     </figure>
-    <dialog bind:this={dialog} aria-label={file.name} onclose={() => { open = false; opener?.focus({ preventScroll: true }); }}
-      onclick={(event) => { if (event.target === dialog) dialog?.close(); }}>
-      {#if open}<img src={source} alt={description} />{/if}
-      <div class="controls">
-        <span>{file.name}</span>
-        {@render save()}
-        <button class="action" onclick={() => dialog?.close()}>Close</button>
-      </div>
-    </dialog>
+    <LargeView bind:this={large} src={source} alt={description} name={file.name}
+      onclose={() => opener?.focus({ preventScroll: true })}>
+      {@render save()}
+    </LargeView>
   {/if}
 {:else}
   <div class="file">
@@ -204,41 +199,5 @@
   .name { display: flex; font-weight: 600; }
   .name span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .name span:last-child { flex: none; max-width: 100%; }
-  .action {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
-    min-height: 44px;
-    min-width: 44px;
-    padding: 0 1rem;
-    color: var(--text);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    font: inherit;
-    font-size: 0.875rem;
-    font-weight: 600;
-    text-decoration: none;
-    cursor: pointer;
-  }
-  .action:hover { background: var(--nested-bg); }
-  .picture:focus-visible, .action:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  dialog {
-    padding: 1rem;
-    margin: auto;
-    border: 0;
-    width: 100%;
-    max-width: 100%;
-    height: 100%;
-    max-height: 100%;
-    box-sizing: border-box;
-    background: light-dark(var(--accent), var(--video-bg));
-    color: light-dark(var(--on-accent), var(--text));
-  }
-  dialog[open] { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); gap: 1rem; }
-  dialog::backdrop { background: var(--scrim); }
-  dialog img { place-self: center; max-width: 100%; max-height: 100%; }
-  dialog .action:focus-visible { outline-color: light-dark(var(--on-accent), var(--text)); }
-  .controls span { max-height: 25dvh; overflow: auto; font-size: 0.875rem; }
+  .picture:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 </style>

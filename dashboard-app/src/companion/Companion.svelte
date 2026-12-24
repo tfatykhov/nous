@@ -303,6 +303,10 @@
   // One surface needs no list: the first screen already shows it in full.
   const showingUpdates = $derived(route.view === 'updates');
   const hasList = $derived(feed.length > 1 && !showingUpdates);
+  // What Nous sees stands beside the chat from the width of the chat (720px), the picture (420px) and the space around.
+  // While Updates takes that room, it stands under its step.
+  let width = $state(0);
+  const roomy = $derived(wide && !showingUpdates && width >= (hasList ? 1430 : 1190));
   const barTitle = $derived(
     !wide && hasList && focused ? chipName(focused) || chipLabel(focused) : '',
   );
@@ -361,7 +365,7 @@
      installed app, and stays put while the page scrolls. The fixed strip keeps
      navy under the (white) status-bar text; it is the top safe-area inset
      tall, so 0 in a browser tab. -->
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} bind:innerWidth={width} />
 
 {#snippet places()}
   <nav class="places" aria-label="Companion">
@@ -483,7 +487,7 @@
   {#if wide && route.view === 'updates' && store.connection !== 'refused'}
     <aside class="reports" aria-label="Background work"><Updates id={route.id} /></aside>
   {/if}
-  <div class="shell" class:chatting={route.view === 'chat' || (wide && showingUpdates)} inert={drawerUp ? true : undefined}>
+  <div class="shell" class:chatting={route.view === 'chat' || (wide && showingUpdates)} class:roomy inert={drawerUp ? true : undefined}>
     <InstallPrompt />
 
     <main>
@@ -496,7 +500,7 @@
         </p>
         <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
       {:else if route.view === 'chat' || (wide && showingUpdates)}
-        <Chat {card} />
+        <Chat {card} {roomy} />
       {:else if route.view === 'updates'}
         <Updates id={route.id} />
       {:else if route.view === 'surface'}
@@ -606,6 +610,10 @@
   }
   .shell.chatting {
     padding-bottom: 0; /* the field stands at the very end and keeps the safe area itself */
+  }
+  /* Always room at the right for Nous's browser, so that nothing moves when it opens. */
+  .shell.chatting.roomy {
+    margin-right: max(calc((100% - 720px) / 2), 452px);
   }
   /* Wide, with a list: the bar across the top, the list down the left. */
   .app.with-list {
