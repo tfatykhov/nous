@@ -130,10 +130,15 @@
 
   // A sheet takes one Back press without changing the conversation hash.
   function sheet(dialog: HTMLDialogElement) {
+    const follow = !reading && atEnd;
     const page = document.documentElement;
     const overflow = page.style.overflow;
     page.style.overflow = 'hidden';
     history.pushState({ replyDetails: true }, '');
+    // History restores the old scroll position after popstate, even if the reply has grown.
+    function resume() {
+      if (follow) requestAnimationFrame(() => { if (root?.isConnected) toEnd(); });
+    }
     const back = () => closeDetails();
     window.addEventListener('popstate', back);
     dialog.showModal();
@@ -143,7 +148,10 @@
         window.removeEventListener('popstate', back);
         page.style.overflow = overflow;
         dialog.close?.();
-        if (history.state?.replyDetails) history.back();
+        if (history.state?.replyDetails) {
+          window.addEventListener('popstate', resume, { once: true });
+          history.back();
+        } else resume();
       },
     };
   }

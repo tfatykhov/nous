@@ -878,6 +878,46 @@ describe('Chat steps', () => {
     expect(document.querySelector('#reply-details')).toBeNull();
   });
 
+  it('keeps the running words and clock together beside Details', async () => {
+    const { container } = await show([running('tool', { steps: replies[1].steps })]);
+    const progress = container.querySelector('.live .progress')!;
+    expect(progress.querySelector('strong')?.textContent).toBe('Using the browser');
+    expect(progress.querySelector('.time')?.textContent).toBe('3 min 11 sec');
+    expect(progress.contains(button('Details'))).toBe(false);
+  });
+
+  it.each([true, false])('restores the end only for a reader who was there before Details (%s)', async (follow) => {
+    let height = 1500;
+    let top = 900;
+    const move = vi.fn();
+    vi.stubGlobal('innerHeight', 600);
+    vi.stubGlobal('scrollTo', move);
+    vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => height);
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => top);
+    const reply = running('tool', { steps: replies[1].steps });
+    await show([reply]);
+    await fireEvent.scroll(window);
+    if (!follow) {
+      top = 200;
+      await fireEvent.scroll(window);
+    }
+    await fireEvent.click(button('Details'));
+    move.mockClear();
+    height = 2800;
+    chat.messages = [{ ...reply, status: 'done', steps: replies[0].steps }];
+    await tick();
+    expect(move).not.toHaveBeenCalled();
+    // Back restores the original position. Only a later scroll can catch up with the reply.
+    window.addEventListener('popstate', () => move.mockClear(), { once: true });
+    await fireEvent.click(button('Close'));
+    await vi.waitFor(() => expect(history.state?.replyDetails).toBeFalsy());
+    await new Promise(requestAnimationFrame);
+    if (follow) expect(move).toHaveBeenCalledWith(0, 2800);
+    else expect(move).not.toHaveBeenCalled();
+    top = 2200;
+    await fireEvent.scroll(window);
+  });
+
   it('dismisses Details if the chat is switched off', async () => {
     await show([message({ steps: replies[0].steps })]);
     await fireEvent.click(button('Details'));
@@ -1660,6 +1700,19 @@ describe('Earlier', () => {
     await fireEvent.click(screen.getByText('Back to chat'));
     expect(await screen.findByText('notes.txt')).toBeTruthy();
     expect(field().value).toBe('draft');
+  });
+
+  it.each([1280, 1600])('keeps the full Earlier reader and overlays its details at %i', async (width) => {
+    vi.stubGlobal('innerWidth', width);
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    vi.spyOn(chat, 'earlier').mockResolvedValue({ conversations: [entry], more: false });
+    vi.spyOn(chat, 'conversation').mockResolvedValue(page([message({ steps: replies[0].steps })]));
+    history.replaceState(null, '', '#/chat/earlier/past');
+    const { container } = await show();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details' }));
+    expect(container.querySelector('.shell.history')?.classList.contains('roomy')).toBe(false);
+    expect(screen.getByRole('dialog', { name: 'What Nous did' })).toBeTruthy();
+    expect(container.querySelector('.beside')).toBeNull();
   });
 
   it('uses browser Back and never offers chat actions or card answers in a past session', async () => {

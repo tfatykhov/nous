@@ -306,9 +306,9 @@
   const showingUpdates = $derived(route.view === 'updates');
   const earlier = $derived(route.view === 'chat' ? route.earlier : undefined);
   const hasList = $derived(feed.length > 1 && !showingUpdates && earlier === undefined);
-  // Leave 420px beside the chat for Details or the live picture unless Updates takes that room.
+  // Only the live chat reserves space for Details. Earlier needs both its list and its reader.
   let width = $state(0);
-  const roomy = $derived(wide && !showingUpdates && width >= (hasList ? 1430 : 1190));
+  const roomy = $derived(wide && earlier === undefined && !showingUpdates && width >= (hasList ? 1430 : 1190));
   const barTitle = $derived(
     !wide && hasList && focused ? chipName(focused) || chipLabel(focused) : '',
   );
@@ -618,7 +618,6 @@
   .shell.chatting.roomy {
     margin-right: max(calc((100% - 720px) / 2), 452px);
   }
-  .shell.history.roomy { margin-right: max(calc((100% - 1120px) / 2), 452px); }
   /* Wide, with a list: the bar across the top, the list down the left. */
   .app.with-list {
     display: grid;

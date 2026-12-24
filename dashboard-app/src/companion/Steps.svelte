@@ -94,9 +94,11 @@
     <div class="head" class:live>
       <WorkSign kind={running?.kind} {writing} still={!live} />
       {#if live}
-        <strong>{running?.label ?? (items.length ? 'Nous is working' : word)}</strong>
+        <span class="progress">
+          <strong>{running?.label ?? (items.length ? 'Nous is working' : word)}</strong>
+          {#if steps || elapsed}<span class="time">{duration(total + elapsed)}</span>{/if}
+        </span>
         {#if slow}<span class="slow">This step is taking long.</span>{/if}
-        {#if steps || elapsed}<span class="time">{duration(total + elapsed)}</span>{/if}
       {:else if items.length}
         <span class="summary">
           {items.length} {items.length === 1 ? 'step' : 'steps'}, <span>{duration(total)}.</span>{#if failures}{' '}<span>{failures} did not work.</span>{/if}
@@ -135,13 +137,16 @@
     min-height: 44px;
   }
   .live { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto auto auto; }
+  .progress { display: contents; }
+  .slow { grid-column: 3; grid-row: 1; }
   .live strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .live .time { white-space: nowrap; grid-column: 4; }
   .live button { grid-column: 5; }
   @container (max-width: 33rem) {
-    .live { grid-template-columns: 40px minmax(0, 1fr) auto auto; gap: 0 0.5rem; }
-    .live .time { grid-column: 3; grid-row: 1; }
-    .live button { grid-column: 4; grid-row: 1; }
+    .live { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 0 0.5rem; }
+    .progress { display: flex; flex-direction: column; min-width: 0; }
+    .live .time { text-align: left; }
+    .live button { grid-column: 3; grid-row: 1; }
     .slow { grid-column: 2 / -1; grid-row: 2; }
   }
   .summary { flex: 1 1 6em; }

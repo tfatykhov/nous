@@ -287,7 +287,8 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
 Use one steady line while a reply runs. Put the working sign first, then the running item’s label,
 the total elapsed time and **Details**. Before the first item, use the activity word and omit Details.
 Use the reply timestamp until the server supplies elapsed seconds. Between items, say “Nous is working”.
-Truncate a long label with an ellipsis. Keep the full words in the panel. After 60 seconds in the
+On a narrow line put the time below the label, both beside the sign, with Details at the right.
+Keep the height steady as the words change. Truncate a long label with an ellipsis. Keep the full words in the panel. After 60 seconds in the
 same running item, add “This step is taking long.” beside the label or on a second line if needed.
 Announce a new step politely once. A clock tick or a late reason must stay silent.
 
@@ -301,7 +302,9 @@ the data, final summaries and panel rows. Ignore the old live summary and earlie
 - On wide screens reserve space beside the chat. On the web the panel is 420px wide. When it cannot
   fit, show a modal sheet from the right, full width up to 720px. Move focus into it, keep the page
   behind it still and inert, and return focus to Details on Close, Escape or Back. Back dismisses the
-  sheet before leaving the conversation. Use at least 44px web or 48dp Android touch targets.
+  sheet before leaving the conversation. Earlier always uses the sheet to keep its reading width.
+  If the chat was at its end on opening, show the new end on close. Leave a reader who had scrolled
+  up in place. Use at least 44px web or 48dp Android touch targets.
 - Keep **Close** beside **What Nous is doing**. Show the live picture first, then every step in order.
   Each row has its full label, a proportional duration bar and a time. Give the running item its reason.
   Append “It did not work.” or “Stopped.” where applicable. Offer the saved pictures at their step.
