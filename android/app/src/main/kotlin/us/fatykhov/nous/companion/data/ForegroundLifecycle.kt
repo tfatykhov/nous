@@ -64,6 +64,7 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
 
     override fun onStart(owner: LifecycleOwner) {
         inForeground = true
+        graph.copies.expire()
         if (!graph.settings.configured) return
         reloadStarted = System.currentTimeMillis()   // left during a retry, the store is RESYNCING already and the listener sees no change
         graph.store.connection = Connection.RESYNCING

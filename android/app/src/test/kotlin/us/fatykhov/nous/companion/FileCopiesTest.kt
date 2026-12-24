@@ -157,4 +157,13 @@ class FileCopiesTest {
         assertEquals(setOf(chat(1).key), names())
         assertFalse(server.requestCount > 0)
     }
+
+    @Test fun what_nous_saw_goes_after_seven_days_also_while_the_app_runs() {
+        val copies = copies(); folder.mkdirs()
+        fun put(name: String, days: Long) = File(folder, name).run { writeText("x"); setLastModified(System.currentTimeMillis() - days * 86_400_000) }
+        put("seen-ab-1", 8); put("seen-ab-2", 6); put(chat(1).key, 30)
+        copies.expire()
+        until("the old one has gone") { "seen-ab-1" !in names() }
+        assertEquals(setOf("seen-ab-2", chat(1).key), names())
+    }
 }

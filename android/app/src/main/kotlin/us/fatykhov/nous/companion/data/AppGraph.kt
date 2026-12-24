@@ -63,6 +63,8 @@ class AppGraph(
     val uploads: Uploads = Uploads(appContext, http, copies, mainScope) { chat }
     /** The picture or video that covers the screen. Kept here, so that a video goes on when the screen is built again. */
     var viewing by mutableStateOf<Viewing?>(null); private set
+    /** What Nous saw, over the screen. */
+    var seeing by mutableStateOf<Seeing?>(null)
     /** The card and the other address that the person let it show something from. Asked again when the app starts anew. */
     val allowed = mutableStateSetOf<Pair<String, String>>()
     private val chatChanges = mutableIntStateOf(0)
@@ -106,6 +108,7 @@ class AppGraph(
         uploads.clear()
         downloads.clear()
         view(null)
+        seeing = null
         pictures.clear()
         copies.clear()
     }

@@ -32,10 +32,10 @@ class Pictures {
 
     fun kept(source: FileSource, room: Room): Drawable? = kept[source.key to room]
 
-    /** Throws [FileTrouble]. */
-    suspend fun read(copies: FileCopies, source: FileSource, room: Room): Drawable = copies.use(source) { file ->
+    /** Throws [FileTrouble]. One that another follows soon is not [keep]t: it would only push out what is scrolled back to. */
+    suspend fun read(copies: FileCopies, source: FileSource, room: Room, keep: Boolean = true): Drawable = copies.use(source) { file ->
         val picture = withContext(Dispatchers.IO) { decode(file, room) } ?: throw FileTrouble(Trouble.NOT_HERE)
-        if (picture is BitmapDrawable) kept.put(source.key to room, picture)
+        if (keep && picture is BitmapDrawable) kept.put(source.key to room, picture)
         picture
     }
 

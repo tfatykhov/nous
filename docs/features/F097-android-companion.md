@@ -383,6 +383,17 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 - **One button beside the field:** Send with text in it, also while Nous writes; Stop with an empty field, while a reply is being written that was not asked for in Telegram.
 - **Stop means the reply that is being written at the moment of the tap,** never one that waits its turn. Without an answer it goes to the same reply again while the chat is on screen. The button pauses until the list shows the end, so a second tap does not stop the next reply. For half a second after Send a tap on Stop does nothing, so a double tap on Send does not stop the reply.
 
+**What Nous sees**
+
+The page in its browser or the screen of a computer it uses, by the contract of [Pictures of what Nous sees](../reference/companion-chat.md#pictures-of-what-nous-sees) (`views=1`). For watching only, while it is in use and for 3 seconds after.
+
+- **Under the running step** at most 280 dp wide, "What Nous sees now" below it. With two columns it takes the right one instead, with its name, the step's reason and Hide, unless an update, a card, the list of updates or Settings stands there. Cards in the rail brings the cards back and sends it under its step; Hide lasts for the reply.
+- **While the owner is at the cards** it waits under its step: as long as a field beside the chat has the focus, and for 30 seconds after the last touch or scroll there.
+- **With "Chat and cards side by side" off** the chat, where it stands alone in a window wide enough for two, lends it the right column for that time, as wide as chosen before, and then takes the whole width again. The reader stays at the same words. While the owner types (keyboard open, text in the field) the column neither comes nor goes.
+- **One picture loads at a time**, only the newest, and only while its place is on the screen and the app in front. The one before stays until it is there.
+- **A tap opens it large**, with Previous and Next, and it follows the newest. Afterwards each step offers "Show 8 pictures", of one run the newest 200.
+- The copies lie in the app's cache with the attachments, go with the pairing, and after 7 days when the app next comes to the front.
+
 **Updates**
 
 What work in the background has brought, by the contract of [Updates](../reference/companion-chat.md#updates). `Updates.kt` in the core holds the list and the open report in memory only: the list can be read without a connection while the app runs, and no report is written to disk.

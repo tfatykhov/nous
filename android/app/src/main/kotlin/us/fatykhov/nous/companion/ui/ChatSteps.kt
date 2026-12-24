@@ -36,11 +36,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import us.fatykhov.nous.companion.core.Step
 import us.fatykhov.nous.companion.core.Steps
+import us.fatykhov.nous.companion.core.sights
+import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Seeing
 
 /** What Nous is doing: the sign, and beside it [words] with the time since the question ([asked]) until there are [steps]. */
 @Composable
-internal fun Working(words: String, asked: Long?, steps: Steps?, writing: Boolean, canStop: Boolean, sign: SignPlace? = null) {
+internal fun Working(words: String, asked: Long?, steps: Steps?, writing: Boolean, canStop: Boolean, sign: SignPlace? = null, live: LiveInChat? = null, graph: AppGraph? = null) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val since = steps?.let { rememberSince(it) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(BESIDE)) {
@@ -51,7 +55,7 @@ internal fun Working(words: String, asked: Long?, steps: Steps?, writing: Boolea
                 if (asked != null) SinceAsked(asked)
             }
         }
-        if (since != null) StepsNow(steps, since, canStop)
+        if (since != null) StepsNow(steps, since, canStop, live, graph)
     }
 }
 
@@ -60,18 +64,27 @@ private val BESIDE = 12.dp
 
 /** The running step, with the last three before it. The words say everything; the marks beside them are only marks. */
 @Composable
-private fun StepsNow(steps: Steps, since: () -> Double, canStop: Boolean) {
+private fun StepsNow(steps: Steps, since: () -> Double, canStop: Boolean, live: LiveInChat?, graph: AppGraph?) {
     val t = LocalNousTheme.current
     var all by rememberSaveable { mutableStateOf(false) }
     val now = steps.items.last().takeIf { it.running }
     val done = if (now == null) steps.items else steps.items.dropLast(1)
     val earlier = (done.size - 3).coerceAtLeast(0)
+    val viewed = if (live != null) steps.items.lastOrNull { it.sees != null } else null
+    @Composable fun Under(step: Step) {
+        if (graph == null) return
+        if (step !== viewed) { if (step !== now) SeenButton(step, graph, Modifier.padding(start = 40.dp + BESIDE - 12.dp)) }
+        else if (!live!!.beside) LiveUnderStep(graph, live.view, Modifier.padding(start = 40.dp + BESIDE))
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (earlier > 0) StepsButton("${if (all) "Hide" else "Show"} $earlier earlier ${if (earlier == 1) "step" else "steps"}", Modifier.padding(start = 40.dp + BESIDE - 12.dp)) { all = !all }
-        for (step in if (all) done else done.drop(earlier)) Row(horizontalArrangement = Arrangement.spacedBy(BESIDE)) {
-            val ink = if (step.state == "failed") t.crit else t.muted
-            Mark(ink)
-            Line(step.words, NousType.row, ink, t.muted) { step.seconds }
+        for (step in if (all) done else done.drop(earlier)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(BESIDE)) {
+                val ink = if (step.state == "failed") t.crit else t.muted
+                Mark(ink)
+                Line(step.words, NousType.row, ink, t.muted) { step.seconds }
+            }
+            Under(step)
         }
         if (now != null) Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(BESIDE)) {
             Mark(t.accent)
@@ -82,12 +95,13 @@ private fun StepsNow(steps: Steps, since: () -> Double, canStop: Boolean) {
                 if (slow) Text("This step is taking long." + if (canStop) " You can wait or press Stop." else "", style = NousType.small, color = t.text)
             }
         }
+        if (now != null) Under(now)
     }
 }
 
 /** One line for a reply that has ended, which opens to all its steps with a bar for the time of each. */
 @Composable
-internal fun StepsDone(steps: Steps, sign: SignPlace? = null) {
+internal fun StepsDone(steps: Steps, sign: SignPlace? = null, graph: AppGraph? = null) {
     val t = LocalNousTheme.current
     var open by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -101,10 +115,20 @@ internal fun StepsDone(steps: Steps, sign: SignPlace? = null) {
         }
         if (open) {
             val longest = maxOf(steps.rest, steps.items.maxOf { it.seconds })
-            for (step in steps.items) if (step.state == "failed") Timed(step.words, t.crit, step.seconds, longest, t.crit) else Timed(step.words, t.muted, step.seconds, longest, t.mark)
+            for (step in steps.items) {
+                if (step.state == "failed") Timed(step.words, t.crit, step.seconds, longest, t.crit) else Timed(step.words, t.muted, step.seconds, longest, t.mark)
+                if (graph != null) SeenButton(step, graph, Modifier.offset(x = (-12).dp))
+            }
             Timed("Thinking and writing", t.muted, steps.rest, longest, t.field)
         }
     }
+}
+
+/** The way to the pictures of a step that is over. */
+@Composable
+private fun SeenButton(step: Step, graph: AppGraph, modifier: Modifier) {
+    val sights = remember(step) { listOf(step).sights() }
+    if (sights.isNotEmpty()) StepsButton("Show ${sights.size} ${if (sights.size == 1) "picture" else "pictures"}", modifier) { graph.seeing = Seeing(0, sights) }
 }
 
 @Composable

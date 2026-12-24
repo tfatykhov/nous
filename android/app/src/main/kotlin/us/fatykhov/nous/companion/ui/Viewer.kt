@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion.ui
 
+import android.graphics.drawable.Drawable
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -28,7 +29,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -55,10 +58,14 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.ChatFile
+import us.fatykhov.nous.companion.core.Sight
+import us.fatykhov.nous.companion.core.sights
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.UrlOpener
+import us.fatykhov.nous.companion.data.FileSource
 import us.fatykhov.nous.companion.data.FileTrouble
 import us.fatykhov.nous.companion.data.Room
+import us.fatykhov.nous.companion.data.Seeing
 import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.VideoPlayer
 import us.fatykhov.nous.companion.data.Viewing
@@ -67,8 +74,38 @@ import kotlin.math.min
 
 /** One picture or video on the whole screen, on a dark ground by day too: its name, Save and Close above it. Back closes it. */
 @Composable
-internal fun Viewer(graph: AppGraph, shown: Viewing) {
-    val close = { graph.view(null) }
+internal fun Viewer(graph: AppGraph, shown: Viewing) = OnDark(shown.file.name, { graph.view(null) }, { SaveButton(shown.file, graph) }) {
+    Box(Modifier.padding(horizontal = Dimens.edge)) { SaveWords(shown.file, graph) }
+    if (shown.player == null) LargePicture(graph, shown.file.source, shown.description) else Video(graph, shown, shown.player)
+}
+
+/** What Nous saw, picture by picture. The newest one gives way to the next as it comes. */
+@Composable
+internal fun SeenViewer(graph: AppGraph, seeing: Seeing) {
+    val all = seeing.kept ?: rememberShown(graph, seeing) { graph.chat.messages.find { it.id == seeing.reply }?.steps?.items.orEmpty().sights() }
+    if (all.isEmpty()) { LaunchedEffect(seeing) { graph.seeing = null }; return }
+    val at = (seeing.at ?: all.lastIndex).coerceAtMost(all.lastIndex)
+    val turn = { to: Int -> seeing.at = to.takeIf { seeing.kept != null || it < all.lastIndex } }
+    val wanted by rememberUpdatedState(all[at])
+    var loading by remember(seeing) { mutableStateOf(all[at]) }
+    /** What stands there, which the words are about. */
+    var there by remember(seeing) { mutableStateOf(all[at]) }
+    var ended by remember(seeing) { mutableStateOf<Sight?>(null) }
+    // One that was asked for comes at once. Those that follow the newest wait for the one on its way: on a slow line none would ever be there.
+    LaunchedEffect(seeing) { snapshotFlow { if (seeing.at != null || ended == loading) wanted else loading }.collect { loading = it } }
+    val number = all.indexOf(there) + 1
+    OnDark("Picture $number of ${all.size}", { graph.seeing = null }) {
+        val sight = loading
+        LargePicture(graph, remember(sight) { FileSource.of(sight) }, "${there.of}, picture $number", gone = "These pictures were kept for 7 days.") { ended = sight; there = sight }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton("Previous", enabled = at > 0) { turn(at - 1) }
+            TextButton("Next", enabled = at < all.lastIndex) { turn(at + 1) }
+        }
+    }
+}
+
+@Composable
+private fun OnDark(title: String, close: () -> Unit, action: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // Its window has a status bar of its own, whose clock would be dark by day.
         (LocalView.current.parent as? DialogWindowProvider)?.window?.let { SideEffect { WindowCompat.getInsetsController(it, it.decorView).run { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false } } }
@@ -76,24 +113,27 @@ internal fun Viewer(graph: AppGraph, shown: Viewing) {
             val t = LocalNousTheme.current
             Column(Modifier.fillMaxSize().background(t.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(start = Dimens.edge, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(shown.file.name, Modifier.weight(1f), style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                    SaveButton(shown.file, graph)
+                    Text(title, Modifier.weight(1f), style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                    action()
                     TextButton("Close", close)
                 }
-                Box(Modifier.padding(horizontal = Dimens.edge)) { SaveWords(shown.file, graph) }
-                if (shown.player == null) LargePicture(graph, shown) else Video(graph, shown, shown.player)
+                content()
             }
         }
     }
 }
 
 @Composable
-private fun ColumnScope.LargePicture(graph: AppGraph, shown: Viewing) = BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
+private fun ColumnScope.LargePicture(graph: AppGraph, source: FileSource, description: String, gone: String = "No longer kept", ended: () -> Unit = {}) = BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
     val w = constraints.maxWidth; val h = constraints.maxHeight
     // Sharp when it is looked at closely, and as large as two screens at most. The same for both ways to hold the device.
-    val look = rememberLook(graph, shown.file.source, remember(w * h) { Room(MOST_PIXELS, MOST_PIXELS, most = 2L * w * h) })
-    val picture = look.picture
-    if (picture == null) { Words(graph, shown, look.trouble, "This picture could not be loaded.", look::again); return@BoxWithConstraints }
+    val look = rememberLook(graph, source, remember(w * h) { Room(MOST_PIXELS, MOST_PIXELS, most = 2L * w * h) })
+    if (look.picture != null || look.trouble != null) LaunchedEffect(look) { ended() }
+    // The one before stays until this one is there.
+    val before = remember { arrayOfNulls<Drawable>(1) }
+    val picture = look.picture ?: before[0].takeIf { look.trouble == null }
+    SideEffect { before[0] = picture }
+    if (picture == null) { Words(graph, source, look.trouble, "This picture could not be loaded.", gone, look::again); return@BoxWithConstraints }
     val scale = min(w / picture.intrinsicWidth.toFloat(), h / picture.intrinsicHeight.toFloat()).coerceAtMost(3f)
     val size = Size(picture.intrinsicWidth * scale, picture.intrinsicHeight * scale); val window = Size(w.toFloat(), h.toFloat())
     var zoom by remember(w, h) { mutableStateOf(Zoom()) }
@@ -103,7 +143,7 @@ private fun ColumnScope.LargePicture(graph: AppGraph, shown: Viewing) = BoxWithC
             .pointerInput(size, window) { detectTransformGestures { at, pan, by, _ -> zoom = zoom.moved(at, pan, by, size, window) } },
         contentAlignment = Alignment.Center,
     ) {
-        PictureView(picture, shown.description, Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x; translationY = zoom.y })
+        PictureView(picture, description, Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x; translationY = zoom.y })
     }
 }
 
@@ -142,7 +182,7 @@ private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlay
         // The video covers it.
         if (still != null) PictureView(still, null, Modifier.aspectRatio(ratio))
         when {
-            trouble != null -> Words(graph, shown, trouble, "This video could not be loaded.") { trouble = null; tries++ }
+            trouble != null -> Words(graph, shown.file.source, trouble, "This video could not be loaded.") { trouble = null; tries++ }
             player.state == VideoPlayer.State.BROKEN -> Text("This device cannot play this video.", style = NousType.body, color = t.text)
             player.state == VideoPlayer.State.WAITING -> Text(
                 if (coming == null || coming == 0L) "Loading" else "${ChatFile.size(coming)} loaded",
@@ -172,11 +212,11 @@ internal fun clock(ms: Int): String = clock(ms.toLong())
 internal fun clock(ms: Long): String = (ms / 1_000).let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
 
 @Composable
-private fun Words(graph: AppGraph, shown: Viewing, trouble: Trouble?, lost: String, again: () -> Unit) {
+private fun Words(graph: AppGraph, source: FileSource, trouble: Trouble?, lost: String, gone: String = "No longer kept", again: () -> Unit) {
     val t = LocalNousTheme.current
-    val outside = shown.file.source.url?.takeIf { trouble == Trouble.NOT_HERE }
+    val outside = source.url?.takeIf { trouble == Trouble.NOT_HERE }
     Column(Modifier.padding(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(when (trouble) { null -> "Loading"; Trouble.GONE -> "No longer kept"; Trouble.NO_ROOM -> NO_ROOM; else -> if (outside != null) "Cannot be shown here." else lost }, style = NousType.body, color = if (trouble == null) t.muted else t.text, textAlign = TextAlign.Center)
+        Text(when (trouble) { null -> "Loading"; Trouble.GONE -> gone; Trouble.NO_ROOM -> NO_ROOM; else -> if (outside != null) "Cannot be shown here." else lost }, style = NousType.body, color = if (trouble == null) t.muted else t.text, textAlign = TextAlign.Center)
         if (outside != null) TextButton("Open ${outside.host}") { UrlOpener.open(graph.appContext, outside.toString()) }
         else if (trouble != null && trouble != Trouble.GONE) TextButton("Try again", again)
     }

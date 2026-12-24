@@ -146,12 +146,12 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
         var asked = false
         snapshotFlow { list.layoutInfo }.collect { info ->
             val was = place.reading; val width = info.viewportSize.width
+            if (was != null && was.width != width) cards.movedAt = SystemClock.uptimeMillis()   // at the end too
             val turned = was != null && was.width != width && !place.following
             val top = info.visibleItemsInfo.find { if (turned) it.key == was.key else it.index == list.firstVisibleItemIndex }
             if (turned && top == null && !asked) { asked = true; list.requestScrollToItem(was.index); return@collect }   // it has left the screen: first it has to be measured
             asked = false
             if (turned && top != null) {
-                cards.movedAt = SystemClock.uptimeMillis()
                 list.requestScrollToItem(top.index, (was.part * top.size).roundToInt())
                 place.reading = Reading(width, top.index, was.key, was.part)
             } else place.reading = top?.let { Reading(width, it.index, it.key, list.firstVisibleItemScrollOffset / it.size.coerceAtLeast(1).toFloat()) }

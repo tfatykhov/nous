@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.ByteString.Companion.encodeUtf8
 import us.fatykhov.nous.companion.core.ChatFile
+import us.fatykhov.nous.companion.core.Sight
 import java.io.File
 import java.io.IOException
 
@@ -37,12 +38,17 @@ enum class Trouble {
 
 class FileTrouble(val trouble: Trouble) : Exception(trouble.name)
 
-/** Where a file comes from. [key] is the name of its copy. Only an attachment of the chat is asked for with the device token. */
+/** Begins the name of each copy of what Nous saw. */
+private const val SEEN = "seen-"
+
+/** Where a file comes from. [key] is the name of its copy. Only what belongs to the chat is asked for with the device token. */
 class FileSource private constructor(val key: String, internal val path: String?, internal val url: HttpUrl?, internal val size: Long?) {
     companion object {
         fun of(file: ChatFile) = FileSource(file.id, "/conversation/files/${file.id}", null, file.size)
         /** One picture out of a video, or null. */
         fun still(file: ChatFile) = if (file.preview) FileSource("${file.id}-still", "/conversation/files/${file.id}?preview=1", null, null) else null
+        /** A picture of what Nous saw. */
+        fun of(sight: Sight) = FileSource("$SEEN${sight.run}-${sight.n}", "/conversation/views/${sight.run}/${sight.n}", null, null)
         fun of(card: CardMedia.File) = FileSource("card-" + card.url.toString().encodeUtf8().sha256().hex(), null, card.url, null)
     }
 }
@@ -91,6 +97,16 @@ class FileCopies(
     /** Takes [file], which was just uploaded as [id], as the copy of it: nothing has to come back. On the main thread, as a rename is quick. */
     fun adopt(file: File, id: String) { folder.mkdirs(); file.renameTo(File(folder, id)) }
 
+    /** What Nous saw goes when its server no longer keeps it. Asked each time the app comes to the front: it can run for weeks. */
+    fun expire() {
+        val before = cleaning
+        cleaning = scope.launch(Dispatchers.IO) {
+            before.join()
+            val old = System.currentTimeMillis() - SEEN_MS
+            folder.listFiles { f -> f.name.startsWith(SEEN) && !f.name.endsWith(PART) && f.lastModified() < old }?.forEach { it.delete() }
+        }
+    }
+
     /** Ends every download and deletes all copies. */
     fun clear() {
         val ending = copies.values.mapNotNull { it.fetching } + cleaning
@@ -104,7 +120,7 @@ class FileCopies(
             before.join()
             // A file of the chat never changes. One that a card names can be written anew under the same address.
             if (file.exists() && (source.url == null || System.currentTimeMillis() - file.lastModified() in 0..CARD_COPY_MS)) {
-                if (source.url == null) file.setLastModified(System.currentTimeMillis())
+                if (source.url == null && !source.key.startsWith(SEEN)) file.setLastModified(System.currentTimeMillis())
                 return@async null
             }
             coming[source.key] = 0
@@ -127,7 +143,7 @@ class FileCopies(
                 if (answer.code != 200) return@got when {
                     answer.code >= 500 -> Trouble.LOST
                     source.url != null -> Trouble.NOT_HERE
-                    else -> if (answer.code == 404) Trouble.GONE else Trouble.LOST
+                    else -> if (answer.code == 404 || answer.code == 410) Trouble.GONE else Trouble.LOST
                 }
                 val length = source.size ?: answer.body.contentLength().takeIf { it >= 0 }
                 if (length != null && length > mostOfOne) return@got Trouble.NOT_HERE
@@ -172,5 +188,6 @@ class FileCopies(
     private companion object {
         const val PART = ".part"
         const val CARD_COPY_MS = 3_600_000L
+        const val SEEN_MS = 7 * 86_400_000L
     }
 }
