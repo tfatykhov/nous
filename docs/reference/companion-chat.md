@@ -100,7 +100,7 @@ examples](../../tests/fixtures/chat/tables.json). A numbered list starts with th
 can still occur (nested lists): show them as written, never drop them. The text of a `user` message is not
 Markdown: show it as it was typed.
 
-**Copy reply** sits before Show steps or beside the time on a finished reply. Join its plain text and web media
+**Copy reply** sits before Details or beside the time on a finished reply. Join its plain text and web media
 titles and addresses in order with blank lines. Separate table cells with tabs. Omit steps, times, files, charts
 and cards. Hide Copy when nothing remains.
 
@@ -281,6 +281,40 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
 - A finished summary counts lines. Subtract the displayed whole seconds from the whole total for thinking and writing.
   A time below one second reads `under 1 sec`.
   [Example replies and display lines](../../tests/fixtures/chat/steps.json) are shared by clients.
+
+### Progress in the chat and in Details
+
+Use one steady line while a reply runs. Put the working sign first, then the running item’s label,
+the total elapsed time and **Details**. Before the first item, use the activity word and omit Details.
+Use the reply timestamp until the server supplies elapsed seconds. Between items, say “Nous is working”.
+On a narrow line put the time below the label, both beside the sign, with Details at the right.
+Keep the height steady as the words change. Truncate a long label with an ellipsis. Keep the full words in the panel. After 60 seconds in the
+same running item, add “This step is taking long.” beside the label or on a second line if needed.
+Announce a new step politely once. A clock tick or a late reason must stay silent.
+
+When the reply ends, keep the still sign and a summary such as “4 steps, 1 min 44 sec. 1 did not work.”
+Put Copy reply before Details. A reply without steps has no Details. The shared examples above supply
+the data, final summaries and panel rows. Ignore the old live summary and earlier-items prompt.
+
+- **Details** toggles one reply at a time. Choosing another reply replaces the contents. Expose expanded
+  state and identify the controlled panel. Keep the chat width and scroll position. Use the same behavior
+  in Earlier. Close on New chat, on a change of conversation and when leaving the chat.
+- On wide screens reserve space beside the chat. On the web the panel is 420px wide. When it cannot
+  fit, show a modal sheet from the right, full width up to 720px. Move focus into it, keep the page
+  behind it still and inert, and return focus to Details on Close, Escape or Back. Back dismisses the
+  sheet before leaving the conversation. Earlier always uses the sheet to keep its reading width.
+  If the chat was at its end on opening, show the new end on close. Leave a reader who had scrolled
+  up in place. Use at least 44px web or 48dp Android touch targets.
+- Keep **Close** beside **What Nous is doing**. Show the live picture first, then every step in order.
+  Each row has its full label, a proportional duration bar and a time. Give the running item its reason.
+  Append “It did not work.” or “Stopped.” where applicable. Offer the saved pictures at their step.
+  Follow new rows only while the reader is at the end of the list.
+- On completion leave the panel open, change its heading to **What Nous did** and append **Thinking
+  and writing** with the remaining time. The panel stays closed if the reader never opened it.
+- With the panel closed, show one live picture below the line on narrow screens. On a wide screen it
+  appears automatically beside the chat with its reason, **Hide** and **Details**. Hide lasts for this
+  reply. An explicitly opened panel takes priority. Show the picture in only one place and keep access
+  to the large viewer and Previous and Next.
 
 ### Pictures of what Nous sees
 

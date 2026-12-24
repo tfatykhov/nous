@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { chat, type Message, type Step } from './talk.svelte';
 import Companion from './Companion.svelte';
@@ -46,12 +46,15 @@ async function loaded(at = -1) {
   await tick();
 }
 
+// jsdom has dialog markup but no top layer.
+HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+
 beforeEach(async () => {
   vi.useFakeTimers();
   store.reset();
   store.connection = 'live';
   Object.assign(chat, { messages: [], pending: [], status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
-  location.hash = '#/chat';
+  history.replaceState(null, '', '#/chat');
   vi.spyOn(transport, 'connect').mockResolvedValue(undefined);
   vi.spyOn(transport, 'stop').mockImplementation(() => {});
   vi.spyOn(chat, 'open').mockImplementation(() => {});
@@ -65,7 +68,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  location.hash = '';
+  history.replaceState(null, '', location.pathname);
 });
 
 describe('while the browser is used', () => {
@@ -118,6 +121,30 @@ describe('while the browser is used', () => {
     expect(beside()).toBeNull();
     await now(reply([browser({ state: 'done', ...views(1) }), browser()]));
     expect(beside()).not.toBeNull();
+  });
+
+  it('can add the steps to the automatic view and leaves an older reply open', async () => {
+    const earlier = reply([browser({ state: 'done' })], { id: 4, status: 'done' });
+    await show(reply([browser(views(1))]), 1600);
+    await fireEvent.click(beside()!.querySelector<HTMLButtonElement>('.link')!);
+    expect(beside()!.textContent).toContain('What Nous is doing');
+    expect(small()).toBeNull();
+    chat.messages = [earlier, reply([browser(views(2))])];
+    await tick();
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
+    expect(beside()!.textContent).toContain('What Nous did');
+    expect(beside()!.querySelector('.view')).toBeNull();
+    expect(beside()!.textContent).not.toContain('Compare two bowls');
+  });
+
+  it('moves the live picture into the sheet and back when it is dismissed', async () => {
+    await show(reply([browser(views(1))]));
+    await fireEvent.click(button('Details'));
+    expect(small()).toBeNull();
+    const sheet = document.querySelector('dialog#reply-details')!;
+    expect(sheet.querySelector('.view')).toBeTruthy();
+    await fireEvent(sheet, new Event('cancel', { cancelable: true }));
+    expect(small()).not.toBeNull();
   });
 
   it('stays hidden for this reply and comes back with the next', async () => {
@@ -174,20 +201,20 @@ describe('afterwards', () => {
     status(() => 200);
     await show(done(joined));
     expect(asked).toHaveLength(0);
-    await fireEvent.click(button('Show steps'));
+    await fireEvent.click(button('Details'));
     await press('Show 8 pictures');
     expect(large().querySelector('img')!.getAttribute('src')).toBe(url(1));
     expect(button('Previous').getAttribute('aria-disabled')).toBe('true');
     for (let i = 0; i < 5; i += 1) await fireEvent.click(button('Next'));
     expect(large().querySelector('img')!.getAttribute('src')).toBe(url(1, LATER));
-    await fireEvent.click(button('Close'));
+    await fireEvent.click(within(large()).getByRole('button', { name: 'Close' }));
     expect(document.activeElement).toBe(button('Show 8 pictures'));
   });
 
   it('shows what is left when one of the runs is gone', async () => {
     status((path) => (path.includes(RUN) ? 410 : 200));
     await show(done(joined));
-    await fireEvent.click(button('Show steps'));
+    await fireEvent.click(button('Details'));
     await press('Show 8 pictures');
     expect(large().textContent).toContain('Picture 1 of 3');
   });
@@ -195,7 +222,7 @@ describe('afterwards', () => {
   it('says so when they are gone, and offers another try when they only did not load', async () => {
     const answer = status(() => 503);
     await show(done(views(1)));
-    await fireEvent.click(button('Show steps'));
+    await fireEvent.click(button('Details'));
     await press('Show 1 picture');
     expect(screen.getByText('The pictures could not be loaded.')).toBeTruthy();
     answer.mockImplementation(async () => 410);
@@ -207,7 +234,7 @@ describe('afterwards', () => {
 
   it('offers nothing at a step without pictures', async () => {
     await show(done({}));
-    await fireEvent.click(button('Show steps'));
+    await fireEvent.click(button('Details'));
     expect(screen.queryByRole('button', { name: /picture/ })).toBeNull();
   });
 });
@@ -299,7 +326,10 @@ describe('while a computer is used', () => {
   it('stands under the step on a narrow page, and shows one source at a time', async () => {
     await show(reply([browser({ state: 'done', ...views(3) }), step(0, { state: 'running' })]));
     expect(small()!.textContent).toContain('The screen will appear here.');
+    expect(screen.queryByRole('button', { name: 'Show 3 pictures' })).toBeNull();
+    await fireEvent.click(button('Details'));
     expect(button('Show 3 pictures')).toBeTruthy();
+    await fireEvent.click(button('Close'));
     await now(reply([browser({ state: 'done', ...views(3) }), step(2), think]));
     await loaded();
     await fireEvent.click(small()!.querySelector('button')!);
