@@ -21,7 +21,8 @@ class MainActivity : ComponentActivity() {
         // The navy bar lies under the status bar by day and in the dark, so its icons are always light. Below, they follow the page.
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
         // A rebuilt screen shows what was open. The intent is still the one that started the app and may name another card.
-        if (savedInstanceState == null) takeShared((application as NousApp).graph, intent)
+        // A video of another site is asked for only after a press, so neither a new screen nor a rebuilt one goes on with it.
+        (application as NousApp).graph.run { watching = null; if (savedInstanceState == null) takeShared(this, intent) }
         route = if (savedInstanceState == null) routeFor(intent, Route.Inbox) else routeOf(savedInstanceState.getString("route"), savedInstanceState.getString("from"))
         setContent { CompanionApp((application as NousApp).graph, route) { route = it } }
     }
@@ -35,7 +36,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        takeShared((application as NousApp).graph, intent)
+        // It does not cover what the intent brings.
+        (application as NousApp).graph.run { if (isShare(intent) || intent.data != null) watching = null; takeShared(this, intent) }
         // Back from the card leads to the chat only if that, or a card opened from it, is what the card now covers.
         route = routeFor(intent, when (val r = route) { Route.Chat -> r; is Route.Opened -> r.from; else -> Route.Inbox })
     }

@@ -117,6 +117,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
                 else screen(shown)
             }
             graph.viewing?.let { Viewer(graph, it) }
+            graph.watching?.let { WebVideo(graph, it) }
             graph.seeing?.let { SeenViewer(graph, it) }
         }
     }

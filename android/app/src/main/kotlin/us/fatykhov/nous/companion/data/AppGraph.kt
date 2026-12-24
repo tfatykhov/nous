@@ -66,6 +66,7 @@ class AppGraph(
     var viewing by mutableStateOf<Viewing?>(null); private set
     /** What Nous saw, over the screen. */
     var seeing by mutableStateOf<Seeing?>(null)
+    var watching by mutableStateOf<Watching?>(null)
     /** The card and the other address that the person let it show something from. Asked again when the app starts anew. */
     val allowed = mutableStateSetOf<Pair<String, String>>()
     private val chatChanges = mutableIntStateOf(0)
@@ -116,6 +117,7 @@ class AppGraph(
         downloads.clear()
         view(null)
         seeing = null
+        watching = null
         pictures.clear()
         copies.clear()
         allowed.clear()
