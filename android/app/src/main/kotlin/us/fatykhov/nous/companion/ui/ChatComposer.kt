@@ -69,7 +69,7 @@ import us.fatykhov.nous.companion.data.Uploads
 
 /** The text field and its one button, and what goes with the message. The chat holds the text; the field adds only the cursor and the word that the keyboard is still at. */
 @Composable
-internal fun Composer(graph: AppGraph, chat: () -> Chat, place: ChatPlace? = null, modifier: Modifier = Modifier) {
+internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Modifier, place: ChatPlace? = null) {
     val t = LocalNousTheme.current
     val uploads = graph.uploads
     val now = chat()

@@ -108,12 +108,14 @@ class UpdatesScreenTest {
         rule.onNodeWithContentDescription("Updates, 1 unread").performClick()
         wait("the row") { there("Garden plan") }
         assertTrue(there("Unread") && there("Mark all as read") && there("23 December") || there("Today") || there("Yesterday"))
+        assertTrue("the chat is read on, or no news would come", graph.chat.visible)
         rule.onNodeWithText("Garden plan").performClick()
         wait("the report") { there("Next steps") }
         wait("it is read") { read && graph.updates.unread == 0 }
         rule.onNodeWithText("Ask about this").performClick()
         wait("the label") { there("About: Garden plan") }
         assertEquals(Route.Chat, route)
+        assertTrue(graph.chat.visible)
         val field = rule.onNode(hasSetTextAction())
         field.assertIsFocused()
         field.performTextInput("Which pot?")
