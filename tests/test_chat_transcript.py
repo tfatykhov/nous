@@ -440,12 +440,14 @@ async def test_a_restart_never_mixes_two_sessions_in_time(world):
     assert not (await p.episode(second)).active and (await p.episode(third)).active
 
     async with p.db.session() as s:
-        rows = await s.scalars(
-            select(ChatMessage.session_id)
+        rows = await s.execute(
+            select(ChatMessage.session_id, ChatMessage.id)
             .where(ChatMessage.agent_id == p.settings.agent_id, ChatMessage.role != "new")
             .order_by(ChatMessage.id)
         )
-        assert [session for session, _ in groupby(rows)] == [first, second, third]
+        runs = [(session, next(run).id) for session, run in groupby(rows, key=lambda row: row.session_id)]
+    assert [session for session, _ in runs] == [first, second, third]
+    assert (await p.chat.page())["start"] == runs[-1][1]
 
 
 # ---- with the state a compaction saved -------------------------------------------------------------------------------
