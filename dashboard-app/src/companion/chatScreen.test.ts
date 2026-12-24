@@ -1416,6 +1416,16 @@ describe('a quick question inside a reply', () => {
     expect(container.querySelector('.reply svg.still')).toBeNull();
   });
 
+  it.each([['closed', 'No longer open'], ['answered', 'Answered: Tuesday']])(
+    'keeps the question above its %s status when it is the whole reply', async (state, line) => {
+      const { container } = await show([message({ parts: [{ ...pick.part, state, answer: state === 'answered' ? 'Tuesday' : undefined }] })]);
+      const status = container.querySelector('.reply [role="status"]')!;
+      expect(status.textContent).toBe(line);
+      expect(status.previousElementSibling?.textContent).toBe(pick.part.title);
+      expect(container.querySelector('.reply form')).toBeNull();
+    },
+  );
+
   it('closes on the clock while the page stays open', async () => {
     vi.useFakeTimers();
     try {

@@ -202,7 +202,8 @@ the stored question and labels. A 202 returns the reply id, including on an iden
 answer gets 409 `CARD_ANSWERED`. An expired question gets 409 `CARD_CLOSED`. A missing or mismatched card gets
 404 `NO_CARD`. Keep the form and its values on 429 `BUSY`, 503 `NOT_SAVED` or a lost response.
 
-Only `state: open` accepts answers. At `open_until` (24 hours after creation) show “No longer open” locally, just
+Only `state: open` accepts answers. Keep the question title when the form closes or receives an answer. Put the
+status on the line below the title. At `open_until` (24 hours after creation) show “No longer open” locally, just
 as for `closed`. For `answered`, show “Answered” followed by the button label in `answer`. An incremental read
 can contain only the owner's message. Match its reserved `client_id` of `card:<uuid>` to the held question and use
 the text part's `answer` as the label. This also supersedes local expiry.
@@ -211,7 +212,9 @@ the text part's `answer` as the label. This also supersedes local expiry.
 
 Request `media=1` on each read for `web_media` parts with `kind` (`picture` or `video`), `title`, `site` and `url`.
 Other clients and Telegram get a text part with the title and address. The server inspects the HTTPS address as
-text. It makes no DNS lookup or fetch. The source site and the host of an embedded player can differ.
+text. It rejects private IP literals, single-label names, localhost and names under `.localhost`, `.local`, `.lan`,
+`.home.arpa` and `.internal`. It makes no DNS lookup or fetch. The source site and the host of an embedded player
+can differ.
 
 Wait for a separate press on each item before making any request, including for a thumbnail. Ask again on reload.
 The [shared examples](../../tests/fixtures/chat/web-media.json) give the button host and the actual destination.

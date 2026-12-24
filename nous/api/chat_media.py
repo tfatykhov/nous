@@ -34,13 +34,13 @@ def _site(url: str) -> str:
     if ":" not in host:
         # Apply browser domain mappings before checking unusual numeric and localhost spellings.
         host = idna.encode(host, uts46=True).decode("ascii").rstrip(".")
+        if "." not in host or ("." + host).endswith((".localhost", ".local", ".lan", ".home.arpa", ".internal")):
+            raise ValueError
     ip = safe_fetch._parse_ip_host(host)
     if ip is not None:
         if not safe_fetch.is_public_address(ip):
             raise ValueError
         return str(ip)
-    if host == "localhost" or host.endswith(".localhost"):
-        raise ValueError
     return host
 
 

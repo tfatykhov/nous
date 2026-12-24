@@ -67,7 +67,10 @@
 </script>
 
 {#if label || closed || card.state !== 'open'}
-  <p class="summary" role="status">{label ? 'Answered: ' + label : 'No longer open'}</p>
+  <div class="summary">
+    <strong>{card.title}</strong>
+    <p role="status">{label ? 'Answered: ' + label : 'No longer open'}</p>
+  </div>
 {:else}
   <form bind:this={form} aria-label={card.title} aria-busy={sending} onsubmit={(e) => e.preventDefault()}>
     <strong>{card.title}</strong>
@@ -125,8 +128,9 @@
   }
   strong { font-size: 1.125rem; line-height: 1.3; }
   p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
-  strong + p { margin-top: -0.5rem; }
-  .summary, p { color: var(--muted); font-size: 0.9375rem; }
+  form strong + p { margin-top: -0.5rem; }
+  .summary { display: grid; gap: 0.375rem; overflow-wrap: anywhere; }
+  p { color: var(--muted); font-size: 0.9375rem; }
   p[role='alert'] { color: var(--text); }
   label, legend { font-size: 0.9375rem; font-weight: 500; }
   legend, fieldset { margin: 0; border: 0; padding: 0; min-width: 0; }

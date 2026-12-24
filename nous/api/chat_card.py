@@ -10,7 +10,7 @@ SCHEMA = {
     "description": (
         "Ask once for a small choice, harmless yes/no or short form. Use tables for comparisons, charts for numbers, "
         "approval cards for external actions, micro apps for later use. End the reply here without repeating options. "
-        "Choice and ticks use zero-based positions for start."
+        "All text and date fields are required. Choice and ticks use zero-based positions for start."
     ),
     "input_schema": {
         "type": "object",
