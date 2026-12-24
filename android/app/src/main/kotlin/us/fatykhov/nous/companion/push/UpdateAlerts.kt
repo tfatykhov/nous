@@ -67,7 +67,7 @@ object UpdateAlerts {
         // On the locked screen Android shows the neutral line, if the owner has it hide what is private.
         fun builder() = Notification.Builder(ctx, channel).setSmallIcon(R.drawable.ic_notification).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(Notification.Builder(ctx, channel).setSmallIcon(R.drawable.ic_notification).setContentTitle(NEUTRAL).build())
-            .setAutoCancel(true).setGroup(GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+            .setAutoCancel(true).setOnlyAlertOnce(true).setGroup(GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
         val one = builder().setContentTitle(update?.title ?: NEUTRAL).setContentIntent(open(ctx, "nouscompanion://u/$id"))
         if (update != null) {
             one.setContentText(update.preview).setStyle(Notification.BigTextStyle().bigText(update.preview))

@@ -37,7 +37,10 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.About
 import us.fatykhov.nous.companion.core.ActivityRules
@@ -57,8 +60,8 @@ private fun dayOf(update: Update): LocalDate? = ActivityRules.parseIsoMs(update.
 /** A tablet shows the list for days. */
 @Composable
 private fun today(): LocalDate {
-    val zone = LocalZone.current
-    val today by produceState(LocalDate.now(zone), zone) { while (true) { value = LocalDate.now(zone); delay(30_000) } }
+    val zone = LocalZone.current; val life = LocalLifecycleOwner.current
+    val today by produceState(LocalDate.now(zone), zone, life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { value = LocalDate.now(zone); delay(30_000) } } }
     return today
 }
 

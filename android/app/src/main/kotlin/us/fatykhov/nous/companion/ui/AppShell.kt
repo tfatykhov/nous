@@ -185,7 +185,7 @@ fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navig
     val unread = rememberShown(graph, chat) { if (chat) graph.updates.unread ?: 0.takeIf { graph.chat.state != ChatState.LIVE } else null }
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-        if (wide) Rail(graph, opened?.from ?: route, two, chatAlone = route == Route.Chat, waiting, unread, navigate)
+        if (wide) Rail(graph, if (two && route is Route.Report) Route.Updates else opened?.from ?: route, two, chatAlone = route == Route.Chat, waiting, unread, navigate)
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
             if (!alone && chat && !two && (route == Route.Updates || route is Route.Report)) AskForTheChat(graph, again = false)

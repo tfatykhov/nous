@@ -9,7 +9,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -136,6 +139,14 @@ class UpdatesScreenTest {
         assertEquals(Route.Chat, route)
     }
 
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun beside_the_chat_a_report_belongs_to_the_updates() {
+        start()
+        wait("the line") { there("Finished: Garden plan") && named("Updates, 1 unread") }
+        rule.onNodeWithText("Finished: Garden plan").performClick()
+        wait("the report") { there("Next steps") }
+        rule.onNode(hasContentDescription("Updates", substring = true) and isSelectable()).assertIsSelected()
+    }
+
     @Test fun a_server_without_updates_has_no_place_for_them() {
         updates = false
         start()
@@ -157,6 +168,7 @@ class UpdatesScreenTest {
         assertEquals(PushManager.CHANNEL_RESULTS, one.channelId)
         assertEquals("Nous has an update", one.publicVersion.says(Notification.EXTRA_TITLE)); assertNull(one.publicVersion.says(Notification.EXTRA_TEXT))
         assertEquals(Notification.VISIBILITY_PRIVATE, one.visibility)
+        assertTrue("told again it makes no second sound", one.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
         // The second try of the server brings nothing back that was swiped away.
         nm.cancelAll(); push()
         assertNull(shown())
