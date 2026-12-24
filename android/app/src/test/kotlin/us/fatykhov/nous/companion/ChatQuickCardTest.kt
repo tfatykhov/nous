@@ -56,6 +56,7 @@ import us.fatykhov.nous.companion.ui.ChatPlace
 import us.fatykhov.nous.companion.ui.ChatScreen
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.ReplyWebMedia
+import us.fatykhov.nous.companion.ui.SurfaceScreen
 import us.fatykhov.nous.companion.ui.Themes
 import us.fatykhov.nous.companion.ui.Viewer
 import java.io.File
@@ -218,6 +219,80 @@ class ChatQuickCardTest {
         assertEquals(1, web.requestCount)
     }
 
+    /** What Nous itself keeps, asked for with the token like any file of the chat. */
+    private fun preview(part: ChatPart.WebMedia, body: Buffer?) {
+        graph.settings.baseUrl = "http://localhost:${web.port}"
+        assertTrue(graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), graph.settings.baseUrl)); assertTrue(graph.tokenSent())
+        web.enqueue(MockResponse.Builder().apply { if (body == null) code(404) else body(body) }.build())
+        rule.setContent { NousThemed(Themes.day) { if (shown) ReplyWebMedia(part, "3/0", graph); graph.viewing?.let { Viewer(graph, it) } } }
+        rule.waitUntil(5_000) { rule.waitForIdle(); web.requestCount > 0 }
+        web.takeRequest(5, TimeUnit.SECONDS)!!.let { assertEquals("/companion/previews/" + (part.preview?.key ?: "youtube-Abcd1234_ef"), it.target); assertTrue(it.headers.any { h -> SAMPLE_TOKEN in h.second }) }
+    }
+    private fun jpeg() = Buffer().also { android.graphics.Bitmap.createBitmap(320, 180, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it.outputStream()) }
+    private val film = ChatPart.WebMedia(true, "The estuary", "https://youtu.be/Abcd1234_ef?t=9")
+    private val stored = ChatPart.WebMedia(false, "The estuary", "https://images.example.org/tide.jpg", ChatPart.Preview("picture-" + "b".repeat(32), 320, 180))
+
+    @Test fun a_video_shows_the_picture_that_nous_has_and_plays_after_the_press() {
+        preview(film, jpeg())
+        val key = "youtube-Abcd1234_ef"
+        rule.waitUntil(5_000) { rule.waitForIdle(); File(app.cacheDir, "chat-files/$key").exists() }
+        val button = rule.onNodeWithContentDescription("Play video from YouTube: The estuary")
+        button.assertIsDisplayed(); assertEquals("its picture takes the place of the words", 0, count("Play video from YouTube")); assertNull(graph.watching)
+        button.performClick()
+        rule.runOnIdle { assertEquals("https://www.youtube-nocookie.com/embed/Abcd1234_ef", graph.watching!!.page.player); assertEquals("The estuary", graph.watching!!.title) }
+        assertEquals(1, web.requestCount)
+    }
+
+    @Test fun a_video_without_a_picture_keeps_its_button_and_nous_is_not_asked_again() {
+        preview(film, null); wait("Play video from YouTube")
+        rule.runOnIdle { shown = false }; rule.waitForIdle(); rule.runOnIdle { shown = true }; rule.waitForIdle()
+        rule.onNodeWithText("Play video from YouTube").performClick()
+        rule.runOnIdle { assertEquals("Abcd1234_ef", graph.watching!!.page.player.substringAfterLast('/')) }
+        assertEquals(1, web.requestCount)
+    }
+
+    @Test fun a_card_asks_for_the_picture_of_a_video_once_it_is_in_view() {
+        graph.settings.baseUrl = "http://localhost:${web.port}"
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        web.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = MockResponse.Builder().body(jpeg()).build().also { asked += request.target.substringAfterLast('/') }
+        }
+        val films = (10..29).joinToString("") { """,{"id":"f$it","component":"Video","title":"Film $it","url":{"path":"/f$it"}}""" }
+        fun receive(envelope: String) = graph.store.apply(null, Json.parseToJsonElement(envelope).jsonObject)
+        receive("""{"createSurface":{"surfaceId":"nous:chat:micro_app:1","catalogId":"c","dataModel":{${(10..29).joinToString { """"f$it":"https://youtu.be/Coast${it}abcd"""" }}},
+            "components":[{"id":"root","component":"Column","children":[${(10..29).joinToString { "\"f$it\"" }}]}$films]}}""")
+        graph.store.connection = us.fatykhov.nous.companion.core.Connection.LIVE
+        rule.setContent { NousThemed(Themes.day) { SurfaceScreen(graph, "nous:chat:micro_app:1") { } } }
+        rule.waitUntil(5_000) { rule.waitForIdle(); "youtube-Coast10abcd" in asked }
+        rule.waitForIdle(); assertTrue("only what is in view: $asked", asked.size < 8)
+        rule.runOnIdle { receive("""{"updateDataModel":{"surfaceId":"nous:chat:micro_app:1","path":"/f10","value":"https://vimeo.com/1234567"}}""") }
+        rule.waitUntil(5_000) { rule.waitForIdle(); "vimeo-1234567" in asked }
+        rule.onNodeWithContentDescription("Play video from YouTube: Film 29").performScrollTo()
+        rule.waitUntil(5_000) { rule.waitForIdle(); "youtube-Coast29abcd" in asked }
+        assertEquals("each once", asked.toSet().size, asked.size)
+    }
+
+    @Test fun a_picture_that_did_not_come_is_asked_for_again_when_nous_is_back() {
+        preview(film, null); wait("Play video from YouTube")
+        web.enqueue(MockResponse.Builder().body(jpeg()).build())
+        rule.runOnIdle { graph.withoutPreview.clear() }
+        rule.waitUntil(5_000) { rule.waitForIdle(); web.requestCount == 2 && count("Play video from YouTube") == 0 }
+        rule.onNodeWithContentDescription("Play video from YouTube: The estuary").assertIsDisplayed()
+    }
+
+    @Test fun a_picture_that_nous_keeps_stands_there_without_a_press_and_opens_large() {
+        preview(stored, jpeg())
+        rule.onNodeWithText("Open images.example.org").assertIsDisplayed().performClick(); assertEquals(stored.url, opened())
+        rule.onNodeWithContentDescription("Picture: The estuary").assertIsDisplayed().performClick(); rule.waitForIdle()
+        assertEquals("The estuary.jpg", graph.viewing!!.file.name); assertEquals(stored.preview!!.key, graph.viewing!!.file.source.key)
+        assertEquals(1, web.requestCount)
+    }
+
+    @Test fun a_picture_that_nous_no_longer_has_waits_for_the_press() {
+        preview(stored, null); wait("Show picture from images.example.org")
+        assertEquals(1, web.requestCount)
+    }
+
     @Test fun a_picture_that_leads_elsewhere_is_not_followed() {
         web.enqueue(away)
         show(video = false, "http://localhost:${web.port}/dashboard/v2/tide.png")
@@ -246,7 +321,9 @@ class ChatQuickCardTest {
             val site = mapOf("www.youtube-nocookie.com" to "YouTube", "player.vimeo.com" to "Vimeo")[host]
             val button = if (host == null) "Open video.example.org" else if (media.video) "Play video from ${site ?: host}" else "Show picture from $host"
             rule.runOnIdle { one = media }; rule.waitForIdle()
-            rule.onNodeWithText(media.title).assertIsDisplayed(); rule.onNodeWithText(button).assertIsDisplayed()
+            rule.onNodeWithText(media.title).assertIsDisplayed()
+            if (site != null) wait(button)   // Nous cannot be reached here, so its picture gives way
+            rule.onNodeWithText(button).assertIsDisplayed()
             if (host == null) { rule.onNodeWithText(button).performClick(); assertEquals(media.url, opened()) }
             if (site != null) {
                 assertNull(graph.watching); rule.onNodeWithText(button).performClick()

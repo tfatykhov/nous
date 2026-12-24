@@ -2,7 +2,7 @@ package us.fatykhov.nous.companion.core
 
 /**
  * Markdown-lite for the basic catalog's Text component — a port of
- * `markdown.ts`. Emphasis is `*…*` only (never `_…_`: snake_case survives);
+ * `markdown.ts`. Emphasis is `*…*`, or `_…_` around whole words (snake_case survives);
  * links are parsed because conformance fixture 35 renders one, and gated
  * on the same scheme allowlist `openUrl` uses (spec R13).
  */
@@ -49,6 +49,10 @@ object Markdown {
     // In code, and between two digits ("30*20*10"), a star is a star. {1,99}: bounded, so that Android reads a row of any length.
     private val PLAIN_STARS = JsRegex.compile("""`[^`]*`|(?<=\d)\*{1,99}(?=\d)""")
 
+    // An address, or the address of a link. That one may lack its end: so it is passed once, however many begin in the same line.
+    private val ADDRESS = JsRegex.compile("""https?://[^\s<>"`]+""", RegexOption.IGNORE_CASE)
+    private val ADDRESSES = JsRegex.compile("""https?://[^\s<>"`]+|\]\([^)\n]*\)?""", RegexOption.IGNORE_CASE)
+
     private val TILDES = JsRegex.compile("""^\s*~~~(.*)$""")
     private val RULE = JsRegex.compile("""^[-:]+$""")
     /** A figure: with a sign, a currency, a per cent sign or one unit. */
@@ -79,6 +83,27 @@ object Markdown {
         return end
     }
 
+    /** Where each single underscore that begins slanted words in [marks] has its end. A name with underscores in it has none, nor has an address. */
+    private fun slants(marks: String): Map<Int, Int> {
+        if ('_' !in marks) return emptyMap()
+        val plain = { m: MatchResult -> m.value.replace('_', '.') }
+        val masked = ADDRESSES.replace(marks) { if (it.value[0] != ']' || it.value.endsWith(')')) plain(it) else ADDRESS.replace(it.value, plain) }
+        val pairs = HashMap<Int, Int>()
+        var start = -1
+        var at = masked.indexOf('_')
+        while (at >= 0) {
+            val end = masked.until(at) { it != '_' }
+            if (end > at + 1) start = -1
+            else if (start >= 0 && !masked[at - 1].isWhitespace() && masked.getOrNull(end)?.isLetterOrDigit() != true) {
+                val inside = marks.substring(start + 1, at)
+                if ('_' !in inside || inside.any(Char::isWhitespace)) pairs[start] = at
+                start = -1
+            } else if (!masked.spaceAt(end) && masked.getOrNull(at - 1)?.isLetterOrDigit() != true) start = at
+            at = masked.indexOf('_', end)
+        }
+        return pairs
+    }
+
     /** Where the address at [from] ends. It may hold one pair of brackets: `Foo_(bar)`. */
     private fun String.addressEnd(from: Int): Int {
         fun part(at: Int) = until(at) { it.isWhitespace() || it in "()<>\"`" }
@@ -91,6 +116,7 @@ object Markdown {
     /** [inLabel]: [src] is the label of a link; an address in it is no link of its own. */
     fun parseInline(src: String, inLabel: Boolean = false): List<Inline> {
         val marks = PLAIN_STARS.replace(src) { ".".repeat(it.value.length) }   // `src` without its code and its plain stars
+        val slants = slants(marks)
         val out = mutableListOf<Inline>()
         val buffer = StringBuilder()
         fun flush() { if (buffer.isNotEmpty()) { out.add(Inline.Text(buffer.toString())); buffer.setLength(0) } }
@@ -126,6 +152,8 @@ object Markdown {
                 val href = src.substring(i, src.addressEnd(i)).trimEnd { !it.isLetterOrDigit() && it !in "/)=&#+-_~" }
                 if (href.substringAfter("//") != "") { flush(); out.add(Inline.Link(href, listOf(Inline.Text(href)))); i += href.length; continue }
             }
+            val slant = slants[i]
+            if (slant != null) { flush(); out.add(Inline.Em(parseInline(src.substring(i + 1, slant), inLabel))); i = slant + 1; continue }
             if (src[i] == '*') {
                 if (stars <= i) stars = src.starsEnd(i)
                 if (src.spaceAt(stars) || marks[i] != '*') { buffer.append(src, i, stars); i = stars; continue }   // a star before a space opens nothing, nor does a plain one

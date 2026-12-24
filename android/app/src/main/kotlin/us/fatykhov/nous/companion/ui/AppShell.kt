@@ -54,6 +54,7 @@ import androidx.compose.material3.VerticalDragHandle
 import androidx.compose.material3.VerticalDragHandleDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -63,6 +64,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -187,6 +189,7 @@ private fun AskForTheChat(graph: AppGraph, again: Boolean = true) {
 internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navigate: (Route) -> Unit, live: LiveView? = null, screen: @Composable (Route) -> Unit) {
     val t = LocalNousTheme.current
     val layout = windowLayout(graph.settings)
+    val bothFit = roomFor() == WindowLayout.TWO_PANES   // asked each time: a call that comes and goes would shift what stands after it, and `kept` finds nothing again
     val wide = !alone && layout != WindowLayout.PHONE
     val own = !alone && chat && layout == WindowLayout.TWO_PANES
     // Where the owner wants one column and the window has room for two, the chat lends the second to what Nous sees. While they type
@@ -194,17 +197,17 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     var held by remember { mutableStateOf<LiveView?>(null) }
     var inTheChat by remember { mutableStateOf(false) }   // the focus, not the keyboard on the screen: a tablet can have one of its own
     val typing = rememberShown(graph) { graph.chat.run { draft.isNotEmpty() || filling } } && inTheChat
-    val lends = !alone && chat && !own && route == Route.Chat && roomFor() == WindowLayout.TWO_PANES
+    val lends = !alone && chat && !own && route == Route.Chat && bothFit
     val lent = if (!lends || typing && held == null) null else live?.takeIf { it.mayStandBeside } ?: held?.takeIf { typing }
     SideEffect { held = lent }
     // The conversation of old takes the whole window: its list stands where the chat stood, also where the owner wants one column.
-    val reading = !alone && chat && route is Route.Earlier && roomFor() == WindowLayout.TWO_PANES
+    val reading = !alone && chat && route is Route.Earlier && bothFit
     // The steps of one reply, while it is there to be read, its screen is shown and the owner stays where they opened them: beside the chat where two columns fit, else over it.
     val asked = graph.details
     val from = remember(asked) { route }
     val steps = rememberShown(graph, asked) { asked?.let { d -> (if (d.past) graph.earlier.reader.rows else graph.chat.shown).find { it.id == d.reply } }?.takeIf { it.steps != null && graph.chat.state.open } }.takeIf { !alone && route == from && (own || asked?.past == true || route == Route.Chat) }
     LaunchedEffect(asked, steps == null) { if (steps == null) graph.details = null }
-    val stepsBeside = steps != null && !asked!!.past && chat && (own || route == Route.Chat && roomFor() == WindowLayout.TWO_PANES)
+    val stepsBeside = steps != null && !asked!!.past && chat && (own || route == Route.Chat && bothFit)
     // Beside the chat, who watches the newest steps goes on with those of the next reply as soon as it has any.
     val newest = rememberShown(graph) { graph.chat.shown.lastOrNull { it.steps != null }?.id }
     val before = remember { arrayOf<Long?>(null) }
@@ -215,6 +218,10 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     val two = own || lent != null || reading || stepsBeside
     val opened = if (alone) null else route as? Route.Opened
     val beside = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
+    // While the steps or what Nous sees stand in its place, that pane keeps where it was scrolled to and what was open in it. No longer: another screen leaves nothing behind.
+    val kept = rememberSaveableStateHolder()
+    val place = (beside as? Route.Surface)?.id ?: beside.javaClass.name
+    DisposableEffect(place) { onDispose { kept.removeState(place) } }
     val busy = remember { Busy() }
     LaunchedEffect(busy) { snapshotFlow { busy.touched }.collectLatest { if (it > 0) { delay(BUSY_MS); busy.recent = false } } }
     var beheld by remember { mutableStateOf(false) }   // what stands there already is not sent away by a touch on it
@@ -254,7 +261,7 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
                     if (beside != Route.Chat) Pane(
                         if (two && (opened != null || watching != null || stepsBeside)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
                         line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low).then(if (own && seen == null && !stepsBeside) busy.watch else Modifier),
-                    ) { if (stepsBeside) { BackHandler { graph.details = null }; StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null } } else if (watching != null) LiveScreen(graph, watching) { held = null; watching.hide() } else screen(beside) }
+                    ) { if (stepsBeside) { BackHandler { graph.details = null }; StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null } } else if (watching != null) LiveScreen(graph, watching) { held = null; watching.hide() } else kept.SaveableStateProvider(place) { screen(beside) } }
                 }
                     // After the panes, so that it lies above them, and in the middle of what the keyboard leaves.
                     if (two && !reading) PaneHandle(

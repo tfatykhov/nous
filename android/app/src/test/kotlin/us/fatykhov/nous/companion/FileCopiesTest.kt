@@ -86,10 +86,12 @@ class FileCopiesTest {
         val copies = copies()
         answer(); assertEquals("hello", copies.read(chat(1)))
         request().let { assertEquals("/conversation/files/00000000-0000-4000-8000-000000000001", it.url.encodedPath); assertEquals(SAMPLE_TOKEN, it.headers[DeviceToken.HEADER]) }
+        answer(); assertEquals("hello", copies.read(FileSource.preview("vimeo-76979871")))
+        request().let { assertEquals("/companion/previews/vimeo-76979871", it.target); assertEquals(SAMPLE_TOKEN, it.headers[DeviceToken.HEADER]) }
         answer(); assertEquals("hello", copies.read(card()))
         assertNull(request().headers[DeviceToken.HEADER])
         assertEquals("hello", copies.read(chat(1))); assertEquals("hello", copies.read(card()))
-        assertEquals("each was fetched once", 2, server.requestCount)
+        assertEquals("each was fetched once", 3, server.requestCount)
     }
 
     @Test fun what_is_not_the_file_is_never_kept() {

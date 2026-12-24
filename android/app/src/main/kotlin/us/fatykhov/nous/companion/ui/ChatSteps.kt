@@ -70,7 +70,7 @@ import us.fatykhov.nous.companion.data.Seeing
 
 /**
  * The one line while Nous is at it: the sign, the running step ([words] until there are [steps]), the time since the question ([asked]) and "Details".
- * It is as high for every step. A narrow one has the time below the words.
+ * It is as high for every step. A narrow one has the time below the words, and with very large letters "Details" too.
  */
 @Composable
 internal fun Working(words: String, asked: Long?, steps: Steps?, writing: Boolean, sign: SignPlace? = null, live: LiveInChat? = null, graph: AppGraph? = null, open: Boolean = false, details: () -> Unit = {}) {
@@ -80,14 +80,18 @@ internal fun Working(words: String, asked: Long?, steps: Steps?, writing: Boolea
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val narrow = maxWidth < 528.dp * LocalDensity.current.fontScale
-            Row(Modifier.fillMaxWidth().heightIn(min = Dimens.touch), Arrangement.spacedBy(BESIDE), Alignment.CenterVertically) {
-                WorkSign(pictureOf(now?.kind, writing), sign)
-                val both = Modifier.weight(1f).semantics(mergeDescendants = true) {}
-                @Composable fun What(modifier: Modifier = Modifier) =
-                    Text(if (steps == null) words else now?.label ?: "Nous is working", modifier, style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                @Composable fun Total() { if (since != null) Time(NousType.row, t.muted) { (steps?.seconds ?: 0.0) + since() } }
-                if (narrow) Column(both) { What(); Total() } else Row(both, Arrangement.spacedBy(BESIDE)) { What(Modifier.weight(1f)); Total() }
-                if (steps != null) DetailsButton(open, Modifier.offset(x = 12.dp), details)
+            val below = maxWidth < 240.dp * LocalDensity.current.fontScale
+            Column {
+                Row(Modifier.fillMaxWidth().heightIn(min = Dimens.touch), Arrangement.spacedBy(BESIDE), Alignment.CenterVertically) {
+                    WorkSign(pictureOf(now?.kind, writing), sign)
+                    val both = Modifier.weight(1f).semantics(mergeDescendants = true) {}
+                    @Composable fun What(modifier: Modifier = Modifier) =
+                        Text(if (steps == null) words else now?.label ?: "Nous is working", modifier, style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    @Composable fun Total() { if (since != null) Time(NousType.row, t.muted) { (steps?.seconds ?: 0.0) + since() } }
+                    if (narrow) Column(both) { What(); Total() } else Row(both, Arrangement.spacedBy(BESIDE)) { What(Modifier.weight(1f)); Total() }
+                    if (steps != null && !below) DetailsButton(open, Modifier.offset(x = 12.dp), details)
+                }
+                if (steps != null && below) DetailsButton(open, Modifier.padding(start = 40.dp), details)   // its words begin under those of the step
             }
         }
         if (now != null && since != null) {

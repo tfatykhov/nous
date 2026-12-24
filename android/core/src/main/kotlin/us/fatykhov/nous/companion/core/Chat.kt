@@ -81,8 +81,17 @@ sealed interface ChatPart {
     data class Chart(val chart: ChatChart) : ChatPart
     data class File(val file: ChatFile) : ChatPart
     data class Card(val card: QuickCard) : ChatPart
-    /** A picture, or a video, at an address in the web. Nothing asks for it before the owner has pressed its button. */
-    data class WebMedia(val video: Boolean, val title: String, val url: String) : ChatPart
+    /** A picture, or a video, at an address in the web. Nothing asks for it before the owner has pressed its button. [preview] is the picture as Nous keeps it. */
+    data class WebMedia(val video: Boolean, val title: String, val url: String, val preview: Preview? = null) : ChatPart
+    data class Preview(val key: String, val width: Int, val height: Int) {
+        companion object {
+            private val KEY = JsRegex.compile("""^picture-[0-9a-f]{32}$""")
+            fun of(o: JsonObject): Preview? {
+                fun side(name: String) = (o[name] as? JsonPrimitive)?.intOrNull?.takeIf { it in 1..1568 }
+                return Preview(o["key"]?.stringOrNull?.takeIf(KEY::matches) ?: return null, side("width") ?: return null, side("height") ?: return null)
+            }
+        }
+    }
     /** A part that this app cannot show: of a type it does not know, or a chart, file or card that it cannot read. */
     data class Unknown(val type: String) : ChatPart
 }
@@ -855,7 +864,8 @@ internal fun part(o: JsonObject, old: ChatPart?, growing: Boolean): ChatPart = w
         ChatPart.Text(o.text("text"), Markdown.parse(o.text("text"), tables = true, growing = growing, quotes = true).mapIndexed { i, block -> block.orHeld(blocks?.getOrNull(i)) }, o["answer"]?.stringOrNull)
     }
     "card" -> QuickCard.of(o)?.let(ChatPart::Card) ?: ChatPart.Unknown(type)
-    "web_media" -> o["kind"]?.stringOrNull?.takeIf { it == "picture" || it == "video" }?.let { ChatPart.WebMedia(it == "video", o.text("title"), o.text("url")) } ?: ChatPart.Unknown(type)
+    "web_media" -> o["kind"]?.stringOrNull?.takeIf { it == "picture" || it == "video" }
+        ?.let { ChatPart.WebMedia(it == "video", o.text("title"), o.text("url"), (o["preview"] as? JsonObject)?.takeIf { _ -> it == "picture" }?.let(ChatPart.Preview::of)) } ?: ChatPart.Unknown(type)
     "surface" -> ChatPart.Surface(o.text("surface_id"), o.text("title"), o.text("kind"), o["state"]?.stringOrNull ?: "open", o["message"]?.stringOrNull)
     "chart" -> (o["chart"] as? JsonObject)?.let(ChatChart::of)?.let(ChatPart::Chart) ?: ChatPart.Unknown(type)
     "image", "video", "file" -> ChatFile.of(type, o)?.let(ChatPart::File) ?: ChatPart.Unknown(type)

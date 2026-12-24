@@ -31,6 +31,29 @@ class MarkdownTest {
         }
     }
 
+    @Test fun single_underscores_are_read_as_in_the_shared_cases() {
+        fun nodes(o: JsonElement): List<Inline> = o.jsonArray.map { it.jsonObject }.map { n ->
+            fun words(name: String) = n.getValue(name).jsonPrimitive.content
+            when (val type = words("type")) {
+                "text" -> Text(words("value")); "code" -> Code(words("value")); "em" -> Em(nodes(n.getValue("children"))); "strong" -> Strong(nodes(n.getValue("children")))
+                "link" -> Link(words("href"), nodes(n.getValue("children"))); else -> error(type)
+            }
+        }
+        val cases = Json.parseToJsonElement(File(RepoFiles.chatCases, "emphasis.json").readText()).jsonArray.map { it.jsonObject }
+        assertTrue(cases.size > 20)
+        for (case in cases) { val text = case.getValue("input").jsonPrimitive.content; assertEquals(nodes(case.getValue("expected")), Markdown.parseInline(text), text) }
+        assertEquals(listOf(Text("_a [b](https://a.b/_c")), Markdown.parseInline("_a [b](https://a.b/_c").flatten())
+    }
+
+    /** Neighbouring words and bare addresses as one text. */
+    private fun List<Inline>.flatten() = listOf(Text(joinToString("") { if (it is Link) it.href else (it as Text).value }))
+
+    @Test fun many_open_links_with_underscores_take_no_long_time() {
+        val text = "_](".repeat(60_000)
+        val start = System.nanoTime(); Markdown.parseInline(text)
+        assertTrue(System.nanoTime() - start < 5_000_000_000)
+    }
+
     @Test fun without_tables_their_lines_stay_as_written() {
         val lines = "| a | b |\n|---|---|\n| 1 | 2 |"
         assertEquals(listOf(Block.Paragraph(listOf(Text(lines)))), Markdown.parse(lines))

@@ -11,6 +11,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layoutBounds
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import us.fatykhov.nous.companion.core.Connection
@@ -59,7 +60,7 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
             val list = rememberCardList(connection, scroll)
             Spoken(list.news)
             CompositionLocalProvider(LocalSurfaceHost provides host, LocalCardList provides list) {
-                Page(gap = 12.dp, scroll = scroll) {
+                Page(Modifier.layoutBounds(list.view), gap = 12.dp, scroll = scroll) {
                     // ERROR keeps the last snapshot visible (the web does too) but says
                     // so, and ButtonView pauses actions until the stream is back.
                     if (connection == Connection.ERROR) Text("Not connected. This card may be out of date. Its buttons work again when the connection is back.", style = NousType.small, color = t.warn)
