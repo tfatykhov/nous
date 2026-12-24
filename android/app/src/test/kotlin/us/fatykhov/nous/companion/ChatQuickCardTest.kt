@@ -134,7 +134,7 @@ class ChatQuickCardTest {
         press("$25"); press("Tea")
         still(); press("Make a plan")
         assertEquals("a date is missing", emptyList<JsonElement>(), sent)
-        rule.onNodeWithText("Pick a date.").assertExists()
+        rule.onNodeWithText("Pick a date.").assertExists(); rule.onNodeWithText("Date: Pick a date.").assertIsDisplayed()
 
         list.performScrollToIndex(20); rule.waitForIdle(); up()
         name.assertTextContains("Lake park"); rule.onNodeWithText("$25").assertIsSelected()

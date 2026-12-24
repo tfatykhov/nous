@@ -88,5 +88,5 @@ private fun WebPicture(media: ChatPart.WebMedia, file: Saveable, graph: AppGraph
 private fun OpenSite(media: ChatPart.WebMedia, graph: AppGraph) {
     val site = remember(media, graph.settings.baseUrl) { CardMedia.site(media.url, graph.settings.baseUrl) }
     if (site == null) Text("Cannot be shown here.", style = NousType.small, color = LocalNousTheme.current.muted)
-    else TextButton("Open ${site.host}", spoken = "Open ${site.host}: ${media.title}") { UrlOpener.open(graph.appContext, site.toString()) }
+    else TextOnButton("Open ${site.host}", "Open ${site.host}: ${media.title}") { UrlOpener.open(graph.appContext, site.toString()) }
 }

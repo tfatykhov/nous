@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,8 +65,11 @@ private fun OpenCard(card: QuickCard, message: Long, chat: () -> Chat) {
     val ready = rememberShown(chat) { chat().takesAnswers }
     val steady = remember(list) { list?.let(::Steady) }
     var held by remember { mutableStateOf(false) }; var presses by remember { mutableIntStateOf(0) }
-    val note = if (held) MOVED else form.note
-    LaunchedEffect(note, presses) { (note ?: card.fields.firstOrNull { it.id in form.missing }?.let { "${it.label}: ${wanted(it)}" })?.let { list?.news = it } }
+    // What is missing stands here too: its field can be above the screen.
+    val note = if (held) MOVED else form.note ?: card.fields.firstOrNull { it.id in form.missing }?.let { "${it.label}: ${wanted(it)}" }
+    val view = remember { BringIntoViewRequester() }
+    // Only after a press: a card that the reader scrolls back to says nothing and moves nothing.
+    LaunchedEffect(note, presses) { if (note != null && presses > 0) { list?.news = note; if (!held) list.scrollTo(view) } }
     NousCard {
         Text(card.title, Modifier.semantics { heading() }, style = NousType.cardTitle, color = t.text)
         if (card.text != null) Text(card.text!!, style = NousType.body, color = t.text)
@@ -84,7 +89,7 @@ private fun OpenCard(card: QuickCard, message: Long, chat: () -> Chat) {
             }
         }
         // Below the buttons, so that they stay where they are for the next press.
-        if (note != null) Text(note, style = NousType.small, color = t.crit)
+        if (note != null) Text(note, Modifier.bringIntoViewRequester(view), style = NousType.small, color = t.crit)
     }
 }
 
