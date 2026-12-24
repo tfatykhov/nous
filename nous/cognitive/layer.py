@@ -21,6 +21,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
+from nous.api.execution_context import is_background_session
 from nous.brain.brain import Brain
 from nous.brain.continuation import INTENT_SESSION_PREFIX
 from nous.cognitive.context import MEMORY_FREE_IDENTITY, ContextEngine
@@ -360,7 +361,6 @@ class CognitiveLayer:
         self._session_user_messages.pop(session_id, None)
         self._pending_nudges.pop(session_id, None)
         self._session_last_activity.pop(session_id, None)
-        self._monitor._session_censor_counts.pop(session_id, None)
 
     def _sweep_stale_sessions(self) -> None:
         """CR-4: evict in-process state for sessions idle past 2x the session
@@ -504,6 +504,7 @@ class CognitiveLayer:
         if session_id not in self._session_metadata:
             meta = self._session_metadata[session_id] = SessionMetadata()
             meta.transcript = transcript_lines(turns, self._settings.transcript_message_max_chars)
+            meta.interactive_only = True  # the owner's chat stores only what the owner wrote
             for turn in turns:
                 self._note_user_input(meta, turn.user)
                 meta.total_assistant_chars += len(turn.assistant)
@@ -655,8 +656,7 @@ class CognitiveLayer:
         # F098: where the conversation lives ('telegram:<chat_id>'). Routes
         # background results across session rollover. None = session only.
         channel: str | None = None,
-        # F099 Phase 2: the turn's ContextKind when the runner passes one (only a
-        # 'continuation' turn does, from PR-2c). A continuation reads its results
+        # A continuation reads its results
         # by intention, so it neither claims the chat inbox nor opens a Plan decision.
         context_kind: str | None = None,
         # F110: the session's last assistant message, for the referent rule in FrameEngine.select.
@@ -709,6 +709,9 @@ class CognitiveLayer:
 
         # 1b. Track user input for significance (005.5 Phase A)
         meta = self._session_metadata.setdefault(session_id, SessionMetadata())
+        interactive = context_kind == "interactive" and not is_subtask and not is_background_session(session_id)
+        # Only a wholly interactive transcript can be used as a unit.
+        meta.interactive_only = interactive and (not meta.transcript or meta.interactive_only)
         self._note_user_input(meta, user_input)
         if writes_no_memory:
             meta.writes_no_memory = True
@@ -1445,6 +1448,7 @@ class CognitiveLayer:
             critic_frame=_critic_frame,
             entity_profiles=entity_profile_record,  # F119 PR 3
             trace_id=new_event_id(),  # F108: the turn's trace (post_turn's turn_completed is its root)
+            interactive=interactive,
             writes_no_memory=writes_no_memory,
         )
 
@@ -1504,7 +1508,7 @@ class CognitiveLayer:
         # 2b. F039: Real-time correction detection
         try:
             user_msgs = self._session_user_messages.get(session_id, [])
-            if user_msgs and not no_memory:
+            if turn_context.interactive is True and user_msgs and not no_memory:
                 correction = await self._monitor.detect_and_extract_correction(
                     user_message=user_msgs[-1],
                     ai_response=turn_result.response_text,
@@ -2316,9 +2320,7 @@ class CognitiveLayer:
         except Exception:
             logger.warning("Failed to clear working memory for session %s", session_id)
 
-        # 3b. CR-4: drop all in-process per-session state (monitor censor
-        # counts, critic tool history/nudges/response lengths/user messages,
-        # active episode, metadata, activity stamp) via the shared helper.
+        # 3b. CR-4: drop all in-process per-session state via the shared helper.
         self._purge_session_state(session_id)
 
         # 4. Emit session_ended event — 006: bus.emit with backward compat
@@ -2327,6 +2329,7 @@ class CognitiveLayer:
             "session_id": session_id,
             "episode_id": episode_id,
             "transcript": transcript_text,
+            "interactive_only": bool(meta and meta.interactive_only),
             "reflection": reflection[:200] if reflection else None,
             "had_reflection": reflection is not None,
             "facts_extracted": facts_extracted,

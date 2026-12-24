@@ -71,6 +71,7 @@ class _StrictCognitive(_SpyCognitive):
         skip_episode=False,
         is_subtask=False,
         turn_number=None,
+        context_kind=None,
     ):
         self.pre_turn_kwargs.append({})
         return _turn_context()

@@ -28,13 +28,13 @@ def _continuation_ctx(**over) -> ExecutionContext:
 
 
 @pytest.mark.postgres_only  # the runner runs on a real heart
-async def test_run_turn_hands_pre_turn_the_kind_of_a_continuation_turn_only(runner_env):  # noqa: F811
+async def test_run_turn_distinguishes_a_continuation_from_interactive_chat(runner_env):  # noqa: F811
     env = await runner_env([say("ok")], [say("ok")])
     await env.runner.run_turn("intent-x", "go", skip_episode=True, is_background=True, context=_continuation_ctx())
     await env.runner.run_turn("S1", "hi", context=ExecutionContext(kind="interactive", session_id="S1"))
     first, second = env.cognitive.pre_turn_calls
     assert first["context_kind"] == "continuation" and first["skip_episode"] is True
-    assert "context_kind" not in second  # PIN: every other turn calls pre_turn exactly as before
+    assert second["context_kind"] == "interactive" and second["skip_episode"] is False
 
 
 @pytest.mark.postgres_only  # the runner runs on a real heart

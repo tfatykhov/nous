@@ -220,7 +220,7 @@ Return ONLY valid JSON:
 
 ```
 Phase 1: Review decisions     (free — DB only)
-Phase 2: Prune stale censors  (free — DB only)
+Phase 2: Prune placeholder    (no automatic censor retirement)
 Phase 3: Compress old episodes (LLM)
 Phase 4: Reflect with orient  (LLM — MODIFIED: includes existing facts in prompt)
 Phase 4.5: Resolve contradictions (LLM — NEW)

@@ -24,9 +24,9 @@ from nous.handlers.episode_summarizer import EpisodeSummarizer
 from nous.handlers.fact_extractor import FactExtractor
 from nous.handlers.knowledge_extractor import KnowledgeExtractor
 
-# The keys session_ended carried before this PR: with the mode off they must be exactly these.
+# Only outside_tools depends on the outside-content tagging mode.
 _SESSION_ENDED_KEYS = {"session_id", "episode_id", "transcript", "reflection", "had_reflection",
-                       "facts_extracted", "summary"}
+                       "facts_extracted", "summary", "interactive_only"}
 
 
 class _Bus:

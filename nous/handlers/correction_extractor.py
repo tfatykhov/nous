@@ -2,7 +2,7 @@
 
 Listens to: outcome_signals_detected
 Extracts generalizable principles from user corrections and stores them
-as facts (+ optional censors for "never do" patterns).
+as facts.
 
 Inspired by Databricks' MemAlign paper — dual-memory correction learning.
 """
@@ -13,11 +13,12 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from nous.api.execution_context import is_background_session
 from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.handlers import LLMClient, call_background_llm, parse_llm_json
 from nous.heart.heart import Heart
-from nous.heart.schemas import CensorInput, FactInput
+from nous.heart.schemas import FactInput, FactRejected
 from nous.storage.database import Database
 
 logger = logging.getLogger(__name__)
@@ -36,12 +37,10 @@ Correction evidence: {evidence}
 Extract:
 1. principle: A generalizable rule the AI should follow (1-2 sentences)
 2. subject: What topic/domain this rule applies to
-3. is_censor: true if this is a "never do X" pattern, false if it's a "prefer X over Y" pattern
-4. censor_pattern: If is_censor=true, a short trigger phrase for the censor
-5. confidence: 0.0-1.0 how generalizable this rule is
+3. confidence: 0.0-1.0 how generalizable this rule is
 
 Return ONLY valid JSON:
-{{"principle": "...", "subject": "...", "is_censor": false, "censor_pattern": null, "confidence": 0.8}}"""
+{{"principle": "...", "subject": "...", "confidence": 0.8}}"""
 
 
 class CorrectionExtractor:
@@ -67,6 +66,9 @@ class CorrectionExtractor:
     async def handle(self, event: Event) -> None:
         """Handle outcome_signals_detected — extract principles from corrections."""
         if not self._settings.correction_extraction_enabled:
+            return
+
+        if is_background_session(event.session_id) or event.data.get("interactive_only") is not True:
             return
 
         signals = event.data.get("signals", [])
@@ -122,8 +124,8 @@ class CorrectionExtractor:
                 if not extraction:
                     continue
 
-                principle = extraction.get("principle", "")
-                if not principle or len(principle) < 30:
+                principle = (extraction.get("principle") or "").strip()
+                if not principle or len(principle) < self._settings.correction_min_principle_chars:
                     continue
 
                 # Store as fact
@@ -136,20 +138,11 @@ class CorrectionExtractor:
                     tags=["correction", "auto:f039"],
                     mentioned_at=said_by,
                 )
-                await self._heart.learn(fact_input)
+                learned = await self._heart.learn(fact_input)
+                if isinstance(learned, FactRejected):
+                    logger.info("F039: Session correction was not kept (fact rejected)")
+                    continue
                 logger.info("F039: Stored correction fact: %s", principle[:80])
-
-                # Optionally create censor for "never do" patterns
-                if extraction.get("is_censor") and extraction.get("censor_pattern"):
-                    # F078: auto-learned (F039) censors are provenance="auto" -> capped to steer.
-                    censor_input = CensorInput(
-                        trigger_pattern=extraction["censor_pattern"],
-                        reason=f"F039: Learned from correction — {principle[:100]}",
-                        action="steer",
-                        provenance="auto",
-                    )
-                    await self._heart.add_censor(censor_input)
-                    logger.info("F039: Created censor for correction: %s", extraction["censor_pattern"])
 
             except Exception:
                 logger.exception("F039: Failed to extract correction principle")

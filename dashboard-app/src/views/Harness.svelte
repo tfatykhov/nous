@@ -300,12 +300,12 @@
   </div>
   {#if $activity.data}
     {@const cs = $activity.data.censor_stats}
-    <p class="small muted">Numbers marked (7d) are the last 7 days, whatever the window above. The count beside each censor is its all-time activations.</p>
+    <p class="small muted">Numbers marked (7d) are the last 7 days, whatever the window above. The list shows active censors ranked by lifetime activations.</p>
     <StatGrid flat stats={[
       { label: 'Censor activations (7d)',  value: cs.total_activations_7d },
       { label: 'Auto-created censors',     value: cs.auto_created },
       { label: 'Manual censors',           value: cs.manual_created },
-      { label: 'False positives (7d)',     value: cs.false_positives_7d },
+      { label: 'Agent-created censors',   value: cs.agent_created },
     ]} />
     {#if cs.top_censors.length > 0}
       <ul class="item-list">
@@ -319,7 +319,7 @@
         {/each}
       </ul>
     {:else}
-      <p class="empty">No censor activations.</p>
+      <p class="empty">No active censors have fired.</p>
     {/if}
   {:else if $activity.error}
     <p class="empty error">

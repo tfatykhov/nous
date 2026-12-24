@@ -137,7 +137,7 @@ class TestCorrectionPatternMatching:
         heart.learn.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_creates_censor_for_never_pattern(self):
+    async def test_never_pattern_is_only_a_fact(self):
         from nous.cognitive.monitor import MonitorEngine
 
         brain = MagicMock()
@@ -166,11 +166,13 @@ class TestCorrectionPatternMatching:
             )
 
             assert result is not None
-            assert result["is_censor"] is True
             heart.learn.assert_called_once()
-            heart.add_censor.assert_called_once()
-            censor_input = heart.add_censor.call_args[0][0]
-            assert censor_input.trigger_pattern == "delete user data"
+            heart.add_censor.assert_not_called()
+            fact = heart.learn.call_args.args[0]
+            assert fact.category == "rule" and fact.tags == ["correction", "auto:f039"]
+            assert fact.mentioned_at is not None
+            assert "is_censor" not in mock_llm.call_args.args[3]
+            assert "censor_pattern" not in mock_llm.call_args.args[3]
 
     @pytest.mark.asyncio
     async def test_case_insensitive_matching(self):

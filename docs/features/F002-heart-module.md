@@ -12,8 +12,8 @@ Nous's Heart is the memory organ. It manages episodic, semantic, procedural, wor
 Key design principles:
 - **Three detail levels** per memory: micro (20 tok), summary (50-100 tok), full (on demand)
 - **Frame-adaptive context budgets**: 3K-12K tokens depending on task complexity
-- **Automatic lifecycle management**: facts confirm/supersede, episodes trim/archive, censors escalate/retire
-- **Event-driven extraction**: episodes auto-produce facts and censor candidates on close
+- **Automatic lifecycle management**: facts confirm/supersede, episodes trim/archive
+- **Event-driven extraction**: session corrections can produce rule facts
 
 ## Capabilities
 
@@ -44,9 +44,9 @@ Key design principles:
 
 ### Censor Registry
 - Things NOT to do
-- Created from failures (auto or manual)
-- Severity escalation: warn → block → absolute
-- False positive tracking
+- Created explicitly, with provenance-based limits on the initial action
+- Actions are `steer`, `refuse` and `abort`. Tier changes are manual.
+- Activation counts cover the lifetime of each row.
 - Shared with Brain's guardrail system
 
 ## Interface
@@ -97,15 +97,12 @@ await heart.load_context(fact_ids=[fact1.id, fact2.id])
 context = await heart.get_working_memory()  # Returns all loaded items
 
 # --- Censors ---
-await heart.add_censor(
-    trigger="pushing directly to main branch",
-    reason="Always use feature branches + PR",
-    severity="block",
-    learned_from_decision="abc123"
-)
-
+await heart.add_censor(CensorInput(
+    trigger_pattern="git push origin main",
+    reason="Use feature branches and pull requests",
+    action="refuse",
+))
 active_censors = await heart.check_censors("git push origin main")
-# Returns [Censor(action="block", reason="Always use feature branches...")]
 
 # --- Unified Recall ---
 results = await heart.recall("SQLite migration", limit=10)
@@ -253,16 +250,6 @@ async def post_episode_extraction(self, episode: Episode):
         elif episode.outcome == "failure":
             await self.record_procedure_failure(proc_id)
     
-    # 3. Generate censor candidates from failures
-    if episode.outcome == "failure":
-        candidates = await self.llm.suggest_censors(episode)
-        for candidate in candidates:
-            await self.add_censor(
-                trigger=candidate.trigger,
-                reason=candidate.reason,
-                severity="warn",  # Start as warning
-                learned_from_episode=episode.id
-            )
 ```
 
 ## Brain ↔ Heart Integration
@@ -272,7 +259,6 @@ Brain and Heart are separate modules but deeply connected:
 | Brain Event | Heart Response |
 |------------|----------------|
 | Decision recorded | Heart links to current episode |
-| Decision failed | Heart creates censor candidate |
 | Guardrail triggered | Heart updates censor activation count |
 | Calibration drift | Heart flags procedures for review |
 
@@ -294,7 +280,6 @@ events = NousEvents()
 brain = Brain(db_pool, events)
 heart = Heart(db_pool, events)
 
-# Brain emits "decision_failed" → Heart auto-creates censor
 # Heart emits "censor_activated" → Brain logs guardrail event
 ```
 

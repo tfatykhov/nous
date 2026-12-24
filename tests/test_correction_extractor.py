@@ -43,6 +43,7 @@ class TestCorrectionExtractor:
             type="outcome_signals_detected",
             agent_id="test",
             data={
+                "interactive_only": True,
                 "episode_id": str(uuid.uuid4()),
                 "signals": [{"type": "corrected", "confidence": 0.9, "evidence": "User corrected"}],
             },
@@ -57,6 +58,7 @@ class TestCorrectionExtractor:
 
         settings = MagicMock()
         settings.correction_extraction_enabled = True
+        settings.correction_min_principle_chars = 20
         bus = MagicMock()
         bus.on = MagicMock()
         db = MagicMock()
@@ -74,6 +76,7 @@ class TestCorrectionExtractor:
             type="outcome_signals_detected",
             agent_id="test",
             data={
+                "interactive_only": True,
                 "episode_id": str(uuid.uuid4()),
                 "signals": [{"type": "completed", "confidence": 0.8, "evidence": "Task done"}],
             },
@@ -87,6 +90,7 @@ class TestCorrectionExtractor:
 
         settings = MagicMock()
         settings.correction_extraction_enabled = True
+        settings.correction_min_principle_chars = 20
         bus = MagicMock()
         bus.on = MagicMock()
         db = MagicMock()
@@ -104,6 +108,7 @@ class TestCorrectionExtractor:
             type="outcome_signals_detected",
             agent_id="test",
             data={
+                "interactive_only": True,
                 "signals": [{"type": "corrected", "confidence": 0.9, "evidence": "correction"}],
             },
         )
@@ -116,6 +121,7 @@ class TestCorrectionExtractor:
 
         settings = MagicMock()
         settings.correction_extraction_enabled = True
+        settings.correction_min_principle_chars = 20
         settings.background_model = "test-model"
         bus = MagicMock()
         bus.on = MagicMock()
@@ -157,6 +163,7 @@ class TestCorrectionExtractor:
                 type="outcome_signals_detected",
                 agent_id="test",
                 data={
+                    "interactive_only": True,
                     "episode_id": str(uuid.uuid4()),
                     "signals": [{"type": "corrected", "confidence": 0.9, "evidence": "User said no"}],
                 },
@@ -171,11 +178,12 @@ class TestCorrectionExtractor:
             assert "correction" in fact_input.tags
 
     @pytest.mark.asyncio
-    async def test_create_censor_for_never_do_pattern(self):
+    async def test_never_do_pattern_is_only_a_fact(self):
         from nous.handlers.correction_extractor import CorrectionExtractor
 
         settings = MagicMock()
         settings.correction_extraction_enabled = True
+        settings.correction_min_principle_chars = 20
         settings.background_model = "test-model"
         bus = MagicMock()
         bus.on = MagicMock()
@@ -216,6 +224,7 @@ class TestCorrectionExtractor:
                 type="outcome_signals_detected",
                 agent_id="test",
                 data={
+                    "interactive_only": True,
                     "episode_id": str(uuid.uuid4()),
                     "signals": [{"type": "corrected", "confidence": 0.95, "evidence": "Don't ever"}],
                 },
@@ -223,12 +232,12 @@ class TestCorrectionExtractor:
             await extractor.handle(event)
 
             heart.learn.assert_called_once()
-            heart.add_censor.assert_called_once()
-            censor_input = heart.add_censor.call_args[0][0]
-            assert censor_input.trigger_pattern == "assume user preference"
-            # F078: auto-learned censors are steer + provenance=auto.
-            assert censor_input.action == "steer"
-            assert censor_input.provenance == "auto"
+            heart.add_censor.assert_not_called()
+            fact = heart.learn.call_args.args[0]
+            assert fact.category == "rule" and fact.tags == ["correction", "auto:f039"]
+            assert fact.mentioned_at is not None
+            assert "is_censor" not in mock_llm.call_args.args[3]
+            assert "censor_pattern" not in mock_llm.call_args.args[3]
 
     @pytest.mark.asyncio
     async def test_skip_short_principle(self):
@@ -236,6 +245,7 @@ class TestCorrectionExtractor:
 
         settings = MagicMock()
         settings.correction_extraction_enabled = True
+        settings.correction_min_principle_chars = 20
         settings.background_model = "test-model"
         bus = MagicMock()
         bus.on = MagicMock()
@@ -276,6 +286,7 @@ class TestCorrectionExtractor:
                 type="outcome_signals_detected",
                 agent_id="test",
                 data={
+                    "interactive_only": True,
                     "episode_id": str(uuid.uuid4()),
                     "signals": [{"type": "corrected", "confidence": 0.7, "evidence": "wrong"}],
                 },
@@ -291,6 +302,7 @@ class TestCorrectionExtractor:
 
         settings = MagicMock()
         settings.correction_extraction_enabled = True
+        settings.correction_min_principle_chars = 20
         bus = MagicMock()
         bus.on = MagicMock()
 
@@ -325,6 +337,7 @@ class TestCorrectionExtractor:
             type="outcome_signals_detected",
             agent_id="test",
             data={
+                "interactive_only": True,
                 "episode_id": str(uuid.uuid4()),
                 "signals": [{"type": "corrected", "confidence": 0.9, "evidence": "wrong"}],
             },
@@ -342,6 +355,7 @@ class TestCorrectionExtractor:
 
         settings = MagicMock()
         settings.correction_extraction_enabled = True
+        settings.correction_min_principle_chars = 20
         settings.background_model = "claude-sonnet-5-5"
         bus = MagicMock()
         mock_episode = MagicMock()
@@ -367,7 +381,11 @@ class TestCorrectionExtractor:
         event = Event(
             type="outcome_signals_detected",
             agent_id="test",
-            data={"episode_id": episode_id, "signals": [{"type": "corrected", "evidence": "Secret evidence"}]},
+            data={
+                "interactive_only": True,
+                "episode_id": episode_id,
+                "signals": [{"type": "corrected", "evidence": "Secret evidence"}],
+            },
         )
 
         with caplog.at_level(logging.WARNING, logger="nous.handlers.correction_extractor"):
@@ -387,6 +405,7 @@ class TestCorrectionExtractor:
 
         settings = MagicMock()
         settings.correction_extraction_enabled = True
+        settings.correction_min_principle_chars = 20
         bus = MagicMock()
         bus.on = MagicMock()
         db = MagicMock()
@@ -403,3 +422,91 @@ class TestCorrectionExtractor:
 
         bus.on.assert_called_once()
         assert bus.on.call_args[0][0] == "outcome_signals_detected"
+
+
+@pytest.mark.parametrize(
+    "sid, marker",
+    [
+        ("dag-summary-1", True),
+        ("schedule-1", True),
+        ("subtask-1", True),
+        ("claude-job", True),
+        ("chat", False),
+        ("chat", None),
+    ],
+)
+async def test_session_corrections_require_conversation(sid, marker):
+    from nous.config import Settings
+    from nous.handlers.correction_extractor import CorrectionExtractor
+
+    db, heart = MagicMock(), AsyncMock()
+    handler = CorrectionExtractor(db, Settings(_env_file=None), MagicMock(), AsyncMock(), heart, "test")
+    event = Event(
+        type="outcome_signals_detected",
+        agent_id="test",
+        session_id=sid,
+        data={
+            "interactive_only": marker,
+            "episode_id": str(uuid.uuid4()),
+            "signals": [{"type": "corrected"}],
+        },
+    )
+    with patch("nous.handlers.correction_extractor.call_background_llm") as llm:
+        await handler.handle(event)
+        llm.assert_not_called()
+    db.session.assert_not_called()
+    heart.learn.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source", ["correction_extraction", "inline_correction"])
+@pytest.mark.parametrize("strict", [False, True])
+async def test_correction_admission(source, strict, heart, heart_with_strict_admission, session, caplog, monkeypatch):
+    from functools import partial
+
+    from sqlalchemy import select
+
+    from nous.cognitive.monitor import MonitorEngine
+    from nous.config import Settings
+    from nous.handlers.correction_extractor import CorrectionExtractor
+    from nous.storage.models import Fact
+
+    settings = Settings(_env_file=None)
+    target = heart_with_strict_admission if strict else heart
+    monkeypatch.setattr(target, "learn", partial(target.learn, session=session))
+    monkeypatch.setattr(target, "add_censor", AsyncMock())
+    principle = "Always show dates in UTC"
+    assert len(principle) == 24
+    llm = AsyncMock(return_value='{"principle":"Always show dates in UTC","subject":"dates","confidence":0.6}')
+    caplog.set_level("INFO")
+    if source == "correction_extraction":
+        db = MagicMock()
+        db.session.return_value = _AsyncCtx(session)
+        handler = CorrectionExtractor(db, settings, MagicMock(), AsyncMock(), target, "test")
+        event = Event(
+            type="outcome_signals_detected",
+            agent_id="test",
+            session_id="chat",
+            data={
+                "interactive_only": True,
+                "episode_id": str(uuid.uuid4()),
+                "signals": [{"type": "corrected"}],
+            },
+        )
+        with patch("nous.handlers.correction_extractor.call_background_llm", llm):
+            await handler.handle(event)
+    else:
+        monitor = MonitorEngine(MagicMock(), target, settings)
+        monitor._llm_client = AsyncMock()
+        with patch("nous.handlers.call_background_llm", llm):
+            result = await monitor.detect_and_extract_correction("Wrong, use UTC", "ok", "chat", session=session)
+        assert (result is None) == strict
+
+    llm.assert_awaited_once()
+    target.add_censor.assert_not_awaited()
+    row = await session.scalar(select(Fact).where(Fact.content == principle, Fact.source == source))
+    if strict:
+        assert row is None
+        assert "correction was not kept" in caplog.text and "Stored correction" not in caplog.text
+    else:
+        assert row is not None and row.category == "rule" and row.mentioned_at is not None
+        assert "correction was not kept" not in caplog.text

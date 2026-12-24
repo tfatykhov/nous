@@ -948,7 +948,7 @@ async def test_refine_and_refresh_write_audit_rows(
 
 
 class _BlockingHeart:
-    async def check_censors(self, text: str):
+    async def check_censors(self, text: str, *, stops_only: bool):
         from types import SimpleNamespace
 
         return [SimpleNamespace(action="abort", reason="blocked prose", trigger_pattern="x")]

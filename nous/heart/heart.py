@@ -822,13 +822,11 @@ class Heart:
         text: str,
         domain: str | None = None,
         session: AsyncSession | None = None,
+        *,
+        stops_only: bool = False,
     ) -> list[CensorMatch]:
         """Check text against active censors (with side effects)."""
-        return await self.censors.check(text, domain, session)
-
-    async def record_false_positive(self, censor_id: UUID, session: AsyncSession | None = None) -> CensorDetail:
-        """Record a false positive trigger."""
-        return await self.censors.record_false_positive(censor_id, session)
+        return await self.censors.check(text, domain, session, stops_only=stops_only)
 
     async def escalate_censor(self, censor_id: UUID, session: AsyncSession | None = None) -> CensorDetail:
         """Manually escalate censor severity."""

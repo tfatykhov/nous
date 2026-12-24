@@ -6,9 +6,7 @@ MonitorEngine evaluates turn results and extracts lessons.
 Key plan adjustments applied:
 - P2-3: surprise heuristic uses structural signals only (turn_result.error,
   tool_result.error), NOT text-matching ("failed"/"error" in response)
-- P1-4: censor field is 'action', not 'severity'
 - P2-2: learn() does NOT end episodes (only end_session does)
-- P2-4: censor deduplication before creating
 """
 
 import pytest
@@ -77,7 +75,6 @@ async def test_assess_no_errors(monitor, session):
 
     assert isinstance(assessment, Assessment)
     assert assessment.surprise_level == 0.0
-    assert len(assessment.censor_candidates) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +83,7 @@ async def test_assess_no_errors(monitor, session):
 
 
 async def test_assess_tool_error(monitor, session):
-    """Tool error -> surprise_level=0.3, censor candidate generated."""
+    """Tool error -> surprise_level=0.3."""
     turn_result = TurnResult(
         response_text="Tried to execute but failed.",
         tool_results=[
@@ -100,8 +97,6 @@ async def test_assess_tool_error(monitor, session):
     assessment = await monitor.assess("nous-default", "session-1", turn_result, session=session)
 
     assert assessment.surprise_level >= 0.3
-    assert len(assessment.censor_candidates) >= 1
-    assert "file_write" in assessment.censor_candidates[0]
 
 
 # ---------------------------------------------------------------------------
@@ -121,75 +116,23 @@ async def test_assess_turn_error(monitor, session):
 
 
 # ---------------------------------------------------------------------------
-# 4. test_transient_error_no_censor
+# 4. Recovery learning
 # ---------------------------------------------------------------------------
 
 
-async def test_transient_error_no_censor(monitor, session):
-    """Transient errors (timeout, 429) don't create censor candidates."""
-    turn_result = TurnResult(
-        response_text="Request timed out.",
-        tool_results=[
-            ToolResult(
-                tool_name="api_call",
-                arguments={"url": "https://example.com"},
-                error="timeout: request exceeded 30s",
-            )
-        ],
-    )
-    assessment = await monitor.assess("nous-default", "session-1", turn_result, session=session)
-
-    # Transient error should NOT generate censor candidates
-    assert len(assessment.censor_candidates) == 0
-
-
-async def test_transient_429_no_censor(monitor, session):
-    """429 rate limit error is transient, no censor candidate."""
-    turn_result = TurnResult(
-        response_text="Rate limited.",
-        tool_results=[
-            ToolResult(
-                tool_name="api_call",
-                arguments={},
-                error="429 Too Many Requests",
-            )
-        ],
-    )
-    assessment = await monitor.assess("nous-default", "session-1", turn_result, session=session)
-    assert len(assessment.censor_candidates) == 0
-
-
-# ---------------------------------------------------------------------------
-# 5. test_learn_creates_censors
-# ---------------------------------------------------------------------------
-
-
-async def test_learn_creates_censors(monitor, heart, session):
-    """High surprise with censor candidates -> Heart.censors.add() called."""
-    assessment = Assessment(
-        actual="Tool failed with permission error",
-        surprise_level=0.8,
-        censor_candidates=["Avoid file_write with /etc paths -- Permission denied"],
-    )
-    turn_result = TurnResult(
+@pytest.mark.parametrize("error", ["timeout", "429 Too Many Requests", "Permission denied"])
+async def test_error_recovery_tracks_only_non_transient_failures(monitor, heart, session, error):
+    before = await heart.list_censors(session=session)
+    result = TurnResult(
         response_text="Failed to write.",
-        tool_results=[
-            ToolResult(
-                tool_name="file_write",
-                arguments={"path": "/etc/config"},
-                error="Permission denied",
-            )
-        ],
+        error="Write failed",
+        tool_results=[ToolResult(tool_name="file_write", arguments={}, error=error)],
     )
-    frame = _frame()
+    assessment = await monitor.assess("nous-default", "session-1", result, session=session)
+    await monitor.learn("nous-default", "session-1", assessment, result, _frame(), session=session)
 
-    await monitor.learn("nous-default", "session-1", assessment, turn_result, frame, session=session)
-
-    # Censor should have been created
-    censors = await heart.list_censors(session=session)
-    censor_patterns = [c.trigger_pattern for c in censors]
-    # At least one censor should exist related to the candidate
-    assert any("file_write" in p or "etc" in p.lower() for p in censor_patterns)
+    assert await heart.list_censors(session=session) == before
+    assert ("session-1" in monitor._last_errors) == (error == "Permission denied")
 
 
 # ---------------------------------------------------------------------------
@@ -254,23 +197,6 @@ async def test_learn_records_thought_on_success(monitor, brain, session):
     session.expire_all()
     detail = await brain.get(decision.id, session=session)
     assert len(detail.thoughts) >= 1
-
-
-# ---------------------------------------------------------------------------
-# 8. test_error_to_censor_text
-# ---------------------------------------------------------------------------
-
-
-async def test_error_to_censor_text(monitor):
-    """_error_to_censor_text produces expected format."""
-    tool_result = ToolResult(
-        tool_name="shell_exec",
-        arguments={"cmd": "rm -rf /"},
-        error="Operation not permitted",
-    )
-    text = monitor._error_to_censor_text(tool_result)
-    assert "shell_exec" in text
-    assert "Operation not permitted" in text
 
 
 # ---------------------------------------------------------------------------
@@ -373,54 +299,22 @@ async def test_correction_max_tokens_from_settings(heart, brain, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_correction_min_principle_chars_from_settings(heart, brain, monkeypatch, session):
-    """(c) 25-char principle is stored at default min=20; 15-char principle is dropped."""
-    PRINCIPLE_25 = "Always use uv, not pip."   # 23 chars — below old hardcoded 30, above new 20
-    PRINCIPLE_15 = "Use uv always."            # 14 chars — below new default 20
+@pytest.mark.parametrize("minimum, kept", [(20, True), (24, True), (25, False)])
+async def test_correction_min_principle_chars_from_settings(monitor, heart, monkeypatch, session, minimum, kept):
+    from unittest.mock import AsyncMock
 
-    async def fake_llm_25(client, model, system_prompt, user_message, max_tokens=800, **_kw):
-        return (
-            f'{{"principle": "{PRINCIPLE_25}", "subject": "tooling", '
-            f'"is_censor": false, "censor_pattern": "", "confidence": 0.9}}'
-        )
+    from sqlalchemy import select
 
-    async def fake_llm_15(client, model, system_prompt, user_message, max_tokens=800, **_kw):
-        return (
-            f'{{"principle": "{PRINCIPLE_15}", "subject": "tooling", '
-            f'"is_censor": false, "censor_pattern": "", "confidence": 0.9}}'
-        )
+    from nous.storage.models import Fact
 
-    import nous.handlers as handlers_mod
-
-    # --- 25-char principle at default min=20 → should be stored ---
-    monkeypatch.setattr(handlers_mod, "call_background_llm", fake_llm_25)
-    default_settings = Settings()  # correction_min_principle_chars=20
-    engine = MonitorEngine(brain, heart, default_settings)
-    engine._llm_client = object()
-
-    result_25 = await engine.detect_and_extract_correction(
-        user_message="no, actually that's wrong",
-        ai_response="some response",
-        session_id="test-session",
-        session=session,
-    )
-    assert result_25 is not None, (
-        f"Expected {len(PRINCIPLE_25)}-char principle to pass min=20, but got None — "
-        "correction_min_principle_chars was NOT wired (still hardcoded 30)"
-    )
-
-    # --- 15-char principle at default min=20 → should be dropped ---
-    monkeypatch.setattr(handlers_mod, "call_background_llm", fake_llm_15)
-    engine2 = MonitorEngine(brain, heart, default_settings)
-    engine2._llm_client = object()
-
-    result_15 = await engine2.detect_and_extract_correction(
-        user_message="no, actually that's wrong",
-        ai_response="some response",
-        session_id="test-session",
-        session=session,
-    )
-    assert result_15 is None, (
-        f"Expected {len(PRINCIPLE_15)}-char principle to be dropped at min=20, but got a result — "
-        "correction_min_principle_chars was NOT wired"
-    )
+    principle = "Always show dates in UTC"
+    assert len(principle) == 24
+    monkeypatch.setattr(monitor._settings, "correction_min_principle_chars", minimum)
+    monkeypatch.setattr(heart.facts._settings, "correction_min_principle_chars", minimum)
+    llm = AsyncMock(return_value='{"principle": "' + principle + '"}')
+    monkeypatch.setattr("nous.handlers.call_background_llm", llm)
+    monitor._llm_client = object()
+    result = await monitor.detect_and_extract_correction("no, actually that's wrong", "ok", "chat", session=session)
+    assert (result is not None) == kept
+    row = await session.scalar(select(Fact).where(Fact.content == principle, Fact.source == "inline_correction"))
+    assert (row is not None) == kept

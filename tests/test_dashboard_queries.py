@@ -722,20 +722,20 @@ class TestGetCalibrationData:
 
 
 async def _insert_censor(session, *, trigger_pattern="test pattern",
-                         created_by="manual", activation_count=0, active=True):
+                         created_by="manual", provenance="human", activation_count=0, active=True):
     """Insert a test censor and return its id."""
     cid = uuid.uuid4()
     await session.execute(
         text("""
             INSERT INTO heart.censors
-                (id, agent_id, trigger_pattern, action, reason, created_by,
+                (id, agent_id, trigger_pattern, action, reason, created_by, provenance,
                  activation_count, active)
-            VALUES (:id, :agent_id, :pattern, 'steer', 'test', :created_by,
+            VALUES (:id, :agent_id, :pattern, 'steer', 'test', :created_by, :provenance,
                     :act_count, :active)
         """),
         {
             "id": cid, "agent_id": AGENT_ID, "pattern": trigger_pattern,
-            "created_by": created_by, "act_count": activation_count,
+            "created_by": created_by, "provenance": provenance, "act_count": activation_count,
             "active": active,
         },
     )
@@ -792,17 +792,20 @@ class TestGetActivityData:
 
     @pytest.mark.asyncio
     async def test_censor_stats(self, session):
-        await _insert_censor(session, created_by="manual", activation_count=5)
-        await _insert_censor(session, created_by="auto_failure", activation_count=3)
-        await _insert_censor(session, created_by="auto_escalation", activation_count=0,
-                             active=False)
+        await _insert_censor(session, provenance="human", activation_count=5)
+        await _insert_censor(session, provenance="auto", activation_count=3)
+        await _insert_censor(session, provenance="agent", activation_count=2)
+        await _insert_censor(session, provenance="auto", active=False, activation_count=99)
 
         data = await get_activity_data(session, AGENT_ID)
         cs = data["censor_stats"]
-        assert cs["total"] == 3
-        assert cs["active"] == 2
+        assert cs["total"] == 4
+        assert cs["active"] == 3
         assert cs["manual_created"] == 1
         assert cs["auto_created"] == 2
+        assert cs["agent_created"] == 1
+        assert "false_positives_7d" not in cs
+        assert [row["activations"] for row in cs["top_censors"]] == [5, 3, 2]
 
     @pytest.mark.asyncio
     async def test_censor_activations_7d(self, session):

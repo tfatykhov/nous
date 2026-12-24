@@ -792,8 +792,9 @@ async def get_activity_data(session: AsyncSession, agent_id: str, hours: int = 1
         text("""
             SELECT COUNT(*) AS total,
                    COUNT(*) FILTER (WHERE active = true) AS active,
-                   COUNT(*) FILTER (WHERE created_by = 'manual') AS manual_created,
-                   COUNT(*) FILTER (WHERE created_by != 'manual') AS auto_created
+                   COUNT(*) FILTER (WHERE provenance = 'human') AS manual_created,
+                   COUNT(*) FILTER (WHERE provenance = 'agent') AS agent_created,
+                   COUNT(*) FILTER (WHERE provenance = 'auto') AS auto_created
             FROM heart.censors WHERE agent_id = :agent_id
         """),
         {"agent_id": agent_id},
@@ -811,23 +812,12 @@ async def get_activity_data(session: AsyncSession, agent_id: str, hours: int = 1
     )
     total_activations_7d = result.scalar() or 0
 
-    # False positives from events (event type may not exist yet)
-    result = await session.execute(
-        text("""
-            SELECT COUNT(*) AS cnt FROM nous_system.events
-            WHERE agent_id = :agent_id AND event_type = 'censor_false_positive'
-              AND created_at >= :since
-        """),
-        {"agent_id": agent_id, "since": seven_days_ago},
-    )
-    false_positives_7d = result.scalar() or 0
-
     # Top 5 censors by activation_count
     result = await session.execute(
         text("""
             SELECT id::text, trigger_pattern, activation_count AS activations
             FROM heart.censors
-            WHERE agent_id = :agent_id AND activation_count > 0
+            WHERE agent_id = :agent_id AND active AND activation_count > 0
             ORDER BY activation_count DESC LIMIT 5
         """),
         {"agent_id": agent_id},
@@ -841,7 +831,7 @@ async def get_activity_data(session: AsyncSession, agent_id: str, hours: int = 1
         "auto_created": censor_row.auto_created,
         "manual_created": censor_row.manual_created,
         "total_activations_7d": total_activations_7d,
-        "false_positives_7d": false_positives_7d,
+        "agent_created": censor_row.agent_created,
         "top_censors": top_censors,
     }
 

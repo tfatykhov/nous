@@ -90,7 +90,7 @@ class BlockingHeart:
     def __init__(self) -> None:
         self.checked: list[str] = []
 
-    async def check_censors(self, text: str) -> list[Any]:
+    async def check_censors(self, text: str, *, stops_only: bool) -> list[Any]:
         self.checked.append(text)
         return [
             SimpleNamespace(action="abort", reason="never cancel backfills", trigger_pattern="cancel")
@@ -956,7 +956,7 @@ async def test_censor_sees_prohibited_text_past_the_first_chunk(
         def __init__(self) -> None:
             self.chunks: list[str] = []
 
-        async def check_censors(self, text: str) -> list[Any]:
+        async def check_censors(self, text: str, *, stops_only: bool) -> list[Any]:
             self.chunks.append(text)
             if "FORBIDDEN-TAIL" in text:
                 return [

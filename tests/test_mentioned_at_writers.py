@@ -272,6 +272,7 @@ def _correction_extractor(episode_row):
 
     settings = MagicMock()
     settings.correction_extraction_enabled = True
+    settings.correction_min_principle_chars = 20
     settings.background_model = "test-model"
     result = MagicMock()
     result.scalar_one_or_none.return_value = episode_row
@@ -307,7 +308,11 @@ def _corrected_event() -> Event:
     return Event(
         type="outcome_signals_detected",
         agent_id="test",
-        data={"episode_id": str(uuid4()), "signals": [{"type": "corrected", "confidence": 0.9, "evidence": "no"}]},
+        data={
+            "interactive_only": True,
+            "episode_id": str(uuid4()),
+            "signals": [{"type": "corrected", "confidence": 0.9, "evidence": "no"}],
+        },
     )
 
 

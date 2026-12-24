@@ -1,8 +1,8 @@
 """Monitor engine — post-turn self-assessment and learning.
 
 After each turn:
-1. Assess: Was the outcome surprising? Did censors fire?
-2. Learn: Extract facts, record episode, create censors from failures.
+1. Assess: Was the outcome surprising?
+2. Learn: Track tool recovery and successful decisions.
 """
 
 from __future__ import annotations
@@ -15,10 +15,10 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.brain import Brain
-from nous.cognitive.schemas import Assessment, FrameSelection, ToolResult, TurnResult
+from nous.cognitive.schemas import Assessment, FrameSelection, TurnResult
 from nous.config import Settings
 from nous.heart.heart import Heart
-from nous.heart.schemas import CensorInput, FactInput
+from nous.heart.schemas import FactInput, FactRejected
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ _CORRECTION_PATTERNS = [
     "stop doing", "i said", "i already told you",
 ]
 
-# Patterns that indicate transient errors (shouldn't create censors)
+# Patterns that indicate transient errors
 _TRANSIENT_PATTERNS = [
     "timeout",
     "timed out",
@@ -43,9 +43,6 @@ _TRANSIENT_PATTERNS = [
     "econnreset",
     "etimedout",
 ]
-
-# Max auto-created censors per session (P2-4 circuit breaker)
-_MAX_CENSORS_PER_SESSION = 3
 
 
 def _recovery_pair_id(pair: dict) -> str:
@@ -64,16 +61,14 @@ class MonitorEngine:
     """Post-turn self-assessment and learning.
 
     After each turn:
-    1. Assess: Was the outcome surprising? Did censors fire?
-    2. Learn: Extract facts, record episode, create censors from failures.
+    1. Assess: Was the outcome surprising?
+    2. Learn: Track tool recovery and successful decisions.
     """
 
     def __init__(self, brain: Brain, heart: Heart, settings: Settings) -> None:
         self._brain = brain
         self._heart = heart
         self._settings = settings
-        # P2-4: Track censors created per session to enforce cap
-        self._session_censor_counts: dict[str, int] = {}
         # F012: Track error→recovery pairs for procedure learning
         self._error_recovery_pairs: dict[str, list[dict]] = {}
         self._last_errors: dict[str, list[dict]] = {}
@@ -97,8 +92,7 @@ class MonitorEngine:
            - 0.9 if turn_result.error is not None (turn-level error)
            - 0.3 if any tool_result.error exists
            - 0.0 otherwise
-        3. Generate censor_candidates from non-transient tool errors
-        4. Return Assessment
+        3. Return Assessment
         """
         intended = None
         if decision_id:
@@ -116,18 +110,11 @@ class MonitorEngine:
         elif any(tr.error for tr in turn_result.tool_results):
             surprise_level = 0.3
 
-        # Generate censor candidates from non-transient tool errors
-        censor_candidates: list[str] = []
-        for tr in turn_result.tool_results:
-            if tr.error and not self._is_transient_error(tr.error):
-                censor_candidates.append(self._error_to_censor_text(tr))
-
         return Assessment(
             decision_id=decision_id,
             intended=intended,
             actual=turn_result.response_text[:200],
             surprise_level=surprise_level,
-            censor_candidates=censor_candidates,
         )
 
     async def learn(
@@ -140,64 +127,7 @@ class MonitorEngine:
         episode_id: str | None = None,
         session: AsyncSession | None = None,
     ) -> Assessment:
-        """Post-assessment learning -- update state and create artifacts.
-
-        Steps:
-        1. If surprise_level > 0.7 and censor_candidates exist:
-           - Create censors via Heart.add_censor() for each candidate
-           - P2-4: Deduplicate by trigger_pattern, cap at 3 per session
-           - P1-5: Construct CensorInput pydantic model
-           - P1-4: Use action="warn" (not severity)
-
-        2. If decision_id exists and turn_result has no errors:
-           - Record thought "Turn completed successfully" via Brain.think()
-
-        3. P2-2: Do NOT end episode here -- only end in end_session()
-
-        4. Update Assessment with facts_extracted count and episode_recorded flag.
-
-        Returns updated Assessment.
-        """
-        facts_extracted = 0
-
-        # 1. Create censors from high-surprise tool errors
-        if assessment.surprise_level > 0.7 and assessment.censor_candidates:
-            session_count = self._session_censor_counts.get(session_id, 0)
-
-            # P2-4: Get existing censors for deduplication
-            existing_patterns: set[str] = set()
-            try:
-                existing = await self._heart.list_censors(session=session)
-                existing_patterns = {c.trigger_pattern for c in existing}
-            except Exception:
-                logger.warning("Failed to load existing censors for dedup check")
-
-            for candidate_text in assessment.censor_candidates:
-                # P2-4: Cap at max censors per session
-                if session_count >= _MAX_CENSORS_PER_SESSION:
-                    break
-
-                # P2-4: Skip if censor with same trigger already exists
-                if candidate_text in existing_patterns:
-                    continue
-
-                try:
-                    # P1-5: Construct CensorInput pydantic model
-                    # F078: auto-learned censors are provenance="auto" -> capped to steer.
-                    censor_input = CensorInput(
-                        trigger_pattern=candidate_text,
-                        reason="Auto-created from tool error",
-                        action="steer",
-                        provenance="auto",
-                    )
-                    await self._heart.add_censor(censor_input, session=session)
-                    existing_patterns.add(candidate_text)
-                    session_count += 1
-                except Exception:
-                    logger.warning("Failed to create censor for: %s", candidate_text[:50])
-
-            self._session_censor_counts[session_id] = session_count
-
+        """Learn from tool recovery and record successful deliberations."""
         # F012: Track error→recovery pairs for procedure learning
         has_tool_errors = any(tr.error for tr in turn_result.tool_results)
         if has_tool_errors:
@@ -242,7 +172,7 @@ class MonitorEngine:
                     except Exception:
                         logger.warning("Recovery procedure creation failed")
 
-        # 2. Record success thought if deliberation active and no errors
+        # Record success thought if deliberation active and no errors
         if assessment.decision_id and turn_result.error is None:
             has_tool_errors = any(tr.error for tr in turn_result.tool_results)
             if not has_tool_errors:
@@ -255,14 +185,11 @@ class MonitorEngine:
                 except Exception:
                     logger.warning("Failed to record success thought")
 
-        # 3. P2-2: Do NOT end episode here -- only end in end_session()
-
-        # 4. Update assessment
-        assessment.facts_extracted = facts_extracted
+        assessment.facts_extracted = 0
         return assessment
 
     def _is_transient_error(self, error: str) -> bool:
-        """Check if error is transient (shouldn't create censors).
+        """Check if error is transient.
 
         Transient patterns: timeout, rate limit, 429, 503, connection refused,
         network error, ECONNRESET, ETIMEDOUT.
@@ -320,8 +247,7 @@ class MonitorEngine:
     ) -> dict | None:
         """F039: Detect if user_message is a correction and extract the principle.
 
-        Returns extraction dict with keys: principle, subject, is_censor,
-        censor_pattern, confidence — or None if no correction detected.
+        Return the principle, subject and confidence only for a kept correction.
         """
         if not self._settings.correction_extraction_enabled:
             return None
@@ -344,9 +270,7 @@ class MonitorEngine:
             "Extract:\n"
             '1. principle: A generalizable rule the AI should follow (1-2 sentences)\n'
             '2. subject: What topic/domain this rule applies to\n'
-            '3. is_censor: true if this is a "never do X" pattern, false if "prefer X over Y"\n'
-            '4. censor_pattern: If is_censor=true, a short trigger phrase\n'
-            '5. confidence: 0.0-1.0 how generalizable this rule is\n\n'
+            '3. confidence: 0.0-1.0 how generalizable this rule is\n\n'
             "Return ONLY valid JSON."
         )
 
@@ -367,7 +291,7 @@ class MonitorEngine:
 
             extraction = parse_llm_json(raw)
 
-            principle = extraction.get("principle", "")
+            principle = (extraction.get("principle") or "").strip()
             if not principle or len(principle) < correction_min_principle_chars:
                 return None
 
@@ -391,32 +315,13 @@ class MonitorEngine:
                 source_episode_id=ep_uuid,
                 mentioned_at=datetime.now(UTC),
             )
-            await self._heart.learn(fact_input, session=session)
-
-            # Optionally create censor
-            if extraction.get("is_censor") and extraction.get("censor_pattern"):
-                # F078: auto-learned (F039) censors are provenance="auto" -> capped to steer.
-                censor_input = CensorInput(
-                    trigger_pattern=extraction["censor_pattern"],
-                    reason=f"F039: Inline correction — {principle[:100]}",
-                    action="steer",
-                    provenance="auto",
-                )
-                await self._heart.add_censor(censor_input, session=session)
+            learned = await self._heart.learn(fact_input, session=session)
+            if isinstance(learned, FactRejected):
+                logger.info("F039: Inline correction was not kept (fact rejected)")
+                return None
 
             return extraction
 
         except Exception:
             logger.warning("F039: Inline correction extraction failed")
             return None
-
-    def _error_to_censor_text(self, tool_result: ToolResult) -> str:
-        """Convert a tool error to a censor trigger pattern.
-
-        Format: "Avoid using {tool_name} when {simplified args} -- caused: {error[:100]}"
-        """
-        args_desc = ", ".join(f"{k}={v}" for k, v in list(tool_result.arguments.items())[:3])
-        if args_desc:
-            args_desc = f"with {args_desc}"
-        error_snippet = (tool_result.error or "")[:100]
-        return f"Avoid using {tool_result.tool_name} {args_desc} -- caused: {error_snippet}".strip()

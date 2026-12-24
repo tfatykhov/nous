@@ -1872,6 +1872,18 @@ class FactManager:
     # learn()
     # ------------------------------------------------------------------
 
+    def _min_content_chars(self, source: str | None) -> int:
+        settings = self._settings
+        if source in ("inline_correction", "correction_extraction"):
+            return settings.correction_min_principle_chars if settings else 20
+        if settings is None:
+            return 30
+        if source == "enumerative_extractor":
+            return settings.enumerative_min_content_chars
+        if source == "exemplar_extractor":
+            return settings.exemplar_min_content_chars
+        return settings.fact_min_content_chars
+
     async def learn(
         self,
         input: FactInput,
@@ -1904,7 +1916,7 @@ class FactManager:
         # W-1: precompute the admission LLM utility BEFORE opening the write
         # session, so the Haiku call doesn't hold a pooled connection through
         # the dedup/insert transaction (+ the W-8 advisory lock). Gated on the
-        # same <30-char floor _learn applies, and skipped for bypass sources
+        # same content floor _learn applies, and skipped for bypass sources
         # inside precompute_utility — so the only wasted call is for a fact that
         # later turns out to be a Leg-2 dupe (rare; Leg-1 filters most upstream).
         #
@@ -1918,15 +1930,11 @@ class FactManager:
         # before W-1. Moving the call ahead of an injected caller's transaction
         # is that caller's responsibility.
         utility_override: float | None = None
-        _min_chars_gate = self._settings.fact_min_content_chars if self._settings else 30
-        if input.source == "enumerative_extractor" and self._settings is not None:
-            _min_chars_gate = self._settings.enumerative_min_content_chars
-        elif input.source == "exemplar_extractor" and self._settings is not None:
-            _min_chars_gate = self._settings.exemplar_min_content_chars
+        min_chars = self._min_content_chars(input.source)
         if (
             session is None
             and self._admission_controller is not None
-            and (_min_chars_gate == 0 or len(input.content.strip()) >= _min_chars_gate)
+            and (min_chars == 0 or len(input.content.strip()) >= min_chars)
         ):
             utility_override = await self._admission_controller.precompute_utility(input)
 
@@ -2063,13 +2071,7 @@ class FactManager:
         if input.source == OUTSIDE_REPORT_SOURCE:
             # Stored beside what is known, never instead of it: it supersedes and contradicts nothing.
             check_contradictions = False
-        # F038-1.2: Reject facts with content < fact_min_content_chars characters.
-        # 0 disables the gate entirely (useful for testing / low-noise corpora).
-        min_chars = self._settings.fact_min_content_chars if self._settings else 30
-        if input.source == "enumerative_extractor" and self._settings is not None:
-            min_chars = self._settings.enumerative_min_content_chars
-        elif input.source == "exemplar_extractor" and self._settings is not None:
-            min_chars = self._settings.exemplar_min_content_chars
+        min_chars = self._min_content_chars(input.source)
         if min_chars and len(input.content.strip()) < min_chars:
             logger.info(
                 "Fact rejected by min-content floor (%d < %d): %.60s",

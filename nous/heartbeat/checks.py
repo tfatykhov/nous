@@ -43,8 +43,7 @@ logger = logging.getLogger(__name__)
 class HealthCheck(BaseCheck):
     """Periodic system health check (permanent).
 
-    Checks for unreviewed decisions, high-false-positive censors,
-    stale facts, and low-effectiveness procedures.
+    Checks for unreviewed decisions, stale facts, and low-effectiveness procedures.
 
     F034.2: Uses tunable parameters for thresholds.
     """
@@ -110,24 +109,7 @@ class HealthCheck(BaseCheck):
         except Exception:
             logger.debug("HealthCheck: get_unreviewed failed", exc_info=True)
 
-        # 2. High false-positive censors
-        try:
-            censors = await self._heart.censors.list_active()
-            high_fp = [c for c in censors if (c.false_positive_count or 0) > 5]
-            if high_fp and len(findings) < max_findings:
-                findings.append(
-                    Finding(
-                        source="censors",
-                        summary=f"{len(high_fp)} censors with high false-positive counts",
-                        urgency="normal",
-                        needs_action=True,
-                        raw_data={"censor_ids": [str(c.id) for c in high_fp]},
-                    )
-                )
-        except Exception:
-            logger.debug("HealthCheck: list_active censors failed", exc_info=True)
-
-        # 3. Stale facts
+        # 2. Stale facts
         try:
             stale_fact_days = int(self.get_param_value("stale_fact_days"))
             stale_count = await self._heart.facts.count_stale(older_than_days=stale_fact_days)
@@ -144,7 +126,7 @@ class HealthCheck(BaseCheck):
         except Exception:
             logger.debug("HealthCheck: count_stale failed", exc_info=True)
 
-        # 4. Low-effectiveness procedures
+        # 3. Low-effectiveness procedures
         try:
             threshold = self.get_param_value("low_effectiveness_threshold")
             min_scored = int(self.get_param_value("min_scored_activations"))

@@ -626,7 +626,6 @@
               <span class="dl">Reason</span><span>{row.reason}</span>
               <span class="dl">Domain</span><span>{row.domain ?? '—'}</span>
               <span class="dl">Activations</span><span>{row.activation_count}</span>
-              <span class="dl">False positives</span><span>{row.false_positive_count}</span>
               <span class="dl">ID</span><span class="mono">{row.id}</span>
             </div>
 

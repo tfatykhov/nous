@@ -293,7 +293,6 @@ class TestEpisodeSignificance:
         # Mock event emission and monitor cleanup
         layer._brain.emit_event = AsyncMock()
         layer._monitor = MagicMock()
-        layer._monitor._session_censor_counts = {}
 
         await layer.end_session("test-agent", sid)
 
@@ -325,7 +324,6 @@ class TestEpisodeSignificance:
         # Mock event emission and monitor cleanup
         layer._brain.emit_event = AsyncMock()
         layer._monitor = MagicMock()
-        layer._monitor._session_censor_counts = {}
 
         await layer.end_session("test-agent", sid, reflection="Good session.")
 

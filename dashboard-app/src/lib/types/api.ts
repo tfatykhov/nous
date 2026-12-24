@@ -873,7 +873,6 @@ export interface BrowserCensor {
   domain: string | null;
   provenance: string;
   activation_count: number;
-  false_positive_count: number;
   active: boolean;
   trigger_action: Record<string, unknown> | null;
   action_instruction: string | null;
@@ -1221,7 +1220,7 @@ export interface ActivityCensorStats {
   auto_created: number;
   manual_created: number;
   total_activations_7d: number;
-  false_positives_7d: number;
+  agent_created: number;
   top_censors: ActivityTopCensor[];
 }
 
