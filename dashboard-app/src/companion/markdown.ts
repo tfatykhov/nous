@@ -39,7 +39,34 @@ export type BlockNode =
   // `text`: words to be used elsewhere, such as a drafted message; only where the chat asks.
   // `open`: the end of the block is still to come.
   | { type: 'codeblock'; value: string; lang?: string; text?: true; open?: true }
-  | { type: 'quote'; children: BlockNode[] };
+  | { type: 'quote'; children: BlockNode[]; open?: true };
+
+function plainWords(nodes: InlineNode[]): string {
+  return nodes.map(node => {
+    if ('value' in node) return node.value;
+    const words = plainWords(node.children);
+    return node.type === 'link' && node.href !== words ? words + ' (' + node.href + ')' : words;
+  }).join('');
+}
+
+/** Copy what the reader sees, without the quote marks, formatting or any buttons. */
+export function quoteText(blocks: BlockNode[]): string {
+  return blocks.map(block => {
+    switch (block.type) {
+      case 'quote': return quoteText(block.children);
+      case 'codeblock': return block.value;
+      case 'list':
+        return block.items.map((line, i) =>
+          (block.ordered ? (block.start ?? 1) + i + '. ' : '- ') + plainWords(line)
+        ).join('\n');
+      case 'table':
+        return [block.header, ...block.cells].map(row =>
+          row.map(cell => plainWords(parseInline(cell))).join('\t')
+        ).join('\n');
+      default: return plainWords(block.children);
+    }
+  }).join('\n\n');
+}
 
 // Reading time stays in step with the length of the text: `(?!\s)` keeps
 // `\s+` from scanning the same spaces again.
@@ -359,7 +386,7 @@ export function parseMarkdown(
       if (open || inside.length > 1 || !NUMBER.test(inside[0].trim())) {
         flushParagraph();
         const children = parseMarkdown(inside.join('\n'), { tables, streaming: open, quotes: quotes - 1 });
-        blocks.push({ type: 'quote', children });
+        blocks.push({ type: 'quote', children, ...(open ? { open } : {}) });
         i = next;
         continue;
       }

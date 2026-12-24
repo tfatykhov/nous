@@ -225,8 +225,11 @@
       "height": 480,
       "caption": "Folding the sail."
     },
+    "seconds": 84,
     "part": {
       "type": "video",
+      "preview": true,
+      "seconds": 84,
       "id": "00000000-0000-4000-8000-000000000009",
       "name": "paper boat.mp4",
       "media_type": "video/mp4",

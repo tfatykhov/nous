@@ -9,7 +9,7 @@ import io
 import logging
 import os
 import stat
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -33,6 +33,7 @@ from nous.api.attachments import (
     validate_attachment,
 )
 from nous.api.models import Attachment
+from nous.api.video_inspection import video_preview
 from nous.storage.models import ChatFile, ChatMessage
 
 logger = logging.getLogger(__name__)
@@ -147,7 +148,7 @@ def _type(data: bytes) -> tuple[str, int | None, int | None]:
         return BINARY, None, None
 
 
-def part(row: ChatFile) -> dict[str, Any]:
+def part(row: ChatFile, seconds: int | None = None) -> dict[str, Any]:
     return {
         "type": _kind(row.media_type),
         "id": str(row.id),
@@ -157,6 +158,7 @@ def part(row: ChatFile) -> dict[str, Any]:
         "width": row.width,
         "height": row.height,
         "caption": row.caption,
+        **({"preview": True, "seconds": seconds} if seconds else {}),
     }
 
 
@@ -167,6 +169,8 @@ class ChatFiles:
         self.root = root
         self.max_bytes = max_bytes
         self._uploads = asyncio.Lock()
+        self._preview_day: date | None = None
+        self._failed_previews: set[UUID] = set()
 
     def prepare(
         self, message_id: int | None, name: str, data: bytes, caption: str | None, *, inbound: bool = False
@@ -186,16 +190,38 @@ class ChatFiles:
             caption=caption,
         )
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        temp = self.root / f"{row.id}.tmp"
+        self._publish(self.root / str(row.id), data)
+        return row
+
+    @staticmethod
+    def _publish(path: Path, data: bytes) -> None:
+        temp = path.with_suffix(".tmp")
+        f = temp.open("xb")
         try:
-            with temp.open("xb") as f:
+            with f:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            temp.replace(self.root / str(row.id))
+            temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
-        return row
+
+    def preview(self, row: ChatFile) -> int | None:
+        """Only publish a complete JPEG. The message part keeps the duration."""
+        path = self.root / str(row.id)
+        try:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(path, flags), "rb") as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    return None
+                jpeg, width, height, seconds = video_preview(source, webm=row.media_type == "video/webm")
+            self._publish(path.with_suffix(".jpg"), jpeg)
+            row.width, row.height = width, height
+            return seconds
+        except Exception as exc:
+            self._failed_previews.add(row.id)
+            logger.warning("Could not prepare a chat video preview (%s)", type(exc).__name__)
+            return None
 
     async def upload(self, name: str, data: bytearray, draft: str = "") -> dict[str, Any]:
         # One chat per agent. Serialize only publication, never a slow client's body.
@@ -294,25 +320,26 @@ class ChatFiles:
             logger.warning("Could not keep a Telegram chat file (%s)", type(exc).__name__)
         return None
 
-    async def serve(self, key: str, download: bool) -> Response:
+    async def serve(self, key: str, download: bool, *, preview: bool = False) -> Response:
         try:
             file_id = UUID(key)
         except ValueError:
             return Response(status_code=404)
         async with self.db.session() as s:
             row = await s.scalar(select(ChatFile).where(ChatFile.id == file_id, ChatFile.agent_id == self.agent_id))
-            if row is None:
+            if row is None or (preview and row.media_type not in VIDEOS):
                 return Response(status_code=404)
+            name = row.name + ".jpg" if preview else row.name
             inline = not download and _kind(row.media_type) != "file"
             disposition = "inline" if inline else "attachment"
             headers = {
-                "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(row.name, safe='')}",
+                "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(name, safe='')}",
                 "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "sandbox; default-src 'none'",
                 "Cache-Control": "private, max-age=31536000, immutable",
             }
-            media_type = row.media_type if inline else BINARY
-        path = self.root / str(file_id)
+            media_type = ("image/jpeg" if preview else row.media_type) if inline else BINARY
+        path = self.root / (str(file_id) + (".jpg" if preview else ""))
         try:
             info = await asyncio.to_thread(path.lstat)
         except (FileNotFoundError, NotADirectoryError):
@@ -321,31 +348,83 @@ class ChatFiles:
             return Response(status_code=404)
         return FileResponse(path, stat_result=info, headers=headers, media_type=media_type)
 
-    def _scan(self, cutoff: float) -> tuple[set[UUID], list[Path]] | None:
-        present, stale = set(), []
+    async def _backfill(self, before: datetime) -> None:
+        today = datetime.now(UTC).date()
+        if self._preview_day == today:
+            return
+        self._preview_day = today
+        # Decode outside the transaction. Only completed messages have stable parts.
+        async with self.db.session() as s:
+            videos = list(
+                await s.scalars(
+                    select(ChatFile)
+                    .join(ChatMessage)
+                    .where(
+                        ChatFile.agent_id == self.agent_id,
+                        ChatMessage.agent_id == self.agent_id,
+                        ChatFile.media_type.in_(VIDEOS),
+                        ChatFile.width.is_(None),
+                        ChatFile.created_at >= before,
+                        ChatMessage.status.not_in(("running", "deleted")),
+                        ChatFile.id.not_in(self._failed_previews.copy()),
+                    )
+                    .order_by(ChatFile.created_at.desc(), ChatFile.id.desc())
+                    .limit(50)
+                )
+            )
+        for video in videos:
+            seconds = await asyncio.to_thread(self.preview, video)
+            if seconds is None:
+                self._failed_previews.add(video.id)
+                continue
+            async with self.db.session() as s:
+                message = await s.scalar(
+                    select(ChatMessage)
+                    .where(ChatMessage.id == video.message_id, ChatMessage.agent_id == self.agent_id)
+                    .with_for_update()
+                )
+                if message is None:
+                    continue
+                message.parts = [
+                    {**p, **part(video, seconds)} if p.get("id") == str(video.id) and p["type"] == "video" else p
+                    for p in message.parts
+                ]
+                s.add(video)
+                await s.commit()
+
+    def _scan(self, cutoff: float) -> tuple[set[UUID], dict[UUID, int], list[Path]] | None:
+        present, previews, stale = set(), {}, []
         if not self.root.exists():
             logger.warning("Skipping chat file cleanup because the storage directory is missing")
             return None
         for path in self.root.iterdir():
             try:
                 file_id = UUID(path.stem)
+                info = path.lstat()
                 if path.name == str(file_id):
                     present.add(file_id)
+                elif path.name == f"{file_id}.jpg":
+                    previews[file_id] = info.st_size
                 elif path.name != f"{file_id}.tmp":
                     continue
-                if path.stat().st_mtime < cutoff:
+                if info.st_mtime < cutoff:
                     stale.append(path)
             except (FileNotFoundError, ValueError):
                 continue
-        return present, stale
+        return present, previews, stale
 
     async def sweep(self, before: datetime) -> None:
         """Enforce retention per agent. Only a disk orphan check needs to consider all agents' ids."""
         yesterday = datetime.now(UTC) - timedelta(days=1)
+        try:
+            await self._backfill(before)
+        except Exception as exc:
+            logger.warning("Could not backfill chat video previews (%s)", type(exc).__name__)
         scan = await asyncio.to_thread(self._scan, yesterday.timestamp())
         if scan is None:
             return
-        present, stale = scan
+        present, previews, stale = scan
+        self._failed_previews.intersection_update(present)
         async with self.db.session() as s:
             rows = (
                 await s.execute(
@@ -359,10 +438,10 @@ class ChatFiles:
                     .order_by(ChatFile.created_at, ChatFile.id)
                 )
             ).all()
-            if rows and not present:
+            if rows and not present and not previews:
                 logger.warning("Skipping chat file cleanup because the storage directory is empty but records exist")
                 return
-            total = sum(row.size for row in rows if row.id in present)
+            total = sum(row.size + previews.get(row.id, 0) for row in rows if row.id in present)
             removed = []
             for row in rows:
                 if row.status == "running":
@@ -372,22 +451,29 @@ class ChatFiles:
                         removed.append(row.id)
                 elif row.created_at < (yesterday if row.message_id is None else before) or total > self.max_bytes:
                     removed.append(row.id)
-                    total -= row.size
+                    total -= row.size + previews.get(row.id, 0)
             if removed:
                 await s.execute(delete(ChatFile).where(ChatFile.agent_id == self.agent_id, ChatFile.id.in_(removed)))
             # Only check unaccounted-for disk ids across agents. Never read another agent's metadata.
             known = {row.id for row in rows}
-            unknown = {UUID(p.name) for p in stale if not p.suffix} - known
+            unknown = {UUID(p.stem) for p in stale if p.suffix != ".tmp"} - known
             if unknown:
                 known.update(await s.scalars(select(ChatFile.id).where(ChatFile.id.in_(unknown))))
             await s.commit()
-        gone = {self.root / str(i) for i in removed}
-        gone.update(p for p in stale if p.suffix == ".tmp" or UUID(p.name) not in known)
+        gone = {self.root / f"{i}{ext}" for i in removed for ext in ("", ".jpg")}
+        for path in stale:
+            if path.suffix == ".tmp":
+                gone.add(path)
+            elif UUID(path.stem) not in known:
+                gone.add(path)
+                if not path.suffix:
+                    gone.add(path.with_suffix(".jpg"))
         await asyncio.to_thread(self._remove, gone)
 
     async def discard(self, row: ChatFile) -> None:
         """Remove an evicted upload or a copy that could not be committed."""
-        await asyncio.to_thread(self._remove, {self.root / str(row.id)})
+        path = self.root / str(row.id)
+        await asyncio.to_thread(self._remove, {path, path.with_suffix(".jpg")})
 
     @staticmethod
     def _remove(paths: set[Path]) -> None:

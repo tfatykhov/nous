@@ -8,7 +8,7 @@
   import MarkdownInline from '../MarkdownInline.svelte';
   import { store } from '../store.svelte';
   import { flexGrow, resolveDynamic, toDisplayString } from '../functions';
-  import { parseMarkdown, type BlockNode } from '../markdown';
+  import { parseMarkdown, quoteText, type BlockNode } from '../markdown';
   import type { Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
 
@@ -34,7 +34,7 @@
   const variant = $derived(typeof comp.variant === 'string' ? comp.variant : 'body');
 </script>
 
-{#snippet draw(blocks: BlockNode[])}
+{#snippet draw(blocks: BlockNode[], nested = false)}
   {#each blocks as block, i (i)}
     {#if block.type === 'heading'}
       {#if block.level === 1}
@@ -66,7 +66,15 @@
     {:else if block.type === 'table'}
       <ChatTable table={block} />
     {:else if block.type === 'quote'}
-      <blockquote>{@render draw(block.children)}</blockquote>
+      <blockquote>
+        {#if nested}
+          {@render draw(block.children, true)}
+        {:else}
+          <ChatBlock value={quoteText(block.children)} text open={block.open}>
+            {@render draw(block.children, true)}
+          </ChatBlock>
+        {/if}
+      </blockquote>
     {:else if block.type === 'codeblock' && tables}
       <ChatBlock value={block.value} lang={block.lang} text={block.text} open={block.open} />
     {:else if block.type === 'codeblock'}
