@@ -2,13 +2,13 @@ package us.fatykhov.nous.companion
 
 import android.content.Intent
 import android.net.Uri
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -148,11 +148,15 @@ class WebVideoTest {
         rule.onNodeWithText("This video could not be loaded.").assertIsDisplayed()
     }
 
-    @Test fun the_whole_screen_comes_and_goes_with_the_players_own_button() {
+    @Test fun the_whole_screen_comes_at_once_and_back_leaves_only_that() {
         val web = open("https://youtu.be/Abcd1234_ef"); val chrome = shadowOf(web).webChromeClient!!; val film = View(rule.activity)
-        rule.runOnIdle { chrome.onShowCustomView(film, WebChromeClient.CustomViewCallback { chrome.onHideCustomView() }) }; rule.waitForIdle()
-        assertTrue(film.isAttachedToWindow)
-        rule.runOnIdle { chrome.onHideCustomView() }; rule.waitForIdle()
+        fun fill() = rule.runOnUiThread { chrome.onShowCustomView(film) { chrome.onHideCustomView() }; assertTrue("a player out of sight stops", film.isAttachedToWindow) }
+        fun back() = rule.runOnIdle { for (what in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) web.rootView.dispatchKeyEvent(KeyEvent(what, KeyEvent.KEYCODE_BACK)) }
+        fill(); rule.waitForIdle(); rule.runOnIdle { chrome.onHideCustomView() }
+        assertFalse(film.isAttachedToWindow)
+        fill(); rule.waitForIdle(); back(); rule.waitForIdle()
         assertFalse(film.isAttachedToWindow); assertNotNull(graph.watching); assertNotNull(web())
+        back(); rule.waitForIdle()
+        assertNull(graph.watching); assertTrue(shadowOf(web).wasDestroyCalled())
     }
 }

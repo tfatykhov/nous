@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -15,16 +16,15 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -33,11 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -68,7 +66,8 @@ private fun Player(graph: AppGraph, page: CardMedia.Page, again: () -> Unit) {
         }
         return
     }
-    if (!look.there) Text("Loading", style = NousType.body, color = t.muted)
+    // The page has no ground of its own: the word stays behind it until the player covers it, also during Vimeo's check for robots.
+    Text("Loading", if (look.there) Modifier.clearAndSetSemantics {} else Modifier, style = NousType.body, color = t.muted)
     AndroidView(
         // A device can be without a web view, or have it switched off.
         { context -> FrameLayout(context).apply { try { look.web = playerOf(context, page, look) { UrlOpener.open(graph.appContext, it) }.also(::addView) } catch (_: Exception) { look.broken = true } } },
@@ -77,11 +76,13 @@ private fun Player(graph: AppGraph, page: CardMedia.Page, again: () -> Unit) {
     )
     // In the background it stands still, its sound too.
     LifecycleStartEffect(look.web) { look.web?.onResume(); onStopOrDispose { look.web?.onPause() } }
-    look.full?.let { full ->
-        Dialog(look.leaveFull, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            (LocalView.current.parent as? DialogWindowProvider)?.window?.let { SideEffect { WindowCompat.getInsetsController(it, it.decorView).run { systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; hide(WindowInsetsCompat.Type.systemBars()) } } }
-            AndroidView({ full }, Modifier.fillMaxSize().background(Color.Black))
-        }
+    BackHandler(look.full != null) { look.leaveFull() }
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    if (look.full != null && window != null) DisposableEffect(window) {
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { bars.show(WindowInsetsCompat.Type.systemBars()) }
     }
 }
 
@@ -90,13 +91,22 @@ private class PlayerLook {
     var there by mutableStateOf(false)
     var broken by mutableStateOf(false)
     /** What the player shows on the whole screen, after a press on its own button. */
-    var full by mutableStateOf<View?>(null)
+    var full by mutableStateOf<View?>(null); private set
     var leaveFull: () -> Unit = {}
 
-    /** Nothing of the visit stays on the device. */
+    /** At once and in the window of the player: one that is out of sight for a moment stops its video. */
+    fun fill(view: View, leave: () -> Unit) {
+        view.setBackgroundColor(android.graphics.Color.BLACK)
+        (web?.rootView as? ViewGroup ?: return leave()).addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        full = view; leaveFull = leave
+    }
+
+    fun small() { (full?.parent as? ViewGroup)?.removeView(full); full = null }
+
+    /** What is left after this goes when the app starts anew. */
     fun end() {
         val gone = web ?: return
-        web = null; full = null
+        small(); web = null
         gone.clearCache(true)
         WebStorage.getInstance().deleteAllData()
         gone.destroy()
@@ -131,12 +141,12 @@ private fun playerOf(context: Context, page: CardMedia.Page, look: PlayerLook, l
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) { if (request.isForMainFrame) look.broken = true }
         // 401 is Vimeo's check for robots, which is a page to be shown.
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) { if (request.isForMainFrame && response.statusCode >= 500) look.broken = true }
-        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean { look.full = null; look.broken = true; return true }
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean { look.small(); look.broken = true; return true }
     }
     web.webChromeClient = object : WebChromeClient() {
         override fun onPermissionRequest(request: PermissionRequest) = request.deny()
-        override fun onShowCustomView(view: View, callback: CustomViewCallback) { look.leaveFull = callback::onCustomViewHidden; look.full = view }
-        override fun onHideCustomView() { look.full = null }
+        override fun onShowCustomView(view: View, callback: CustomViewCallback) = look.fill(view, callback::onCustomViewHidden)
+        override fun onHideCustomView() = look.small()
     }
     // YouTube plays only for who names itself, and asks for the app's ID in this form.
     web.loadUrl(page.player, if (page.name == "YouTube") mapOf("Referer" to "https://${context.packageName}") else emptyMap())

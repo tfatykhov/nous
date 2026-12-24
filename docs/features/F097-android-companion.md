@@ -423,7 +423,15 @@ By the contract of [Pictures and videos from the web](../reference/companion-cha
 
 - **Nothing is asked for before a press,** not even a small picture, also at the address of Nous itself. The button names the host that the app contacts: "Show picture from images.example.org". The press counts for this one item until the app starts anew.
 - **The request carries nothing of this device:** neither its token nor a cookie. A redirect is not followed. What cannot be shown offers "Open <host>", which leaves the app.
-- A picture then stands in the reply, and a tap opens it large. MP4 and WebM play in the app's own player on the whole screen. YouTube and Vimeo open in their app or the browser, so that no script of theirs runs beside the chat.
+- A picture then stands in the reply, and a tap opens it large. MP4 and WebM play in the app's own player on the whole screen. YouTube and Vimeo play in their own player on the whole screen, by the rules below.
+
+**Videos of YouTube and Vimeo** (`ui/WebVideo.kt`). The button names the host of the player ("Play video from www.youtube-nocookie.com"), and `data/CardMedia.kt` builds its address from the id of the video alone.
+
+- **A web view for one visit.** It is made on the press and destroyed on Close, on Back, and when the pairing or the messages go. A tapped notification or a share closes it too. In the background it stands still, its sound too. When the app is in front again, YouTube's player goes on by itself.
+- **Closed off.** Cookies, page storage, files, location and other windows are off, every permission is refused, and nothing of the app can be reached from the page. The cache is cleared on closing, and what the page kept in another way when the app starts anew. No token and no address of Nous goes along.
+- **Only the player is a page there.** Another address opens outside the app, after a tap. Vimeo may load its own player again, after its check for robots.
+- **What the sites learn:** the id of the app, which YouTube asks for as the referrer and which Android adds to every request of a web view (`X-Requested-With`), also to the hosts from which the players load; and what a browser sends. The name of the browser leaves out the model of the device.
+- **"Open on YouTube" or "Open on Vimeo"** stays below the player, for a video that may not be played elsewhere. A video that needs a protected-content id of the device does not play here.
 
 **Cards inside replies**
 
@@ -466,7 +474,7 @@ Everything the web renders:
 
 AudioPlayer is unimplemented on both.
 
-**Pictures and videos in cards.** `data/CardMedia.kt` decides what an address may become, by the rules of the web's `video.ts` and `remote.ts`: a file below `/dashboard/v2/` of the paired server, or an https file elsewhere. Another address is asked only after a press that names its host, for each card and host, and again after a new start of the app. No address of a card ever gets the device token, Nous's own included, and no redirect is followed: then "Cannot be shown here." stands there with a link that opens outside. A YouTube or Vimeo video opens outside the app. An SVG shows its description. A copy of such a file counts for an hour, because its address can get a new content.
+**Pictures and videos in cards.** `data/CardMedia.kt` decides what an address may become, by the rules of the web's `video.ts` and `remote.ts`: a file below `/dashboard/v2/` of the paired server, or an https file elsewhere. Another address is asked only after a press that names its host, for each card and host, and again after a new start of the app. No address of a card ever gets the device token, Nous's own included, and no redirect is followed: then "Cannot be shown here." stands there with a link that opens outside. A YouTube or Vimeo video plays like one in a reply. An SVG shows its description. A copy of such a file counts for an hour, because its address can get a new content.
 
 ### 8.2 Fallback
 

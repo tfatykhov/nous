@@ -22,6 +22,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Connection
+import us.fatykhov.nous.companion.data.CardMedia
+import us.fatykhov.nous.companion.data.Watching
 
 /** Android builds the screen anew after a change of dark mode, text size or language, and after it ended the app in the background: what was open is open again. */
 @RunWith(RobolectricTestRunner::class)
@@ -71,6 +73,22 @@ class RouteSurvivesTest {
                 rule.onNodeWithText("Title b").assertExists()
             }
         }
+    }
+
+    @Test fun a_video_of_another_site_stays_on_a_rebuilt_screen_and_ends_with_what_a_new_intent_brings() {
+        val video = Watching(CardMedia.video("https://vimeo.com/1234567", "https://nous.invalid") as CardMedia.Page, "Tides in a minute")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { app.graph.watching = video }
+            scenario.recreate()
+            rule.onNodeWithText("Tides in a minute").assertExists()
+            scenario.onActivity { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(it, Intent(app, MainActivity::class.java)) }
+            rule.onNodeWithText("Tides in a minute").assertExists()   // only brought back to the front
+            scenario.tapNotification()
+            rule.onNodeWithText("Tides in a minute").assertDoesNotExist()
+            scenario.onActivity { app.graph.watching = video }
+        }
+        // "Share" in another app can start a second screen.
+        ActivityScenario.launch(MainActivity::class.java).use { inTheChat.assertExists(); rule.onNodeWithText("Tides in a minute").assertDoesNotExist() }
     }
 
     @Test fun a_rebuilt_screen_shows_the_card_that_was_open() {
