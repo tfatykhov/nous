@@ -1,13 +1,17 @@
 package us.fatykhov.nous.companion.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,12 +74,16 @@ private fun OpenCard(card: QuickCard, message: Long, chat: () -> Chat) {
     val view = remember { BringIntoViewRequester() }
     // Only after a press: a card that the reader scrolls back to says nothing and moves nothing.
     LaunchedEffect(note, presses) { if (note != null && presses > 0) { list?.news = note; if (!held) list.scrollTo(view) } }
-    NousCard {
-        Text(card.title, Modifier.semantics { heading() }, style = NousType.cardTitle, color = t.text)
+    // On the page itself and without a filled button: an approval looks different, and a press here approves nothing.
+    Column(Modifier.fillMaxWidth().border(1.dp, t.ctl, RoundedCornerShape(Dimens.card)).padding(16.dp), Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.semantics(mergeDescendants = true) { heading() }, Arrangement.spacedBy(2.dp)) {
+            Quiet("Quick question")
+            Text(card.title, style = NousType.cardTitle, color = t.text)
+        }
         if (card.text != null) Text(card.text!!, style = NousType.body, color = t.text)
         for (field in card.fields) key(field.id) { FieldOf(field, form) { chat().fill(card, field.id, it) } }
         FlowRow(steady?.watch ?: Modifier, Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-            card.buttons.forEachIndexed { i, button ->
+            for (button in card.buttons) {
                 val busy = form.sending == button.id
                 NousButton(
                     {
@@ -83,7 +91,7 @@ private fun OpenCard(card: QuickCard, message: Long, chat: () -> Chat) {
                         held = steady?.tooSoon() == true
                         if (!held) chat().answer(message, card, button)
                     },
-                    enabled = ready, busy = busy, kind = if (i == 0) ButtonKind.Primary else ButtonKind.Default,
+                    enabled = ready, busy = busy,
                     contentPadding = PaddingValues(horizontal = if (busy) 10.dp else 21.dp, vertical = 14.dp),   // the sign for it takes its room from the sides
                 ) { Text(button.label) }
             }

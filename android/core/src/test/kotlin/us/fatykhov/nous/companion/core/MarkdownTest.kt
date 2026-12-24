@@ -231,6 +231,19 @@ class MarkdownTest {
         assertEquals(listOf(Text("empty")), Markdown.parseInline("[empty]()"))
     }
 
+    @Test fun a_reply_is_copied_as_it_is_read() {
+        fun words(text: String) = ChatPart.Text(text, Markdown.parse(text, tables = true, quotes = true))
+        fun reply(vararg parts: ChatPart) = ChatMessage(2, "assistant", "companion", "done", 1, null, null, "", null, parts.toList()).copied()
+        assertEquals(
+            "Two clays\n\nClay\tDays\nStone\t3\n\nThe estuary\nhttps://images.example.org/tide.jpg\n\nSee you",
+            reply(
+                words("Two **clays**\n\n| Clay | Days |\n|---|---|\n| Stone | 3 |"), ChatPart.Surface("s", "Budget", "micro_app", "open", null), words(" "),
+                ChatPart.WebMedia(false, "The estuary", "https://images.example.org/tide.jpg"), ChatPart.Unknown("odd"), words("See you"),
+            ),
+        )
+        assertEquals("", reply(ChatPart.Surface("s", "Budget", "micro_app", "open", null)))
+    }
+
     @Test fun a_quote_is_copied_as_on_the_web() {
         for (case in Json.parseToJsonElement(java.io.File(RepoFiles.chatCases, "quotes.json").readText()).jsonArray.map { it.jsonObject }) {
             val quote = Markdown.parse(case.getValue("markdown").jsonPrimitive.content, quotes = true).single() as Block.Quote

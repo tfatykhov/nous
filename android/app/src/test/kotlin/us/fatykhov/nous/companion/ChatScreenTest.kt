@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion
 
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -31,6 +33,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -78,6 +81,7 @@ import us.fatykhov.nous.companion.core.ChatState
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.Markdown
+import us.fatykhov.nous.companion.core.QuickCard
 import us.fatykhov.nous.companion.core.Step
 import us.fatykhov.nous.companion.core.Steps
 import us.fatykhov.nous.companion.data.AppGraph
@@ -374,6 +378,25 @@ class ChatScreenTest {
         val steps = steps(Step("search", "Searched the web", null, "done", 11.0, 1))
         hold(listOf(yours(1, "q"), reply(2, text("some text")).copy(steps = steps))); assertEquals("in the same place with steps", alone, signs().single())
         hold(listOf(yours(1, "q"), reply(2, text("some text")).copy(steps = steps), yours(3, "and?"), reply(4, text("more")))); assertEquals("older steps keep theirs", 2, signs().size)
+    }
+
+    @Test fun every_ended_reply_with_words_is_copied_from_its_last_line() {
+        open()
+        fun copy() = rule.onAllNodesWithContentDescription("Copy this reply")
+        fun taken() = rule.activity.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
+        hold(listOf(yours(1, "q"), growing(2, text("some")))); copy().assertCountEquals(0)
+        hold(listOf(yours(1, "q"), reply(2, app()))); copy().assertCountEquals(0)
+        hold(listOf(yours(1, "q"), reply(2, status = "failed"))); copy().assertCountEquals(0)
+        val steps = steps(Step("search", "Searched the web", null, "done", 11.0, 1))
+        for ((i, one) in listOf(
+            reply(2, text("some **words**")), reply(2, text("some **words**"), status = "stopped"), reply(2, text("some **words**"), app(), status = "stopped"), reply(2, text("some **words**")).copy(steps = steps),
+        ).withIndex()) {
+            hold(listOf(yours(1, "q"), one, yours(3, "and?"), reply(4, text("more $i"))))
+            copy().assertCountEquals(2); copy()[0].assertHeightIsAtLeast(48.dp).performClick(); assertEquals("some words", taken())
+            copy()[1].performClick(); assertEquals("more $i", taken())
+        }
+        // Beside the words for the end, and before the steps.
+        assertTrue(copy()[0].getUnclippedBoundsInRoot().right <= rule.onNodeWithText("Show steps").getUnclippedBoundsInRoot().left)
     }
 
     @Test fun the_moving_sign_turns_into_the_still_one() {
@@ -1050,6 +1073,16 @@ class ChatScreenTest {
         aMomentLater()
         hold(listOf(yours(1, "q"), reply(2, text("Here."), ChatPart.Chart(ChatChart.Figures("Week", listOf(ChatChart.Item("Fired", "42", "", "")))), text("Done."))))
         assertEquals(listOf("Nous has answered. Here.\nWeek, Fired 42.\nDone."), aloud())
+    }
+
+    @Test fun a_quick_question_is_said_as_one_while_it_is_open() {
+        open()
+        fun card(state: String) = ChatPart.Card(QuickCard("c", "When?", null, emptyList(), listOf(QuickCard.Button("b1", "Now")), Long.MAX_VALUE, state, null))
+        hold(listOf(yours(1, "q"), growing(2))); aMomentLater()
+        val first = listOf(yours(1, "q"), reply(2, card("open")))
+        hold(first); assertEquals(listOf("Nous has answered. Quick question: When?"), aloud()); aMomentLater()
+        hold(first + yours(3, "and?") + growing(4)); aMomentLater()
+        hold(first + yours(3, "and?") + reply(4, card("answered"))); assertEquals(listOf("Nous has answered. When?"), aloud())
     }
 
     @Test fun a_quote_is_said_as_one() {

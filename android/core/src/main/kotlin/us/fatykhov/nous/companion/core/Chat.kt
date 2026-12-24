@@ -57,6 +57,15 @@ data class ChatMessage(
 ) {
     /** Only a running message can still change. */
     val running: Boolean get() = status == "running"
+
+    /** What the reader reads in it, to use elsewhere: its texts, and a picture or video from the web as title and address. */
+    fun copied(): String = parts.mapNotNull { part ->
+        when (part) {
+            is ChatPart.Text -> part.blocks.copied()
+            is ChatPart.WebMedia -> "${part.title}\n${part.url}"
+            else -> null
+        }
+    }.filter(String::isNotBlank).joinToString("\n\n")
 }
 
 /** A part of a message. Its place in the message is its identity. */

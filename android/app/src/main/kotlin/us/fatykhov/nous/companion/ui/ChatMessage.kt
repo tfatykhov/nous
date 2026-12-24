@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -251,10 +252,12 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
     val ended = row.status.takeUnless { row.working }
     val sign = remember { SignPlace() }
     val alone = sign.takeIf { row.sign && row.steps == null }   // with steps, the sign stands beside those
+    val words = remember(message) { if (message.running) null else message.copied().ifEmpty { null } }
+    val copy = words.takeIf { row.steps == null }   // and so does "Copy"
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         for (one in parts) key(one.index) {
             when (val part = one.value) {
-                is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = ended.takeIf { one == parts.last() }, alone, growing = message.running && one == parts.last())
+                is ChatPart.Text -> ReplyText(part, graph, speaker = one == firstText, status = ended.takeIf { one == parts.last() }, alone, copy, growing = message.running && one == parts.last())
                 is ChatPart.Surface -> CardPlace(graph, part, message.id, part.surfaceId in row.moved, place, toNewest, openCard)
                 is ChatPart.Chart -> ReplyChart(part.chart)
                 is ChatPart.File -> ReplyFile(part.file, graph, below = message.parts.rowAt(one.index - 1))
@@ -264,13 +267,13 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
                 is ChatPart.About, is ChatPart.Unknown -> Quiet(NEWER_APP)
             }
         }
-        if (ended != null && parts.lastOrNull()?.value !is ChatPart.Text) End(ended, alone)
+        if (ended != null && parts.lastOrNull()?.value !is ChatPart.Text) End(ended, alone, copy)
         // One place from the first word to the last step, so that the sign stays the same one.
         if (row.working || message.running && row.steps != null) Working(
             row.status.orEmpty(), row.at, row.steps, writing = message.activity == "writing", canStop = row.canStop && rememberShown(chat) { chat().button == ChatButton.STOP }, sign,
             LocalLive.current?.takeIf { it.view.now.reply == message.id }, graph,
-        ) else if (row.steps != null) StepsDone(row.steps, sign, graph)
-        else if (ended == null && alone != null) End(null, alone)
+        ) else if (row.steps != null) StepsDone(row.steps, sign, graph, words)
+        else if (ended == null && (alone != null || copy != null)) End(null, alone, copy)
     }
 }
 
@@ -302,24 +305,28 @@ private fun ResultLine(result: ChatPart.Result) {
     }
 }
 
-/** How a reply ended, after the still [sign] when it has one. Then it is as high as the line of the steps, so that the sign has one place. */
+/** How a reply ended, after the still [sign] when it has one, and "Copy" for [copy]. Then it is as high as the line of the steps, so that the sign has one place. */
 @Composable
-private fun End(words: String?, sign: SignPlace?) {
-    if (sign == null) words?.let { Quiet(it) }
-    else Row(Modifier.heightIn(min = Dimens.touch), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        StillSign(sign)
-        if (words != null) Quiet(words)
+private fun End(words: String?, sign: SignPlace?, copy: String?) {
+    if (sign == null && copy == null) words?.let { Quiet(it) }
+    else Row(Modifier.fillMaxWidth().heightIn(min = Dimens.touch), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        if (sign != null) StillSign(sign)
+        if (words != null) Quiet(words, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
+        if (copy != null) CopyReply(copy, Modifier.offset(x = 12.dp))   // its word ends where the line ends
     }
 }
 
 @Composable
-internal fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, status: String?, sign: SignPlace?, growing: Boolean) {
+internal fun CopyReply(words: String, modifier: Modifier = Modifier) = Copy("Copy this reply", whole = true, modifier) { words }
+
+@Composable
+internal fun ReplyText(part: ChatPart.Text, graph: AppGraph, speaker: Boolean, status: String?, sign: SignPlace?, copy: String?, growing: Boolean) {
     SelectionContainer {
         Box(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
             if (speaker) Box(Modifier.size(1.dp).semantics { contentDescription = "Nous:" })
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 MarkdownBlocks(part.blocks, LocalNousTheme.current.text, NousType.body, reply = true, growing = growing) { UrlOpener.open(graph.appContext, it) }
-                if (status != null) DisableSelection { End(status, sign) }
+                if (status != null) DisableSelection { End(status, sign, copy) }
             }
         }
     }

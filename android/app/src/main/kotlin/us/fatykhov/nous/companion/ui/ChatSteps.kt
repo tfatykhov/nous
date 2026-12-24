@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -99,19 +100,23 @@ private fun StepsNow(steps: Steps, since: () -> Double, canStop: Boolean, live: 
     }
 }
 
-/** One line for a reply that has ended, which opens to all its steps with a bar for the time of each. */
+/** One line for a reply that has ended, which opens to all its steps with a bar for the time of each. "Copy" stands in it for [copy]. */
 @Composable
-internal fun StepsDone(steps: Steps, sign: SignPlace? = null, graph: AppGraph? = null) {
+internal fun StepsDone(steps: Steps, sign: SignPlace? = null, graph: AppGraph? = null, copy: String? = null) {
     val t = LocalNousTheme.current
     var open by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // As high as the buttons also without them beside it: the sign keeps its place when those go below.
+            Row(Modifier.heightIn(min = Dimens.touch), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StillSign(sign)
                 Text(steps.summary, style = NousType.small, color = t.muted)
             }
             // Its words end where the line ends, or begin under those of the summary.
-            StepsButton(if (open) "Hide steps" else "Show steps", Modifier.padding(start = 8.dp).offset(x = 12.dp)) { open = !open }
+            Row(Modifier.padding(start = 8.dp).offset(x = 12.dp)) {
+                if (copy != null) CopyReply(copy)
+                StepsButton(if (open) "Hide steps" else "Show steps", Modifier) { open = !open }
+            }
         }
         if (open) {
             val longest = maxOf(steps.rest, steps.items.maxOf { it.seconds })
