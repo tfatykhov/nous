@@ -117,7 +117,7 @@ class ChatQuickCardTest {
         rule.onNodeWithText("Tuesday").assertIsNotEnabled(); rule.onNodeWithText("Thursday").assertIsNotEnabled()
         press("Thursday")
         assertEquals(listOf(cases[0].getValue("request")), sent)
-        taken.complete(Http.Response(202, """{"id":9}""", emptyMap())); rule.waitForIdle()
+        taken.complete(Http.Response(202, """{"id":9}""", emptyMap())); wait("Answered: Tuesday")
         rule.onNodeWithText("Answered: Tuesday").assertIsDisplayed()
         rule.onNodeWithText("**When** [here](https://a.example)").assertIsDisplayed()
         assertEquals(0, count("Thursday")); assertEquals("half a thought", held.draft)
@@ -145,12 +145,12 @@ class ChatQuickCardTest {
         still(); assertEquals(0, count("Pick a date.")); rule.onNodeWithText("2035-06-10").assertExists()
         press("Make a plan")
         assertEquals(listOf(cases[1].getValue("request")), sent)
-        taken.complete(Http.Response(429, """{"error":{"code":"BUSY","message":"Nous is busy."}}""", emptyMap())); rule.waitForIdle()
+        taken.complete(Http.Response(429, """{"error":{"code":"BUSY","message":"Nous is busy."}}""", emptyMap())); wait("Nous is busy.")
         rule.onNodeWithText("Nous is busy.").assertExists(); name.assertTextContains("Lake park")
         assertTrue(place.list.canScrollForward)
         taken = CompletableDeferred(Http.Response(202, """{"id":99}""", emptyMap()))
-        still(); press("Make a plan"); rule.waitForIdle()
-        assertTrue("the reply to an answer comes at the end, so the list goes there", place.following && !place.list.canScrollForward)
+        still(); press("Make a plan")
+        rule.waitUntil("the reply to an answer comes at the end, so the list goes there", 5_000) { rule.waitForIdle(); place.following && !place.list.canScrollForward }
     }
 
     @Test fun a_press_just_after_the_card_moved_does_not_count() {
