@@ -108,6 +108,8 @@ class WebVideoTest {
     @Test fun the_model_of_the_device_is_not_named() {
         for (device in listOf("14; SM-X710 Build/UP1A.231005.007; wv", "10; moto g(7) Build/QPU30.52; wv", "16; SM-X710"))
             assertEquals("Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36", withoutDevice("Mozilla/5.0 (Linux; Android $device) AppleWebKit/537.36"))
+        val own = "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/149.0.0.0 Mobile Safari/537.36"
+        assertFalse("a web view that finds its own words in ours names the model in its hints", own in withoutDevice(own))
     }
 
     @Test fun only_the_player_is_a_page_here_and_a_tap_leads_out() {
@@ -125,7 +127,7 @@ class WebVideoTest {
 
     @Test fun it_stands_still_in_the_background_and_ends_on_close() {
         val web = open("https://youtu.be/Abcd1234_ef"); val seen = shadowOf(web)
-        rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED); assertTrue(seen.wasOnPauseCalled())
+        rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED); assertTrue(seen.wasOnPauseCalled()); assertTrue(".pause()" in seen.lastEvaluatedJavascript)
         rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED); assertTrue(seen.wasOnResumeCalled()); assertFalse(seen.wasDestroyCalled())
         rule.onNodeWithText("Close").performClick(); rule.waitForIdle()
         assertNull(graph.watching); assertTrue(seen.wasDestroyCalled()); assertTrue(seen.wasClearCacheCalled()); assertNull(web())
@@ -185,5 +187,12 @@ class WebVideoTest {
         assertFalse(film.isAttachedToWindow); assertNotNull(graph.watching); assertNotNull(web())
         back(); rule.waitForIdle()
         assertNull(graph.watching); assertTrue(shadowOf(web).wasDestroyCalled())
+    }
+
+    @Test fun it_can_end_while_it_has_the_whole_screen() {
+        val web = open("https://youtu.be/Abcd1234_ef"); val film = View(rule.activity)
+        rule.runOnUiThread { shadowOf(web).webChromeClient!!.onShowCustomView(film) {} }; rule.waitForIdle(); assertTrue(film.isAttachedToWindow)
+        rule.runOnIdle { graph.watching = null }; rule.waitForIdle()
+        assertFalse(film.isAttachedToWindow); assertTrue(shadowOf(web).wasDestroyCalled())
     }
 }

@@ -84,7 +84,8 @@ private fun Player(graph: AppGraph, page: CardMedia.Page, again: () -> Unit) {
             window?.decorView?.visibility = View.GONE   // now, before anything is drawn: a tap meant for the player must not land on what lies below
             graph.watching = null
         } else look.web?.onResume()
-        onStopOrDispose { look.leftAt = SystemClock.elapsedRealtime(); look.web?.onPause() }
+        // A web view stops a film by itself, but not a sound without a picture.
+        onStopOrDispose { look.leftAt = SystemClock.elapsedRealtime(); look.web?.run { evaluateJavascript("document.querySelectorAll('video,audio').forEach(it => it.pause())", null); onPause() } }
     }
     BackHandler(look.full != null) { look.leaveFull() }
     if (look.full != null && window != null) DisposableEffect(window) {
@@ -119,7 +120,9 @@ private class PlayerLook {
     /** What is left after this goes when the app starts anew. */
     fun end() {
         val gone = web ?: return
-        small(); web = null
+        // Not at once: the window may just be going, and it still counts its views.
+        full?.let { film -> (film.parent as? ViewGroup)?.run { post { removeView(film) } } }
+        full = null; web = null
         gone.clearCache(true)
         WebStorage.getInstance().deleteAllData()
         gone.destroy()
@@ -170,5 +173,8 @@ private fun playerOf(context: Context, page: CardMedia.Page, look: PlayerLook, l
     return web
 }
 
-/** Without the model of the device and its build, which no player needs. Browsers send the same words in their place. */
-internal fun withoutDevice(agent: String): String = agent.replace(Regex("Android .*?; wv|Android [^)]*"), "Android 10; K; wv")
+/**
+ * Without the model of the device and its build, which no player needs. Browsers send the same words in their place. The word
+ * "Version" goes too: a web view that finds its own name whole in this one also gives the model and Android's version to each page that asks.
+ */
+internal fun withoutDevice(agent: String): String = agent.replace(Regex("Android .*?; wv|Android [^)]*"), "Android 10; K; wv").replace(Regex("Version/\\S+ "), "")
