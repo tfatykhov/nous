@@ -22,7 +22,7 @@ internal fun takeShared(graph: AppGraph, intent: Intent) {
         val files: List<*> = if (intent.action == Intent.ACTION_SEND) listOf(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             else IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         files.filterIsInstance<Uri>() to intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-    } catch (_: RuntimeException) { return }
+    } catch (_: RuntimeException) { emptyList<Uri>() to "" }
     graph.mainScope.launch {
         // An app that was just started does not know yet whether there is a chat.
         if (graph.tokenSent()) withTimeoutOrNull(5_000) { snapshotFlow { graph.chat.state }.first { it != ChatState.LOADING } }
@@ -31,8 +31,9 @@ internal fun takeShared(graph: AppGraph, intent: Intent) {
             !graph.chat.state.open -> "Nothing was attached. This device has no chat with Nous at the moment."
             else -> null
         }
-        if (no != null) { Toast.makeText(graph.appContext, no, Toast.LENGTH_LONG).show(); return@launch }
-        graph.uploads.add(files)
+        fun say(what: String) = Toast.makeText(graph.appContext, what, Toast.LENGTH_LONG).show()
+        if (no != null) { say(no); return@launch }
+        if (!graph.uploads.add(files) && (files.isNotEmpty() || words.isBlank())) say("Nothing was attached.")
         if (words.isNotBlank()) graph.chat.run { draft = if (draft.isBlank()) words else "$draft\n$words" }
     }
 }
