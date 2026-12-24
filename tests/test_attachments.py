@@ -169,3 +169,46 @@ def test_sanitize_blocks_for_storage_strips_base64_without_attachments():
 
 def test_sanitize_blocks_string_passthrough():
     assert sanitize_blocks_for_storage("plain text") == "plain text"
+
+
+def test_a_broken_image_keeps_the_next_files_paired_with_their_blocks():
+    broken = _att(filename="broken.png", data_base64="QUJD", size_bytes=3)
+    pdf = _att(filename="report.pdf", media_type="application/pdf", data_base64="JVBERi0=", size_bytes=5)
+    note = _att(filename="notes.txt", media_type="text/plain", data_base64="bm90ZXM=", size_bytes=5)
+    photo = _att(filename="garden.png", data_base64=_PNG, size_bytes=len(base64.b64decode(_PNG)))
+    files = [broken, pdf, note, photo]
+    blocks = build_content_blocks("Compare", files)
+    assert [block["type"] for block in blocks] == ["text", "document", "text", "image", "text"]
+    saved = sanitize_blocks_for_storage(blocks, files)
+    assert [part["text"] for part in saved] == [
+        "[Attached image: broken.png]",
+        "[Attached document: report.pdf]",
+        "[Attached file: notes.txt]",
+        "[Attached image: garden.png]",
+        "Compare",
+    ]
+    assert sanitize_blocks_for_storage(saved, files) == saved
+
+
+def test_the_model_copy_of_a_large_16_bit_grey_png_preserves_the_tonal_range():
+    import io
+
+    from PIL import Image
+
+    from nous.mcp_client.images import LONG_EDGE
+
+    width = LONG_EDGE * 2
+    band = width // 3
+    line = b"\x00\x20" * band + b"\x00\x80" * band + b"\x00\xe0" * (width - 2 * band)
+    grey = Image.frombytes("I;16", (width, 32), line * 32)
+    data = io.BytesIO()
+    grey.save(data, "PNG")
+    original = base64.b64encode(data.getvalue()).decode("ascii")
+    picture = _att(data_base64=original, size_bytes=len(data.getvalue()))
+    source = build_content_blocks("Compare", [picture])[0]["source"]
+    assert source["media_type"] == "image/jpeg"
+    assert picture.data_base64 == original
+    with Image.open(io.BytesIO(base64.b64decode(source["data"]))) as copy:
+        assert copy.width == LONG_EDGE
+        samples = [copy.getpixel((copy.width * n // 6, copy.height // 2))[0] for n in (1, 3, 5)]
+        assert samples == pytest.approx([32, 128, 224], abs=2)

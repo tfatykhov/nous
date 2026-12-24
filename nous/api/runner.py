@@ -122,6 +122,7 @@ from nous.observability.tool_calls import (
     work_kind_for,
 )
 from nous.runtime_config import RuntimeConfig
+from nous.storage.models import OwnerUpdate
 from nous.tool_names import CHANGED_TOOLS, canonical_tool_names
 from nous.worker_options import FINAL_REPORT
 
@@ -2464,6 +2465,7 @@ class AgentRunner:
         # A team task's images (``team_task.image_block``): before the user message's text, counted in IMAGES_PER_TURN.
         # Not attachments: nothing of them is kept, ingested or remembered.
         first_images: list[dict] | None = None,
+        about: OwnerUpdate | None = None,
     ) -> tuple[str, TurnContext, dict[str, int]]:
         """Execute a single conversational turn.
 
@@ -2533,6 +2535,7 @@ class AgentRunner:
                 user_display_name=user_display_name,
                 skip_episode=skip_episode,
                 is_subtask=is_subtask,
+                **({"about": about} if about is not None else {}),
                 # F110: only passed when set, so test doubles of pre_turn see the call unchanged.
                 **_referent,
                 # F098: only passed when known, so callers without a channel
@@ -3669,6 +3672,7 @@ class AgentRunner:
         channel: str | None = None,  # F098: where the conversation lives
         extra_tools: dict[str, tuple[dict, Any]] | None = None,
         chat_delivery: ChatDelivery | None = None,
+        about: OwnerUpdate | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Full chat turn with streaming, including tool loops.
 
@@ -3719,6 +3723,7 @@ class AgentRunner:
                 user_display_name=user_display_name,
                 turn_number=(len(conversation.messages) + 2) // 2,  # F091, see run_turn
                 **({"channel": _ctx.channel} if _ctx.channel else {}),  # F098
+                **({"about": about} if about is not None else {}),
                 **_referent,  # F110, see run_turn
                 **self._entity_profile_kwargs(_ctx, session_id),  # F119 PR 3, see run_turn
             )

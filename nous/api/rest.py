@@ -230,6 +230,7 @@ def create_app(
                     kind="interactive", session_id=session_id, channel=channel,
                     chat_delivery=owner_chat.delivery(turn, streaming=False) if turn is not None else None,
                 ),
+                **({"about": turn.about} if turn is not None and turn.about is not None else {}),
                 **({"extra_tools": owner_chat.telegram_tools(turn, streaming=False)} if turn is not None else {}),
             )
             result: dict[str, Any] = {
@@ -302,6 +303,7 @@ def create_app(
                 user_id=user_id, user_display_name=user_display_name,
                 attachments=attachments or None,
                 **({"channel": channel} if channel else {}),
+                **({"about": turn.about} if turn is not None and turn.about is not None else {}),
                 **({"extra_tools": owner_chat.telegram_tools(turn, streaming=True),
                     "chat_delivery": owner_chat.delivery(turn)} if turn is not None else {}),
             )

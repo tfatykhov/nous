@@ -183,6 +183,7 @@ async def test_all_tables_exist(db):
         # F127 the owner's chat shared by Telegram and the companion app (migration 160)
         ("heart", "chat_messages"),
         ("heart", "chat_files"),
+        ("heart", "owner_updates"),
     }
     async with db.engine.connect() as conn:
         result = await conn.execute(

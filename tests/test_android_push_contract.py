@@ -106,13 +106,14 @@ def test_the_token_registration_body_matches_what_the_server_reads() -> None:
     assert sent == read, f"app sends {sorted(sent)}, server reads {sorted(read)}"
 
 
-def test_the_message_types_the_server_sends_are_the_ones_the_app_handles() -> None:
-    """A type the app does not handle is a notification that never appears."""
+def test_the_app_handles_the_card_protocol_and_ignores_the_new_update_alert() -> None:
+    """Updates ship separately. An older client drops this payload at its version check."""
     server_types = set(re.findall(r'"type": "(\w+)"', PUSH.read_text(encoding="utf-8")))
     app_types = set(re.findall(r'"(\w+)" ->', _text(MESSAGING)))
 
-    assert server_types, "expected the server to send at least one message type"
-    assert server_types <= app_types, (
+    assert server_types == {"surface", "dismiss", "test", "update"}
+    assert 'if (d["v"] != "1") return' in _text(MESSAGING)
+    assert server_types - {"update"} <= app_types, (
         f"server sends {sorted(server_types)}, app handles {sorted(app_types)}"
     )
 

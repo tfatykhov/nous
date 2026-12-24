@@ -37,8 +37,9 @@ from nous.a2ui.builders.intention_cards import CardNotBuilt, intention_proposal,
 from nous.a2ui.intention_keys import proposal_key, question_key
 from nous.brain import continuation
 from nous.config import auto_approval_on
+from nous.heart.owner_updates import WRITE_TIMEOUT, mute_telegram
 from nous.owner_actions import ACTION_APPROVE, ACTION_REJECT, callback_data
-from nous.storage.models import Intention, IntentionArrival, IntentionProposal, ResultInbox
+from nous.storage.models import Intention, IntentionArrival, IntentionProposal, OwnerUpdate, ResultInbox
 
 logger = logging.getLogger(__name__)
 
@@ -149,11 +150,26 @@ class OwnerPublisher:
             ),
         )
 
+    async def _in_updates(self, row: ResultInbox) -> bool:
+        try:
+            async with asyncio.timeout(WRITE_TIMEOUT), self._db.session() as session:
+                return (
+                    await session.scalar(
+                        select(OwnerUpdate.id).where(
+                            OwnerUpdate.agent_id == row.agent_id, OwnerUpdate.source_key == f"inbox:{row.id}"
+                        )
+                    )
+                    is not None
+                )
+        except Exception as exc:
+            logger.warning("Could not check owner update (%s)", type(exc).__name__)
+            return False
+
     async def push_due(self, limit: int = PUSH_BATCH, *, now: datetime | None = None) -> int:
-        """Send up to ``limit`` due rows; the number sent. Inert without the flag or a bot token."""
+        """Send up to ``limit`` due rows; the number sent. Stored reports may also settle without Telegram."""
         settings = self._settings
         token = getattr(settings, "telegram_bot_token", "") or ""
-        if not continuation.enabled(settings) or not token:
+        if not continuation.enabled(settings) or (not token and not mute_telegram(settings, "report")):
             return 0
         async with self._lock:
             now = now or datetime.now(UTC)
@@ -166,7 +182,7 @@ class OwnerPublisher:
                             .where(
                                 ResultInbox.agent_id == settings.agent_id,
                                 ResultInbox.source_kind == continuation.SOURCE_INTENTION_REPORT,
-                                self._due_kinds(),
+                                self._due_kinds() if token else ResultInbox.msg_type == continuation.MSG_REPORT,
                                 ResultInbox.pushed_at.is_(None),
                                 ResultInbox.push_after.is_not(None),
                                 ResultInbox.push_after <= now,
@@ -186,7 +202,16 @@ class OwnerPublisher:
                 proposal = proposals.get(row.proposal_id) if row.proposal_id is not None else None
                 note = notes.get(proposal.arrival_id) if proposal is not None else None
                 await self._push_card(row, proposal, note, now)  # Phase 3a: BEFORE the Telegram send, never raises
-                result, message_id = await self._send(token, row, proposal, note)
+                if (
+                    row.msg_type == continuation.MSG_REPORT
+                    and mute_telegram(settings, "report")
+                    and await self._in_updates(row)
+                ):
+                    result, message_id = SENT, None
+                elif token:
+                    result, message_id = await self._send(token, row, proposal, note)
+                else:
+                    continue
                 if result == TRANSIENT:
                     break  # an outage is not hammered: the rows stay due for the next sweep
                 # Sent, or refused for good: stamped either way (a refusal with no message id), never sent again.

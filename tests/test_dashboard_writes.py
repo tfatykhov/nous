@@ -82,6 +82,7 @@ KNOWN_COMPANION_WRITES = {
     ("POST", "/a2ui/action"),
     ("POST", "/a2ui/call"),
     # F127: the chat with the owner
+    ("POST", "/updates/read"),
     ("POST", "/conversation/files"),
     ("POST", "/conversation/messages"),
     ("POST", "/conversation/messages/{}/stop"),

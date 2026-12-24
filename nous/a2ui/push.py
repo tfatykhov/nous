@@ -41,7 +41,7 @@ import httpx
 from sqlalchemy import ColumnElement, exists, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.storage.models import A2uiDevice, A2uiPushInstallation
+from nous.storage.models import A2uiDevice, A2uiPushInstallation, OwnerUpdate
 
 logger = logging.getLogger(__name__)
 
@@ -389,15 +389,17 @@ class PushService:
             ],
         }
 
-    def _paired(self) -> ColumnElement[bool]:
+    def _paired(self, *, chat: bool = False) -> ColumnElement[bool]:
         """Whether a paired phone holds the installation."""
-        return exists().where(
+        paired = exists().where(
             A2uiDevice.agent_id == self._settings.agent_id,
             A2uiDevice.installation_id == A2uiPushInstallation.installation_id,
             A2uiDevice.revoked_at.is_(None),
         )
 
-    async def _recipients(self) -> list[tuple[str, str]]:
+        return paired.where(A2uiDevice.chat_allowed.is_(True)) if chat else paired
+
+    async def _recipients(self, *, chat: bool = False) -> list[tuple[str, str]]:
         """`(installation_id, token)` for every install that can receive: with proof required, a paired phone's only."""
         agent_id = self._settings.agent_id
         query = select(A2uiPushInstallation).where(
@@ -405,8 +407,8 @@ class PushService:
             A2uiPushInstallation.fcm_token.is_not(None),
             A2uiPushInstallation.notifications_enabled.is_(True),
         )
-        if self._settings.companion_proof_required:
-            query = query.where(self._paired())
+        if chat or self._settings.companion_proof_required:
+            query = query.where(self._paired(chat=chat))
         async with self._db.session() as session:
             rows = (await session.execute(query)).scalars().all()
         return [(r.installation_id, r.fcm_token) for r in rows if r.fcm_token]
@@ -425,6 +427,40 @@ class PushService:
             await session.commit()
 
     # ------------------------------------------------------------------ send
+
+    async def notify_update(self, update_id: int, kind: str) -> None:
+        """The device fetches the content with its own chat permission."""
+        from nous.heartbeat.quiet_hours import quiet_hours_end
+
+        if not self.configured:
+            return
+
+        async def unread() -> bool:
+            if not self._settings.companion_chat_enabled:
+                return False
+            async with self._db.session() as session:
+                return (
+                    await session.scalar(
+                        select(OwnerUpdate.id).where(
+                            OwnerUpdate.agent_id == self._settings.agent_id,
+                            OwnerUpdate.id == update_id,
+                            OwnerUpdate.read_at.is_(None),
+                        )
+                    )
+                    is not None
+                )
+
+        if kind == "report":
+            now = datetime.now(UTC)
+            delay = (quiet_hours_end(self._settings, now) - now).total_seconds()
+            if delay > 0:
+                await asyncio.sleep(delay)
+        await self._send(
+            {"type": "update", "id": str(update_id), "kind": kind},
+            ttl_seconds=3600,
+            high_priority=kind != "report",
+            still_open=unread,
+        )
 
     async def notify_surface(
         self,
@@ -518,8 +554,9 @@ class PushService:
         """
         if not self.configured:
             return 0
-        recipients = await self._recipients()
-        if not recipients:
+        chat = data.get("type") == "update"
+        recipients = [] if chat else await self._recipients()
+        if not chat and not recipients:
             return 0
         try:
             token = await self._access_token()
@@ -534,6 +571,12 @@ class PushService:
                 logger.warning("F097: FCM token mint failed again; push skipped", exc_info=True)
                 return 0
 
+        if chat:
+            if still_open is None or not await still_open():
+                return 0
+            recipients = await self._recipients(chat=True)
+            if not recipients:
+                return 0
         accepted, again = await self._round(token, recipients, data, ttl_seconds, high_priority)
         if again:
             await asyncio.sleep(_RETRY_DELAY_SECONDS)
@@ -542,7 +585,8 @@ class PushService:
             # Read anew: a phone may have been removed or have got another token meanwhile.
             ids = {installation_id for installation_id, _ in again}
             try:
-                again = [recipient for recipient in await self._recipients() if recipient[0] in ids]
+                fresh = await self._recipients(chat=True) if chat else await self._recipients()
+                again = [recipient for recipient in fresh if recipient[0] in ids]
             except Exception:  # what the first round got accepted still counts
                 logger.warning("F097: phones not read for a second try; push not repeated", exc_info=True)
                 return accepted

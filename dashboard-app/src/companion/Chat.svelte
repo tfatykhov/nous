@@ -96,9 +96,9 @@
     return at;
   });
 
-  /** The newest reply ends with the sign of Nous until the owner's next message; "New chat" is not one. */
+  /** New chat markers and result links leave the sign on the newest reply until the owner writes again. */
   const signed = $derived.by(() => {
-    const last = chat.shown.findLast((m) => 'clientId' in m || m.role !== 'new');
+    const last = chat.shown.findLast((m) => 'clientId' in m || (m.role !== 'new' && m.role !== 'result'));
     return last && !('clientId' in last) && last.role !== 'user' ? last.id : 0;
   });
 
@@ -324,7 +324,7 @@
     } catch {
       // no storage
     }
-    chat.open();
+    if (chat.about) field?.focus();
     if (place !== null) {
       atEnd = false;
       void tick().then(() => scrollTo?.(0, place ?? 0));
@@ -332,7 +332,6 @@
     return () => {
       place = atEnd ? null : lastTop; // not scrollY: the list is gone by now, and the page has moved up
       for (const item of uploads) item.controller.abort();
-      chat.close();
     };
   });
 
@@ -382,8 +381,10 @@
     <ol class="list" aria-label="Messages">
       {#each chat.shown as m ('clientId' in m ? m.clientId : (m.client_id ?? m.id))}
         {#if 'clientId' in m || m.role === 'user'}
+          {@const about = 'clientId' in m ? (m.about && 'About: ' + m.about.title) : m.parts.find((p) => p.type === 'about')?.text}
           <li class="mine">
             <span class="sr">You</span>
+            {#if about}<p class="meta">{about}</p>{/if}
             {#if plain(m)}<p class="bubble" dir="auto">{plain(m)}</p>{/if}
             {#each ('clientId' in m ? m.files ?? [] : m.parts) as part}
               {#if part.type === 'file' || part.type === 'image'}
@@ -405,6 +406,8 @@
               {/if}
             </p>
           </li>
+        {:else if m.role === 'result'}
+          <li><a class="result" href={'#/updates/' + m.parts[0]?.update}>{m.parts[0]?.text}</a></li>
         {:else if m.role === 'new'}
           <li class="divider"><span>New chat</span></li>
         {:else}
@@ -458,6 +461,12 @@
         <p class="line">Sign in again to chat.</p>
         <div class="row"><button class="btn primary" onclick={() => location.reload()}>Sign in</button></div>
       {:else}
+        {#if chat.about}
+          <div class="about">
+            <span>About: {chat.about.title}</span>
+            <button class="link" onclick={() => { chat.about = null; field?.focus(); }}>Remove</button>
+          </div>
+        {/if}
         <ChatUploads bind:this={picker} bind:uploads bind:note {field} />
         <label class="sr" for="chat-field">Message</label>
         <textarea
@@ -510,6 +519,24 @@
     flex-direction: column;
     gap: 1rem;
     min-height: calc(100dvh - var(--bar-h, 3.5rem) - 1rem);
+  }
+  .about {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    overflow-wrap: anywhere;
+    font-size: 0.9rem;
+  }
+  :global([data-theme='nous-dark']) .result {
+    color: color-mix(in srgb, var(--accent), var(--text) 25%);
+  }
+  .result {
+    display: inline-block;
+    padding-block: 0.75rem;
+    color: var(--accent);
+    text-underline-offset: 0.25em;
+    overflow-wrap: anywhere;
   }
   .list {
     list-style: none;

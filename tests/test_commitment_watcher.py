@@ -263,6 +263,30 @@ async def test_a_sent_ping_whose_finalize_fails_is_never_sent_again(store, t0, m
 
 
 @pytest.mark.postgres_only
+async def test_update_key_survives_claim_release_without_telegram(store, t0):
+    ids = [(await _row(store, t0, name)).id for name in ("water", "weed")]
+    keys = []
+
+    async def send(message, *, source_key):
+        keys.append(source_key)
+        return SendResult.NOT_SENT if len(keys) == 1 else SendResult.SENT
+
+    settings = _settings(
+        companion_chat_enabled=False,
+        telegram_bot_token=None,
+        promise_watcher_since=(t0 - timedelta(minutes=5)).isoformat(),
+    )
+    watcher = CommitmentWatcher(store, settings, send, started_at=t0, with_updates=True)
+    assert watcher.start_checks()
+    await watcher.run_once(_past(t0))
+    assert not keys
+    settings.companion_chat_enabled = True
+    await watcher.run_once(_past(t0, 100))
+    await watcher.run_once(_past(t0, 400))
+    assert keys == ["promise:" + ",".join(sorted(map(str, ids)))] * 2
+
+
+@pytest.mark.postgres_only
 async def test_an_outage_only_delays_the_ping(store, t0, db):
     row = await _row(store, t0, "outage")
     send = Send(*[SendResult.NOT_SENT] * 5)

@@ -48,6 +48,7 @@ LIVE_5 = frozenset(
         "a2ui_surface_retention_days",
         "a2ui_outbox_nonlive_retention_hours",
         "companion_chat_enabled",
+        "companion_updates_telegram",
         "companion_proof_required",
     }
 )
@@ -173,7 +174,7 @@ def _funcs(found: settings_reads.Scan, key: str) -> set[tuple[str, str]]:
 def test_the_cards_hold_this_batchs_keys_in_their_groups_and_one_waits_for_a_restart():
     # mutant: a key left out, put in another card, marked to apply at once although its reader copies it at start, or
     # a deferred key (a security family, a limit, a pre-load read) registered anyway
-    assert len(KEYS_5) == 24 and len(RESTART_5) == 1
+    assert len(KEYS_5) == 25 and len(RESTART_5) == 1
     for key in KEYS_5:
         row = by(key)
         assert row is not None, key
@@ -277,6 +278,7 @@ ROWS_5: dict[str, tuple[float | None, float | None, tuple[str, ...]]] = {
     # 0 keeps closed cards
     "a2ui_surface_retention_days": (0, 3650, ("a2ui_enabled",)),
     "a2ui_outbox_nonlive_retention_hours": (1, 8760, ("a2ui_enabled",)),
+    "companion_updates_telegram": (None, None, ("companion_chat_enabled",)),
     "companion_chat_enabled": (None, None, ("a2ui_enabled",)),
     "companion_proof_required": (None, None, ("a2ui_enabled",)),
 }
@@ -302,6 +304,7 @@ def test_every_rows_bounds_and_parents_are_the_checked_ones():
 # Keys the run below cannot reach, each with why and the test of the code that reads it.
 UNREACHED: dict[str, str] = {
     "goal_activity_enabled": "read by the goal routes, built only with goals on (test_goal_routes_activity)",
+    "companion_updates_telegram": "checked for each delivery (test_owner_updates)",
     "companion_chat_enabled": "read by the owner chat, which the Telegram bot and the chat routes call (test_owner_chat)",
     "companion_proof_required": "read by the card and push routes (test_companion_proof)",
     "dag_fix_llm_timeout_seconds": "read when a failed step's fix is chosen inside a workflow round "
