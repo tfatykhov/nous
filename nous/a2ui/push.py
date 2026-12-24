@@ -457,7 +457,7 @@ class PushService:
                 await asyncio.sleep(delay)
         await self._send(
             {"type": "update", "id": str(update_id), "kind": kind},
-            ttl_seconds=3600,
+            ttl_seconds=24 * 3600,
             high_priority=kind != "report",
             still_open=unread,
         )

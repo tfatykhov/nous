@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import event, func, select
@@ -52,6 +52,39 @@ class OwnerUpdates:
         self._tasks: set[asyncio.Task] = set()
         # The inbox writer only has the caller's session. Bind to this pool, never to a process global.
         db.session_factory.configure(info={"owner_updates": self})
+        if settings.a2ui_push_enabled:
+            from nous.heartbeat.quiet_hours import quiet_hours_end
+
+            startup = datetime.now(UTC)
+            end = quiet_hours_end(settings, startup)
+            if end > startup:
+                self._track(self._resume_reports(startup, end))
+
+    async def _resume_reports(self, startup: datetime, end: datetime) -> None:
+        if not self.settings.companion_chat_enabled:
+            return
+        # The live path owns everything from startup on. Never replay a previous quiet window.
+        start = startup.replace(hour=self.settings.heartbeat_quiet_start, minute=0, second=0, microsecond=0)
+        if start > startup:
+            start -= timedelta(days=1)
+        await asyncio.sleep((end - datetime.now(UTC)).total_seconds())
+        if not self.push or not self.settings.companion_chat_enabled:
+            return
+        try:
+            async with self.db.session() as s:
+                ids = await s.scalars(
+                    select(OwnerUpdate.id).where(
+                        OwnerUpdate.agent_id == self.settings.agent_id,
+                        OwnerUpdate.kind == "report",
+                        OwnerUpdate.created_at >= start,
+                        OwnerUpdate.created_at < startup,
+                        OwnerUpdate.read_at.is_(None),
+                    )
+                )
+            for update_id in ids:
+                await self.push.notify_update(update_id, "report")
+        except Exception as exc:
+            logger.warning("Could not resume report alerts (%s)", type(exc).__name__)
 
     async def close(self) -> None:
         for task in self._tasks:
@@ -145,7 +178,10 @@ class OwnerUpdates:
             logger.warning("Could not mirror a report (%s)", type(exc).__name__)
 
     def _committed(self, update_id: int, from_chat: bool) -> None:
-        task = asyncio.create_task(self._announce(update_id, from_chat))
+        self._track(self._announce(update_id, from_chat))
+
+    def _track(self, work) -> None:
+        task = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 

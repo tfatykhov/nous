@@ -242,14 +242,13 @@ async def test_a_call_of_nous_goes_first_and_the_picture_is_made_up_for(make):
 
 async def test_none_is_asked_for_while_a_call_runs(make):
     w = await make()
-    w.think = 0.35
     server = w.manager._servers["desk"]
     server.begin_call()  # another turn uses the computer
-    waited = asyncio.create_task(ask(w))
-    await asyncio.sleep(0.5)
-    assert w.computer.names == ["Click"]
-    server.end_call()
-    await waited
+    try:
+        await ask(w)  # waits for the reply to finish with the other call still open
+        assert w.computer.names == ["Click"]
+    finally:
+        server.end_call()
     assert w.computer.together == 1
 
 

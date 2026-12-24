@@ -38,8 +38,13 @@ SCHEMA = {
 }
 
 
+def _printable(text: str) -> bool:
+    # Phone keyboards use both nonbreaking spaces and the joiner in emoji sequences.
+    return all(ch.isprintable() or ch in "\u00a0\u202f\u200d" for ch in text)
+
+
 def _line(value: Any, limit: int) -> str:
-    if isinstance(value, str) and value.strip() and len(value) <= limit and value.isprintable():
+    if isinstance(value, str) and len(value) <= limit and value.replace("\u200d", "").strip() and _printable(value):
         return value.strip()
     raise ValueError(f"Use one line of up to {limit} characters.")
 
@@ -87,7 +92,7 @@ def normalize(data: dict) -> dict:
         "fields": [],
     }
     text = data.get("text", "")
-    if not isinstance(text, str) or len(text) > 500 or not text.replace("\n", "").isprintable():
+    if not isinstance(text, str) or len(text) > 500 or not _printable(text.replace("\n", "")):
         raise ValueError("Give up to 500 characters of text.")
     if text.strip():
         card["text"] = text.strip()

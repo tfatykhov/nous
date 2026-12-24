@@ -32,6 +32,31 @@ ASK = CASES[0]["input"]
 PATH = "/conversation/messages"
 
 
+def test_phone_text_in_a_card_and_its_answer():
+    words = "Meet\u00a0at 10\u202fAM 👩\u200d💻"
+    data = {
+        "title": words,
+        "text": f"Plan\n{words}",
+        "buttons": ["Send"],
+        "fields": [{"kind": "text", "label": "When"}],
+    }
+    card = chat_card.normalize(data)
+    assert card["text"] == data["text"] and card["title"] == words
+
+    def answer(value):
+        return chat_card.answer(card, {"button": "b1", "values": {"f1": value}})
+
+    assert answer(words)["text"].endswith(words)
+    with pytest.raises(ValueError):
+        answer("\u200d")
+    for bad in "\n\r\t\x00\x85\u2028\u2029\u202e\u2066\u2069":
+        with pytest.raises(ValueError):
+            answer("a" + bad + "b")
+        if bad != "\n":
+            with pytest.raises(ValueError):
+                chat_card.normalize(data | {"text": "a" + bad + "b"})
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_shared_example(case):
     shown = case["part"]
