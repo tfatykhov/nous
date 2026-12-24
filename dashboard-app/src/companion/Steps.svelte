@@ -6,8 +6,8 @@
 
   /** `word` stands beside the sign until the first step is there, `meta` once a reply without steps has ended. `view` is
    * what Nous sees now: it stands under the last step with pictures, unless `beside` says that it stands beside the chat. */
-  let { steps, live, word, writing, canStop, now, meta, view, beside = false, onpictures }: {
-    steps: Message['steps']; live: boolean; word: string; writing: boolean; canStop: boolean; now: number; meta?: Snippet;
+  let { steps, live, word, writing, canStop, now, meta, copy, view, beside = false, onpictures }: {
+    steps: Message['steps']; live: boolean; word: string; writing: boolean; canStop: boolean; now: number; meta?: Snippet; copy?: Snippet;
     view?: Snippet; beside?: boolean; onpictures?: (kept: Picture[], opener: HTMLElement) => void;
   } = $props();
 
@@ -29,10 +29,6 @@
     Math.floor(total) - items.reduce((sum, item) => sum + Math.floor(item.seconds), 0),
   ));
   const longest = $derived(Math.max(rest, ...items.map((item) => item.seconds)));
-  const summary = $derived(
-    `${items.length} ${items.length === 1 ? 'step' : 'steps'}, ${duration(total)}.` +
-      (failures ? ` ${failures} did not work.` : ''),
-  );
 
   const viewed = $derived(live && view ? items.findLast(shows) : undefined);
   /** Why the pictures of a step cannot be shown, by their first address. */
@@ -80,10 +76,14 @@
       <strong>{items.length ? 'Nous is working' : word}</strong>
       {#if items.length}<span class="time">{duration(total + elapsed)}</span>{/if}
     {:else if items.length}
-      <span class="summary">{summary}</span>
+      <span class="summary">
+        {items.length} {items.length === 1 ? 'step' : 'steps'}, <span>{duration(total)}.</span>{#if failures}{' '}<span>{failures} did not work.</span>{/if}
+      </span>
+      {@render copy?.()}
       <button aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? 'Hide steps' : 'Show steps'}</button>
     {:else}
       {@render meta?.()}
+      {@render copy?.()}
     {/if}
   </div>
   {#if live && hidden}
@@ -145,7 +145,9 @@
     gap: 0 0.7rem;
     min-height: 44px; /* while Nous works and after: the sign keeps its centre line */
   }
-  .head strong, .summary { flex: 1 1 8em; }
+  .head strong { flex: 1 1 8em; }
+  .summary { flex: 1 1 6em; }
+  .summary span { display: inline-block; max-width: 100%; }
   strong, .active { color: var(--text); font-weight: 600; }
   .head button, .live > button, .kept button {
     background: none;

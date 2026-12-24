@@ -15,6 +15,8 @@
   import ChatUploads, { MAX_FILES, type Upload } from './ChatUploads.svelte';
   import ChatChart from './ChatChart.svelte';
   import LargeView from './LargeView.svelte';
+  import CopyButton from './CopyButton.svelte';
+  import { replyText } from './markdown';
   import Steps from './Steps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
   import { store } from './store.svelte';
@@ -480,6 +482,7 @@
         {:else if m.role === 'new'}
           <li class="divider"><span>New chat</span></li>
         {:else}
+          {@const words = m.role === 'assistant' && m.status !== 'running' ? replyText(m.parts) : ''}
           {@const alone = m.id === signed && !m.steps?.items.length}
           <li class="reply" aria-busy={m.status === 'running'}>
             <span class="sr">Nous</span>
@@ -517,18 +520,22 @@
             {#if m.steps?.items.length || m.status === 'running' || alone}
               <Steps
                 steps={m.steps} live={m.status === 'running'} word={word(ACTIVITY, m.activity?.state, 'Working')}
-                writing={m.activity?.state === 'writing'} canStop={stopKey === `Stop ${m.id}`} now={nowMs} {meta}
+                writing={m.activity?.state === 'writing'} canStop={stopKey === `Stop ${m.id}`} now={nowMs} {meta} {copy}
                 view={watching === m.id ? browser : undefined} beside={roomy}
                 onpictures={(kept, opener) => enlarge({ kept, reply: 0, at: 0 }, opener)}
               />
             {/if}
             {#if m.status !== 'running' && !alone}{@render meta()}{/if}
+            {#snippet copy()}
+              {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
+            {/snippet}
             {#snippet meta()}
-              <p class="meta">
+              <div class="meta">
                 {#if word(ENDED, m.status, '')}<span class={m.status === 'failed' ? 'bad' : 'ended'}>{word(ENDED, m.status, '')}</span>{/if}
                 {#if m.origin === 'telegram'}<span>Telegram</span>{/if}
                 <time datetime={m.at}>{when(m.at)}</time>
-              </p>
+                {#if !alone && !m.steps?.items.length}{@render copy()}{/if}
+              </div>
             {/snippet}
           </li>
         {/if}
