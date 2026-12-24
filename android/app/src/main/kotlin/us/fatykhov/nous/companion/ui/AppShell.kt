@@ -203,14 +203,16 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     // The conversation of old takes the whole window: its list stands where the chat stood, also where the owner wants one column.
     val reading = !alone && chat && route is Route.Earlier && bothFit
     // The steps of one reply, while it is there to be read, its screen is shown and the owner stays where they opened them: beside the chat where two columns fit, else over it.
+    // It may have none for a moment: Nous takes a short "Thinking" away when it ends.
     val asked = graph.details
     val from = remember(asked) { route }
-    val steps = rememberShown(graph, asked) { asked?.let { d -> (if (d.past) graph.earlier.reader.rows else graph.chat.shown).find { it.id == d.reply } }?.takeIf { it.steps != null && graph.chat.state.open } }.takeIf { !alone && route == from && (own || asked?.past == true || route == Route.Chat) }
+    val steps = rememberShown(graph, asked) { asked?.let { d -> (if (d.past) graph.earlier.reader.rows else graph.chat.shown).find { it.id == d.reply } }?.takeIf { graph.chat.state.open } }.takeIf { !alone && route == from && (own || asked?.past == true || route == Route.Chat) }
     LaunchedEffect(asked, steps == null) { if (steps == null) graph.details = null }
     val stepsBeside = steps != null && !asked!!.past && chat && (own || route == Route.Chat && bothFit)
     // Beside the chat, who watches the newest steps goes on with those of the next reply as soon as it has any.
-    val newest = rememberShown(graph) { graph.chat.shown.lastOrNull { it.steps != null }?.id }
+    // One that had steps stays the newest without them, or the panel would go back to the reply before it.
     val before = remember { arrayOf<Long?>(null) }
+    val newest = rememberShown(graph) { graph.chat.shown.lastOrNull { it.steps != null || it.id == before[0] }?.id }
     SideEffect {
         if (stepsBeside && newest != null && newest != before[0] && steps?.id == before[0]) graph.details = Details(newest)
         before[0] = newest

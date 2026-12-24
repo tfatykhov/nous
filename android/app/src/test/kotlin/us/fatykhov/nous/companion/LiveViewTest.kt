@@ -349,6 +349,66 @@ class LiveViewTest {
         rule.waitForIdle(); assertEquals(102L, graph.details?.reply); assertTrue(there("What Nous did"))
     }
 
+    private val none = "Nous took no steps for this reply."; private val soon = "The next step appears here."
+    /** The app has read that the reply has a step, or none: Nous takes a short "Thinking" away when it ends. */
+    private fun read(reply: Long, steps: Boolean) { wait("the read of $reply") { graph.chat.messages.find { it.id == reply }?.let { (it.steps != null) == steps } == true }; rule.waitForIdle() }
+    private fun stays(reply: Long, title: String) { assertEquals("the reply of the panel", reply, graph.details?.reply); assertTrue(title, there(title)) }
+    private fun top(words: String, title: String) = rule.onNodeWithText(words, useUnmergedTree = true).getUnclippedBoundsInRoot().top - rule.onNodeWithText(title).getUnclippedBoundsInRoot().top
+    private val reason = (1..400).joinToString(" ") { "reason $it" }
+    private fun thinks(seconds: Int = 4) = """{"kind":"think","label":"Thinking","detail":"$reason","state":"running","seconds":$seconds,"count":1}"""
+
+    /** Thinking is the only step, then Nous writes a sentence, then it uses tools. */
+    private fun losesItsOnlyStep(sideBySide: Boolean) {
+        graph.settings.sideBySide = sideBySide
+        says(thinks()); start(); read(102, steps = true)
+        details(); wait("the panel") { there(doing) }
+        val top = top(reason, doing)
+        says(); read(102, steps = false)
+        stays(102, doing); assertTrue(there(soon))
+        says(thinks(1)); read(102, steps = true)
+        stays(102, doing); assertFalse(there(soon)); assertEquals("nothing has jumped", top.value, top(reason, doing).value, 1f)
+        says(step("browser", "running")); wait("a tool") { there("To read the prices") }
+        stays(102, doing)
+    }
+    @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun a_reply_that_loses_its_only_step_keeps_the_panel_side_by_side() = losesItsOnlyStep(true)
+    @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun a_reply_that_loses_its_only_step_keeps_the_panel_beside_the_chat_alone() = losesItsOnlyStep(false)
+    @Test fun a_reply_that_loses_its_only_step_keeps_the_panel_over_the_chat() = losesItsOnlyStep(true)
+
+    private fun endsWithoutSteps(sideBySide: Boolean) {
+        graph.settings.sideBySide = sideBySide
+        says(step("think", "running")); start(); read(102, steps = true)
+        details(); wait("the panel") { there(doing) }
+        says(ends = "done"); read(102, steps = false)
+        stays(102, "What Nous did"); assertTrue(there(none))
+        rule.onNodeWithText("Close").performClick(); wait("only the owner closes it") { !there("What Nous did") }
+    }
+    @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun a_quick_reply_without_steps_keeps_the_panel_side_by_side() = endsWithoutSteps(true)
+    @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun a_quick_reply_without_steps_keeps_the_panel_beside_the_chat_alone() = endsWithoutSteps(false)
+
+    /** The panel has gone on with the next reply at its first "Thinking". */
+    private fun followsAReplyThatLosesItsStep(sideBySide: Boolean) {
+        graph.settings.sideBySide = sideBySide
+        says(step("read", "done"), ends = "done"); start(); read(102, steps = true)
+        details(); wait("its steps") { there("What Nous did") }
+        asksAgain(103, "Thinking"); read(104, steps = true); wait("the next reply") { graph.details?.reply == 104L }
+        next = ""; asksAgain(103, null); read(104, steps = false)
+        stays(104, doing)
+        next = ""; asksAgain(103, "Reading the list"); read(104, steps = true)
+        stays(104, doing)
+    }
+    @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun the_next_reply_keeps_the_panel_without_its_step_side_by_side() = followsAReplyThatLosesItsStep(true)
+    @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun the_next_reply_keeps_the_panel_without_its_step_beside_the_chat_alone() = followsAReplyThatLosesItsStep(false)
+
+    @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun an_older_reply_stays_open_while_the_newest_loses_its_step_and_gets_one() {
+        says(step("read", "done"), ends = "done")
+        asksAgain(103, "Thinking"); start(); read(104, steps = true)
+        rule.onAllNodesWithText("Details")[0].performClick(); wait("the older one") { there("What Nous did") }
+        next = ""; asksAgain(103, null); read(104, steps = false)
+        stays(102, "What Nous did")
+        next = ""; asksAgain(103, "Reading the list"); read(104, steps = true)
+        stays(102, "What Nous did")
+    }
+
     @Test @Config(qualifiers = "w1318dp-h824dp-land-mdpi") fun the_chat_alone_lends_its_column_to_the_panel() {
         alone()
         val full = chatWidth
