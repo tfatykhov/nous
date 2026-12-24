@@ -230,6 +230,9 @@ class Chat(
     val filling: Boolean get() = forms.isNotEmpty()
     /** The answer to a card is on its way. */
     val answering: Boolean get() = forms.values.any { it.sending != null }
+    private var answerJob: Job? = null
+    /** Cards can be answered now. Not while a New chat is on its way: the answer could land on the wrong side of it. */
+    val takesAnswers: Boolean get() = state == ChatState.LIVE && !answering && entries.none { it.text == null && it.waits }
     /** When Nous last took the answer to a card from here. */
     var answeredAt = 0L; private set
     /** How cards have ended, by id: the state and the button. Kept apart, because an answer that was made earlier can come in later and call a card open. */
@@ -410,7 +413,7 @@ class Chat(
 
     /** Sends the form of a [card] of the message [message], once for each press. It is a message in the chat and approves nothing. The draft stays as it is. */
     fun answer(message: Long, card: QuickCard, button: QuickCard.Button) {
-        if (state != ChatState.LIVE || answering || !card.open(nowMs())) return
+        if (!takesAnswers || !card.open(nowMs())) return
         val form = form(card).let { it.copy(missing = card.missing(it.values), note = null) }
         forms[card.id] = if (form.missing.isEmpty()) form.copy(sending = button.id) else form
         changed()
@@ -418,7 +421,7 @@ class Chat(
         val body = buildJsonObject {
             put("card", buildJsonObject { put("message", message); put("id", card.id); put("button", button.id); put("values", JsonObject(form.values)) })
         }.toString()
-        scope.launch {
+        answerJob = scope.launch {
             val answer = ask { http.postJson("/conversation/messages", body) }
             if (answer?.status == 202) answeredAt = nowMs()
             if (card.id in forms) when {   // else the messages have gone, or a read has already shown how it ended
@@ -566,6 +569,8 @@ class Chat(
     private fun end() {
         loop?.cancel()
         sender?.cancel()
+        answerJob?.cancel()
+        forms.replaceAll { _, form -> form.copy(sending = null) }
         sending = false
         endStop()
     }

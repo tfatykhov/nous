@@ -163,6 +163,19 @@ class ChatQuickCardTest {
         assertEquals(1, sent.size)
     }
 
+    @Config(qualifiers = "w390dp-h1600dp-mdpi")   // the form and what stands below it
+    @Test fun a_question_answered_elsewhere_does_not_move_what_the_reader_sees() {
+        val part = cases[1].getValue("part").jsonObject; val id = (part["id"] as JsonPrimitive).content
+        val lines = (5..30).map { reply(it, Json.parseToJsonElement("""{"type":"text","text":"line $it"}""")) }.toTypedArray()
+        open(reply(4, part), *lines)
+        place.following = false; rule.onNode(hasScrollToIndexAction()).performScrollToIndex(0); still()
+        fun line() = rule.onNodeWithText("line 5").fetchSemanticsNode().positionInRoot.y
+        val before = line()
+        page.complete("""{"rev":"r","reset":false,"more":false,"messages":[{"id":40,"role":"user","origin":"companion","status":"done","client_id":"card:$id","at":"2026-12-23T10:01:00+00:00","parts":[{"type":"text","text":"Answer","answer":"Make a plan"}]}]}""")
+        rule.waitUntil(5_000) { rule.waitForIdle(); count("Answered: Make a plan") == 1 }
+        assertEquals(before, line(), 1f)
+    }
+
     @Test fun a_question_whose_time_is_over_keeps_its_title() {
         val part = cases[0].getValue("part").jsonObject
         open(reply(3, JsonObject(part + ("open_until" to JsonPrimitive("2020-01-01T00:00:00+00:00")))))

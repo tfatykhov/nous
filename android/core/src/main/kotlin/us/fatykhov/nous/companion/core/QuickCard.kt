@@ -71,11 +71,18 @@ data class QuickCard(
         /** The options that are ticked, by their place. */
         fun ticks(value: JsonElement?): List<Int> = (value as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.intOrNull }
 
-        /** What was typed or pasted, as the one line that a field takes. */
-        fun line(typed: String): String {
+        /** What was typed or pasted into a field that held [was], as the one line that it takes. What is too much goes from the new words, never from those that were there. */
+        fun line(typed: String, was: String = ""): String {
             val plain = typed.map { if (it.isISOControl() || it == '\u2028' || it == '\u2029') ' ' else it }.joinToString("")
-            return if (plain.codePointCount(0, plain.length) <= MOST_CHARACTERS) plain else plain.substring(0, plain.offsetByCodePoints(0, MOST_CHARACTERS))
+            val over = plain.length() - MOST_CHARACTERS
+            if (over <= 0) return plain
+            val before = plain.commonPrefixWith(was)
+            val after = plain.drop(before.length).commonSuffixWith(was.drop(before.length))
+            val new = plain.substring(before.length, plain.length - after.length)
+            return before + new.substring(0, new.offsetByCodePoints(0, (new.length() - over).coerceAtLeast(0))) + after
         }
+
+        private fun String.length() = codePointCount(0, length)
     }
 }
 

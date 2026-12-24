@@ -62,6 +62,7 @@ import us.fatykhov.nous.companion.core.Sight
 import us.fatykhov.nous.companion.core.sights
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.UrlOpener
+import okhttp3.HttpUrl
 import us.fatykhov.nous.companion.data.FileSource
 import us.fatykhov.nous.companion.data.FileTrouble
 import us.fatykhov.nous.companion.data.Room
@@ -183,7 +184,10 @@ private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlay
         if (still != null) PictureView(still, null, Modifier.aspectRatio(ratio))
         when {
             trouble != null -> Words(graph, shown.file.source, trouble, "This video could not be loaded.") { trouble = null; tries++ }
-            player.state == VideoPlayer.State.BROKEN -> Text("This device cannot play this video.", style = NousType.body, color = t.text)
+            player.state == VideoPlayer.State.BROKEN -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("This device cannot play this video.", style = NousType.body, color = t.text)
+                shown.file.source.url?.let { OpenHost(graph, it) }
+            }
             player.state == VideoPlayer.State.WAITING -> Text(
                 if (coming == null || coming == 0L) "Loading" else "${ChatFile.size(coming)} loaded",
                 Modifier.zIndex(1f).background(t.bg.copy(alpha = 0.8f), CircleShape).padding(horizontal = 16.dp, vertical = 8.dp), style = NousType.body, color = t.text,
@@ -214,10 +218,13 @@ internal fun clock(ms: Long): String = (ms / 1_000).let { "${it / 60}:${(it % 60
 @Composable
 private fun Words(graph: AppGraph, source: FileSource, trouble: Trouble?, lost: String, gone: String = "No longer kept", again: () -> Unit) {
     val t = LocalNousTheme.current
-    val outside = source.url?.takeIf { trouble == Trouble.NOT_HERE }
+    val outside = source.url?.takeIf { trouble == Trouble.NOT_HERE || trouble == Trouble.LOST }
     Column(Modifier.padding(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(when (trouble) { null -> "Loading"; Trouble.GONE -> gone; Trouble.NO_ROOM -> NO_ROOM; else -> if (outside != null) "Cannot be shown here." else lost }, style = NousType.body, color = if (trouble == null) t.muted else t.text, textAlign = TextAlign.Center)
-        if (outside != null) TextButton("Open ${outside.host}") { UrlOpener.open(graph.appContext, outside.toString()) }
-        else if (trouble != null && trouble != Trouble.GONE) TextButton("Try again", again)
+        Text(when (trouble) { null -> "Loading"; Trouble.GONE -> gone; Trouble.NO_ROOM -> NO_ROOM; Trouble.NOT_HERE -> if (outside != null) "Cannot be shown here." else lost; else -> lost }, style = NousType.body, color = if (trouble == null) t.muted else t.text, textAlign = TextAlign.Center)
+        if (trouble != null && trouble != Trouble.GONE && (trouble != Trouble.NOT_HERE || outside == null)) TextButton("Try again", again)
+        if (outside != null) OpenHost(graph, outside)
     }
 }
+
+@Composable
+private fun OpenHost(graph: AppGraph, url: HttpUrl) = TextButton("Open ${url.host}") { UrlOpener.open(graph.appContext, url.toString()) }

@@ -36,13 +36,13 @@ class QuickCardTest {
 
     /** Each read gets the next page, and then waits; each answer to a card gets the next of [answers], null is a lost one. */
     private inner class Server {
-        val pages = ArrayDeque<String>(); val answers = ArrayDeque<Http.Response?>(); val sent = mutableListOf<JsonElement>()
+        val pages = ArrayDeque<String>(); val answers = ArrayDeque<Http.Response?>(); var silent = false; var ended = 0; val sent = mutableListOf<JsonElement>(); val elsewhere = mutableListOf<String>()
         val http = object : Http {
             override suspend fun get(path: String) = Http.Response(200, pages.removeFirstOrNull() ?: awaitCancellation(), emptyMap())
             override suspend fun postJson(path: String, body: String): Http.Response {
-                assertEquals("/conversation/messages", path)
+                if (path != "/conversation/messages") { elsewhere += path; awaitCancellation() }
                 sent += Json.parseToJsonElement(body)
-                return answers.removeFirst() ?: throw IOException("lost")
+                return (answers.removeFirstOrNull() ?: if (silent) try { awaitCancellation() } finally { ended++ } else throw IOException("lost"))
             }
             override suspend fun putJson(path: String, body: String) = awaitCancellation()
             override suspend fun delete(path: String) = awaitCancellation()
@@ -75,7 +75,7 @@ class QuickCardTest {
             chat.answer(case.message, card, card.buttons[0]); runCurrent()
             assertEquals(listOf(case.getValue("request")), server.sent)
             assertEquals("answered" to card.buttons[0].label, chat.ended)
-            assertEquals("half a thought", chat.draft); assertTrue(chat.entries.isEmpty())
+            assertEquals(emptyList(), server.elsewhere); assertEquals("half a thought", chat.draft); assertTrue(chat.entries.isEmpty())
         }
     }
 
@@ -96,6 +96,8 @@ class QuickCardTest {
     @Test fun a_field_takes_one_line_of_200_characters() {
         assertEquals("a b c", QuickCard.line("a\nb\tc"))
         assertEquals("😀".repeat(200), QuickCard.line("😀".repeat(201)))
+        val full = "a".repeat(100) + "b".repeat(95)
+        assertEquals("a".repeat(100) + "12345" + "b".repeat(95), QuickCard.line("a".repeat(100) + "1234567" + "b".repeat(95), full), "what was there stays whole")
     }
 
     @Test fun a_question_that_cannot_be_read_needs_a_newer_app() {
@@ -169,6 +171,24 @@ class QuickCardTest {
         for ((field, value) in cases[1].filled) chat.fill(card, field, value)
         chat.answer(4, card, card.buttons[0]); chat.forget(); runCurrent()
         assertEquals(false, chat.filling); assertEquals(card.start, chat.form(card).values)
+    }
+
+    @Test fun the_end_of_the_pairing_ends_an_answer_on_its_way() = runTest {
+        val server = Server().apply { pages += page(reply(3, cases[0].getValue("part"))); silent = true }
+        val chat = chat(server); val card = chat.card()
+        chat.answer(3, card, card.buttons[0]); runCurrent()
+        assertTrue(chat.answering)
+        chat.forget(); runCurrent()
+        assertEquals(1, server.ended); assertEquals(false, chat.answering); assertEquals(0, chat.answeredAt)
+    }
+
+    @Test fun an_answer_waits_while_a_new_chat_is_on_its_way() = runTest {
+        val server = Server().apply { pages += page(reply(3, cases[0].getValue("part"))); silent = true }
+        val chat = chat(server); val card = chat.card()
+        chat.newChat(); runCurrent()
+        assertEquals(1, server.elsewhere.size); assertEquals(false, chat.takesAnswers)
+        chat.answer(3, card, card.buttons[0]); runCurrent()
+        assertEquals(emptyList(), server.sent)
     }
 
     @Test fun every_shared_picture_and_video_is_read() {
