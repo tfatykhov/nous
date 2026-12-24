@@ -65,7 +65,10 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
                     // so, and ButtonView pauses actions until the stream is back.
                     if (connection == Connection.ERROR) Text("Not connected. This card may be out of date. Its buttons work again when the connection is back.", style = NousType.small, color = t.warn)
                     // A card that Nous replaces under its id starts afresh, as in the list. An app gets new data the same way and stays as it was left.
-                    NousCard { key(if (Shell.kindOf(id) == "micro_app") "" else s.nonce) { Render("root", null, 0, emptyList()) } }
+                    NousCard {
+                        key(if (Shell.kindOf(id) == "micro_app") "" else s.nonce) { Render("root", null, 0, emptyList()) }
+                        CardBar(graph, id, Modifier.staysInView(scroll))
+                    }
                 }
             }
         }

@@ -47,7 +47,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import us.fatykhov.nous.companion.core.Activity
 import us.fatykhov.nous.companion.core.ActivityKind
 import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.Connection
@@ -71,6 +70,7 @@ import us.fatykhov.nous.companion.ui.Render
 import us.fatykhov.nous.companion.ui.SurfaceHost
 import us.fatykhov.nous.companion.ui.arr
 import us.fatykhov.nous.companion.ui.rememberShown
+import us.fatykhov.nous.companion.ui.rememberWorkTime
 import us.fatykhov.nous.companion.ui.str
 
 /** A clock that ticks fast only while something is being counted (web: 1 s working, 30 s idle). Read again on every return to the app: the wait does not count the phone's sleep. */
@@ -85,16 +85,7 @@ internal fun rememberNow(fast: Boolean): Long {
 
 private fun metaOf(host: SurfaceHost) = (host.surface?.dataModel as? JsonObject)?.get("meta")
 
-/** Why the last action of the agent changed nothing, in the server's words. */
-private fun actionErrorOf(host: SurfaceHost): String = (metaOf(host) as? JsonObject)?.str("actionError").orEmpty()
-
-/** One definition of "working" (activity.ts): the footer's in-flight record wins, else a fresh server stamp. */
-private fun activityOf(host: SurfaceHost, nowMs: Long): Activity? =
-    host.store.activity[host.surfaceId] ?: ActivityRules.pendingActivity(metaOf(host), nowMs)
-
 // -------------------------------------------------------------- AppHeader
-
-private const val NO_UPDATE = "No update"
 
 /** The header of an app, reached through the root as in [Shell.headerTitle]; null on a card that is no app. */
 private fun headerOf(host: SurfaceHost): JsonObject? {
@@ -107,36 +98,23 @@ internal fun appTitle(host: SurfaceHost): String =
     host.surface?.let { s -> Shell.headerTitle(s, host.functions).ifEmpty { Shell.chipName(s, host.functions) } }.orEmpty()
 
 /**
- * The second line of the bar: what Nous is doing with the app, else when it was updated and, once it is stale, how long ago.
- * On it lies the one part of the bar that speaks by itself. It says [news] of the card, else the word for the work, never the
- * seconds. It is there from the start and always has a size: Android does not know a part without one, and then says nothing
+ * The second line of the bar: when the app was updated and, once that is stale, how long ago.
+ * On it lies the one part of the screen that speaks by itself. It says [news] of the card, else what its own bar shows
+ * ([us.fatykhov.nous.companion.ui.CardBar]), never the seconds. It is there from the start and always has a size: Android does not know a part without one, and then says nothing
  * when the part gets its words. Without words it has no description at all: TalkBack would stop at an empty one.
  */
 @Composable
 fun AppStamp(host: SurfaceHost, news: String) {
     val t = LocalNousTheme.current
     val header = rememberShown(host) { headerOf(host) }
-    val pending = ActivityRules.pendingActionOf(metaOf(host))
-    val doneAt = host.store.doneAt[host.surfaceId] ?: 0L
-    val now = rememberNow(fast = host.store.activity[host.surfaceId] != null || pending != null || System.currentTimeMillis() - doneAt < ActivityRules.DONE_FLASH_MS)
-    val activity = activityOf(host, now)
+    val now = rememberWorkTime(host.graph, host.surfaceId)
     val composedAt = host.text(header?.get("composedAt"), null)
     val staleAfterS = (header?.get("staleAfterS") as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull() ?: 3600.0   // R10: prop first, 3600 only as fallback
-    val (word, rest) = when {
-        activity != null -> wordFor(activity.kind) to ", ${ActivityRules.formatElapsed(now - activity.startedAt)}"
-        now - doneAt < ActivityRules.DONE_FLASH_MS -> "Updated" to " just now"
-        pending != null -> NO_UPDATE to " after ${ActivityRules.formatElapsed(pending.staleMs)}"
-        else -> "" to FreshnessFormatter.format(composedAt, now, staleAfterS).label
-    }
-    val said = news.ifEmpty { word.ifEmpty { if (actionErrorOf(host).isNotEmpty()) NO_UPDATE else "" } }
+    val said = news.ifEmpty { host.store.work(host.surfaceId, now)?.spoken.orEmpty() }
     Box {
-        if (header != null) Text(word + rest, style = NousType.small, color = if (word.isEmpty()) t.barSoft else t.barInk, modifier = Modifier.testTag("stamp"))
+        if (header != null) Text(FreshnessFormatter.format(composedAt, now, staleAfterS).label, style = NousType.small, color = t.barSoft, modifier = Modifier.testTag("stamp"))
         Box(Modifier.size(1.dp).testTag("said").clearAndSetSemantics { if (said.isNotEmpty()) contentDescription = said; liveRegion = LiveRegionMode.Polite })
     }
-}
-
-private fun wordFor(kind: ActivityKind) = when (kind) {
-    ActivityKind.REFRESH -> "Refreshing"; ActivityKind.REFINE -> "Rethinking the layout"; ActivityKind.ACT -> "Nous is working"
 }
 
 private fun headerWords(host: SurfaceHost, header: JsonObject): List<String> =
@@ -171,24 +149,17 @@ fun AppFooterView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val scope = host.graph.mainScope   // the screen's own scope would cancel the call when the app is left
     var error by remember { mutableStateOf("") }
-    var refusal by remember { mutableStateOf<Refusal?>(null) }
+    var notClosed by remember { mutableStateOf<Refusal?>(null) }
     var closing by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf(false) }   // not saved: a screen built anew does not ask by itself
     val pending = ActivityRules.pendingActionOf(metaOf(host))
-    val now = rememberNow(fast = pending != null || host.store.activity[host.surfaceId] != null)
+    val now = rememberWorkTime(host.graph, host.surfaceId)
     val pendingFresh = ActivityRules.pendingIsFresh(pending, now)
     val activity = host.store.activity[host.surfaceId]
     val inFlight = activity != null
     val live = host.store.connection == Connection.LIVE   // actions pause while not LIVE, as in ButtonView
     val canClose = live && !inFlight && !closing && host.surfaceId !in host.graph.sending
     val locked = !canClose || pendingFresh
-    // The hold bound (web: the footer's own timeout): past HOLD_WAIT_MS the record releases without claiming success.
-    LaunchedEffect(activity?.token, activity?.holdSince) {
-        val a = activity ?: return@LaunchedEffect
-        val since = a.holdSince ?: return@LaunchedEffect
-        delay(maxOf(0L, since + ActivityRules.HOLD_WAIT_MS - System.currentTimeMillis()))
-        host.store.endActivityIf(host.surfaceId, a.token, false)
-    }
     @Composable fun opts(key: String): List<Pair<String, String>> {
         val raw = if (key == "refineOptions") host.resolve(node.props[key], null) else node.props[key]
         return ((raw as? JsonArray) ?: JsonArray(emptyList())).mapNotNull { o -> val j = o as? JsonObject; val id = j?.str("id"); val l = j?.str("label"); if (id != null && l != null) id to l else null }
@@ -198,15 +169,18 @@ fun AppFooterView(node: Node.Render) {
     // Asked at the press: two buttons can be pressed before the card is drawn again.
     fun taken() = closing || host.surfaceId in host.graph.sending || host.store.activity[host.surfaceId] != null
     /** One request per card at a time: the buttons in its content ask `sending` too. */
-    fun send(request: suspend () -> Unit) { error = ""; host.graph.sending[host.surfaceId] = Unit; scope.launch { try { request() } finally { host.graph.sending.remove(host.surfaceId) } } }
-    fun act(id: String) { if (locked || taken()) return; val token = host.store.beginActivity(host.surfaceId, ActivityKind.ACT, id)
-        send { var held = false; try { val r = host.engine.postAction(host.surfaceId, "app.act", node.componentId, buildJsonObject { put("actionId", id) }); if (r.ok) held = host.store.holdForStamp(host.surfaceId, token) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
+    fun send(request: suspend () -> Unit) { error = ""; notClosed = null; host.graph.sending[host.surfaceId] = Unit; scope.launch { try { request() } finally { host.graph.sending.remove(host.surfaceId) } } }
+    /** The reply is here, what it promised is not. The card may be left meanwhile. */
+    fun awaitUpdate(token: Long) { scope.launch { delay(ActivityRules.HOLD_WAIT_MS); host.store.giveUp(host.surfaceId, token) } }
+    fun failed(token: Long, why: String, refused: Refusal?) = host.store.failActivity(host.surfaceId, token, why, refused)
+    fun act(id: String, label: String) { if (locked || taken()) return; val token = host.store.beginActivity(host.surfaceId, ActivityKind.ACT, id, label)
+        send { var held = false; try { val r = host.engine.postAction(host.surfaceId, "app.act", node.componentId, buildJsonObject { put("actionId", id) }); if (r.ok) held = host.store.holdForStamp(host.surfaceId, token) else failed(token, r.message, r.refusal) } finally { if (held) awaitUpdate(token) else host.store.endActivityIf(host.surfaceId, token, false) } } }
     fun call(name: String, args: JsonObject, kind: ActivityKind, id: String) { if (locked || taken()) return; val token = host.store.beginActivity(host.surfaceId, kind, id)
-        send { var held = false; try { val r = host.engine.callAgentFunction(host.surfaceId, name, args); if (r.ok) held = host.store.holdForModel(host.surfaceId, token, ActivityRules.responseSeq(r.value)) else { error = r.message; refusal = r.refusal } } finally { if (!held) host.store.endActivityIf(host.surfaceId, token, false) } } }
+        send { var held = false; try { val r = host.engine.callAgentFunction(host.surfaceId, name, args); if (r.ok) held = host.store.holdForModel(host.surfaceId, token, ActivityRules.responseSeq(r.value)) else failed(token, r.message, r.refusal) } finally { if (held) awaitUpdate(token) else host.store.endActivityIf(host.surfaceId, token, false) } } }
     fun close() { if (taken()) return; closing = true; send {
         val r = host.engine.postAction(host.surfaceId, "app.close", node.componentId, JsonObject(emptyMap()))
         // Nous can take the press and still not close the app. Only `resolved` says that it is gone.
-        if (!r.ok || r.resolved != true) { error = r.message.ifEmpty { "Nous did not close this app. Press again to retry." }; refusal = r.refusal; closing = false }
+        if (!r.ok || r.resolved != true) { error = r.message.ifEmpty { "Nous did not close this app. Press again to retry." }; notClosed = r.refusal; closing = false }
     } }
     @Composable fun Ctl(label: String, modifier: Modifier, pressed: Boolean, onClick: () -> Unit) = NousButton(onClick, modifier, enabled = !locked, busy = pressed) { Text(label) }
     val title = appTitle(host).ifEmpty { "this app" }
@@ -216,16 +190,14 @@ fun AppFooterView(node: Node.Render) {
         Hairline(Modifier.padding(top = 8.dp, bottom = 12.dp))
         // What does not fit beside its neighbour goes under it, as at 200% text.
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((id, label) in actions) Ctl(label, line, pressed = (pendingFresh && pending?.id == id) || (activity?.kind == ActivityKind.ACT && activity.id == id)) { act(id) }
+            for ((id, label) in actions) Ctl(label, line, pressed = (pendingFresh && pending?.id == id) || (activity?.kind == ActivityKind.ACT && activity.id == id)) { act(id, label) }
             for ((id, label) in refine) Ctl(label, line, pressed = activity?.kind == ActivityKind.REFINE && activity.id == id) { call("app.refine", buildJsonObject { put("id", id) }, ActivityKind.REFINE, id) }
             if (showRefresh) Ctl("Refresh", if (wide) Modifier else Modifier.weight(1f), pressed = activity?.kind == ActivityKind.REFRESH) { call("app.refresh", JsonObject(emptyMap()), ActivityKind.REFRESH, "refresh") }
             if (wide) Spacer(Modifier.weight(1f))
             NousButton({ asking = true }, wordsEndTheLine.semantics { contentDescription = "$CLOSE, $title" }, enabled = canClose, kind = ButtonKind.Borderless, busy = closing, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)) { Text(CLOSE) }
         }
-        if (pending != null && !pendingFresh) Text("\"${pending.label}\" got no update. Press it again to retry.", style = NousType.small, color = t.warn, modifier = Modifier.padding(top = 8.dp))
-        SaidLine(actionErrorOf(host), t.crit)
         SaidLine(error, t.crit)
-        if (error.isNotEmpty() && refusal != null) NousButton(LocalOpenPairing.current, kind = ButtonKind.Borderless) { Text("Pair this device") }
+        if (notClosed != null || host.store.work(host.surfaceId, now)?.refusal != null) NousButton(LocalOpenPairing.current, kind = ButtonKind.Borderless) { Text("Pair this device") }
     }
     if (asking && canClose) AskFirst(
         question = "Close $title for good?", text = "Nous would have to build it again.", confirm = CLOSE, keep = "Keep it",
@@ -268,7 +240,7 @@ fun SectionView(node: Node.Render) {
     val now = rememberNow(fast = false)
     // Read through rememberShown: a Section that reads the store itself is built again with every change, and Compose then
     // builds its child again too, with the chart or table in it, although nothing in them changed.
-    val dimmed = rememberShown(host, now) { host.store.activity[host.surfaceId] != null || ActivityRules.pendingActivity(metaOf(host), now) != null }
+    val dimmed = rememberShown(host, now) { host.store.activity[host.surfaceId].let { it != null && it.kind != ActivityKind.SEND } || ActivityRules.pendingActivity(metaOf(host), now) != null }
     val first = rememberShown(host, node.componentId) { startsCard(host, node.componentId) }
     var open by rememberSaveable { mutableStateOf(false) }
     val collapsible = layout == "accordion"

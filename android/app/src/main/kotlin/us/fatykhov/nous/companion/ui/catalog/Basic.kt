@@ -77,6 +77,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import us.fatykhov.nous.companion.core.ActivityKind
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Block
 import us.fatykhov.nous.companion.core.Connection
@@ -455,16 +456,19 @@ fun ButtonView(node: Node.Render) {
             busy = true
             host.graph.sending[host.surfaceId] = Unit
             host.store.awaitReply(host.surfaceId)
+            val token = host.store.beginActivity(host.surfaceId, ActivityKind.SEND, node.componentId, wordsOn(host, node.props["child"], node.scope).removeSuffix(" (recommended)"))
             scope.launch {
                 var answered: Answered? = null
+                var taken: String? = null   // what Nous says when it took the press and the card stays
                 try {
                     val r = host.engine.postAction(host.surfaceId, name, node.componentId, ctxObj)
-                    if (r.ok && r.resolved == true) answered = Answered(title, answer, Instant.now().toString())
+                    if (r.ok && r.resolved == true) answered = Answered(title, answer, Instant.now().toString()) else if (r.ok) taken = r.message
                     if (answered != null && steady?.onScreen == true) list?.follow = host.surfaceId
                     tell(Pressed(if (answered != null) "Nous has your answer: $answer" else r.message, r.ok, r.refusal))
                 } finally {
                     host.graph.sending.remove(host.surfaceId)
                     host.store.replied(host.surfaceId, answered)
+                    if (taken != null) host.store.endSend(host.surfaceId, token, taken) else host.store.endActivityIf(host.surfaceId, token, false)
                     if (host.surfaceId in host.store.answered) Notifications.cancel(host.graph.appContext, host.surfaceId)   // not that of a new question under this id
                     busy = false
                 }

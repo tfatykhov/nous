@@ -130,14 +130,14 @@ class SurfaceStoreTest {
         s.apply(50, j("""{"updateDataModel":{"surfaceId":"s1","path":"/a","value":1}}"""))  // higher seq: not arrival
         assertNotNull(s.activity["s1"])
         s.apply(42, j("""{"updateDataModel":{"surfaceId":"s1","path":"/meta/composedAt","value":"2026-09-04T10:00:00Z"}}"""))
-        assertNull(s.activity["s1"]); assertEquals(1_000L, s.doneAt["s1"])
+        assertNull(s.activity["s1"]); assertEquals(1_000L, s.done["s1"]?.at)
     }
 
     @Test fun modelHoldEndsWhenWatermarkCovers() {
         val s = SurfaceStore { 5L }; s.apply(null, create())
         val tok = s.beginActivity("s1", ActivityKind.REFINE, "opt")
         assertTrue(s.holdForModel("s1", tok, 42)); s.setSurfaceUpto("s1", 42)
-        assertNull(s.activity["s1"]); assertEquals(5L, s.doneAt["s1"])
+        assertNull(s.activity["s1"]); assertEquals(5L, s.done["s1"]?.at)
     }
 
     @Test fun holdWithoutSeqNeverSucceeds() {
@@ -190,7 +190,7 @@ class SurfaceStoreTest {
         s.apply(1, j("""{"updateDataModel":{"surfaceId":"s1","path":"/meta/pendingAction","value":{"id":"x","at":"2026-09-04T10:00:00Z"}}}"""))
         s.beginActivity("s1", ActivityKind.ACT, "x")
         s.apply(2, j("""{"deleteSurface":{"surfaceId":"s1"}}"""))
-        assertNull(s.activity["s1"]); assertNotNull(s.tappedAt["s1"])
+        assertNull(s.activity["s1"]); assertNotNull(s.tapped["s1"])
     }
 
     @Test fun recomposeAfterTapMarksDone() {
@@ -199,7 +199,7 @@ class SurfaceStoreTest {
         // Recompose delivered as delete + create with a later composedAt and no stamp.
         s.apply(2, j("""{"deleteSurface":{"surfaceId":"s1"}}"""))
         s.apply(3, j("""{"createSurface":{"surfaceId":"s1","catalogId":"c","components":[],"dataModel":{"meta":{"composedAt":"2026-09-04T10:00:41Z"}}}}"""))
-        assertEquals(77L, s.doneAt["s1"]); assertNull(s.tappedAt["s1"])
+        assertEquals(77L, s.done["s1"]?.at); assertNull(s.tapped["s1"])
     }
 
     // --- typed text over a reload of the card ---

@@ -37,11 +37,20 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     private val _surfaces = LinkedHashMap<String, SurfaceState>()
     val surfaces: Map<String, SurfaceState> get() = _surfaces
     var connection: Connection = Connection.CONNECTING
-        set(v) { field = v; changed() }
+        set(v) { field = v; if (v != Connection.LIVE) cardSteps.clear(); changed() }
 
     val activity = HashMap<String, Activity>()
-    val doneAt = HashMap<String, Long>()
-    val tappedAt = HashMap<String, Long>()
+    /** The last work that ended well, and when. */
+    class Done(val at: Long, val work: CardWork)
+    val done = HashMap<String, Done>()
+    /** The agent action that runs, by its stamp: what it is called, when it began, and until when it can bring something. */
+    class Tapped(val label: String, val at: Long, val until: Long)
+    val tapped = HashMap<String, Tapped>()
+    private val problems = HashMap<String, CardWork>()
+    /** The server's word for a failure, and the key of a stamp, that the person has closed or gone on from. */
+    private val dismissed = HashMap<String, List<String>>()
+    private data class CardStep(val kind: String, val label: String)
+    private val cardSteps = HashMap<String, CardStep>()
     val stampSeen = HashMap<String, String>()
 
     /** ISO times by card. Only the list says when a card was made; a card that Nous replaces under its id keeps that time. */
@@ -71,7 +80,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
         val asked = awaited.remove(surfaceId) ?: return   // after a fresh start
         val kept = a?.takeIf { _surfaces[surfaceId].let { it == null || it.nonce == asked.nonce } }
         if (kept != null) keep(surfaceId, kept, asked.nonce)
-        if (asked.gone || kept != null) { _surfaces.remove(surfaceId); activity.remove(surfaceId) }
+        if (asked.gone || kept != null) drop(surfaceId)
         changed()
     }
 
@@ -170,7 +179,10 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
                 title = ext["com_nous_title"]?.let { jsToString(it) } ?: "",
             )
             restoreTyped(id)
-            awaited[id]?.gone = false
+            awaited[id]?.let {
+                it.gone = false
+                if (it.nonce != _surfaces[id]?.nonce && activity[id]?.kind == ActivityKind.SEND) activity.remove(id)   // the press was for the card before
+            }
             if (id in _answeredInChat && answeredNonce[id] != _surfaces[id]?.nonce) { _answered.remove(id); _answeredInChat.remove(id) }
             observe(id, seq)
             changed(); return
@@ -202,11 +214,58 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
             val id = ds["surfaceId"]?.stringOrNull ?: return
             forgetTyped(id)
             awaited[id]?.let { it.gone = true; return }
-            _surfaces.remove(id)
-            // Nothing in flight any more; tappedAt/doneAt stay for the replacement's create.
-            activity.remove(id)
+            drop(id)   // `tapped` and `done` stay for the replacement's create
             changed()
         }
+    }
+
+    private fun drop(id: String) { _surfaces.remove(id); activity.remove(id); cardSteps.remove(id); problems.remove(id) }
+
+    private fun metaOf(id: String) = (_surfaces[id]?.dataModel as? JsonObject)?.get("meta") as? JsonObject
+
+    /** What Nous is doing for the agent action of a card. Only a hint: it has no place in the order of events and never counts as a change of the card. */
+    fun cardStep(event: JsonObject) {
+        val id = event["surfaceId"]?.stringOrNull ?: return
+        val pending = ActivityRules.pendingActionOf(metaOf(id)) ?: return
+        if (event["taskId"]?.stringOrNull != pending.key) return
+        val step = event["step"] as? JsonObject
+        val kind = step?.get("kind")?.stringOrNull; val label = step?.get("label")?.stringOrNull
+        val now = if (kind != null && !label.isNullOrBlank()) CardStep(kind, label) else null
+        if (now == cardSteps[id]) return
+        if (now != null) cardSteps[id] = now else cardSteps.remove(id)
+        changed()
+    }
+
+    /** The one rule for what the bar, the lists and the spoken words say about a card at [now]; null when there is nothing to say. */
+    fun work(id: String, now: Long): CardWork? {
+        val meta = metaOf(id)
+        val running = activity[id]?.takeUnless { it.kind == ActivityKind.SEND && now - it.startedAt < ActivityRules.SEND_DELAY_MS } ?: ActivityRules.pendingActivity(meta, now)
+        if (running != null) {
+            val step = if (running.token == 0L) cardSteps[id] else null
+            return CardWork(running.words, step?.label ?: "Nous is working", "${running.words}. Nous is working", running.startedAt, step?.kind)
+        }
+        val old = dismissed[id].orEmpty()
+        meta?.get("actionError")?.stringOrNull?.takeIf { it.isNotEmpty() && it !in old }?.let { return failure(it) }   // first: every start dismisses the one before, so this is news and says more
+        problems[id]?.let { return it }
+        ActivityRules.pendingActionOf(meta)?.takeIf { it.key !in old }?.let { return noUpdate(it.label) }
+        return done[id]?.takeIf { now - it.at < ActivityRules.DONE_FLASH_MS }?.work
+    }
+
+    /** Whether time alone changes what [work] says: then it is asked every second. */
+    fun counts(id: String, now: Long): Boolean =
+        activity[id] != null || ActivityRules.pendingIsFresh(ActivityRules.pendingActionOf(metaOf(id)), now) || done[id].let { it != null && now - it.at < ActivityRules.DONE_FLASH_MS }
+
+    private fun failure(why: String, refusal: Refusal? = null) = CardWork("Update failed", why, "Update failed. $why", failed = true, refusal = refusal)
+    private fun noUpdate(label: String) = CardWork("No update came", label, "No update came. $label", failed = true)
+    private fun updated(label: String, from: Long) =
+        nowMs().let { Done(it, CardWork("Updated", "$label, ${ActivityRules.formatElapsed(it - from)}", "Updated")) }
+
+    /** The person has read how it ended, or goes on. An action that still runs may yet end without an update. */
+    fun dismissProblem(id: String) {
+        problems.remove(id); done.remove(id)
+        val meta = metaOf(id)
+        dismissed[id] = listOfNotNull(meta?.get("actionError")?.stringOrNull, ActivityRules.pendingActionOf(meta)?.takeUnless { ActivityRules.pendingIsFresh(it, nowMs()) }?.key)
+        changed()
     }
 
     /**
@@ -230,14 +289,18 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
         if (p != null) {
             if (stampSeen[surfaceId] != p.key) {
                 stampSeen[surfaceId] = p.key
+                done.remove(surfaceId); cardSteps.remove(surfaceId); problems.remove(surfaceId); dismissed.remove(surfaceId)
                 if (record?.holdFor == HoldFor.STAMP) endActivity(surfaceId, false)
             }
-            ActivityRules.parseIsoMs(p.at)?.let { tappedAt[surfaceId] = it }
+            ActivityRules.parseIsoMs(p.at)?.let { tapped[surfaceId] = Tapped(p.label, it, it + p.staleMs) }
         } else {
-            val tapped = tappedAt.remove(surfaceId)
-            if (tapped != null) {
+            cardSteps.remove(surfaceId)
+            val was = tapped.remove(surfaceId)
+            if (was != null) {
                 val composedAt = meta?.get("composedAt")?.stringOrNull
-                if (composedAt != null && ActivityRules.recomposedAfter(composedAt, tapped)) doneAt[surfaceId] = nowMs()
+                if (composedAt != null && ActivityRules.recomposedAfter(composedAt, was.at) && !ActivityRules.recomposedAfter(composedAt, was.until)) {
+                    problems.remove(surfaceId); done[surfaceId] = updated(was.label, was.at)
+                }
             }
         }
         settleModelHold(surfaceId)
@@ -254,7 +317,7 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
         for (id in _surfaces.keys.toList()) if (id !in liveIds) {
             val asked = awaited[id]
             if (asked != null) { asked.gone = true; continue }
-            _surfaces.remove(id); surfaceUpto.remove(id); activity.remove(id)
+            drop(id); surfaceUpto.remove(id)
         }
         changed()
     }
@@ -267,12 +330,33 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
         seen = seen.filterTo(HashSet()) { it > seq }
     }
 
-    fun beginActivity(surfaceId: String, kind: ActivityKind, id: String): Long {
+    /** [label] is what the pressed button says. */
+    fun beginActivity(surfaceId: String, kind: ActivityKind, id: String, label: String = ""): Long {
         val token = ++activitySeq
-        activity[surfaceId] = Activity(kind, id, nowMs(), token, stampSeenBefore = stampSeen[surfaceId])
-        doneAt.remove(surfaceId)
-        changed()
+        activity[surfaceId] = Activity(kind, id, nowMs(), token, stampSeenBefore = stampSeen[surfaceId], label = label)
+        dismissProblem(surfaceId)
         return token
+    }
+
+    /** Nous did not take the action, and says [why]. */
+    fun failActivity(surfaceId: String, token: Long, why: String, refusal: Refusal? = null) = endWith(surfaceId, token) { failure(why, refusal) }
+
+    /** What the reply promised has not come in [ActivityRules.HOLD_WAIT_MS]. */
+    fun giveUp(surfaceId: String, token: Long) = endWith(surfaceId, token) { noUpdate(it.words) }
+
+    private fun endWith(surfaceId: String, token: Long, problem: (Activity) -> CardWork) {
+        val a = activity[surfaceId]?.takeIf { it.token == token } ?: return
+        problems[surfaceId] = problem(a)
+        endActivity(surfaceId, false)
+    }
+
+    /** Nous took the press of a plain button and answers [words]. The card has not changed, so they stand where "Updated" would, if the bar was there. The button says them itself to a screen reader. */
+    fun endSend(surfaceId: String, token: Long, words: String) {
+        val a = activity[surfaceId]?.takeIf { it.token == token } ?: return
+        endActivity(surfaceId, false)
+        val now = nowMs()
+        if (now - a.startedAt >= ActivityRules.SEND_DELAY_MS) done[surfaceId] = Done(now, CardWork(words.ifBlank { "Sent to Nous" }, "${a.words}, ${ActivityRules.formatElapsed(now - a.startedAt)}", ""))
+        changed()
     }
 
     fun endActivityIf(surfaceId: String, token: Long, ok: Boolean) {
@@ -302,22 +386,20 @@ class SurfaceStore(private val nowMs: () -> Long = System::currentTimeMillis) {
     }
 
     fun endActivity(surfaceId: String, ok: Boolean) {
-        activity.remove(surfaceId)
-        if (ok) doneAt[surfaceId] = nowMs()
+        val a = activity.remove(surfaceId)
+        if (ok && a != null) done[surfaceId] = updated(a.words, a.startedAt)
         changed()
     }
 
-    fun markDone(surfaceId: String) { doneAt[surfaceId] = nowMs(); changed() }
-
     /** Everything, including transient activity — a fresh start. */
     fun reset() {
-        resync(); activity.clear(); doneAt.clear(); tappedAt.clear(); stampSeen.clear()
+        resync(); activity.clear(); done.clear(); tapped.clear(); stampSeen.clear(); problems.clear(); dismissed.clear()
         _answered.clear(); _answeredInChat.clear(); awaited.clear(); createdAt.clear(); updatedAt.clear(); typed.clear(); changed()
     }
 
     /** control:resync / reconnect: surfaces and cursors restart; in-flight activity (R5) and typed text are KEPT. */
     fun resync() {
-        _surfaces.clear(); lastSeq = 0; seenFloor = 0; seen = HashSet(); surfaceUpto.clear(); changed()
+        _surfaces.clear(); cardSteps.clear(); lastSeq = 0; seenFloor = 0; seen = HashSet(); surfaceUpto.clear(); changed()
     }
 
     /** Feed order: priority desc, then insertion order (stable sort). */

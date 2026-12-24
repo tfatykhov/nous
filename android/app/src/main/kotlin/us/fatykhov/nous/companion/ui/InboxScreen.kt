@@ -136,7 +136,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("Cards", conn, graph.engine.refused)
-        Spoken(list.news)
+        SpokenWork(graph, whole.map { it.surfaceId }, list.news)
         // Read again whenever the window gets the focus back: the owner may come from the system's notification settings.
         val focused = LocalWindowInfo.current.isWindowFocused
         val rings = remember(focused) { graph.push.approvalsRing() }
@@ -152,7 +152,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         for (id in places) key(id) {
                             val answer = answered[id]
-                            if (answer != null) AnsweredHere(id, answer) else whole.firstOrNull { it.surfaceId == id }?.let { NousCard { WholeCard(graph, id, it.nonce) } }
+                            if (answer != null) AnsweredHere(id, answer) else whole.firstOrNull { it.surfaceId == id }?.let { NousCard { WholeCard(graph, id, it.nonce); CardBar(graph, id) } }
                         }
                     }
                 }
@@ -234,7 +234,7 @@ private fun Rows(graph: AppGraph, cards: List<SurfaceState>, open: (String) -> U
                 Text(nameOf(graph, s), style = NousType.appRow, color = LocalNousTheme.current.text, modifier = Modifier.padding(end = 12.dp))
                 // An app says itself when it was made: a tap in it changes the card, not what it shows.
                 val updated = Pointer.get(s.dataModel, "/meta/composedAt")?.stringOrNull ?: graph.store.updatedAt[s.surfaceId]
-                Text(Words.updated(updated), style = NousType.small, color = LocalNousTheme.current.muted)
+                WorkingOr(graph, s.surfaceId) { Text(Words.updated(updated), style = NousType.small, color = LocalNousTheme.current.muted) }
             }
         }
     }
