@@ -525,7 +525,14 @@ class OwnerChat:
 
         if turn.origin == "telegram":
             return ChatDelivery(False, save)
-        screens = Screens(self._screens, turn.steps.computer, view, lambda: not turn.finished)
+
+        def place(previous: str | None) -> str | None:
+            run = turn.steps.computer(previous)
+            if run:
+                self._note_change()  # The live label changes before the first picture arrives.
+            return run
+
+        screens = Screens(self._screens, place, view, lambda: not turn.finished)
         return ChatDelivery(True, save, view, screens)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:

@@ -20,7 +20,7 @@ from test_mcp_client_manager import (  # noqa: F401 -- _restore_mcp_tools: autou
     _settings,
     _tool,
 )
-from test_owner_chat_whole import HEADERS, World, ev
+from test_owner_chat_whole import HEADERS, World, ev, until
 
 from nous.api import chat_screens
 from nous.api.chat_screens import Screens, sweep
@@ -154,6 +154,25 @@ async def ask(w):
     await w.say("Look")
     await w.settled()
     return await items(w)
+
+
+@pytest.mark.parametrize(
+    "images, kind, what", [(True, "computer", "the computer"), (False, "service", "a connected service")]
+)
+async def test_the_live_and_finished_labels_follow_the_picture_decision_even_without_views(make, images, kind, what):
+    w = await make(images=images)
+    w.computer.click = asyncio.Event()
+    await w.say("Look")
+    try:
+        await until(lambda: w.computer.calls)
+        [live] = await items(w, "")
+        assert (live["kind"], live["label"]) == (kind, f"Using {what}")
+        assert "views" not in live
+    finally:
+        w.computer.click.set()
+        await w.settled()
+    [done] = await items(w, "")
+    assert (done["kind"], done["label"]) == (kind, f"Used {what}")
 
 
 async def test_after_a_call_without_a_picture_the_server_asks_once_and_nobody_else_hears_of_it(make):

@@ -283,7 +283,9 @@ answer may come from a cache for a day, so ask with `HEAD` and no cache whether 
 Pictures are taken in replies to the app and the web page, not to Telegram: one after an action, at most one a second
 and 40 a run, only while every page and frame in the tab is on the run's allowed addresses. A run can have none.
 
-**A computer it uses** through an [external MCP server](agent-tools.md). A step of `kind` `service` then carries
+**A computer it uses** through an [external MCP server](agent-tools.md). A step of `kind` `computer` says
+“Using the computer” or “Used the computer”, including for clients without `views=1`. Other connected services keep
+the `service` kind. With `views=1` a computer step can carry
 `"views": [{"run": "screen-0123456789ab", "count": 3, "source": "computer", "width": 1568, "height": 882}]`.
 `width` and `height` are those of the entry's first picture, and are not there before it. `count` is 0 from the start of
 the first call until the first picture is there, so keep a place for it; an ended reply has no entry with 0. Pictures

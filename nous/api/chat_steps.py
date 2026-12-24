@@ -33,6 +33,7 @@ _WORDS = {
     "card": ("Building a card", "Built a card", ("compose_surface", "push_surface", "ask_with_card")),
     "send": ("Sending a file", "Sent a file", ("send_file",)),
     "helper": ("Waiting for a helper task", "Waited for a helper task", ("spawn_sync", "spawn_task")),
+    "computer": ("Using the computer", "Used the computer", ()),
     "service": ("Using a connected service", "Used a connected service", ()),
     "other": ("Using a tool", "Used a tool", ()),
 }
@@ -167,13 +168,15 @@ class Steps:
 
     def computer(self, run: str | None) -> str | None:
         """The running step uses a computer whose last pictures are ``run``. The run its pictures go to: the same one,
-        moved to this step, while only connected services were used since, so they share one row. Else a new one. It
+        moved to this step while only computer calls have run since, so they share one row. Else a new one. It
         counts 0 pictures at first, which keeps their place."""
         step = self.running
         if not step or step.kind != "service":
             return run
+        # Screens.begin is reached only for calls that may show the computer in this turn.
+        step.kind = "computer"
         for item in reversed(self.items):
-            if item.kind not in ("think", "service"):
+            if item.kind not in ("think", "computer"):
                 break
             for seen in item.views:
                 if seen["run"] == run:
