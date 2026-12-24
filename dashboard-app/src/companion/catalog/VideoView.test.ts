@@ -156,21 +156,26 @@ describe('VideoView', () => {
     expect(container.querySelector('video, iframe, img, source')).toBeNull();
     const button = container.querySelector('button')!;
     expect(button.getAttribute('type')).toBe('button');
-    expect(button.textContent!.trim()).toBe('Show video from cdn.example.com and img.example.org');
+    expect(button.textContent!.trim()).toBe('Play video from cdn.example.com and img.example.org');
     await fireEvent.click(button);
     expect(container.querySelector('button')).toBeNull();
     expect(container.querySelector('video')!.getAttribute('poster')).toBe('https://img.example.org/p.jpg');
   });
 
-  it('an embed names the host it contacts, not the address in the card', () => {
+  it('an embed names the video provider', () => {
     const { container } = renderVideo({ url: 'https://youtu.be/dQw4w9WgXcQ' });
-    expect(container.querySelector('button')!.textContent!.trim()).toBe('Show video from www.youtube-nocookie.com');
+    expect(container.querySelector('button')!.textContent!.trim()).toBe('Play video from YouTube');
+  });
+
+  it('uses the actual host for a direct clip even when the host also serves embeds', () => {
+    const { container } = renderVideo({ url: 'https://player.vimeo.com/trip.mp4' });
+    expect(container.querySelector('button')!.textContent!.trim()).toBe('Play video from player.vimeo.com');
   });
 
   it('an own-address clip with a foreign poster still asks, and names only the poster host', () => {
     const { container } = renderVideo({ url: '/dashboard/v2/trip/a.mp4', posterUrl: 'https://img.example.org/p.jpg' });
     expect(container.querySelector('video')).toBeNull();
-    expect(container.querySelector('button')!.textContent!.trim()).toBe('Show video from img.example.org');
+    expect(container.querySelector('button')!.textContent!.trim()).toBe('Play video from img.example.org');
   });
 
   it('a new address asks again; the press is not kept', async () => {

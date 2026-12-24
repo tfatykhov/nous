@@ -121,7 +121,7 @@
     width: min(100%, 28rem);
     box-sizing: border-box;
     padding: 1rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--muted);
     border-radius: var(--radius);
     overflow-wrap: anywhere;
   }

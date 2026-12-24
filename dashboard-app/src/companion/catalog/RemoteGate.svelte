@@ -11,6 +11,7 @@
   let {
     what,
     hosts,
+    provider,
     key,
     size,
     about = '',
@@ -19,6 +20,7 @@
   }: {
     what: 'picture' | 'video';
     hosts: readonly string[];
+    provider?: 'youtube' | 'vimeo';
     key: string;
     /** The content's own size class, so the button holds the space it will fill. */
     size: string;
@@ -30,7 +32,8 @@
 
   let shownFor = $state('');
   const shown = $derived(hosts.length === 0 || shownFor === key);
-  const label = $derived(`Show ${what} from ${hosts.join(' and ')}`);
+  const site = $derived(provider === 'youtube' ? 'YouTube' : provider === 'vimeo' ? 'Vimeo' : hosts.join(' and '));
+  const label = $derived(what === 'video' ? `Play video from ${site}` : `Show picture from ${site}`);
   const small = $derived(size === 'icon' || size === 'avatar' || size === 'smallFeature');
   const focusAfterPress: Attachment<HTMLElement> = (node) => {
     if (untrack(() => shownFor === key)) node.focus();

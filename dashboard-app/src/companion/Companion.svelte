@@ -15,7 +15,7 @@
   import { store } from './store.svelte';
   import { transport } from './transport';
 
-  type View = { view: 'feed' } | { view: 'chat' } | { view: 'updates'; id?: number } | { view: 'surface'; id: string };
+  type View = { view: 'feed' } | { view: 'chat'; earlier?: string } | { view: 'updates'; id?: number } | { view: 'surface'; id: string };
 
   function parseHash(): View {
     const h = location.hash;
@@ -26,6 +26,8 @@
     if (m) return { view: 'surface', id: decodeURIComponent(m[1]) };
     const update = /^#\/updates(?:\/(\d+))?$/.exec(h);
     if (update) return { view: 'updates', id: update[1] ? Number(update[1]) : undefined };
+    const earlier = /^#\/chat\/earlier(?:\/([a-zA-Z0-9_-]+))?$/.exec(h);
+    if (earlier) return { view: 'chat', earlier: earlier[1] ?? '' };
     if (h === '#/chat') return { view: 'chat' };
     return { view: 'feed' };
   }
@@ -302,7 +304,8 @@
   const raised = $derived(feed.filter((s) => kindOf(s.surfaceId) !== 'micro_app'));
   // One surface needs no list: the first screen already shows it in full.
   const showingUpdates = $derived(route.view === 'updates');
-  const hasList = $derived(feed.length > 1 && !showingUpdates);
+  const earlier = $derived(route.view === 'chat' ? route.earlier : undefined);
+  const hasList = $derived(feed.length > 1 && !showingUpdates && earlier === undefined);
   // What Nous sees stands beside the chat from the width of the chat (720px), the picture (420px) and the space around.
   // While Updates takes that room, it stands under its step.
   let width = $state(0);
@@ -487,7 +490,7 @@
   {#if wide && route.view === 'updates' && store.connection !== 'refused'}
     <aside class="reports" aria-label="Background work"><Updates id={route.id} /></aside>
   {/if}
-  <div class="shell" class:chatting={route.view === 'chat' || (wide && showingUpdates)} class:roomy inert={drawerUp ? true : undefined}>
+  <div class="shell" class:chatting={route.view === 'chat' || (wide && showingUpdates)} class:roomy={roomy && earlier === undefined} class:history={earlier !== undefined} inert={drawerUp ? true : undefined}>
     <InstallPrompt />
 
     <main>
@@ -500,7 +503,7 @@
         </p>
         <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
       {:else if route.view === 'chat' || (wide && showingUpdates)}
-        <Chat {card} {roomy} />
+        <Chat {card} {roomy} {earlier} />
       {:else if route.view === 'updates'}
         <Updates id={route.id} />
       {:else if route.view === 'surface'}
@@ -608,6 +611,7 @@
     flex-direction: column;
     gap: 1rem;
   }
+  .shell.history { max-width: 1120px; }
   .shell.chatting {
     padding-bottom: 0; /* the field stands at the very end and keeps the safe area itself */
   }

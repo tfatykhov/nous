@@ -1,8 +1,8 @@
 # Companion chat: the client format
 
 For someone who writes a client (web or Android) for the owner's chat. The owner's private Telegram chat and the
-companion app are one conversation: both read and write the same messages. Server code: `nous/api/owner_chat.py`;
-the routes are in [rest-api.md](rest-api.md) (`/conversation/*`).
+companion app share the same sessions. The server handles these reads in `nous/api/owner_chat.py` and
+`nous/api/chat_history.py`. See the routes in [rest-api.md](rest-api.md) (`/conversation/*`).
 
 ## The switch
 
@@ -223,7 +223,9 @@ text. It rejects private IP literals, single-label names, localhost and names un
 can differ.
 
 Wait for a separate press on each item before making any request, including for a thumbnail. Ask again on reload.
-The [shared examples](../../tests/fixtures/chat/web-media.json) give the button host and the actual destination.
+The [shared examples](../../tests/fixtures/chat/web-media.json) give the request host and actual destination.
+For embedded players the web button says “Play video from YouTube” or “Play video from Vimeo”.
+For direct video and picture addresses, keep the host in the button label.
 YouTube and Vimeo use the same fixed embeds as the companion video view. Direct MP4 and WebM clips play in the
 reply. A picture can open in the large viewer. For an unsupported video (`src` is null) or a failed load, offer
 a link to the original site in a new tab with `rel="noopener noreferrer"`.
@@ -329,12 +331,34 @@ warning in the log.
 
 `GET /conversation/messages` with `before`, `after` (a message id), `limit` and `seen`. `limit` of 0 or below counts
 as 1; above 100 counts as 100. An id or limit that is not a whole number, or beyond 64 bits, is 400 `BAD_REQUEST`.
-Answer: `{"rev", "reset", "more", "open_surfaces", "messages"}`. Without `after` the messages are the newest page (or those below
+Each answer includes `{"rev", "start", "reset", "more", "open_surfaces", "messages"}`. Without `after` the messages are the newest page (or those below
 `before`), oldest first. With `after` they are the oldest messages above it, in rising order, up to `limit`; `more`
 true means there are further ones.
 
 Ids become visible in rising order: a client that has seen an id never misses a lower one that appears later, so the
 highest id you hold is a safe place to read on from.
+
+### Current conversation
+
+Every page carries `start`, the first message ID of the newest session, even when the page contains older
+messages. When New chat has no turn after it, `start` is the visible marker ID. A repeated New chat may
+only record an invisible receipt and leaves that boundary alone. Before any conversation or marker, `start`
+is zero. Result links never move it. The server still sends the same messages to older clients.
+
+Match delivery receipts on each page, then discard held messages below `start`. Keep the marker as a
+polling cursor and hide it from the reader. Show result links after the boundary. Stop loading backwards
+as soon as the first held ID reaches `start`, even if `more` is true. Ignore an older request that crosses a
+change of boundary. Keep the draft, pending messages and attachments separate from these received rows.
+
+New chat shows the empty screen at once when the marker arrives. A reply in the old session keeps running.
+An idle timeout alone leaves the last conversation visible until the first turn of the next session arrives
+from any device, including Telegram. Never set a local timer to clear the screen.
+
+Before discarding older rows, keep the ID, session and Telegram origin of each running reply. Include
+these IDs when computing the lowest running ID for polling. Clear each reference when its own reply
+ends. Show one notice above the field with Show linking to that session in Earlier. Offer Stop by reply
+ID only for a reply started by the companion or a phone, even when Telegram started the new chat.
+A fresh page can miss an older running reply outside its newest page. No extra lookup is needed.
 
 The loop, while the chat is on the screen:
 
@@ -364,6 +388,7 @@ The loop, while the chat is on the screen:
 ```
 take(page): if page.reset: held = {}
             held = merge(held, page)
+            held = keep rows with id >= page.start
 
 held = {}; seen = none                                                # both are kept while the chat is off the screen
 while on_screen:
@@ -381,6 +406,37 @@ while on_screen:
 Older messages: `GET` with `before` = the lowest `id` you hold; `more` true means that still older ones exist. If such
 a page brings a message that is `running`, end the read under way and leave `seen` out until a read succeeds (`after` as
 in step 2). If a `reset` emptied your list after you asked for the page, throw the page away.
+
+### Earlier conversations
+
+These reads use the same authentication, chat permission and switch as the live chat. Use the device's
+IANA time zone for `tz`, for example `America/New_York`, and group rows by the local date of `at`. Keep
+date strings as calendar days. A day runs from local midnight to the next local midnight, including when
+the clocks change. A conversation that crosses midnight belongs to its first day.
+
+- `GET /conversation/earlier?tz=America%2FNew_York` returns `{"conversations": [...], "more": false}`.
+  Each item has `session` (string), `first` (first message ID), `at` (timestamp with offset), `messages`
+  (count of owner and assistant messages), `title` and `telegram` (whether the first message came from
+  Telegram). The title comes from the episode, the first owner's words on one line up to 80 characters,
+  or “Conversation”. The current session is excluded. After New chat the previous session is immediately
+  available here. Items are newest first. While `more` is true append a page with `before` equal to the
+  last item's `first`. The default `limit` is 30, clamped to 1 through 100. Optional `from` and `to` are
+  inclusive YYYY-MM-DD dates. A single day uses the same date for both. Last 7 days includes today.
+- `GET /conversation/days?tz=America%2FNew_York&month=2026-03` returns a count by local date, for example
+  `{"days":{"2026-03-08":2}}`. Only dates with earlier conversations appear. Enable those dates in the
+  month picker and allow a single date or both endpoints. Invalid dates, month, time zone, reversed
+  ranges and invalid numeric parameters return 400 `BAD_REQUEST`.
+- `GET /conversation/messages?session=<id>` reads a snapshot of that session. Send the usual part options
+  (`tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1`) and use `before` and `limit` as above
+  for messages. Unknown sessions give an empty page. This read never waits, even with `after` and `seen`.
+  Keep it separate from the live loop. Its `start` still describes the current chat, so do not trim this
+  snapshot using it or change the live cursor, unread count or pending messages.
+
+Place Earlier next to New chat. Show the list and reader side by side on wide screens and one at a time
+on phones. Back returns through the list to the previous place in chat. Render message content, steps and
+Copy with no composer or Stop action. For an open quick question show its title and “Not answered”.
+For a live approval show its title and “Open in Cards” leading to the card. Reading sends no answer or
+read receipt and cannot resume a session. Clear history with chat when permission ends.
 
 ## Updates
 
