@@ -1,10 +1,12 @@
 <script lang="ts">
-  // F127: a fenced block of a chat reply, words to use elsewhere or code, with its Copy button. The reader
-  // (markdown.ts) says which of the two it is.
+  // A quote keeps its formatting until the clipboard fallback needs the plain words.
   // `open`: it is still being written, so nobody copies half a draft.
+  import { tick, type Snippet } from 'svelte';
   import { ALIGNED } from './markdown';
 
-  let { value, lang = '', text = false, open = false }: { value: string; lang?: string; text?: boolean; open?: boolean } = $props();
+  let { value, lang = '', text = false, open = false, children }: {
+    value: string; lang?: string; text?: boolean; open?: boolean; children?: Snippet;
+  } = $props();
 
   let body: HTMLElement | null = $state(null);
   let copied = $state(false);
@@ -21,28 +23,34 @@
     } catch {
       // The clipboard needs a secure context, and the LAN host serves plain http: select the text instead.
       copied = false;
-      getSelection()?.selectAllChildren(body!);
       note = 'Selected. Copy it with the keyboard or the menu.';
+      await tick();
+      if (body) getSelection()?.selectAllChildren(body);
     }
     clearTimeout(timer); // of a second press that came while the first one waited
     timer = window.setTimeout(() => ((copied = false), (note = '')), copied ? 2000 : 8000);
   }
 </script>
 
-<div class="block" class:text class:aligned={ALIGNED.test(value)}>
+<div class={children ? 'quoted' : 'block'} class:text class:aligned={!children && ALIGNED.test(value)}>
   <div class="head">
     <span class="lang">{note || (text ? '' : lang)}</span>
     <button type="button" aria-disabled={open} onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
   </div>
-  <!-- One line: a <pre> shows every space of its markup. -->
-  <!-- prettier-ignore -->
-  <pre bind:this={body} dir={text ? 'auto' : undefined}>{#if text}{value}{:else}<code>{value}</code>{/if}</pre>
+  {#if children && !note}
+    {@render children()}
+  {:else}
+    <!-- prettier-ignore -->
+    <pre bind:this={body} dir={text ? 'auto' : undefined}>{#if text}{value}{:else}<code>{value}</code>{/if}</pre>
+  {/if}
   <span class="sr" role="status">{copied ? 'Copied' : note}</span>
 </div>
 
 <style>
+  .block, .quoted { position: relative; }
+  .quoted { display: flex; flex-direction: column; gap: 0.5rem; }
+  .quoted pre { padding: 0; }
   .block {
-    position: relative; /* holds .sr */
     min-width: 0;
     background: var(--surface-hover);
     border-radius: var(--radius-md);

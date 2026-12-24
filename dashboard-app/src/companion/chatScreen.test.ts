@@ -905,6 +905,35 @@ describe('Copy on a block of a reply', () => {
     Reflect.deleteProperty(navigator, 'clipboard'); // jsdom has none
   });
 
+  for (const { markdown, copy } of fixture('quotes.json')) {
+    it('copies a whole quote once as plain text: ' + copy, async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      const { container } = await show([message({ parts: [{ type: 'text', text: markdown }] })]);
+      const quote = container.querySelector('blockquote')!;
+      expect(quote.querySelectorAll('button')).toHaveLength(1);
+      expect(quote.querySelector('pre')).toBeNull();
+      await fireEvent.click(button('Copy'));
+      expect(writeText).toHaveBeenCalledWith(copy);
+      expect(button('Copied')).toBeTruthy();
+    });
+  }
+
+  it('only the open quote waits and the clipboard fallback selects plain words with addresses', async () => {
+    const text = '> First.\n\n> [Meet](https://example.org) **here**.\n';
+    const { container } = await show([running('writing', { parts: [{ type: 'text', text }] })]);
+    const [ready, growing] = [...container.querySelectorAll('blockquote button')];
+    expect(ready.getAttribute('aria-disabled')).toBe('false');
+    expect(growing.getAttribute('aria-disabled')).toBe('true');
+    await fireEvent.click(growing);
+    expect(container.textContent).not.toContain('Selected.');
+    chat.messages[0].status = 'done';
+    await tick();
+    await fireEvent.click(growing);
+    await tick();
+    expect(getSelection()?.toString()).toBe('Meet (https://example.org) here.');
+  });
+
   it('copies the exact words, says so for two seconds and names the language of code', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -1113,9 +1142,24 @@ describe('outgoing chat files', () => {
       } else if (part.type === 'video') {
         const video = container.querySelector('video')!;
         expect(video.getAttribute('src')).toBe(path);
-        expect(video.getAttribute('aria-label')).toBe(description);
-        expect(video.controls && video.playsInline && !video.autoplay).toBe(true);
-        expect(video.preload).toBe('metadata');
+        expect(video.playsInline && !video.autoplay).toBe(true);
+        if (part.preview) {
+          expect(video.getAttribute('poster')).toBe(path + '?preview=1');
+          expect(video.preload).toBe('none');
+          const label = description + ', 1 minute 24 seconds';
+          expect(video.getAttribute('aria-label')).toBe(label);
+          const play = button('Play ' + label);
+          expect(play.textContent).toContain('1:24');
+          video.play = vi.fn().mockResolvedValue(undefined);
+          await fireEvent.click(play);
+          expect(video.play).toHaveBeenCalledOnce();
+          expect(container.contains(play)).toBe(false);
+        } else {
+          expect(video.getAttribute('aria-label')).toBe(description);
+          expect(video.hasAttribute('poster')).toBe(false);
+          expect(video.preload).toBe('metadata');
+        }
+        expect(video.controls).toBe(true);
         expect(video.style.aspectRatio).toBe(part.width ? '640 / 480' : '16 / 9');
         expect(screen.getByText(description)).toBeTruthy();
         expect(screen.getByRole('link', { name: 'Save' }).getAttribute('href')).toBe(path + '?download=1');

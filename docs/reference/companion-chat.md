@@ -102,6 +102,8 @@ Markdown: show it as it was typed.
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
 A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the
 start, and a single line that is only a figure (`> 100`, `> 5 %`). Only the chat has quotes: on a card `>` stays as written.
+[Copy on the outer quote](../../tests/fixtures/chat/quotes.json) waits for it to finish and copies plain text
+with paragraph breaks, list items on separate lines and link addresses after their labels.
 
 **Text blocks.** A code block is words to use elsewhere, such as a drafted message, when its language is `text`, `txt`,
 `plain`, `plaintext`, `markdown`, `md` or `email`, or when it has none and a line is longer than 80 characters. A tab, a
@@ -124,8 +126,14 @@ in its place. Without `files=1`, the owner's message stays one text part with a 
 
 The `id` is a random UUID string. Use `name` for display and `size` in bytes for the size label. `media_type`
 comes from the bytes. Use the caption for the description, or the name when the caption is null. Reserve the
-picture's width and height in pixels. For a video with null dimensions reserve 16:9 and use the browser's controls.
-Documents have null dimensions. See the [shared cases](../../tests/fixtures/chat/files.json).
+picture's width and height in pixels. Documents have null dimensions.
+
+A video can also have `"preview": true` and `"seconds": 84`. Its dimensions describe the video after rotation.
+Reserve that shape, show the duration as 1:24 and read it as “1 minute 24 seconds”. Use
+`GET /conversation/files/{id}?preview=1` with the same proof to fetch the JPEG poster, at most 1280 pixels
+on either side. Wait for Play before fetching the video. A missing preview returns 404 and does not mean
+the video is gone. Without a preview, use the original video with native controls and reserve 16:9 if the
+dimensions are unknown. See the [shared cases](../../tests/fixtures/chat/files.json).
 
 Fetch `GET /conversation/files/{id}` with the same proof as for messages. Chat must be on. PNG, JPEG, GIF,
 WebP, MP4 and WebM open inline. Byte ranges allow seeking. Use `?download=1` to save a copy. Downloads always
@@ -136,8 +144,10 @@ An unknown, expired or other agent's file returns 404. Show “No longer kept”
 Migration 163 adds `heart.chat_files`. The `nous` service stores immutable copies under their ids in
 `/var/lib/nous/chat-files` on the private `nous-chat-files` volume. Keep this volume with the database when
 moving the installation. The daily message sweep removes copies after 365 days and trims each agent's files
-oldest first to 2 GiB, skipping running replies. It gives unmatched rows and files a day before removal. It leaves
-the volume's `screens` folder alone, which holds [pictures of a computer](#pictures-of-what-nous-sees).
+oldest first to 2 GiB, skipping running replies. It also makes previews for older videos. The JPEG beside
+each video counts toward the limit and goes away with the video. The file size in chat still describes
+only the original. The sweep gives unmatched rows and files a day before removal.
+The separate `screens` directory holds [pictures of a computer](#pictures-of-what-nous-sees) and has its own retention.
 
 ### Uploading
 

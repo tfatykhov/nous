@@ -447,7 +447,10 @@ class OwnerChat:
                 row = await asyncio.to_thread(
                     self.files.prepare, turn.id, _clean(name), data, _clean(caption) if caption else None
                 )
-                if not turn.finished and await self._save(turn, "running", file=row):
+                seconds = None
+                if row.media_type in chat_files.VIDEOS:
+                    seconds = await asyncio.to_thread(self.files.preview, row)
+                if not turn.finished and await self._save(turn, "running", file=row, seconds=seconds):
                     turn.file_shown = turn.new_paragraph = True
                     self._note_change()
                     return str(row.id)
@@ -571,13 +574,13 @@ class OwnerChat:
             self._turns.pop(turn.id, None)
             self._note_change()
 
-    async def _save(self, turn: Turn, status: str, *, file: ChatFile | None = None) -> bool:
+    async def _save(self, turn: Turn, status: str, *, file: ChatFile | None = None, seconds: int | None = None) -> bool:
         parts = [{**p, "text": _clean(p["text"])} if p["type"] == "text" else p for p in turn.parts]
         try:
             async with self._db.session() as s:
                 if file is not None:
                     s.add(file)
-                    parts.append(chat_files.part(file))
+                    parts.append(chat_files.part(file, seconds))
                 await s.execute(
                     update(ChatMessage)
                     .where(self._mine, ChatMessage.id == turn.id)
@@ -1096,7 +1099,11 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         return JSONResponse(saved, status_code=201)
 
     async def file(request: Request) -> Response:
-        return await chat.files.serve(request.path_params["id"], request.query_params.get("download") == "1")
+        return await chat.files.serve(
+            request.path_params["id"],
+            request.query_params.get("download") == "1",
+            preview=request.query_params.get("preview") == "1",
+        )
 
     async def view(request: Request) -> Response:
         return await chat.view(request.path_params["run_id"], request.path_params["n"])
