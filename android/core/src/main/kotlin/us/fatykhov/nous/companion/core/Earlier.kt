@@ -91,8 +91,9 @@ class Earlier(
         changed()
     }
 
+    /** What Nous refuses to show again is not shown from before either. */
     private suspend fun <R : Any> ask(path: String, parse: (JsonObject) -> R): R? =
-        askJson(parsing, refused) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
+        askJson(parsing, { list.drop(); reader.drop(); counts = null; refused() }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
 
     private fun conversation(o: JsonObject) = Conversation(
         o.text("session"), o.getValue("first").jsonPrimitive.long, o.text("at"), o.getValue("messages").jsonPrimitive.int, o.text("title"), o.getValue("telegram").jsonPrimitive.boolean,
@@ -143,9 +144,12 @@ class Earlier(
             }
         }
 
+        internal fun drop() { rows = emptyList(); more = false }
+
         internal fun clear() {
             job?.cancel()
-            rows = emptyList(); more = false; loading = true; failed = false; path = ""
+            drop()
+            loading = true; failed = false; path = ""
         }
     }
 }

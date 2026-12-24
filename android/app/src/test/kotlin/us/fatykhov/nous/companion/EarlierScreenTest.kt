@@ -82,6 +82,7 @@ class EarlierScreenTest {
     @Volatile private var reply: String? = null
     @Volatile private var origin = "phone"
     @Volatile private var fresh = false
+    @Volatile private var denied = false
     private fun now() = if (fresh) listOf(message(5, "new", null)) else
         listOfNotNull(reply?.let { message(2, "assistant", "old", text("Here is"), status = it, origin = origin) }) + message(3, "user", "now", text("Hello there")) + message(4, "assistant", "now", text("Hi, how can I help?"))
     private fun json(body: String) = MockResponse.Builder().code(200).body(body).build()
@@ -91,6 +92,7 @@ class EarlierScreenTest {
                 val path = request.target
                 asked += request.method + " " + path
                 return when {
+                    denied && path.startsWith("/conversation") -> MockResponse.Builder().code(403).body("""{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"This device may not chat."}}""").build()
                     path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
                     path.startsWith("/conversation/days") -> json("""{"days":{"$today":1}}""")
                     path.startsWith("/conversation/messages?session=older") -> json("""{"rev":"r","start":3,"reset":false,"more":${"after=0" in path},"messages":${if ("after=0" in path) (101..160).map { message(it, "assistant", "older", text("Line $it")) } else listOf(message(161, "assistant", "older", text("The last line")))}}""")
@@ -215,6 +217,18 @@ class EarlierScreenTest {
         wait("an empty chat") { graph.chat.start == 5L && !there("Hi, how can I help?") }
         assertFalse("no line for it", rule.onAllNodesWithText("New chat", substring = true).fetchSemanticsNodes().size > 1)
         rule.onNodeWithText("New chat").assertIsNotEnabled()
+    }
+
+    @Test fun without_the_permission_nothing_is_left_and_a_check_brings_it_back() {
+        start(Route.Earlier("old"))
+        wait("its messages") { there("Here is a plan.") }
+        denied = true
+        wait("the notice") { there("Check again") }
+        assertEquals(ChatState.NOT_ALLOWED, graph.chat.state)
+        assertFalse(there("Here is a plan."))
+        denied = false
+        press("Check again")
+        wait("its messages again") { there("Here is a plan.") }
     }
 
     @Test fun a_reply_for_telegram_has_no_stop_and_history_goes_with_the_permission() {

@@ -212,7 +212,8 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
         if (wide) Rail(graph, marked, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { if (own && it == Route.Inbox) live?.toStep(); navigate(it) }
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
-            if (!alone && chat && (reading || !two && (route == Route.Updates || route is Route.Report || route is Route.Earlier))) AskForTheChat(graph, again = false)
+            // Without a chat too, or "Check again" there would ask nothing; where two panes fit, the line above does it then.
+            if (!alone && (reading || !two && (chat || layout != WindowLayout.TWO_PANES) && (route == Route.Updates || route is Route.Report || route is Route.Earlier))) AskForTheChat(graph, again = false)
             val direction = LocalLayoutDirection.current; val end = covered.only(WindowInsetsSides.End)
             val room = maxWidth - with(LocalDensity.current) { (end.getLeft(this, direction) + end.getRight(this, direction)).toDp() }
             // The place under the finger. It is kept as a share only when the finger lets go; another window begins without it.

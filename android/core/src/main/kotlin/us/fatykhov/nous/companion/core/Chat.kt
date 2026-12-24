@@ -180,8 +180,10 @@ class Chat(
     var start: Long? = null; private set
     /** The messages to show: with a [start] a New chat is an empty list, without one it is a line between two conversations. */
     val shown: List<ChatMessage> get() = if (start == null) messages else messages.filter { it.role != "new" }
-    /** The replies from before [start] that still run. */
+    /** The replies from before [start] that still run. The first is being written, the others wait for it. */
     var previous: List<ChatMessage> = emptyList(); private set
+    /** As far as the way to [start] was read while nothing after it is held yet. */
+    private var passed: Long? = null
     var state = ChatState.LOADING; private set
     /** The server's sentence to an answer that ended the reading, to be shown as it is; null when it gave none. */
     var reason: String? = null; private set
@@ -365,7 +367,7 @@ class Chat(
 
     /** Stops the reply that is being written at the moment of the tap, or this one of the [previous]. A lost Stop goes to the same reply again. */
     fun stop(earlier: ChatMessage? = null) {
-        if (stopping != null || earlier == null && nowMs() in stopFrom - SECOND_TAP_MS until stopFrom) return
+        if (stopping != null || nowMs() in stopFrom - SECOND_TAP_MS until stopFrom) return
         val id = (earlier ?: beingWritten())?.id ?: return
         stopping = id
         changed()
@@ -628,7 +630,7 @@ class Chat(
             hold(page.messages.take(1).filter { it.id == id && !page.reset && messages.any { held -> held.id == id } }, page.start)
             say(ChatState.LIVE)
         }
-        val after = (previous + messages).filter { it.running }.minOfOrNull { it.id - 1 } ?: messages.lastOrNull()?.id ?: start?.let { it - 1 } ?: 0
+        val after = (previous + messages).filter { it.running }.minOfOrNull { it.id - 1 } ?: messages.lastOrNull()?.id ?: passed ?: 0
         // `seen` says nothing about what lies below the `after` it came with. After a read without an answer it
         // is left out once, so that this one is answered at once and not only when there is news.
         val since = seen?.takeIf { after >= seenAfter && state == ChatState.LIVE }?.let { "&seen=" + encodeURIComponent(it) } ?: ""
@@ -649,7 +651,7 @@ class Chat(
 
     private fun hold(new: List<ChatMessage>, start: Long? = null, complete: Boolean = false) {
         val held = messages.associateBy { it.id }
-        val written = beingWritten()?.id
+        val written = beingWritten()?.id; val before = previous.firstOrNull()?.id
         for (m in new) {
             for (part in m.parts) if (part is ChatPart.Card && part.card.state != "open") learn(part.card.id, part.card.state, part.card.answer)
             // The read that brings the owner's answer need not bring the card again.
@@ -659,7 +661,7 @@ class Chat(
         settle(complete)   // also by what goes in the next line
         if (start != null) beginAt(start)
         // Stop now means another reply than a moment ago: a tap that was on its way was not meant for this one.
-        if (written != null && beingWritten()?.id != written) stopFrom = nowMs() + SECOND_TAP_MS
+        if (written != null && beingWritten()?.id != written || before != null && previous.firstOrNull()?.id != before) stopFrom = nowMs() + SECOND_TAP_MS
         if ((previous + messages).none { it.id == stopping && it.running }) endStop()
     }
 
@@ -669,7 +671,7 @@ class Chat(
         start = id
         val (gone, left) = messages.partition { it.id < id }
         previous = (previous + gone).associateBy { it.id }.values.filter { it.running && it.role == "assistant" && it.session != null }
-        if (gone.isNotEmpty()) messages = left
+        if (gone.isNotEmpty()) { messages = left; passed = gone.last().id }
         if (gone.isNotEmpty() || left.firstOrNull()?.id == id) hasOlder = false
     }
 
@@ -682,6 +684,7 @@ class Chat(
         messages = emptyList()
         previous = emptyList()
         start = null
+        passed = null
         seen = null
     }
 

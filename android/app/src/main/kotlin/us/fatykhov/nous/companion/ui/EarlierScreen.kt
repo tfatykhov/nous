@@ -156,10 +156,12 @@ private fun Calendar(graph: AppGraph, today: LocalDate, show: (Days) -> Unit) {
     val chosen = from?.let { a -> to?.let { b -> Days(minOf(a, b), maxOf(a, b)) } }
     fun press(day: LocalDate) { if (!ending) from = day; to = day; ending = !ending }
     NousCard(gap = 8.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton("Previous", spoken = "Previous month") { month = month.minusMonths(1) }
-            Text(month.format(MONTH), Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.group, color = t.text, textAlign = TextAlign.Center)
-            TextButton("Next", enabled = month < YearMonth.from(today), spoken = "Next month") { month = month.plusMonths(1) }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {   // large letters take two lines
+            Text(month.format(MONTH), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.group, color = t.text)
+            Row {
+                TextButton("Previous", spoken = "Previous month") { month = month.minusMonths(1) }
+                TextButton("Next", enabled = month < YearMonth.from(today), spoken = "Next month") { month = month.plusMonths(1) }
+            }
         }
         if (graph.earlier.countsFailed) {
             Text("Could not load the calendar.", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = t.crit)

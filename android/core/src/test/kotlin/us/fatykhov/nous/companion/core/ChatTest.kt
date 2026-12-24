@@ -1594,6 +1594,7 @@ class ChatTest {
         server.answer("$LIST?after=1&seen=b", from(4, "c", old, row(3, "new", null), row(4, "user", "s2"), row(5, "assistant", "s2", "running"))); runCurrent()
         assertEquals(listOf(4L, 5L), chat.ids)
         // Each reply has its own Stop.
+        advanceTimeBy(501)
         assertEquals(ChatButton.STOP, chat.button)
         chat.stop(chat.previous.single()); runCurrent()
         assertEquals(stopOf(2), server.log.last())
@@ -1616,9 +1617,26 @@ class ChatTest {
         server.answer("$LIST?after=4", null); runCurrent()
         assertEquals(emptyList(), chat.ids)
         assertEquals(emptyList(), chat.entries, "Nous has it, although it is not shown here")
-        server.answer("$LIST?after=8", from(9, "c", row(9, "user", "s2"), row(10, "assistant", "s2"))); advanceTimeBy(1_001); runCurrent()
+        // Not from the beginning of the new conversation: what lies between can be a reply that still runs.
+        server.answer("$LIST?after=4", from(9, "c", row(8, "assistant", "s1", "running"), row(9, "user", "s2"), row(10, "assistant", "s2"))); advanceTimeBy(1_001); runCurrent()
         assertEquals(listOf(9L, 10L), chat.ids)
+        assertEquals(listOf(8L), chat.previous.map { it.id })
         assertFalse(chat.hasOlder)
+    }
+
+    @Test fun a_second_stop_for_the_previous_conversation_does_not_reach_its_next_reply() = runTest {
+        val first = row(2, "assistant", "s1", "running"); val next = row(4, "assistant", "s1", "running")
+        val server = ChatServer(LIST to from(5, "a", row(1, "user", "s1"), first, row(3, "user", "s1"), next, row(5, "new", null)))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        assertEquals(listOf(2L, 4L), chat.previous.map { it.id })
+        chat.stop(chat.previous.first()); runCurrent()
+        server.answer("$LIST?after=1&seen=a", from(5, "b", row(2, "assistant", "s1", "stopped"), row(3, "user", "s1"), next, row(5, "new", null))); runCurrent()
+        assertEquals(listOf(4L), chat.previous.map { it.id })
+        chat.stop(chat.previous.first()); runCurrent()
+        assertEquals(listOf(stopOf(2)), server.log.filter { it.endsWith("/stop") })
+        advanceTimeBy(501); chat.stop(chat.previous.first()); runCurrent()
+        assertEquals(listOf(stopOf(2), stopOf(4)), server.log.filter { it.endsWith("/stop") })
     }
 
     @Test fun older_pages_end_at_the_beginning_of_the_conversation() = runTest {

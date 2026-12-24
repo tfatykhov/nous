@@ -80,6 +80,7 @@ class EarlierTest {
         answers[list] = { res(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}""") }
         e.load(zone); runCurrent()
         assertEquals(true to 1, e.list.failed to refused)
+        assertEquals(emptyList(), e.list.rows, "what this device may not read is not shown from before")
         e.clear()
         assertEquals(emptyList(), e.list.rows)
     }

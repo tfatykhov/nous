@@ -47,7 +47,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import us.fatykhov.nous.companion.core.Block
 import us.fatykhov.nous.companion.core.Chat
@@ -68,6 +67,8 @@ import kotlin.math.roundToInt
 class ChatPlace(first: Int = 1_000) {
     /** Opens at the end: an index beyond the last row counts as the last. */
     val list = LazyListState(firstVisibleItemIndex = first)
+    /** [Chat.start] when the chat was last on the screen. */
+    var start: Long? = null
     /** The end stays in view while the list grows. Only the reader's own scrolling changes this, and sending. */
     var following by mutableStateOf(true)
     /** The card that "Shown again further down" leads to, once its reply is on the screen and until the card is too. */
@@ -181,7 +182,7 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
         snapshotFlow { last() }.collect { if (it > newest) { newest = it; place.following = true } }
     }
     // Another conversation, begun here or in Telegram: nobody has scrolled up in it.
-    LaunchedEffect(place) { snapshotFlow { chat().start }.drop(1).collect { place.following = true } }
+    LaunchedEffect(place) { snapshotFlow { chat().start }.collect { if (it != place.start) { place.start = it; place.following = true } } }
     // Near the top, and again with each scroll there: the chat does not ask for a lost page by itself.
     LaunchedEffect(place) {
         snapshotFlow { (list.firstVisibleItemIndex < 10) to list.isScrollInProgress }.collect { (near, _) -> if (near) chat().loadOlder() }

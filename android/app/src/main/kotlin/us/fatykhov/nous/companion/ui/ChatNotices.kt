@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,18 +75,18 @@ internal fun ChatNotice(chat: () -> Chat) {
 /** A reply from before the New chat goes on. Only one that was asked for here or on the web can be stopped from here. */
 @Composable
 internal fun StillAnswering(chat: () -> Chat, show: (String) -> Unit) {
-    val running = chat().previous
-    val reply = running.firstOrNull { it.origin != "telegram" } ?: running.firstOrNull() ?: return
+    val reply = chat().previous.firstOrNull() ?: return
     val here = reply.origin != "telegram"
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
         Text(
             "Nous is still answering in the previous conversation." + if (here) "" else " That reply is for Telegram and can't be stopped here.",
             Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = LocalNousTheme.current.muted,
         )
-        Row(Modifier.offset(x = (-12).dp)) {   // the first word begins where the line above begins
+        // The first word begins where the line above begins. A press that began for one reply does not end on the next.
+        key(reply.id) { Row(Modifier.offset(x = (-12).dp)) {
             if (here) TextButton("Stop", enabled = !chat().isStopping(reply), spoken = "Stop the reply in the previous conversation") { chat().stop(reply) }
             TextButton("Show", spoken = "Show the previous conversation") { reply.session?.let(show) }
-        }
+        } }
     }
 }
 
