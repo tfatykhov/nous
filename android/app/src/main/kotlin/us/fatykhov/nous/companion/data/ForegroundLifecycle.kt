@@ -54,6 +54,7 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
             val becameLive = now == Connection.LIVE && lastConnection != Connection.LIVE
             if (now != Connection.LIVE && now != lastConnection) reloadStarted = System.currentTimeMillis()
             lastConnection = now
+            if (becameLive) graph.withoutPreview.clear()
             if (becameLive && graph.chat.state == ChatState.NOT_CONNECTED) graph.chat.restart()   // Nous is back: the chat need not wait for the end of its pause
             if (now == Connection.LIVE && (becameLive || ReconcileFlag.pending)) {
                 Notifications.reconcile(graph.appContext, graph.store.surfaces.keys.toSet(), reloadStarted)
@@ -65,7 +66,6 @@ class ForegroundLifecycle(private val graph: AppGraph) : DefaultLifecycleObserve
     override fun onStart(owner: LifecycleOwner) {
         inForeground = true
         graph.copies.expire()
-        graph.withoutPreview.clear()
         if (!graph.settings.configured) return
         reloadStarted = System.currentTimeMillis()   // left during a retry, the store is RESYNCING already and the listener sees no change
         graph.store.connection = Connection.RESYNCING

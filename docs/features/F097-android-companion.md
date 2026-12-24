@@ -439,9 +439,9 @@ By the contract of [Pictures and videos from the web](../reference/companion-cha
 
 - **No other site is asked for anything before a press.** The button names the host that the app then contacts: "Show picture from images.example.org". The press counts for this one item until the app starts anew.
 - **What shows before the press comes from Nous,** by `GET /companion/previews/{key}` with the device token, like a file of the chat. The key is a checked one: of a picture as the server gave it, of a video its site and id, never an address.
-  - A video of YouTube or Vimeo, in a reply or on a card, is a button in 16:9 with its picture, the sign to play and the name of the site. It is asked for once the button is in view.
+  - A video of YouTube or Vimeo, in a reply or on a card, is a button in 16:9 with its picture, the sign to play and the name of the site. It is asked for when the button comes into view.
   - A picture that Nous keeps stands in the reply at its own shape. A tap opens this same copy large, and "Open images.example.org" below it leaves the app.
-  - Without a picture the button with words stands there. The app does not ask Nous for that one again until it comes back to the front.
+  - Without a picture the button with words stands there. The app asks Nous for that one again once it has connected anew.
 - **The request to the other host carries nothing of this device:** neither its token nor a cookie. A redirect is not followed. What cannot be shown offers "Open <host>", which leaves the app.
 - A picture then stands in the reply, and a tap opens it large. MP4 and WebM play in the app's own player on the whole screen. YouTube and Vimeo play in their own player on the whole screen, by the rules below.
 

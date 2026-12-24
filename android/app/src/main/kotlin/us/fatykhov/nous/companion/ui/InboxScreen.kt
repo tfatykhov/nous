@@ -38,6 +38,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.LayoutBoundsHolder
+import androidx.compose.ui.layout.layoutBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -144,7 +145,7 @@ fun InboxScreen(graph: AppGraph, navigate: (Route) -> Unit) {
             val told = why == NoAlerts.NOT_PAIRED && graph.engine.refused != null   // by the notice below
             if (why != null && !told) WontRing(why, Modifier.padding(start = Dimens.edge, end = Dimens.edge, top = Dimens.edge))
             NotConnected(graph, why == null) { navigate(Route.Settings) }
-        } else Page(gap = 16.dp, scroll = scroll) {
+        } else Page(Modifier.layoutBounds(list.view), gap = 16.dp, scroll = scroll) {
             if (why != null) WontRing(why)
             if (whole.isNotEmpty() || answered.isNotEmpty()) Group("Needs you") {
                 CompositionLocalProvider(LocalCardList provides list) {

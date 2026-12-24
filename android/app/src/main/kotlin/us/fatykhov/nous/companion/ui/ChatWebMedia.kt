@@ -110,25 +110,25 @@ private fun PictureButton(room: DpSize, picture: Drawable?, media: ChatPart.WebM
 /** A picture that Nous keeps of something in the web, or null when none comes: then the button without one takes its place. */
 @Composable
 private fun rememberPreview(graph: AppGraph, source: FileSource, room: Room): Look? {
-    if (remember(source.key) { source.key in graph.withoutPreview }) return null
+    if (source.key in graph.withoutPreview) return null
     val look = rememberLook(graph, source, room)
-    val trouble = look.trouble ?: return look
-    if (trouble == Trouble.GONE || trouble == Trouble.NOT_HERE) SideEffect { graph.withoutPreview += source.key }
+    if (look.trouble == null) return look
+    SideEffect { graph.withoutPreview += source.key }
     return null
 }
 
-/** The button for a video of YouTube or Vimeo. Its picture comes from Nous, once the button is in view. The site is asked after the press. */
+/** The button for a video of YouTube or Vimeo. Its picture comes from Nous, while the button is in view. The site is asked after the press. */
 @Composable
 internal fun PlayPage(page: CardMedia.Page, title: String, graph: AppGraph) {
     val label = "Play video from ${page.name}"; val spoken = if (title.isEmpty()) label else "$label: $title"
     val play = { graph.watching = Watching(page, title.ifEmpty { page.name }) }
     val source = remember(page) { FileSource.preview(page.preview) }
+    if (source.key in graph.withoutPreview) { TextOnButton(label, spoken, play); return }
     val room = with(LocalDensity.current) { remember(density) { Room(560.dp.roundToPx(), 315.dp.roundToPx(), cover = true) } }
-    var near by remember(source.key) { mutableStateOf(source.key in graph.withoutPreview || graph.pictures.kept(source, room) != null) }
+    var near by remember { mutableStateOf(graph.pictures.kept(source, room) != null) }
     val look = if (near) rememberPreview(graph, source, room) else null
-    if (near && look == null) { TextOnButton(label, spoken, play); return }
     PlayStill(
-        Modifier.widthIn(max = 560.dp).fillMaxWidth().aspectRatio(16 / 9f).onVisibilityChanged(minFractionVisible = 0f, viewportBounds = LocalCardList.current?.view) { if (it) near = true },
+        Modifier.widthIn(max = 560.dp).fillMaxWidth().aspectRatio(16 / 9f).onVisibilityChanged(minFractionVisible = 0f, viewportBounds = LocalCardList.current?.view) { near = it },
         look?.picture, spoken, page.name, ContentScale.Crop, play,
     )
 }

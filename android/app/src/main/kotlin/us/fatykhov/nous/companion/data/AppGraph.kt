@@ -71,8 +71,8 @@ class AppGraph(
     var details by mutableStateOf<Details?>(null)
     /** The card and the other address that the person let it show something from. Asked again when the app starts anew. */
     val allowed = mutableStateSetOf<Pair<String, String>>()
-    /** The previews that Nous does not have, by their keys. Asked again when the app comes back to the front. */
-    val withoutPreview = HashSet<String>()
+    /** The previews that did not come, by their keys. Asked for again once Nous is connected anew. */
+    val withoutPreview = mutableStateSetOf<String>()
     private val chatChanges = mutableIntStateOf(0)
     /** Read like the store, with a count of its own: a typed character draws no card again. */
     val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime, onCleared = ::forgetShown, onUpdates = { unread, rev -> updates.news(unread, rev) })
