@@ -98,6 +98,7 @@ from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
 from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.config import Settings, owner_sends_on
 from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
+from nous.heart.chat_history import ChatTurn
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -2983,6 +2984,10 @@ class AgentRunner:
         """
         _agent_id = agent_id or self._settings.agent_id
         conversation = self._conversations.get(session_id)
+        if conversation is None and await self._chat_turns(session_id):
+            # F127: a session of the owner's chat with no turn in this process. The transcript and the episode come
+            # back with it; a turn that arrives meanwhile finds them and builds its own conversation.
+            conversation = await self._restore_conversation(session_id)
 
         reflection: str | None = None
         # F099: an intent-<root> session is a continuation's thread, rebuilt from rows every arrival: no reflection.
@@ -7379,17 +7384,56 @@ Rules:
         except Exception:
             logger.warning("Failed to save conversation state for session %s", session_id)
 
+    async def _chat_turns(self, session_id: str) -> list[ChatTurn]:
+        """F127: the finished turns of a session of the owner's chat; none for any other session or on a failure."""
+        if is_background_session(session_id):
+            return []
+        try:
+            return list(await self._heart.chat_history.turns(session_id))
+        except Exception as exc:
+            logger.warning("F127: the owner's chat could not be read for a session (%s)", type(exc).__name__)
+            return []
+
     async def _restore_conversation(self, session_id: str) -> Conversation | None:
-        """Restore conversation from Heart persistence if available."""
+        """Restore a conversation that is not in memory: the state saved by a compaction, if there is one, and the
+        turns of the owner's chat after it. For that chat the cognitive layer's session comes back too."""
         if session_id.startswith(INTENT_SESSION_PREFIX):
             return None  # F099 2e: a continuation thread is rebuilt from rows every arrival, never restored
+        conversation, saved_at = await self._load_saved_conversation(session_id)
+        if turns := await self._chat_turns(session_id):
+            conversation = conversation or Conversation(session_id=session_id)
+            self._add_chat_turns(conversation, turns, saved_at)
+            await self._cognitive.restore_session(session_id, turns)
+            logger.info("F127: session rebuilt from %d turn(s) of the owner's chat", len(turns))
+        return conversation
+
+    @staticmethod
+    def _add_chat_turns(conversation: Conversation, turns: list[ChatTurn], saved_at: datetime | None) -> None:
+        """Append what the saved state does not hold. No limit: the turn's own compaction decides about the length."""
+        messages = conversation.messages
+        first = 0
+        if saved_at is not None:
+            first = next((i for i, turn in enumerate(turns) if turn.ended_at > saved_at), len(turns))
+            if messages and messages[-1].role == "user":
+                # A compaction saves in the middle of a turn: its question is in the state, its reply is not. When no
+                # later save of that reply exists, the restart cut it off, and it is the turn before `first`.
+                if first and (first == len(turns) or turns[first].asked_at > saved_at):
+                    first -= 1
+                messages.append(Message(role="assistant", content=turns[first].assistant))
+                first += 1
+        for turn in turns[first:]:
+            messages.append(Message(role="user", content=turn.user, text_content=turn.user))
+            messages.append(Message(role="assistant", content=turn.assistant))
+
+    async def _load_saved_conversation(self, session_id: str) -> tuple[Conversation | None, datetime | None]:
+        """The state a compaction saved in Heart and when, or nothing."""
         try:
             state = await self._heart.load_conversation_state(
                 agent_id=self._settings.agent_id,
                 session_id=session_id,
             )
             if state is None:
-                return None
+                return None, None
 
             messages_data = state.get("messages") or []
             messages = [
@@ -7410,10 +7454,11 @@ Rules:
                 len(messages),
                 conversation.compaction_count,
             )
-            return conversation
+            saved_at = state.get("updated_at")
+            return conversation, datetime.fromisoformat(saved_at) if saved_at else None
         except Exception:
             logger.warning("Failed to restore conversation for session %s", session_id)
-            return None
+            return None, None
 
     async def _delete_conversation_state(self, session_id: str) -> None:
         """Remove persisted conversation state on session end.

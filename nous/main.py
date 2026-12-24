@@ -14,6 +14,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -902,6 +903,23 @@ async def _start_second_settings(settings: Settings, outside_judge: Any, *, data
         return None
 
 
+async def _resume_owner_chat(heart: Any, session_monitor: Any | None) -> None:
+    """F127: what the process before left open in the owner's chat: replies still running are closed as interrupted,
+    and sessions whose episode is open go to the session monitor, which ends them on the normal path. A failure is
+    logged and never stops the start; the sleep's recovery then finds those sessions."""
+    try:
+        async with asyncio.timeout(30):
+            replies = await heart.chat_history.settle()
+            sessions = await heart.chat_history.open_sessions() if session_monitor is not None else []
+        now = datetime.now(UTC)
+        for session_id, last in sessions:
+            session_monitor.resume(session_id, heart.agent_id, max((now - last).total_seconds(), 0.0))
+        if replies or sessions:
+            logger.info("F127: %d reply(ies) cut off by the restart, %d open session(s)", replies, len(sessions))
+    except Exception as exc:
+        logger.warning("F127: the owner's chat was not taken up again (%s)", type(exc).__name__)
+
+
 async def _load_autonomy(settings: Settings, database: Any) -> Any | None:
     """F115: with ``NOUS_AUTONOMY_SETTINGS_ENABLED`` on, the one autonomy store: built from ``settings`` (it keeps
     the host's values) and loaded (the owner's stored limits applied in place, the tool guard installed with
@@ -1764,6 +1782,7 @@ async def create_components(settings: Settings) -> dict:
         # by a monitor tick (the bus path is queued and turn_completed
         # only fires after the entire turn finishes).
         runner._session_monitor = session_monitor
+    await _resume_owner_chat(heart, session_monitor)
 
     # F091: Retrieval Telemetry — what recall retrieved, and what it dropped.
     # Registered process-wide because the two retrieval paths are reached from

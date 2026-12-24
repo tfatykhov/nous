@@ -192,6 +192,7 @@ def test_the_scan_reports_known_reads(found):
     # registered shared one (shared_settings() or Settings()), and main() builds the shared one itself
     assert {site for sites in found.fresh.values() for site in sites} == {
         "nous/goals/seed.py::main",
+        "nous/handlers/chat_repair.py::_run",
         "nous/mcp_client/seed.py::main",
         "nous/observability/task_score_job.py::_run",
         "nous/telegram_bot.py::main",

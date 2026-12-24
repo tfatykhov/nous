@@ -25,8 +25,9 @@ import copy
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
-from sqlalchemy import and_, func, literal_column, null, or_, select
+from sqlalchemy import and_, func, literal_column, null, or_, select, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,12 +38,13 @@ from nous.events import Event, EventBus
 from nous.handlers import LLMClient, call_background_llm_structured
 from nous.handlers.consolidation_audit import ConsolidationAuditor, preview
 from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
+from nous.heart.chat_history import transcript_lines
 from nous.heart.facts import latest_statement_time, mark_fact_inactive
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected
 from nous.heart.temporal import Interval, exact_day_dates_on, merge_safe_members
+from nous.storage.models import Episode, Fact
 from nous.storage.models import Event as EventRow
-from nous.storage.models import Fact
 from nous.tool_markup import clean_model_text
 
 logger = logging.getLogger(__name__)
@@ -2871,6 +2873,8 @@ class SleepHandler:
                 # summary fallback, or skip.
                 source: str | None = None
                 source_kind: str | None = None
+                if not transcript or len(transcript) < min_transcript:
+                    transcript = await self._chat_transcript(ep_id, ep_session_id) or transcript
                 if transcript and len(transcript) >= min_transcript:
                     source = transcript
                     source_kind = "transcript"
@@ -3049,6 +3053,29 @@ class SleepHandler:
                 exc_info=True,
             )
             return False
+
+    async def _chat_transcript(self, episode_id: UUID, session_id: str | None) -> str | None:
+        """F127: the transcript of an open episode of the owner's chat, from the stored messages, and kept on the
+        episode. None for any other session, whose messages are stored nowhere."""
+        if not session_id:
+            return None
+        try:
+            turns = await self._heart.chat_history.turns(session_id)
+            lines = transcript_lines(turns, self._settings.transcript_message_max_chars)
+            if not lines:
+                return None
+            transcript = "\n\n".join(lines)
+            async with self._heart.db.session() as session:
+                await session.execute(
+                    update(Episode)
+                    .where(Episode.id == episode_id, Episode.ended_at.is_(None))
+                    .values(transcript=transcript)
+                )
+                await session.commit()
+            return transcript
+        except Exception as exc:
+            logger.warning("F127: chat not read for episode %s (%s)", episode_id, type(exc).__name__)
+            return None
 
     async def _phase_relink_open_episodes(self, sleep_stats: dict) -> bool:
         """F057: Backfill F022 episode-graph edges the live linker missed.
