@@ -1,0 +1,151 @@
+package us.fatykhov.nous.companion.core
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+
+/** A conversation before the current one. It counts for the day of its [first] message, which came [at] this moment (ISO 8601). */
+data class Conversation(val session: String, val first: Long, val at: String, val messages: Int, val title: String, val telegram: Boolean)
+
+/** The days from the first to the last, both included. */
+data class Days(val from: LocalDate, val to: LocalDate)
+
+/**
+ * The earlier conversations of docs/reference/companion-chat.md, for reading only and in memory only. Nothing here touches [Chat]:
+ * what it holds, where it reads on and what waits to be sent. [refused] is called when an answer was none of these:
+ * the chat then finds out why. Used on the main thread, like [Chat].
+ */
+class Earlier(
+    private val http: Http,
+    private val scope: CoroutineScope,
+    private val parsing: CoroutineDispatcher = Dispatchers.Default,
+    /** As for [Steps.at]. */
+    private val steadyMs: () -> Long,
+    private val refused: () -> Unit = {},
+) {
+    /** The newest first. */
+    val list = Pages<Conversation>({ it.first }, { last -> if (last == null) "" else "&before=${last.first}" }) { o, _ ->
+        o.getValue("conversations").jsonArray.map { conversation(it.jsonObject) } to o.getValue("more").jsonPrimitive.boolean
+    }
+    /** Only conversations of these days are in the [list]; null for all. */
+    var days: Days? = null; private set
+
+    /** The conversation that is open, from its first message on: so nothing comes in above what is being read. */
+    val reader = Pages<ChatMessage>({ it.id }, { last -> "&after=${last?.id ?: 0}" }) { o, held ->
+        Page(o, held.associateBy { it.id }, steadyMs()).let { it.messages to it.more }
+    }
+    var session: String? = null; private set
+
+    /** How many conversations began on each day of the month last asked for; null until that is here. */
+    var counts: Map<LocalDate, Int>? = null; private set
+    var countsFailed = false; private set
+    private var counting: Job? = null
+
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    fun onChange(l: () -> Unit) { listeners += l }
+    private fun changed() { listeners.forEach { it() } }
+
+    /** Reads the list anew, for the days of this [zone]. */
+    fun load(zone: ZoneId, days: Days? = this.days) {
+        this.days = days
+        list.load("/conversation/earlier?tz=" + encodeURIComponent(zone.id) + if (days == null) "" else "&from=${days.from}&to=${days.to}")
+    }
+
+    /** Opens a conversation, or reads the open one anew: a card in it can have ended since. */
+    fun open(session: String) {
+        this.session = session
+        reader.load("/conversation/messages?session=${encodeURIComponent(session)}&limit=100&$ALL_PARTS")
+    }
+
+    fun count(month: YearMonth, zone: ZoneId) {
+        counting?.cancel()
+        counts = null; countsFailed = false
+        changed()
+        counting = scope.launch {
+            counts = ask("/conversation/days?tz=${encodeURIComponent(zone.id)}&month=$month") { o ->
+                o.getValue("days").jsonObject.entries.associate { (day, count) -> LocalDate.parse(day) to count.jsonPrimitive.int }
+            }
+            countsFailed = counts == null
+            changed()
+        }
+    }
+
+    /** With the chat: the pairing has ended, or this device may not chat. */
+    fun clear() {
+        counting?.cancel()
+        counts = null; countsFailed = false; days = null; session = null
+        list.clear(); reader.clear()
+        changed()
+    }
+
+    private suspend fun <R : Any> ask(path: String, parse: (JsonObject) -> R): R? =
+        askJson(parsing, refused) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
+
+    private fun conversation(o: JsonObject) = Conversation(
+        o.text("session"), o.getValue("first").jsonPrimitive.long, o.text("at"), o.getValue("messages").jsonPrimitive.int, o.text("title"), o.getValue("telegram").jsonPrimitive.boolean,
+    )
+
+    /** Rows that come page by page. [next] is what the request for the page after the last row says, [parse] gets the rows held so far. */
+    inner class Pages<T : Any>(private val id: (T) -> Long, private val next: (T?) -> String, private val parse: (JsonObject, List<T>) -> Pair<List<T>, Boolean>) {
+        var rows: List<T> = emptyList(); private set
+        /** The server has rows after the last one held. */
+        var more = false; private set
+        /** Also before the first read: nothing is known yet. */
+        var loading = true; private set
+        /** The last read did not bring all that it should. */
+        var failed = false; private set
+        private var path = ""
+        private var anew = true
+        private var job: Job? = null
+
+        /** As far down as it was held, and what is held stays until then. Another [path] is another list. */
+        internal fun load(path: String) {
+            if (path != this.path) { clear(); this.path = path }
+            read(anew = true)
+        }
+
+        fun loadMore() { if (more && !loading) read(anew = false) }
+
+        /** After [failed]. */
+        fun again() = read(anew)
+
+        private fun read(anew: Boolean) {
+            job?.cancel()
+            this.anew = anew
+            loading = true; failed = false
+            changed()
+            job = scope.launch {
+                var held = if (anew) emptyList() else rows
+                var left: Boolean
+                do {
+                    val known = rows
+                    val (page, further) = ask(path + next(held.lastOrNull())) { parse(it, known) } ?: run { loading = false; failed = true; changed(); return@launch }
+                    held = held + page
+                    left = further && page.isNotEmpty()
+                } while (left && held.size < rows.size)
+                rows = held.distinctBy(id)
+                more = left
+                loading = false
+                changed()
+            }
+        }
+
+        internal fun clear() {
+            job?.cancel()
+            rows = emptyList(); more = false; loading = true; failed = false; path = ""
+        }
+    }
+}

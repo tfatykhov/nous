@@ -174,8 +174,14 @@ class Chat(
     /** How many updates are unread, and a mark that changes with any of them. Only from a server that has updates. */
     private val onUpdates: (unread: Int, rev: String) -> Unit = { _, _ -> },
 ) {
-    /** By rising id, and only what a read has brought. What a read leaves as it was stays the same object. */
+    /** By rising id, and only what a read has brought. What a read leaves as it was stays the same object. From [start] on. */
     var messages: List<ChatMessage> = emptyList(); private set
+    /** Where the current conversation begins: at its first message, or at a New chat that nothing has followed yet. Null while the server has not said it. */
+    var start: Long? = null; private set
+    /** The messages to show: with a [start] a New chat is an empty list, without one it is a line between two conversations. */
+    val shown: List<ChatMessage> get() = if (start == null) messages else messages.filter { it.role != "new" }
+    /** The replies from before [start] that still run. */
+    var previous: List<ChatMessage> = emptyList(); private set
     var state = ChatState.LOADING; private set
     /** The server's sentence to an answer that ended the reading, to be shown as it is; null when it gave none. */
     var reason: String? = null; private set
@@ -303,9 +309,10 @@ class Chat(
         older = scope.launch {
             val page = fetch("?before=${messages.first().id}")
             loadingOlder = false
-            if (page != null) {
+            // After a new conversation has begun, the loop is the one to say so.
+            if (page != null && page.start == start) {
                 hasOlder = page.more
-                hold(page.messages)
+                hold(page.messages, page.start)
                 if (page.messages.any { it.running }) readNow()   // the waiting read does not reach down to it
             }
             changed()
@@ -335,7 +342,7 @@ class Chat(
         ready() -> ChatButton.SEND
         attached.isNotEmpty() -> ChatButton.SEND_OFF
         draft.isNotEmpty() -> ChatButton.SEND_OFF
-        stopping != null -> ChatButton.STOP_OFF
+        stopping != null && (beingWritten() != null || previous.none(::isStopping)) -> ChatButton.STOP_OFF
         beingWritten() != null -> ChatButton.STOP
         else -> ChatButton.SEND_OFF
     }
@@ -353,10 +360,13 @@ class Chat(
         step?.sees != null && (step.kind != "browser" || step.running)
     }
 
-    /** Stops the reply that is being written at the moment of the tap. A lost Stop goes to the same reply again. */
-    fun stop() {
-        if (stopping != null || nowMs() in stopFrom - SECOND_TAP_MS until stopFrom) return
-        val id = beingWritten()?.id ?: return
+    /** Stop was tapped for this reply, and its end is not here yet. */
+    fun isStopping(reply: ChatMessage) = reply.id == stopping
+
+    /** Stops the reply that is being written at the moment of the tap, or this one of the [previous]. A lost Stop goes to the same reply again. */
+    fun stop(earlier: ChatMessage? = null) {
+        if (stopping != null || earlier == null && nowMs() in stopFrom - SECOND_TAP_MS until stopFrom) return
+        val id = (earlier ?: beingWritten())?.id ?: return
         stopping = id
         changed()
         stopper = scope.launch {
@@ -615,10 +625,10 @@ class Chat(
             val page = fetch("?after=${id - 1}&limit=1") ?: return false
             rereads -= id
             // A message that is gone is answered with the one after it, or with none.
-            hold(page.messages.take(1).filter { it.id == id && !page.reset && messages.any { held -> held.id == id } })
+            hold(page.messages.take(1).filter { it.id == id && !page.reset && messages.any { held -> held.id == id } }, page.start)
             say(ChatState.LIVE)
         }
-        val after = messages.firstOrNull { it.running }?.let { it.id - 1 } ?: messages.lastOrNull()?.id ?: 0
+        val after = (previous + messages).filter { it.running }.minOfOrNull { it.id - 1 } ?: messages.lastOrNull()?.id ?: start?.let { it - 1 } ?: 0
         // `seen` says nothing about what lies below the `after` it came with. After a read without an answer it
         // is left out once, so that this one is answered at once and not only when there is news.
         val since = seen?.takeIf { after >= seenAfter && state == ChatState.LIVE }?.let { "&seen=" + encodeURIComponent(it) } ?: ""
@@ -628,7 +638,7 @@ class Chat(
         // A waiting read that is answered at once and without news would be asked again and again without a break.
         if (since.isNotEmpty() && page.messages.isEmpty() && !page.reset) delay((start + ROUND_MS - nowMs()).coerceIn(0, ROUND_MS))
         while (!page.reset) {
-            hold(page.messages, complete = !page.more)
+            hold(page.messages, page.start, complete = !page.more)
             say(ChatState.LIVE)
             if (!page.more) { seen = rev; seenAfter = after; return true }
             page = fetch("?after=${page.messages.last().id}") ?: return false
@@ -637,7 +647,7 @@ class Chat(
         return true
     }
 
-    private fun hold(new: List<ChatMessage>, complete: Boolean = false) {
+    private fun hold(new: List<ChatMessage>, start: Long? = null, complete: Boolean = false) {
         val held = messages.associateBy { it.id }
         val written = beingWritten()?.id
         for (m in new) {
@@ -646,10 +656,21 @@ class Chat(
             if (m.role == "user" && m.clientId?.startsWith(CARD) == true) learn(m.clientId.removePrefix(CARD), "answered", m.parts.firstNotNullOfOrNull { (it as? ChatPart.Text)?.answer })
         }
         messages = (messages + new.map { it.keepingClosed(held[it.id]) }).associateBy { it.id }.values.sortedBy { it.id }.map { ended(it).orHeld(held[it.id]) }
+        settle(complete)   // also by what goes in the next line
+        if (start != null) beginAt(start)
         // Stop now means another reply than a moment ago: a tap that was on its way was not meant for this one.
         if (written != null && beingWritten()?.id != written) stopFrom = nowMs() + SECOND_TAP_MS
-        if (messages.none { it.id == stopping && it.running }) endStop()
-        settle(complete)
+        if ((previous + messages).none { it.id == stopping && it.running }) endStop()
+    }
+
+    /** Lets go of what lies before the current conversation, but for the news of its running replies. */
+    private fun beginAt(id: Long) {
+        if (start != id) { older?.cancel(); loadingOlder = false }
+        start = id
+        val (gone, left) = messages.partition { it.id < id }
+        previous = (previous + gone).associateBy { it.id }.values.filter { it.running && it.role == "assistant" && it.session != null }
+        if (gone.isNotEmpty()) messages = left
+        if (gone.isNotEmpty() || left.firstOrNull()?.id == id) hasOlder = false
     }
 
     /** Drops the conversation: the next read is a first one, and an older page still on its way is thrown away. */
@@ -659,6 +680,8 @@ class Chat(
         hasOlder = false
         rereads.clear()
         messages = emptyList()
+        previous = emptyList()
+        start = null
         seen = null
     }
 
@@ -666,9 +689,9 @@ class Chat(
     private fun newest(page: Page) {
         clear()
         hasOlder = page.more
-        hold(page.messages, complete = true)
+        hold(page.messages, page.start, complete = true)
         seen = page.rev
-        seenAfter = (messages.firstOrNull()?.id ?: 1) - 1
+        seenAfter = (page.messages.firstOrNull()?.id ?: 1) - 1
         say(ChatState.LIVE)
     }
 
@@ -678,8 +701,7 @@ class Chat(
     }
 
     private suspend fun fetch(query: String): Page? {
-        // With these the server sends tables and charts as they are; without, it makes lists and tables of them.
-        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1") } ?: return null
+        val answer = ask { http.get("/conversation/messages" + (if (query.isEmpty()) "?" else "$query&") + ALL_PARTS) } ?: return null
         val body = answer.body ?: return null
         val held = messages
         return withContext(parsing) { try { Page(body, held.associateBy { it.id }, answer.at) } catch (_: Exception) { null } }?.also { pageRead = true; if (it.unread != null && it.updatesRev != null) onUpdates(it.unread, it.updatesRev) }
@@ -725,6 +747,8 @@ class Chat(
     }
 }
 
+/** With these the server sends tables and charts as they are; without, it makes lists and tables of them. */
+internal const val ALL_PARTS = "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1"
 private const val FIRST_PAUSE_MS = 1_000L
 private const val LAST_PAUSE_MS = 30_000L
 private const val BUSY_PAUSE_MS = 5_000L
@@ -784,8 +808,9 @@ private fun about(of: JsonElement?): About? = (of as? JsonObject)?.let { o -> (o
 private fun files(of: JsonElement?): List<ChatFile> = (of as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { ChatFile.of(it["type"]?.stringOrNull.orEmpty(), it) }
 
 /** One answer to a read. Throws when anything in it cannot be read: a page counts as a whole or not at all. */
-private class Page(o: JsonObject, held: Map<Long, ChatMessage>, at: Long) {
+internal class Page(o: JsonObject, held: Map<Long, ChatMessage>, at: Long) {
     val rev = o.text("rev")
+    val start = (o["start"] as? JsonPrimitive)?.longOrNull
     val reset = o.getValue("reset").jsonPrimitive.boolean
     val more = o.getValue("more").jsonPrimitive.boolean
     val unread = (o["unread"] as? JsonPrimitive)?.intOrNull

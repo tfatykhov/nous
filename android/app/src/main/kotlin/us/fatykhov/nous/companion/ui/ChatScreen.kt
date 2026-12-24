@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import us.fatykhov.nous.companion.core.Block
 import us.fatykhov.nous.companion.core.Chat
@@ -64,9 +65,9 @@ import java.time.ZoneId
 import kotlin.math.roundToInt
 
 /** Where the reader is in the conversation. Kept above the route, so the place survives a look at the cards. */
-class ChatPlace {
+class ChatPlace(first: Int = 1_000) {
     /** Opens at the end: an index beyond the last row counts as the last. */
-    val list = LazyListState(firstVisibleItemIndex = 1_000)
+    val list = LazyListState(firstVisibleItemIndex = first)
     /** The end stays in view while the list grows. Only the reader's own scrolling changes this, and sending. */
     var following by mutableStateOf(true)
     /** The card that "Shown again further down" leads to, once its reply is on the screen and until the card is too. */
@@ -80,13 +81,16 @@ class ChatPlace {
 internal class Reading(val width: Int, val index: Int, val key: Any, val part: Float)
 
 @Composable
-fun ChatScreen(graph: AppGraph, place: ChatPlace, openCard: (String) -> Unit, openCards: () -> Unit, openSettings: () -> Unit) =
-    ChatScreen(graph, { graph.chat }, place, openCard, openCards, openSettings)
+fun ChatScreen(graph: AppGraph, place: ChatPlace, openCard: (String) -> Unit, openCards: () -> Unit, openSettings: () -> Unit, openEarlier: (String?) -> Unit = {}) =
+    ChatScreen(graph, { graph.chat }, place, openCard, openCards, openSettings, openEarlier)
 
-/** The conversation, read while it is on screen. [chat] is asked anew for every value that is shown, or a change would not be seen. */
+/**
+ * The conversation, read while it is on screen. [chat] is asked anew for every value that is shown, or a change would not be seen.
+ * [openEarlier] leads to the conversations before it: to their list, or to one of them.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, openCard: (String) -> Unit, openCards: () -> Unit, openSettings: () -> Unit) {
+internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, openCard: (String) -> Unit, openCards: () -> Unit, openSettings: () -> Unit, openEarlier: (String?) -> Unit = {}) {
     // While the phone is being removed its token may still work, and what was deleted must not come back.
     val removing = graph.pairing.state.running.let { it == PairingActions.Op.UNPAIR || it == PairingActions.Op.DISCONNECT }
     LifecycleResumeEffect(chat, removing) {
@@ -94,7 +98,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
         onPauseOrDispose { chat().onScreen(false) }
     }
     val state = rememberShown(chat) { chat().state }
-    val empty = rememberShown(chat) { chat().messages.isEmpty() && chat().entries.isEmpty() }
+    val empty = rememberShown(chat) { chat().shown.isEmpty() && chat().entries.isEmpty() }
     // The chat takes no New chat where one has just begun, and a tap that does nothing would look broken.
     val fresh = rememberShown(chat) {
         chat().run { entries.lastOrNull { it.waits || it.accepted }?.let { it.text == null } ?: messages.lastOrNull { it.role != "result" }?.let { it.role == "new" } ?: true }
@@ -107,10 +111,14 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
                 "Chat",
                 connectionOf(state),
                 Refusal.NOT_PAIRED.takeIf { state == ChatState.NOT_PAIRED },
-                action = if (state.open) { { BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { chat().newChat() } } } else null,
+                action = if (state.open) { {
+                    // Only a server that says where the conversation begins has a list of those before it.
+                    if (rememberShown(chat) { chat().start != null }) BarButton("Earlier") { openEarlier(null) }
+                    BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { chat().newChat() }
+                } } else null,
             )
             if (state.open || !empty) Conversation(graph, chat, place, openCard, Modifier.weight(1f))
-            if (state.open) Composer(graph, chat, place = place) else ChatClosed(chat, openCards, openSettings)
+            if (state.open) Composer(graph, chat, place = place) { openEarlier(it) } else ChatClosed(chat, openCards, openSettings)
         }
         Aloud(chat)
     }
@@ -130,7 +138,7 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
     val list = place.list
     val cards = rememberCardList(rememberShown(graph) { graph.store.connection }, list)
     val now = chat()
-    val rows = remember(now.messages, now.entries, now.hasOlder, now.state, ZoneId.systemDefault()) { chatRows(now) }
+    val rows = remember(now.shown, now.entries, now.hasOlder, now.state, ZoneId.systemDefault()) { chatRows(now) }
 
     // Looked at after every layout: not only a message moves the end out of view, also a card, the keyboard or larger text.
     LaunchedEffect(place) {
@@ -172,6 +180,8 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
         var newest = last()
         snapshotFlow { last() }.collect { if (it > newest) { newest = it; place.following = true } }
     }
+    // Another conversation, begun here or in Telegram: nobody has scrolled up in it.
+    LaunchedEffect(place) { snapshotFlow { chat().start }.drop(1).collect { place.following = true } }
     // Near the top, and again with each scroll there: the chat does not ask for a lost page by itself.
     LaunchedEffect(place) {
         snapshotFlow { (list.firstVisibleItemIndex < 10) to list.isScrollInProgress }.collect { (near, _) -> if (near) chat().loadOlder() }

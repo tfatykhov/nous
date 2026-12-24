@@ -1572,4 +1572,75 @@ class ChatTest {
         server.answer(LIST, res(404, "Not Found")); chat.onScreen(true); runCurrent()
         assertEquals(ChatState.NO_CHAT, chat.state)
     }
+
+    // ------------------------------------------------------------------ the current conversation
+
+    private fun row(id: Long, role: String, session: String?, status: String = "done", origin: String = "phone", clientId: String? = null) =
+        """{"id":$id,"role":"$role","origin":"$origin","status":"$status","reply_to":null,"client_id":${clientId?.let { "\"$it\"" }},"session":${session?.let { "\"$it\"" }},"at":"2026-01-05T09:00:00+00:00","activity":null,"steps":null,"parts":[]}"""
+    private fun from(start: Long, rev: String, vararg rows: String, more: Boolean = false) =
+        res(200, """{"rev":"$rev","start":$start,"reset":false,"more":$more,"messages":[${rows.joinToString()}]}""")
+
+    @Test fun a_new_conversation_takes_the_place_of_the_old_one_whose_reply_is_still_followed() = runTest {
+        val old = row(2, "assistant", "s1", "running")
+        val server = ChatServer(LIST to from(1, "a", row(1, "user", "s1"), old, more = true))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        assertFalse(chat.hasOlder, "what is older belongs to another conversation")
+        server.answer("$LIST?after=1&seen=a", from(3, "b", old, row(3, "new", null))); runCurrent()
+        assertEquals(emptyList(), chat.shown)
+        assertEquals(listOf(2L), chat.previous.map { it.id })
+        assertEquals(ChatButton.SEND_OFF, chat.button)
+        chat.newChat(); assertEquals(emptyList(), chat.entries, "it is new already")
+        server.answer("$LIST?after=1&seen=b", from(4, "c", old, row(3, "new", null), row(4, "user", "s2"), row(5, "assistant", "s2", "running"))); runCurrent()
+        assertEquals(listOf(4L, 5L), chat.ids)
+        // Each reply has its own Stop.
+        assertEquals(ChatButton.STOP, chat.button)
+        chat.stop(chat.previous.single()); runCurrent()
+        assertEquals(stopOf(2), server.log.last())
+        assertTrue(chat.isStopping(chat.previous.single()))
+        server.answer("$LIST?after=1&seen=c", from(4, "d", row(2, "assistant", "s1", "stopped"), row(4, "user", "s2"), row(5, "assistant", "s2", "running"))); runCurrent()
+        assertEquals(emptyList(), chat.previous)
+        assertEquals(ChatButton.STOP, chat.button)
+        assertEquals("$LIST?after=4", server.log.last().substringBefore("&"))
+        chat.forget()
+        assertNull(chat.start)
+    }
+
+    @Test fun a_long_way_to_the_current_conversation_is_taken_up_where_it_broke_off() = runTest {
+        val server = ChatServer(LIST to from(1, "a", row(1, "user", "s1"), row(2, "assistant", "s1")))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.send("Hello"); server.answer(SEND, null); runCurrent()
+        val sent = server.sent.single().second!!
+        server.answer("$LIST?after=2&seen=a", from(9, "b", row(3, "user", "s1", clientId = sent), row(4, "assistant", "s1"), more = true))
+        server.answer("$LIST?after=4", null); runCurrent()
+        assertEquals(emptyList(), chat.ids)
+        assertEquals(emptyList(), chat.entries, "Nous has it, although it is not shown here")
+        server.answer("$LIST?after=8", from(9, "c", row(9, "user", "s2"), row(10, "assistant", "s2"))); advanceTimeBy(1_001); runCurrent()
+        assertEquals(listOf(9L, 10L), chat.ids)
+        assertFalse(chat.hasOlder)
+    }
+
+    @Test fun older_pages_end_at_the_beginning_of_the_conversation() = runTest {
+        val server = ChatServer(LIST to from(3, "a", row(5, "user", "s2"), row(6, "assistant", "s2"), more = true))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        assertTrue(chat.hasOlder)
+        chat.loadOlder(); server.answer("$LIST?before=5", from(3, "a", row(1, "user", "s1"), row(2, "assistant", "s1"), row(3, "user", "s2"), row(4, "assistant", "s2"), more = true)); runCurrent()
+        assertEquals(listOf(3L, 4L, 5L, 6L), chat.ids)
+        assertFalse(chat.hasOlder)
+    }
+
+    @Test fun an_older_page_that_comes_after_a_new_conversation_began_is_not_taken() = runTest {
+        val server = ChatServer(LIST to from(3, "a", row(5, "user", "s2"), row(6, "assistant", "s2"), more = true))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.loadOlder(); server.answer("$LIST?before=5", from(7, "b", row(3, "user", "s2"), row(4, "assistant", "s2"))); runCurrent()
+        assertEquals(listOf(5L, 6L), chat.ids)
+        assertFalse(chat.loadingOlder)
+        chat.loadOlder(); server.answer("$LIST?after=6&seen=a", from(7, "b", row(7, "new", null))); runCurrent()
+        assertFalse(chat.loadingOlder)
+        server.answer("$LIST?before=5", from(7, "b", row(4, "assistant", "s2"))); runCurrent()
+        assertEquals(emptyList(), chat.shown)
+    }
 }

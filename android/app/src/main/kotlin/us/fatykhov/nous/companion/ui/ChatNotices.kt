@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -69,13 +71,31 @@ internal fun ChatNotice(chat: () -> Chat) {
     }
 }
 
+/** A reply from before the New chat goes on. Only one that was asked for here or on the web can be stopped from here. */
+@Composable
+internal fun StillAnswering(chat: () -> Chat, show: (String) -> Unit) {
+    val running = chat().previous
+    val reply = running.firstOrNull { it.origin != "telegram" } ?: running.firstOrNull() ?: return
+    val here = reply.origin != "telegram"
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Nous is still answering in the previous conversation." + if (here) "" else " That reply is for Telegram and can't be stopped here.",
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = LocalNousTheme.current.muted,
+        )
+        Row(Modifier.offset(x = (-12).dp)) {   // the first word begins where the line above begins
+            if (here) TextButton("Stop", enabled = !chat().isStopping(reply), spoken = "Stop the reply in the previous conversation") { chat().stop(reply) }
+            TextButton("Show", spoken = "Show the previous conversation") { reply.session?.let(show) }
+        }
+    }
+}
+
 /** The chat is off, or the phone has to be paired first. It stands in place of the field, and nothing in it touches the pairing. */
 @Composable
 internal fun ChatClosed(chat: () -> Chat, openCards: () -> Unit, openSettings: () -> Unit) {
     val t = LocalNousTheme.current
     val now = chat()
     val state = now.state
-    val alone = now.messages.isEmpty() && now.entries.isEmpty()
+    val alone = now.shown.isEmpty() && now.entries.isEmpty()
     var asked by remember { mutableStateOf<Long?>(null) }
     UnderMessages(line = !alone) {
         Column(
