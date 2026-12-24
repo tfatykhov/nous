@@ -7,6 +7,8 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -76,12 +78,15 @@ private fun Player(graph: AppGraph, page: CardMedia.Page, again: () -> Unit) {
         onRelease = { it.removeAllViews(); look.end() },
     )
     // In the background it stands still, its sound too. YouTube's player goes on by itself on the way back, which surprises after a while: then it is closed.
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
     LifecycleStartEffect(look.web) {
-        if (look.leftAt.let { it != null && SystemClock.elapsedRealtime() - it > AWAY_MS }) graph.watching = null else look.web?.onResume()
+        if (look.leftAt.let { it != null && SystemClock.elapsedRealtime() - it > AWAY_MS }) {
+            window?.decorView?.visibility = View.GONE   // now, before anything is drawn: a tap meant for the player must not land on what lies below
+            graph.watching = null
+        } else look.web?.onResume()
         onStopOrDispose { look.leftAt = SystemClock.elapsedRealtime(); look.web?.onPause() }
     }
     BackHandler(look.full != null) { look.leaveFull() }
-    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
     if (look.full != null && window != null) DisposableEffect(window) {
         val bars = WindowCompat.getInsetsController(window, window.decorView)
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -140,6 +145,7 @@ private fun playerOf(context: Context, page: CardMedia.Page, look: PlayerLook, l
             val url = request.url
             if (!request.isForMainFrame || own(url)) return false   // Vimeo loads its player again after its check for robots
             if (request.hasGesture() && url.scheme == "https") leave(url.toString())
+            else if (!look.there) look.broken = true   // it wants another page first, one for consent for example
             return true
         }
         /** A form that is sent does not come by the way above. */
@@ -153,6 +159,9 @@ private fun playerOf(context: Context, page: CardMedia.Page, look: PlayerLook, l
     }
     web.webChromeClient = object : WebChromeClient() {
         override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+        override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult) = true.also { result.cancel() }
+        override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult) = true.also { result.cancel() }
+        override fun onJsPrompt(view: WebView, url: String, message: String, preset: String?, result: JsPromptResult) = true.also { result.cancel() }
         override fun onShowCustomView(view: View, callback: CustomViewCallback) = look.fill(view, callback::onCustomViewHidden)
         override fun onHideCustomView() = look.small()
     }

@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -33,6 +34,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.CardMedia
 import us.fatykhov.nous.companion.data.Watching
@@ -134,6 +136,23 @@ class WebVideoTest {
         fun away(ms: Long) { app.moveToState(Lifecycle.State.CREATED); SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + ms); app.moveToState(Lifecycle.State.RESUMED); rule.waitForIdle() }
         away(50_000); away(50_000); assertNotNull("each time counts for itself", graph.watching); assertFalse(seen.wasDestroyCalled())
         away(61_000); assertNull(graph.watching); assertTrue(seen.wasDestroyCalled()); assertNull(web())
+    }
+
+    @Test fun after_that_minute_nothing_of_it_is_drawn_again() {
+        val web = open("https://youtu.be/Abcd1234_ef"); val app = rule.activityRule.scenario
+        app.moveToState(Lifecycle.State.CREATED); SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + 61_000)
+        rule.mainClock.autoAdvance = false   // no drawing of Compose from here on
+        app.moveToState(Lifecycle.State.STARTED); assertNotNull(web()); assertFalse("gone without waiting for a drawing", web.isShown)
+        rule.mainClock.autoAdvance = true; rule.waitForIdle(); assertNull(web())
+    }
+
+    @Test fun a_script_opens_no_window_and_a_page_before_the_player_is_no_endless_loading() {
+        val web = open("https://vimeo.com/1234567"); val seen = shadowOf(web)
+        val hidden = Class.forName("android.webkit.JsResult\$ResultReceiver")
+        val answer = JsPromptResult::class.java.getConstructor(hidden).newInstance(ReflectionHelpers.createNullProxy(hidden))
+        seen.webChromeClient!!.run { assertTrue(onJsAlert(web, vimeo, "x", answer)); assertTrue(onJsConfirm(web, vimeo, "x", answer)); assertTrue(onJsPrompt(web, vimeo, "x", null, answer)) }
+        rule.runOnIdle { assertTrue(seen.webViewClient!!.shouldOverrideUrlLoading(web, asks("https://consent.example/"))) }
+        rule.onNodeWithText("This video could not be loaded.").assertIsDisplayed()
     }
 
     @Test fun it_ends_with_the_messages() {

@@ -18,7 +18,7 @@ class NousApp : Application() {
         // First, so that it also sees a crash of what follows.
         recordCrashes(lastCrash(this), "${appVersion()} Android ${Build.VERSION.SDK_INT} ${Build.MODEL}")
         // What the player of a video site still kept after its visit. Android has its files open until the app ends.
-        File(dataDir, "app_webview").deleteRecursively()
+        for (left in listOf(File(dataDir, "app_webview"), File(cacheDir, "WebView"))) left.deleteRecursively()
         graph = AppGraph(this)
         // Firebase is initialised here, before any service can run (spec §6.2) —
         // only when valid cached options exist; otherwise push stays off.
