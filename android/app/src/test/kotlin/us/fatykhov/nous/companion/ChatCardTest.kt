@@ -505,7 +505,7 @@ class ChatCardTest {
 
     // ------------------------------------------------------------------ not "Loading" for good
 
-    private val readAgain = "GET /conversation/messages?after=6&limit=1&tables=1&charts=1&files=1"
+    private val readAgain = "GET /conversation/messages?after=6&limit=1&tables=1&charts=1&files=1&updates=1"
     private val fetch = "GET /a2ui/surfaces/" + encodeURIComponent(APP)
     private fun times(request: String) = asked.count { it == request }
 
