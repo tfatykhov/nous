@@ -238,8 +238,9 @@ companion's 720px maximum it is two. The renderer owns the breakpoints.
 
 **`grid-3` of ScoreCards (F128).** When the direct Column or Row holds only `ScoreCard`s (a
 template of one included), the web shows them all side by side, in rows of three at most, when
-each gets 140px, else one below another. Never two and one: a lone third goal looks like it
-matters less. Any other `grid-3` is unchanged.
+each gets 140px, else one below another. The Android app does the same from 160 dp each, more
+in large text. Never two and one: a lone third goal looks like it matters less. Any other
+`grid-3` is unchanged.
 
 **Layout enumeration sites** (the renderer downgrades an unknown value to `stack` silently, so
 a missed site is invisible): `catalog.json` Section.layout enum; `SectionView.svelte` `LAYOUTS`

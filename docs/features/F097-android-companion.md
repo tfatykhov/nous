@@ -508,6 +508,8 @@ Everything the web renders:
 
 AudioPlayer is unimplemented on both.
 
+**The usual-range strip and goals side by side (F128)** follow [F096](F096-report-vocabulary.md#34-datatable--a-real-table). `RangeStrip` in `:core` is tested against the web's cases, `tests/fixtures/a2ui/range-strip.json`. `tableWidths` chooses the strip's place, beside or under the text, once for the whole table; `BesideOrBelow` in `ui/catalog/Basic.kt` gives goals all columns or one.
+
 **Pictures and videos in cards.** `data/CardMedia.kt` decides what an address may become, by the rules of the web's `video.ts` and `remote.ts`: a file below `/dashboard/v2/` of the paired server, or an https file elsewhere. Another address is asked only after a press that names its host, for each card and host, and again after a new start of the app. No address of a card ever gets the device token, Nous's own included, and no redirect is followed: then "Cannot be shown here." stands there with a link that opens outside. A YouTube or Vimeo video looks and plays like one in a reply. An SVG shows its description. A copy of such a file counts for an hour, because its address can get a new content.
 
 ### 8.2 Fallback
