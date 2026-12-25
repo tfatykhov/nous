@@ -72,7 +72,7 @@ _SOURCE_BUDGET_SAFETY_SECONDS = 10.0
 # Head start given to a script worker's OWN deadline over the registry's
 # `wait_for`, so a routine script timeout comes back as an outcome the source
 # can turn into a shape-preserving failure rather than a cancellation that
-# aborts the whole resolve. Covers run_python's `timeout + _TIMEOUT_GRACE`
+# aborts the whole resolve. Covers what run_python needs to stop its script
 # (2.0s) plus scheduling slack.
 _WORKER_DEADLINE_MARGIN = 4.0
 
@@ -991,13 +991,8 @@ def build_default_registry(
                     shape,
                 )
             # Gate on the GLOBAL in-flight count, not a local semaphore
-            # (codex P1): a semaphore around the await releases as soon as the
-            # coroutine returns, while a worker blocked in a C call keeps its
-            # global run slot alive well past that — so repeated refreshes
-            # could still stack blocked threads until interactive calls
-            # starved. `run_python_active_runs()` reflects the threads that are
-            # actually alive, which is the only signal that tracks a blocked
-            # worker.
+            # (codex P1): it counts the interactive runs too, so dashboard
+            # refreshes leave them a slot.
             try:
                 from nous.api.tools import run_python_active_runs
 

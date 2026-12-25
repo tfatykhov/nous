@@ -1,0 +1,188 @@
+"""A run_python script runs in a process of its own (nous/api/script_process.py)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import time
+from datetime import date
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+
+from nous.api import tools as T
+from nous.config import Settings
+
+
+def _tools(heart: object | None = None, timeout: int = 20) -> dict:
+    settings = Settings(
+        _env_file=None, programmatic_tools_enabled=True, programmatic_tools_timeout=timeout, NOUS_TOOL_TIMEOUT=60
+    )
+    return T.create_programmatic_tools(AsyncMock(), heart or AsyncMock(), settings)
+
+
+def _text(answer: dict) -> str:
+    return answer["content"][0]["text"]
+
+
+def _alive(pid: int) -> bool:
+    """Whether the process still runs (a killed one nobody has collected yet does not)."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as stat:
+            return stat.read().rpartition(b")")[2].split()[0] != b"Z"
+    except OSError:
+        return False
+
+
+async def test_a_script_gets_the_environment_of_the_agents_commands(monkeypatch):
+    monkeypatch.setenv("DB_PASSWORD", "app-db-password")
+    monkeypatch.setenv("NOUS_WORKSPACE_DIR", "/ws")
+    answer = await _tools()["run_python"](
+        "import os\nprint(os.environ.get('DB_PASSWORD'), os.environ['NOUS_WORKSPACE_DIR'], os.getpid())"
+    )
+    password, workspace, pid = _text(answer).split()
+    assert (password, workspace) == ("None", "/ws") and int(pid) != os.getpid()
+
+
+@pytest.mark.parametrize("code", ["import os\nos.environ['DB_PASSWORD']", "import asyncpg_not_here, nous"])
+async def test_an_error_after_looking_for_the_programs_own_things_names_the_other_tools(monkeypatch, code):
+    monkeypatch.setenv("DB_PASSWORD", "app-db-password")
+    answer = await _tools()["run_python"](code)
+    assert answer["is_error"] and "db_query" in _text(answer) and "psql" in _text(answer)
+
+
+async def test_an_ordinary_error_names_no_other_tool():
+    assert _text(await _tools()["run_python"]("1 / 0")) == "Error: ZeroDivisionError: division by zero"
+
+
+async def test_memory_results_keep_their_types():
+    row = {"id": uuid4(), "day": date(2026, 1, 2)}
+    heart = AsyncMock()
+    heart.list_episodes.return_value = [MagicMock(model_dump=lambda: row)]
+    answer = await _tools(heart)["run_python"]("e = recall_recent()[0]\nprint(e['id'].hex, e['day'].year)")
+    assert _text(answer).split() == [row["id"].hex, "2026"]
+
+
+async def test_memory_calls_of_several_threads_run_at_the_same_time():
+    both = asyncio.Barrier(2)
+
+    async def episodes(limit: int, hours: int) -> list[dict]:
+        await both.wait()
+        return [{"limit": limit}]
+
+    heart = AsyncMock()
+    heart.list_episodes = episodes
+    answer = await _tools(heart)["run_python"](
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "with ThreadPoolExecutor(2) as pool:\n"
+        "    print([e[0]['limit'] for e in pool.map(lambda n: recall_recent(limit=n), (1, 2))])"
+    )
+    assert _text(answer).strip() == "[1, 2]"
+
+
+async def test_an_error_of_a_memory_function_reaches_the_script_with_its_type():
+    heart = AsyncMock()
+    heart.list_episodes.side_effect = [ValueError("bad hours"), type("Odd", (Exception,), {})("strange")]
+    answer = await _tools(heart)["run_python"](
+        "for _ in range(2):\n"
+        "    try:\n"
+        "        recall_recent()\n"
+        "    except Exception as e:\n"
+        "        print(type(e).__name__, e)"
+    )
+    assert _text(answer).splitlines() == ["ValueError bad hours", "RuntimeError Odd: strange"]
+
+
+async def test_what_a_script_writes_past_print_does_not_mix_with_the_answer():
+    answer = await _tools()["run_python"](
+        "import subprocess, sys\n"
+        "sys.stdout.write('direct')\n"
+        "subprocess.run([sys.executable, '-c', 'print(input() if False else 1)'], check=True)\n"
+        "result = sys.stdin.read()"
+    )
+    assert _text(answer) == ""
+
+
+async def test_a_script_that_ends_its_process_is_an_error():
+    answer = await _tools()["run_python"]("import os\nos._exit(7)")
+    assert answer["is_error"] and "exit code 7" in _text(answer)
+
+
+async def test_a_result_that_is_too_long_is_refused_by_nous():
+    answer = await _tools()["run_script_structured"]("result = 'x' * 100", max_result_chars=50)
+    assert not answer["ok"] and "102 chars" in answer["error"]
+
+
+async def test_a_memory_call_still_running_at_the_limit_is_cancelled():
+    ended: list[str] = []
+
+    async def episodes(**_kwargs: object) -> list:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            ended.append("cancelled")
+            raise
+        return []
+
+    heart = AsyncMock()
+    heart.list_episodes = episodes
+    answer = await _tools(heart, timeout=2)["run_python"]("recall_recent()")
+    assert "timed out" in _text(answer) and ended == ["cancelled"] and T.run_python_active_runs() == 0
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="process groups and /proc")
+@pytest.mark.parametrize("stop", ["limit", "cancel"])
+async def test_the_script_and_what_it_started_are_stopped(tmp_path, stop):
+    pids = tmp_path / "pids"
+    code = (
+        "import os, subprocess\n"
+        "child = subprocess.Popen(['sh', '-c', 'sleep 60 & wait'])\n"
+        f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}\\n')\n"
+        "child.wait()"
+    )
+    call = asyncio.create_task(_tools(timeout=3 if stop == "limit" else 20)["run_python"](code))
+    until = time.monotonic() + 10
+    while not (pids.exists() and pids.read_text().endswith("\n")) and time.monotonic() < until:
+        await asyncio.sleep(0.05)
+    started = [int(pid) for pid in pids.read_text().split()]
+    assert all(_alive(pid) for pid in started)
+    if stop == "cancel":
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    else:
+        assert _text(await call) == "Error: execution timed out (3s)"
+    assert not any(_alive(pid) for pid in started) and T.run_python_active_runs() == 0
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
+async def test_a_process_left_behind_after_a_normal_end_lives_on():
+    answer = await _tools()["run_python"](
+        "import subprocess\nresult = subprocess.Popen(['sleep', '30'], start_new_session=True).pid"
+    )
+    pid = int(_text(answer))
+    assert _alive(pid)
+    os.kill(pid, 9)
+
+
+@pytest.mark.parametrize(
+    ("code", "text"), [("print('seen')\nresult = 10**5000", "seen\n"), ("result = ''", ""), ("pass", "OK")]
+)
+async def test_what_was_printed_comes_before_the_result_and_an_empty_result_stays_empty(code, text):
+    assert _text(await _tools()["run_python"](code)) == text
+
+
+async def test_a_result_nous_cannot_read_is_an_error():
+    answer = await _tools()["run_script_structured"]("import sys\nsys.set_int_max_str_digits(0)\nresult = [10**5000]")
+    assert not answer["ok"] and "ValueError" in answer["error"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="fork")
+async def test_a_copy_the_script_makes_of_itself_does_not_hold_the_answer(tmp_path):
+    started = time.monotonic()
+    answer = await _tools(timeout=15)["run_python"](
+        "import os, time\nif os.fork() == 0:\n    os.setsid()\n    time.sleep(20)\n    os._exit(0)\nresult = 'answered'"
+    )
+    assert _text(answer) == "answered" and time.monotonic() - started < 8

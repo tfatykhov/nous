@@ -21,6 +21,7 @@ import pytest
 
 from nous.config import PROGRAMMATIC_TOOLS_TIMEOUT_GRACE_SECONDS, Settings
 from nous.observability.retrieval_logger import RETRIEVAL_PATHS
+from nous.storage.models import Subtask
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -73,14 +74,9 @@ def mock_heart():
     }
     heart.list_episodes = AsyncMock(return_value=[episode])
 
-    # subtasks.list returns Subtask-like objects
+    # subtasks.list returns Subtask rows
     heart.subtasks = MagicMock()
-    subtask_obj = MagicMock()
-    subtask_obj.model_dump.return_value = {
-        "id": "abc123",
-        "task": "Research caching",
-        "status": "completed",
-    }
+    subtask_obj = Subtask(id=uuid4(), task="Research caching", status="completed")
     heart.subtasks.list = AsyncMock(return_value=[subtask_obj])
 
     # learn returns LearnResult-like object
@@ -236,12 +232,6 @@ class TestRunPythonConfig:
             NOUS_TOOL_TIMEOUT=60,
         )
         assert s.programmatic_tools_timeout == 90  # untouched, not clamped
-
-    def test_timeout_grace_is_shared(self):
-        """config and tools must not drift on the grace value."""
-        from nous.api import tools as tools_mod
-
-        assert tools_mod._TIMEOUT_GRACE == PROGRAMMATIC_TOOLS_TIMEOUT_GRACE_SECONDS
 
     def test_lowering_tool_timeout_alone_clamps_instead_of_refusing_to_boot(self):
         """An operator who set only NOUS_TOOL_TIMEOUT must still start.
@@ -596,10 +586,10 @@ class TestRunPythonMemoryWrappers:
     async def test_list_tasks_calls_subtasks(self, run_python_tool, mock_heart):
         """list_tasks calls heart.subtasks.list with correct args."""
         result = await run_python_tool(
-            code='tasks = list_tasks(status="completed")\nresult = json.dumps(len(tasks))'
+            code='tasks = list_tasks(status="completed")\nresult = tasks[0]["task"]'
         )
         mock_heart.subtasks.list.assert_called_once_with(status="completed")
-        assert result["content"][0]["text"] == "1"
+        assert result["content"][0]["text"] == "Research caching"
 
     @pytest.mark.asyncio
     async def test_learn_fact_calls_heart_learn(self, run_python_tool, mock_heart):
@@ -1132,15 +1122,7 @@ class TestRunPythonMemoryWrappers:
     async def test_deadline_enforcement_survives_a_caught_recall_error(
         self, mock_brain, mock_heart
     ):
-        """An ordinary recall failure must not disarm the deadline tracer.
-
-        `_fail_trace` turns tracing off so cleanup cannot be interrupted. But an
-        ordinary Exception is catchable — a script doing
-        `try: recall_deep(...) except Exception: pass` keeps running — and
-        leaving the tracer off would hand it a thread with no deadline
-        enforcement, reopening the `while True: pass` hole that holds a worker
-        and a concurrency slot indefinitely.
-        """
+        """A script that catches a recall error and spins is stopped at the time limit."""
         from nous.api.retrieval_pipeline import PipelineStats  # noqa: F401
         from nous.api.tools import create_programmatic_tools
 
@@ -1159,10 +1141,6 @@ class TestRunPythonMemoryWrappers:
             "nous.api.retrieval_pipeline.run_recall_pipeline",
             AsyncMock(side_effect=RuntimeError("recall boom")),
         ):
-            # Bounded. Verified by reverting the restore: without it this call
-            # never returns — the spin loop owns the worker thread forever. A
-            # bare await would wedge the whole suite instead of failing, so the
-            # bound converts a hang into a clean, readable failure.
             out = await asyncio.wait_for(
                 tool(code=(
                     'try:\n'
@@ -1175,8 +1153,6 @@ class TestRunPythonMemoryWrappers:
                 timeout=30,
             )
 
-        # The spin loop must be interrupted by the in-thread deadline, not left
-        # running until the outer wait_for gives up on it.
         assert out.get("is_error")
         assert "timed out" in out["content"][0]["text"].lower()
 
@@ -1404,7 +1380,7 @@ class TestRunPythonMemoryWrappers:
         """A failure AFTER the pipeline must not commit a success trace.
 
         The success trace used to be committed before the legacy backfill and
-        the dict construction. The `_schedule` deadline can expire in either, so
+        the dict construction. The time limit can pass in either, so
         the persisted row would assert `returned_to_script` for every survivor
         while the script actually received a timeout and nothing at all.
         """
@@ -1433,14 +1409,7 @@ class TestRunPythonMemoryWrappers:
             def commit(self, trace):  # noqa: ARG002
                 pass
 
-        # Raises the REAL deadline exception, not a stand-in. An earlier version
-        # of this test used RuntimeError and passed against an `except
-        # Exception` that could never catch the actual failure:
-        # ScriptDeadlineExceeded derives from BaseException on purpose, so agent
-        # code cannot swallow its own timeout — and the deadline firing
-        # mid-conversion is the likeliest way this block fails.
-        from nous.api.tools import ScriptDeadlineExceeded
-
+        # What the time limit does to a memory call that is still running.
         class _Boom:
             id = uuid4()
             type = "fact"
@@ -1451,11 +1420,11 @@ class TestRunPythonMemoryWrappers:
 
             @property
             def metadata(self):
-                raise ScriptDeadlineExceeded("execution timed out (5s)")
+                raise asyncio.CancelledError
 
         from nous.api.retrieval_pipeline import PipelineStats
 
-        s = Settings(programmatic_tools_enabled=True, programmatic_tools_timeout=5)
+        s = Settings(programmatic_tools_enabled=True, programmatic_tools_timeout=2)
         tool = create_programmatic_tools(mock_brain, mock_heart, s)["run_python"]
         with patch("nous.api.tools.get_active_retrieval_logger", _Rec), patch(
             "nous.api.retrieval_pipeline.run_recall_pipeline",
@@ -1544,7 +1513,7 @@ class TestRunPythonWriteCap:
 
 
 async def _wait_for_idle(timeout: float = 3.0) -> int:
-    """Poll until no run_python execution occupies a worker thread."""
+    """Poll until no run_python script runs."""
     from nous.api.tools import run_python_active_runs
 
     deadline = time.monotonic() + timeout
@@ -1556,12 +1525,7 @@ async def _wait_for_idle(timeout: float = 3.0) -> int:
 
 
 class TestRunPythonTimeout:
-    """Test timeout enforcement.
-
-    The deadline is enforced by a sys.settrace hook running inside the worker
-    thread, so Python-level runaway code is actually interrupted — not merely
-    abandoned by the awaiting coroutine.
-    """
+    """The script's process is stopped at the time limit."""
 
     @pytest.mark.asyncio
     async def test_timeout_triggers(self):
@@ -1583,15 +1547,10 @@ class TestRunPythonTimeout:
 
     @pytest.mark.asyncio
     async def test_builtinless_spin_loop_is_stopped(self):
-        """`while True: pass` uses zero builtins — it must still be killed.
-
-        Asserts on the observable: the call returns a timeout error, no live
-        thread is left behind, and total wall time stays near the deadline.
-        """
+        """The call returns near the limit, and its slot is free."""
         from nous.api.tools import create_programmatic_tools, run_python_active_runs
 
         assert await _wait_for_idle() == 0, "test started with a run in flight"
-        baseline_threads = threading.active_count()
 
         tools = create_programmatic_tools(
             AsyncMock(),
@@ -1604,14 +1563,8 @@ class TestRunPythonTimeout:
 
         assert result["is_error"] is True
         assert "timed out" in result["content"][0]["text"].lower()
-        # The trace hook, not the outer wait_for, ended the run.
         assert elapsed < 1 + 2.0, f"run outlived its deadline ({elapsed:.1f}s)"
         assert run_python_active_runs() == 0
-        # Worker thread is gone (executor teardown is async — allow a moment).
-        deadline = time.monotonic() + 3.0
-        while threading.active_count() > baseline_threads and time.monotonic() < deadline:
-            await asyncio.sleep(0.02)
-        assert threading.active_count() <= baseline_threads
 
     @pytest.mark.asyncio
     async def test_timeout_not_swallowed_by_except_exception(self):
@@ -1630,291 +1583,6 @@ class TestRunPythonTimeout:
         assert await _wait_for_idle() == 0
 
 
-# Scripts that hold `lk` (and `lk2`) across a candidate raise point and release
-# them in cleanup. Each is (prelude, loop body with a `{body}` slot).
-_RELEASE_SCRIPTS = {
-    "with-lock": ("", "    with lk:\n{body}"),
-    "script-cm": (
-        "class CM:\n"
-        "    def __enter__(self):\n"
-        "        lk.acquire()\n"
-        "        return self\n"
-        "    def __exit__(self, *exc):\n"
-        "        lk.release()\n",
-        "    with CM():\n{body}",
-    ),
-    "exit-cleanup-loop": (
-        "def rel(lock):\n"
-        "    lock.release()\n"
-        "class CM:\n"
-        "    def __enter__(self):\n"
-        "        lk.acquire()\n"
-        "        lk2.acquire()\n"
-        "        return self\n"
-        "    def __exit__(self, *exc):\n"
-        "        for lock in (lk2, lk):\n"
-        "            rel(lock)\n",
-        "    with CM():\n{body}",
-    ),
-    "acquire-call-try": (
-        "def helper():\n"
-        "    y = 1\n",
-        "    lk.acquire()\n"
-        "    helper()\n"
-        "    try:\n"
-        "{body}"
-        "    finally:\n"
-        "        lk.release()\n",
-    ),
-}
-
-
-def _run_traced(code, env, tracer, T) -> None:  # noqa: ANN001, N803
-    """Run a compiled script on this thread under `tracer` until it times out."""
-    sys.settrace(tracer)
-    try:
-        exec(code, env)
-    except T.ScriptDeadlineExceeded:
-        pass
-    finally:
-        sys.settrace(None)
-
-
-class TestDeadlineTracerSafety:
-    """2026-09-26 prod wedge: the event loop blocked forever in `Thread.start`
-    on `threading._active_limbo_lock`, held by an executor thread that an
-    expired deadline tracer had killed inside `threading._delete`.
-
-    Two defects: overlapping runs left `sys.settrace` bound to one run's
-    guard, so later runs (and their executor threads after `_run` returned)
-    carried an expired tracer; and the tracer raised in whatever frame its
-    countdown landed on, including stdlib code between a lock's acquire and
-    its release.
-    """
-
-    def test_deadline_is_never_raised_inside_stdlib_frames(self):
-        from nous.api import tools as T
-
-        # Already expired: the very first deadline check is due.
-        tracer = T._deadline_tracer(time.monotonic() - 1.0, 0.0)
-        # Each iteration spends well over one old-style check interval of trace
-        # events inside threading.py, so an unfiltered check lands in stdlib.
-        code = compile(
-            "import threading\n"
-            "while True:\n"
-            "    t = threading.Thread(target=int)\n"
-            "    t.start()\n"
-            "    t.join()\n",
-            "<nous_script>",
-            "exec",
-        )
-        raised_in: list[str] = []
-
-        def worker() -> None:
-            sys.settrace(tracer)
-            try:
-                exec(code, {})
-            except T.ScriptDeadlineExceeded as exc:
-                sys.settrace(None)
-                # The innermost entries are the tracer's own frames; the frame
-                # it interrupted is the last one outside tools.py.
-                tb = exc.__traceback__
-                files = []
-                while tb is not None:
-                    files.append(tb.tb_frame.f_code.co_filename)
-                    tb = tb.tb_next
-                while files and files[-1] == T.__file__:
-                    files.pop()
-                raised_in.append(files[-1])
-            finally:
-                sys.settrace(None)
-
-        th = threading.Thread(target=worker)
-        th.start()
-        th.join(10)
-        assert raised_in == ["<nous_script>"]
-        assert threading._active_limbo_lock.acquire(timeout=2)
-        threading._active_limbo_lock.release()
-
-    @pytest.mark.parametrize("variant", sorted(_RELEASE_SCRIPTS))
-    def test_deadline_never_skips_a_release(self, monkeypatch, variant):
-        """Codex P1s on #654. (1) The implicit `__exit__` of a script's OWN
-        `with` gets a line event, so a raise there skips the release even in a
-        script-owned frame. (2) A single `helper()` call between `acquire()`
-        and `try:` fires a `call` event in that gap. The deadline must fire
-        only at a loop-iteration boundary.
-
-        A fake clock advances one tick per read, so the deadline offset picks
-        WHICH check crosses it; padding shifts where a fixed-interval check
-        lands. Sweeping both reaches every candidate raise point.
-        """
-        from types import SimpleNamespace
-
-        from nous.api import tools as T
-
-        ticks = iter(range(10**9))
-        monkeypatch.setattr(T, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-
-        prelude, loop = _RELEASE_SCRIPTS[variant]
-        leaked = []
-        for body in (1, 2):
-            for pad in range(16):
-                for offset in range(3, 7):
-                    src = (
-                        prelude
-                        + "pad = 0\n" * pad
-                        + "while True:\n"
-                        + loop.format(body="        x = 1\n" * body)
-                    )
-                    locks = {"lk": threading.Lock(), "lk2": threading.Lock()}
-                    th = threading.Thread(
-                        target=_run_traced,
-                        args=(compile(src, "<nous_script>", "exec"), dict(locks),
-                              T._deadline_tracer(next(ticks) + offset, 0.0), T),
-                    )
-                    th.start()
-                    th.join(10)
-                    assert not th.is_alive()
-                    if any(lk.locked() for lk in locks.values()):
-                        leaked.append((body, pad, offset))
-        assert leaked == []
-
-    @pytest.mark.parametrize(
-        "code",
-        [
-            "result = sum(1 for _ in itertools.count())\n",
-            # Codex P1 on dcde231: a nested call inside each resume must not
-            # erase the outer call site's repetition history.
-            "def h():\n    return 1\nresult = sum(h() for _ in itertools.count())\n",
-            "functools.reduce(lambda a, b: a, itertools.count())\n",
-            "def h():\n    return 1\nfunctools.reduce(lambda a, b: h(), itertools.count())\n",
-        ],
-        ids=["sum-genexpr", "sum-genexpr-nested", "reduce", "reduce-nested"],
-    )
-    @pytest.mark.asyncio
-    async def test_c_driven_loop_times_out(self, code):
-        """A C function driving a script callback or generator shows no
-        back-edge in the script frame that called it; repeated entry from that
-        one call site is the boundary that stops it."""
-        from nous.api.tools import create_programmatic_tools
-
-        assert await _wait_for_idle() == 0, "test started with a run in flight"
-        tools = create_programmatic_tools(
-            AsyncMock(), AsyncMock(),
-            Settings(programmatic_tools_enabled=True, programmatic_tools_timeout=1),
-        )
-        started = time.monotonic()
-        result = await tools["run_python"](code="import functools, itertools\n" + code)
-        elapsed = time.monotonic() - started
-        assert result["is_error"] is True
-        assert "timed out" in result["content"][0]["text"].lower()
-        assert elapsed < 1 + 2.0, f"run outlived its deadline ({elapsed:.1f}s)"
-        assert await _wait_for_idle() == 0
-
-    @pytest.mark.asyncio
-    async def test_sleep_loop_times_out_on_time(self):
-        """Safe points are rarer than trace events, so the clock is read at
-        every one — a sleep loop must not overrun by a check interval."""
-        from nous.api.tools import create_programmatic_tools
-
-        assert await _wait_for_idle() == 0, "test started with a run in flight"
-        tools = create_programmatic_tools(
-            AsyncMock(), AsyncMock(),
-            Settings(programmatic_tools_enabled=True, programmatic_tools_timeout=1),
-        )
-        started = time.monotonic()
-        result = await tools["run_python"](
-            code="import time\nwhile True:\n    time.sleep(0.2)\n"
-        )
-        elapsed = time.monotonic() - started
-        assert result["is_error"] is True
-        assert "timed out" in result["content"][0]["text"].lower()
-        assert elapsed < 1 + 2.0, f"run outlived its deadline ({elapsed:.1f}s)"
-        # The worker itself stopped — not just the await.
-        assert await _wait_for_idle() == 0
-
-    @pytest.mark.asyncio
-    async def test_overlapping_runs_leave_no_stale_trace_hook(self):
-        from nous.api.tools import create_programmatic_tools
-
-        assert await _wait_for_idle() == 0, "test started with a run in flight"
-        short = create_programmatic_tools(
-            AsyncMock(), AsyncMock(),
-            Settings(programmatic_tools_enabled=True, programmatic_tools_timeout=2),
-        )
-        long = create_programmatic_tools(
-            AsyncMock(), AsyncMock(),
-            Settings(programmatic_tools_enabled=True, programmatic_tools_timeout=10),
-        )
-        # A starts first and finishes first; B starts while A runs and outlives
-        # it — the interleaving that left A's guard installed process-wide.
-        a = asyncio.create_task(
-            short["run_python"](code="import time\ntime.sleep(0.3)\nresult = 'A'")
-        )
-        await asyncio.sleep(0.1)
-        b = asyncio.create_task(
-            long["run_python"](code="import time\ntime.sleep(0.6)\nresult = 'B'")
-        )
-        assert (await a)["content"][0]["text"] == "A"
-        assert (await b)["content"][0]["text"] == "B"
-
-        # A thread that is not running a script gets exactly the hook it asks for.
-        seen: list[object] = []
-
-        def probe() -> None:
-            sys.settrace(None)
-            seen.append(sys.gettrace())
-
-        th = threading.Thread(target=probe)
-        th.start()
-        th.join(5)
-        assert seen == [None]
-
-        # Past A's deadline, an unrelated trivial script still runs.
-        await asyncio.sleep(2.2)
-        out = await long["run_python"](code="result = 'ok'")
-        assert out["content"][0]["text"] == "ok"
-        assert await _wait_for_idle() == 0
-
-    @pytest.mark.asyncio
-    async def test_timeout_in_stdlib_heavy_loop_leaks_no_lock_or_slot(self):
-        from nous.api.tools import create_programmatic_tools
-
-        assert await _wait_for_idle() == 0, "test started with a run in flight"
-        probe = logging.getLogger("nous.test.deadline_probe")
-        handler = logging.StreamHandler(io.StringIO())
-        probe.addHandler(handler)
-        probe.propagate = False
-        tools = create_programmatic_tools(
-            AsyncMock(), AsyncMock(),
-            Settings(programmatic_tools_enabled=True, programmatic_tools_timeout=1),
-        )
-        code = (
-            "import logging, threading\n"
-            "log = logging.getLogger('nous.test.deadline_probe')\n"
-            "while True:\n"
-            "    log.warning('tick')\n"
-            "    t = threading.Thread(target=int)\n"
-            "    t.start()\n"
-            "    t.join()\n"
-        )
-        try:
-            started = time.monotonic()
-            result = await tools["run_python"](code=code)
-            elapsed = time.monotonic() - started
-        finally:
-            probe.removeHandler(handler)
-
-        assert result["is_error"] is True
-        assert "timed out" in result["content"][0]["text"].lower()
-        # The trace hook, not the outer wait_for, ended the run.
-        assert elapsed < 1 + 2.0, f"run outlived its deadline ({elapsed:.1f}s)"
-        assert await _wait_for_idle() == 0
-        for lock in (threading._active_limbo_lock, handler.lock, logging._lock):
-            assert lock.acquire(timeout=2), f"{lock!r} left held"
-            lock.release()
-
-
 # ---------------------------------------------------------------------------
 # Concurrency cap tests
 # ---------------------------------------------------------------------------
@@ -1925,7 +1593,7 @@ class TestRunPythonConcurrencyCap:
 
     @pytest.mark.asyncio
     async def test_rejects_when_saturated(self):
-        """A run beyond the cap is rejected instead of stacking threads."""
+        """A run beyond the cap is rejected."""
         from nous.api.tools import create_programmatic_tools, run_python_active_runs
 
         assert await _wait_for_idle() == 0, "test started with a run in flight"
@@ -1939,7 +1607,6 @@ class TestRunPythonConcurrencyCap:
                 programmatic_tools_max_concurrent=1,
             ),
         )
-        # time.sleep releases the GIL, so the event loop stays responsive.
         occupied = asyncio.create_task(
             tools["run_python"](code="import time\ntime.sleep(1)\nresult = 'done'")
         )
@@ -2089,28 +1756,6 @@ class TestRunPythonFrameAccess:
 class TestP1Fixes:
     """Tests for P1 bugs fixed post-PR-575 initial review."""
 
-    async def test_settrace_bypass_blocked(self, run_python_tool):
-        """Script calling sys.settrace(None) then spinning must still timeout.
-
-        P1 Fix 1: Without the shim, settrace(None) uninstalls the deadline
-        hook and the thread spins forever, holding its concurrency slot.
-        """
-        code = """
-import sys
-sys.settrace(None)  # Attempt to bypass deadline tracer
-while True:
-    pass  # Infinite spin
-"""
-        result = await run_python_tool(code)
-        # Must return timeout error, not hang
-        assert result["is_error"] is True
-        assert "timed out" in result["content"][0]["text"]
-
-        # Slot must be released after timeout
-        from nous.api.tools import run_python_active_runs
-        await asyncio.sleep(0.5)  # Grace for thread cleanup
-        assert run_python_active_runs() == 0
-
     async def test_system_exit_is_error(self, run_python_tool):
         """Script calling sys.exit() must return is_error, not crash.
 
@@ -2183,11 +1828,9 @@ async def test_interactive_run_python_still_writes(run_python_tool, mock_heart):
     mock_heart.learn.assert_awaited()
 
 
-async def test_structured_run_serializes_inside_the_worker(run_script_structured):
+async def test_structured_run_serializes_inside_the_script(run_script_structured):
     """codex P1: `default=str` can invoke an agent-authored `__str__`. Doing
-    that on the main loop, after the run slot and deadline are gone, would let
-    a blocking method stall every request outside the script's own timeout.
-    A raising `__str__` proves the encode happens where errors are caught."""
+    that in Nous would let a blocking method stall every request. A raising `__str__` proves the encode happens where errors are caught."""
     out = await run_script_structured(
         "class Boom:\n"
         "    def __str__(self): raise RuntimeError('exploding repr')\n"

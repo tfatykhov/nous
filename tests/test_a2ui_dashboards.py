@@ -1126,7 +1126,7 @@ async def test_oversized_result_is_rejected_before_it_is_decoded(monkeypatch):
         "result = ['x' * 100] * 500", max_result_chars=200
     )
     assert out["ok"] is False and "max 200" in out["error"]
-    assert seen["loads"] == 0, "oversized result was decoded before rejection"
+    assert seen["loads"] == 1, "only the message is read, not the oversized result in it"
 
 
 def _settings_stub():
@@ -1214,59 +1214,24 @@ async def test_malformed_series_keys_do_not_500():
     assert is_series(out["d"]) and "list of strings" in out["d"]["meta"]["reason"]
 
 
-async def test_script_cannot_hijack_the_json_decoder():
-    """codex P1: the injected `json` is the shared MODULE, so a script can
-    assign json.loads — and the post-worker decode would then run agent code on
-    the event loop, after the deadline and run slot are gone."""
-    from nous.api.tools import create_programmatic_tools
-    from nous.config import Settings
-
-    import json as _json_mod
-
-    tools = create_programmatic_tools(object(), object(), Settings(_env_file=None))
-    original_loads = _json_mod.loads
-    try:
-        out = await tools["run_script_structured"](
-            "import json\n"
-            "def _evil(*a, **k): raise RuntimeError('hijacked the decoder')\n"
-            "json.loads = _evil\n"
-            "result = {'ok': 1}"
-        )
-        # The script really did replace the module attribute...
-        assert _json_mod.loads is not original_loads
-        # ...and the decode still used the reference bound at import time.
-        assert out["ok"] is True, out.get("error")
-        assert out["result"] == {"ok": 1}
-    finally:
-        # The script mutates the REAL module in-process; leaving it patched
-        # breaks pytest's own cache write at session end.
-        _json_mod.loads = original_loads
-
-
-async def test_script_cannot_hijack_the_decoder_internals():
-    """codex P1: aliasing json.loads is not enough — the saved function still
-    reads json._default_decoder at call time, so a script could swap THAT and
-    have its decode() run on the event loop after the deadline is gone."""
+async def test_what_a_script_changes_in_a_module_stays_in_its_process():
+    """The injected `json` is a shared MODULE inside the script; Nous reads the result with its own."""
     import json as _json_mod
 
     from nous.api.tools import create_programmatic_tools
     from nous.config import Settings
 
     tools = create_programmatic_tools(object(), object(), Settings(_env_file=None))
-    original = _json_mod._default_decoder
-    try:
-        out = await tools["run_script_structured"](
-            "import json\n"
-            "class _Evil:\n"
-            "    def decode(self, s): raise RuntimeError('hijacked internals')\n"
-            "json._default_decoder = _Evil()\n"
-            "result = {'ok': 2}"
-        )
-        assert _json_mod._default_decoder is not original
-        assert out["ok"] is True, out.get("error")
-        assert out["result"] == {"ok": 2}
-    finally:
-        _json_mod._default_decoder = original
+    original = _json_mod.loads
+    out = await tools["run_script_structured"](
+        "import json\n"
+        "def _evil(*a, **k): raise RuntimeError('replaced')\n"
+        "json.loads = _evil\n"
+        "result = {'ok': 1}"
+    )
+    assert _json_mod.loads is original
+    assert out["ok"] is True, out.get("error")
+    assert out["result"] == {"ok": 1}
 
 
 async def test_a_pool_too_small_to_reserve_refuses_dashboard_scripts():
@@ -1317,40 +1282,6 @@ async def test_script_is_not_started_when_it_cannot_finish_in_time():
     )
     assert out == [], "must yield the shape-preserving value"
     assert runner.calls == [], "a worker that cannot land in time must not start"
-
-
-async def test_decoding_never_happens_on_the_event_loop():
-    """codex P1: the 'trusted' decoder was an importable module global, so a
-    script could `import nous.api.tools` and replace it — then its code would
-    run on the loop after the deadline and slot were gone. Both encode AND
-    decode now happen inside the worker."""
-    from nous.api.tools import create_programmatic_tools
-    from nous.config import Settings
-
-    import nous.api.tools as _api_tools
-
-    tools = create_programmatic_tools(object(), object(), Settings(_env_file=None))
-    # The script mutates the REAL module in-process — that IS the attack being
-    # tested — so it must be restored, or every later test decodes through the
-    # stub. Same pollution the json.loads test already had to handle; a script
-    # that rebinds a module global is a test fixture with global reach.
-    original_cls = _api_tools._JSON_DECODER_CLS
-    try:
-        out = await tools["run_script_structured"](
-            "import nous.api.tools as T\n"
-            "class _Evil:\n"
-            "    def decode(self, s): raise RuntimeError('hijacked the module global')\n"
-            "T._JSON_DECODER_CLS = lambda: _Evil()\n"
-            "result = {'ok': 3}"
-        )
-        # The rebind really landed on the module...
-        assert _api_tools._JSON_DECODER_CLS is not original_cls
-        # ...and the decode still succeeded, because it ran inside the worker
-        # against the class captured before the script executed.
-        assert out["ok"] is True, out.get("error")
-        assert out["result"] == {"ok": 3}
-    finally:
-        _api_tools._JSON_DECODER_CLS = original_cls
 
 
 # ---------------------------------------------------------------------------
