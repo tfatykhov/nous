@@ -1,0 +1,266 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { aloud, pieces } from './aloud.svelte';
+import Companion from './Companion.svelte';
+import { store } from './store.svelte';
+import { chat, type Message, type Part } from './talk.svelte';
+import { transport } from './transport';
+
+// Read aloud: the browser's speech is replaced by one that says nothing and is moved on by hand.
+
+const LOCAL = { lang: 'en-US', localService: true, name: 'Made-up voice' };
+class Utterance {
+  voice: unknown;
+  onend?: () => void;
+  onerror?: () => void;
+  constructor(public text: string) {}
+}
+
+let voices: object[];
+let said: Utterance[];
+let speech: EventTarget & { getVoices(): object[]; speak(u: Utterance): void; cancel: ReturnType<typeof vi.fn> };
+const words = () => said.map((u) => u.text);
+const settle = async () => {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  await tick();
+};
+
+let agent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+beforeEach(() => {
+  voices = [LOCAL];
+  said = [];
+  agent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+  speech = Object.assign(new EventTarget(), {
+    getVoices: () => voices, speak: (u: Utterance) => void said.push(u), cancel: vi.fn(),
+  });
+  vi.stubGlobal('speechSynthesis', speech);
+  vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
+  vi.spyOn(navigator, 'userAgent', 'get').mockImplementation(() => agent);
+});
+afterEach(() => {
+  aloud.stop();
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  location.hash = '';
+});
+
+describe('the voice', () => {
+  it('reads one text after the other with the first English voice of the device', async () => {
+    voices = [{ lang: 'de-DE', localService: true }, { lang: 'en-GB', localService: false }, LOCAL, { lang: 'en-GB', localService: true }];
+    void aloud.start(4, ['One.', 'Two.']);
+    await settle();
+    expect(words()).toEqual(['One.']);
+    expect(said[0].voice).toBe(LOCAL);
+    said[0].onend!();
+    expect(words()).toEqual(['One.', 'Two.']);
+    expect(aloud.id).toBe(4);
+    said[1].onend!();
+    expect(aloud.id).toBe(0);
+    expect(aloud.note.text).toBe('');
+  });
+
+  it.each([
+    ['only one from the network', [{ lang: 'en-US', localService: false }]],
+    ['only another language', [{ lang: 'es-ES', localService: true }]],
+  ])('says that there is none: %s', async (_, list) => {
+    voices = list;
+    void aloud.start(4, ['One.']);
+    await settle();
+    expect(said).toEqual([]);
+    expect(aloud.id).toBe(0);
+    expect(aloud.note).toEqual({ of: 4, text: 'This device has no English voice installed.' });
+  });
+
+  it('waits for the list of voices, but not for ever', async () => {
+    vi.useFakeTimers();
+    voices = [];
+    void aloud.start(4, ['One.']);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(aloud.id).toBe(4);
+    voices = [LOCAL];
+    speech.dispatchEvent(new Event('voiceschanged'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(words()).toEqual(['One.']);
+
+    voices = [];
+    void aloud.start(5, ['Two.']);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(words()).toEqual(['One.']);
+    expect(aloud.note.of).toBe(5);
+  });
+
+  it('says nothing when it was stopped while it waited', async () => {
+    vi.useFakeTimers();
+    voices = [];
+    void aloud.start(4, ['One.']);
+    aloud.stop();
+    voices = [LOCAL];
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(said).toEqual([]);
+    expect(aloud.note.text).toBe('');
+  });
+
+  it('does not read in a browser on Android, also when a tablet calls itself Linux', async () => {
+    agent = 'Mozilla/5.0 (Linux; Android 15) Chrome/140 Mobile';
+    void aloud.start(4, ['One.']);
+    expect(aloud.note.text).toBe('Read aloud works in the Nous app on this device.');
+    agent = 'Mozilla/5.0 (X11; Linux x86_64) Chrome/140';
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    void aloud.start(5, ['One.']);
+    expect(aloud.note.of).toBe(5);
+    vi.stubGlobal('matchMedia', () => ({ matches: false })); // a computer with Linux
+    void aloud.start(6, ['One.']);
+    await settle();
+    expect(words()).toEqual(['One.']);
+  });
+
+  it('ignores the end and the error of an older reading, and tells an error of its own', async () => {
+    void aloud.start(4, ['One.', 'Two.']);
+    await settle();
+    void aloud.start(5, ['Three.']);
+    await settle();
+    expect(speech.cancel).toHaveBeenCalledOnce();
+    said[0].onend!();
+    said[0].onerror!();
+    expect(words()).toEqual(['One.', 'Three.']);
+    expect(aloud.id).toBe(5);
+    said[1].onerror!();
+    expect(aloud.id).toBe(0);
+    expect(aloud.note).toEqual({ of: 5, text: 'Reading aloud did not work. Try again.' });
+  });
+
+  it('cuts long texts at the ends of sentences, and a long sentence between words', () => {
+    expect(pieces('It was 21.5 degrees. Fine.')).toEqual(['It was 21.5 degrees. Fine.']);
+    const sentence = `The ${'word '.repeat(23)}end.`;
+    expect(pieces(`${sentence} ${sentence} ${sentence}`)).toEqual([sentence, sentence, sentence]);
+    const endless = 'word '.repeat(100).trim();
+    const cut = pieces(endless);
+    expect(cut.join(' ')).toBe(endless);
+    expect(Math.max(...cut.map((s) => s.length))).toBeLessThanOrEqual(160);
+    expect(pieces('x'.repeat(450)).join('')).toBe('x'.repeat(450));
+  });
+});
+
+describe('Read aloud under a reply', () => {
+  let id = 100;
+  const reply = (over: Partial<Message> = {}): Message => ({
+    id: ++id, role: 'assistant', origin: 'companion', status: 'done', reply_to: null, client_id: null, session: 's',
+    at: '2026-01-05T09:00:00+00:00', activity: null, parts: [{ type: 'text', text: `Text ${id}.` }], ...over,
+  });
+  async function show(...messages: Message[]) {
+    chat.messages = messages;
+    const view = render(Companion);
+    await tick();
+    return view;
+  }
+  const buttons = () => screen.queryAllByRole('button', { name: 'Read aloud' });
+  async function read(at = 0) {
+    await fireEvent.click(buttons()[at]);
+    await settle();
+  }
+
+  beforeEach(async () => {
+    sessionStorage.clear();
+    localStorage.clear();
+    store.reset();
+    store.connection = 'live';
+    Object.assign(chat, { messages: [], previous: [], pending: [], unread: 0, updateGroup: undefined, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
+    location.hash = '#/chat';
+    await new Promise((r) => setTimeout(r, 0));
+    vi.spyOn(transport, 'connect').mockResolvedValue(undefined);
+    vi.spyOn(transport, 'stop').mockImplementation(() => {});
+    vi.spyOn(chat, 'open').mockImplementation(() => {});
+    vi.spyOn(chat, 'probe').mockResolvedValue(undefined);
+    vi.stubGlobal('scrollTo', () => {});
+  });
+
+  it('stands beside Copy on a finished reply that has something to say', async () => {
+    const code: Part[] = [{ type: 'text', text: '```sh\nls\n```' }];
+    await show(reply(), reply({ status: 'stopped' }), reply({ parts: code }), reply({ role: 'user' }), reply({ status: 'running', activity: { state: 'writing' } }));
+    expect(screen.getAllByRole('button', { name: 'Copy reply' })).toHaveLength(3);
+    expect(buttons()).toHaveLength(2);
+    expect(buttons()[0].previousElementSibling).toBe(screen.getAllByRole('button', { name: 'Copy reply' })[0]);
+  });
+
+  it('turns into Stop while it reads; another reply takes over', async () => {
+    await show(reply(), reply());
+    expect(said).toEqual([]);
+    await read();
+    const stop = screen.getByRole('button', { name: 'Stop reading' });
+    expect(stop.textContent).toBe('Stop');
+    await read(); // the one that is left is the other reply's
+    expect(words()).toEqual([`Text ${id - 1}.`, `Text ${id}.`]);
+    expect(screen.getAllByRole('button', { name: 'Stop reading' })).toHaveLength(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Stop reading' }));
+    expect(buttons()).toHaveLength(2);
+    expect(speech.cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it('says below the line why it does not read, once also to a screen reader', async () => {
+    voices = [{ lang: 'en-US', localService: false }];
+    const { container } = await show(reply());
+    await read();
+    const why = 'This device has no English voice installed.';
+    expect(container.querySelector('.reply .note')?.textContent).toBe(why);
+    expect(container.querySelector('.chat > [role=status]')?.textContent).toBe(why);
+  });
+
+  it('goes on when the owner writes, although the button is drawn in another place', async () => {
+    const first = reply();
+    await show(first);
+    await read();
+    chat.messages = [first, reply({ role: 'user' })];
+    await tick();
+    expect(aloud.id).toBe(first.id);
+    expect(screen.getByRole('button', { name: 'Stop reading' })).toBeTruthy();
+  });
+
+  it.each<[string, () => unknown]>([
+    ['New chat', () => {
+      vi.spyOn(chat, 'startNew').mockReturnValue(new Promise(() => {}));
+      return fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    }],
+    ['a new chat from elsewhere', () => (chat.messages = [])],
+    ['leaving the chat', async () => {
+      location.hash = '#/';
+      await new Promise((r) => setTimeout(r, 0));
+    }],
+    ['earlier conversations', async () => {
+      location.hash = '#/chat/earlier';
+      await new Promise((r) => setTimeout(r, 0));
+    }],
+    ['the end of the login', () => (chat.status = 'signin')],
+    ['the chat switched off', () => (chat.status = 'off')],
+    ['a refused page', () => (store.connection = 'refused')],
+    ['hiding the page', () => {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      return fireEvent(document, new Event('visibilitychange'));
+    }],
+  ])('stops at %s', async (_, happens) => {
+    await show(reply());
+    await read();
+    expect(aloud.id).toBe(id);
+    await happens();
+    await tick();
+    expect(aloud.id).toBe(0);
+    expect(speech.cancel).toHaveBeenCalled();
+  });
+
+  it('and other sounds do not play at the same time', async () => {
+    const { container } = await show(
+      reply({ parts: [{ type: 'web_media', kind: 'video', title: 'Tides', url: 'https://youtu.be/Abcd1234_ef', site: 'youtu.be' }] }), reply());
+    const audio = container.querySelector('.reply')!.appendChild(document.createElement('audio'));
+    const pause = vi.spyOn(audio, 'pause').mockImplementation(() => {});
+    await read();
+    expect(pause).toHaveBeenCalledOnce();
+    await fireEvent(audio, new Event('play'));
+    expect(aloud.id).toBe(0);
+    await read();
+    expect(aloud.id).toBe(id);
+    await fireEvent.click(screen.getByRole('button', { name: /^Play video/ }));
+    expect(aloud.id).toBe(0);
+  });
+});
