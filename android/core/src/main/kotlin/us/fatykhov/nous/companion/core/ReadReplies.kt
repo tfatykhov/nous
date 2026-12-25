@@ -23,8 +23,8 @@ interface ReplyReader {
  * In memory only, so nothing speaks by itself after the app starts anew. On the thread of the chat; [look] is called on each of its changes.
  */
 class ReadReplies(private val chat: () -> Chat, private val scope: CoroutineScope, private val reader: ReplyReader, private val on: () -> Boolean, private val onWaits: (Boolean) -> Unit) {
-    /** A message that was sent, or the reply to a press that names it. */
-    private class Armed(val clientId: String?, var reply: Long? = null)
+    /** A message that was sent, or the reply to a press that names it; [leaves] is how often the chat had been left by then. */
+    private class Armed(val leaves: Int, val clientId: String?, var reply: Long? = null)
 
     private var armed: Armed? = null
     private var presses = 0
@@ -32,8 +32,7 @@ class ReadReplies(private val chat: () -> Chat, private val scope: CoroutineScop
     private var here = false
     /** It was opened, and what had become ready until then is not known yet. */
     private var returned = false
-    /** The replies that were ready then. They stay silent, also when it is learnt only later that they were asked for here. */
-    private var missed = emptySet<Long>()
+    private var leaves = 0
     private var limit: Job? = null
 
     private fun arm(next: Armed?) {
@@ -46,11 +45,13 @@ class ReadReplies(private val chat: () -> Chat, private val scope: CoroutineScop
     /** Something is being sent: a message by its [clientId], or null for a New chat and for a press whose answer names the reply. What comes back takes that id. */
     fun pressed(clientId: String?): (Long) -> Unit {
         val mine = ++presses
+        val then = leaves
         arm(null)
         if (!on()) return {}
         reader.hush()
-        if (clientId != null) arm(Armed(clientId))
-        return { if (mine == presses) { arm(Armed(null, it)); look() } }
+        if (clientId != null) arm(Armed(then, clientId))
+        // An answer that comes after its reply is ready comes too late: it may have been read by hand, or passed over.
+        return { id -> if (mine == presses && chat().messages.none { it.id == id && ready(it) }) { arm(Armed(then, null, id)); look() } }
     }
 
     /** Switched off, or the chat is closed. What was begun by a press goes on. */
@@ -60,7 +61,7 @@ class ReadReplies(private val chat: () -> Chat, private val scope: CoroutineScop
         if (reader.byItself) reader.hush()
     }
 
-    fun left() { here = false }
+    fun left() { here = false; leaves++ }
 
     /** The first answer from now on decides, so it must not be one that waits for news. */
     fun back() {
@@ -73,12 +74,15 @@ class ReadReplies(private val chat: () -> Chat, private val scope: CoroutineScop
         val chat = chat()
         if (reader.byItself && chat.messages.any { it.id == reader.reading && stopped(it) }) reader.hush()
         if (!here || returned && !chat.fresh) return
-        if (returned) missed = chat.messages.filter(::ready).mapTo(HashSet()) { it.id }
+        val back = returned
         returned = false
-        val reply = reply(armed ?: return) ?: return
+        val armed = armed ?: return
+        val reply = reply(armed)
+        if ((armed.reply ?: return) < (chat.start ?: 0)) return arm(null)   // another conversation has begun
+        if (reply == null) return
         val unknown = reply.running && reply.voiceReady && reader.readsRunning == null
         when {
-            !on() || reply.id in missed || unknown || stopped(reply) || !reply.running && reply.status != "done" -> arm(null)
+            !on() || back && armed.leaves != leaves && ready(reply) || unknown || stopped(reply) || !reply.running && reply.status != "done" -> arm(null)
             !reply.running || reply.voiceReady && reader.readsRunning == true -> { arm(null); reader.begin(reply.id, if (reply.running) emptyList() else reply.spoken(), reply.running) }
         }
     }

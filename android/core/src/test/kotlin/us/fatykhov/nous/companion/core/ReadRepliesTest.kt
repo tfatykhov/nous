@@ -45,6 +45,10 @@ class ReadRepliesTest {
         val sent = mutableListOf<JsonObject>()
         /** How long the answer to a next step takes. */
         var slow = 0L
+        /** Nothing gets through. */
+        var lost = false
+        var onSent = {}
+        var start = 0L
 
         fun changed() { rev.value++ }
         fun ask(clientId: String?): Row {
@@ -56,7 +60,9 @@ class ReadRepliesTest {
         fun end(row: Row, status: String = "done") { row.status = status; row.ready = false; row.readyAt = row.readyAt ?: time(); changed() }
         val writes get() = rows.lastOrNull { it.status == "running" }
 
-        private suspend fun way() { chance?.let { delay(it.nextLong(400)); if (it.nextInt(12) == 0) throw IOException("lost") } }
+        private suspend fun way() {
+            if (lost) throw IOException("lost")
+            chance?.let { delay(it.nextLong(400)); if (it.nextInt(12) == 0) throw IOException("lost") } }
         private fun res(status: Int, body: String) = Http.Response(status, body, emptyMap())
 
         override suspend fun get(path: String): Http.Response {
@@ -65,7 +71,7 @@ class ReadRepliesTest {
             val seen = of("seen")?.toInt()
             val news = seen == null || withTimeoutOrNull(20_000) { rev.first { it != seen } } != null
             val list = if (!news) emptyList() else rows.filter { it.id > (of("after")?.toLong() ?: 0) }.take(of("limit")?.toInt() ?: 50)
-            val body = """{"rev":"${rev.value}","reset":false,"more":false,"messages":[${list.joinToString(",", transform = ::written)}]}"""
+            val body = """{"rev":"${rev.value}","start":${if (start == 0L) null else start},"reset":false,"more":false,"messages":[${list.joinToString(",", transform = ::written)}]}"""
             way()
             return res(200, body)
         }
@@ -87,6 +93,7 @@ class ReadRepliesTest {
             val before = rows.firstOrNull { it.clientId == key }
             val reply = if (before != null) rows.first { it.replyTo == before.id } else ask(key)
             ours[reply.id] = mine
+            onSent()
             if ("next" in o) delay(slow)
             way()
             return res(202, """{"id":${reply.id}}""")
@@ -119,7 +126,7 @@ class ReadRepliesTest {
         var waits = false
         private val file = File(folder.root, name)
         lateinit var replies: ReadReplies
-        val chat: Chat = start()
+        var chat: Chat = start()
         fun start(): Chat {
             lateinit var chat: Chat
             chat = Chat(nous, file, test.backgroundScope, StandardTestDispatcher(test.testScheduler), { test.currentTime }, { true }, onPressed = { replies.pressed(it) })
@@ -165,9 +172,9 @@ class ReadRepliesTest {
 
     @Test fun after_a_new_start_of_the_app_nothing_speaks() = on {
         send(); chat.onScreen(false)
-        val again = start(); again.onScreen(true); settle()
+        chat = start(); open()
         ready(); end(); assertEquals(emptyList(), begun)
-        assertTrue(again.messages.size == 2)
+        send(); ready(); assertEquals(1, begun.size)
     }
 
     @Test fun only_the_last_of_two_messages_is_read() = on {
@@ -259,6 +266,24 @@ class ReadRepliesTest {
         send(); end(); voice.hush(); nous.slow = 20_000
         chat.takeStep(nous.rows.last().id, "Go on") {}; settle(); leave(); nous.end(nous.writes!!); settle(1_000); open()
         settle(30_000); assertEquals(1, begun.size); assertFalse(waits)
+    }
+
+    @Test fun a_step_whose_answer_comes_after_its_reply_is_silent() = on {
+        send(); end(); voice.hush(); nous.slow = 5_000
+        chat.takeStep(nous.rows.last().id, "Go on") {}; settle(); ready()
+        voice.byHand(nous.writes!!.id); settle(); voice.hush()
+        settle(10_000); end(); assertEquals(1, begun.size, "it was read by hand and stopped"); assertFalse(waits)
+    }
+
+    @Test fun what_is_sent_after_coming_back_is_read_also_when_the_first_list_brings_its_reply() = on {
+        send(); end(); voice.hush(); leave(); nous.lost = true; open()
+        nous.press++; chat.draft = "And now?"; chat.send(); settle(0)
+        nous.onSent = { nous.end(nous.writes!!) }; nous.lost = false; settle(60_000)
+        assertEquals(2, begun.size)
+    }
+
+    @Test fun another_conversation_ends_the_waiting() = on {
+        send(); assertTrue(waits); nous.start = nous.writes!!.id + 1; nous.changed(); settle(); assertFalse(waits)
     }
 
     @Test fun while_the_voice_is_not_known_it_stays_silent_for_good() = on {
