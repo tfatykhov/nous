@@ -97,6 +97,7 @@ it('only the last send wins, another send stops audio and Stop ends its own read
   posts.mockResolvedValueOnce(Response.json({ id: 2 })).mockResolvedValueOnce(Response.json({ id: 4 }));
   chat.send('First');
   chat.send('Second');
+  await vi.waitFor(() => expect(posts).toHaveBeenCalledTimes(2));
   await tick();
   page(reply(2));
   expect(ids).toEqual([]);

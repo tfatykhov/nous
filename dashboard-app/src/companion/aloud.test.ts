@@ -231,8 +231,7 @@ describe('Read aloud under a reply', () => {
     await fireEvent.click(control);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ provider: 'device' })));
     aloud.open();
-    await settle();
-    expect(screen.queryByRole('switch', { name: 'Read replies aloud' })).toBeNull();
+    await vi.waitFor(() => expect(screen.queryByRole('switch', { name: 'Read replies aloud' })).toBeNull());
   });
 
   it('stands beside Copy on a finished reply that has something to say', async () => {
