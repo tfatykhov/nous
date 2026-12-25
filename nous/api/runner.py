@@ -1056,6 +1056,21 @@ class AgentRunner:
             logger.warning("F099: the lineage shell refusal reason failed (%s)", type(exc).__name__)
             return tool_policy.LineageReason("other")
 
+    def _script_publisher(self, ctx: ExecutionContext, offered: frozenset[str], session_id: str | None):
+        """Check the actual declaration at call time, including turn restrictions on stored actions and sources."""
+
+        async def publish(app: dict) -> dict:
+            publisher = self._dispatcher.publish_app
+            if publisher is None or not self._dispatcher.is_registered("compose_surface"):
+                return {"published": False, "error": "compose_surface is disabled"}
+            if self._authorize_tool_call(ctx, "compose_surface", offered, session_id, app):
+                return {"published": False, "error": "compose_surface is not allowed in this turn"}
+            return await publisher(
+                app, session_id=session_id or ctx.session_id, origin="agent" if ctx.is_background else "chat"
+            )
+
+        return publish
+
     def _authorize_tool_call(
         self,
         ctx: ExecutionContext,
@@ -4591,6 +4606,8 @@ class AgentRunner:
                                 _snap_blocked: str | None = None
                                 _snapshotted = False
                                 outcome = CallOutcome()
+                                if tool_name == "run_python":
+                                    outcome.publish_app = self._script_publisher(_ctx, offered_names, session_id)
                                 try:
                                     _write_lock = outcome.write_lock = await self._acquire_write_lock(
                                         tool_name, dispatch_input
@@ -5078,6 +5095,7 @@ class AgentRunner:
         owner_send: bool = False,
         received: ReceivedCall | None = None,
         picture: bool = False,
+        offered_names: frozenset[str] = frozenset(),
     ) -> Dispatched:
         """Everything between "this call may run" and "its text": the F064.1 ping and activity heartbeat, the
         durable ledger row (a keyed send claimed first, or suppressed), the write-path lock and compensation
@@ -5131,6 +5149,8 @@ class AgentRunner:
             _snap_blocked2: str | None = None
             _snapshotted2 = False
             outcome = CallOutcome(telegram_delivery=delivery)
+            if tool_name == "run_python" and offered_names:
+                outcome.publish_app = self._script_publisher(ctx, offered_names, session_id)
             if picture and ctx.chat_delivery:
                 outcome.picture = ctx.chat_delivery.picture
             try:
@@ -6350,6 +6370,7 @@ class AgentRunner:
                                 turn_id=turn_id,
                                 goal_lifted=goal_lifted,
                                 goal_commands=goal_commands,
+                                **({"offered_names": offered_names} if tool_name == "run_python" else {}),
                                 # Passed only when true, so every other call is as before.
                                 **({"owner_send": True} if owner_send else {}),
                                 **({"received": received} if received.changed else {}),
