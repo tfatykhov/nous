@@ -2432,6 +2432,45 @@ describe('Search messages in Earlier', () => {
     expect(JSON.stringify([sessionStorage, localStorage])).not.toContain(text.request.q);
   });
 
+  it('keeps the opened hit and continues the submitted search while another phrase is being typed', async () => {
+    const search = vi.spyOn(chat, 'search');
+    for (let i = 0; i < 4; i++) {
+      search.mockResolvedValueOnce({ ...text.response, hits: i ? [] : text.response.hits, before: 10 - i });
+    }
+    search.mockResolvedValue(none.response);
+    vi.spyOn(chat, 'conversation').mockResolvedValue({
+      messages: [message(text.messages[2])], more: false, rev: 'a', reset: false,
+    });
+    const { container } = await start('peas');
+    await screen.findByText('2 messages found so far.');
+    const row = screen.getByRole('link', { name: /You.*peas/ });
+    await fireEvent.click(row);
+    await vi.waitFor(() => expect(container.querySelector('li[data-found]')).toBeTruthy());
+    const opened = container.querySelector('li[data-found]');
+    await fireEvent.input(box(), { target: { value: 'beans' } });
+    expect(row.isConnected).toBe(true);
+    expect(container.querySelector('li[data-found]')).toBe(opened);
+    await fireEvent.click(button('Show older'));
+    expect(search.mock.calls.at(-1)?.slice(0, 2)).toEqual(['peas', 7]);
+    await screen.findByText('2 messages found.');
+    expect(container.querySelector('li[data-found]')).toBe(opened);
+    await fireEvent.click(button('Search'));
+    await screen.findByText('No messages found.');
+    expect(search.mock.calls.at(-1)?.slice(0, 2)).toEqual(['beans', undefined]);
+    await vi.waitFor(() => expect(container.querySelector('.reader li')).toBeNull());
+  });
+
+  it('reports the displayed count as partial until the last page', async () => {
+    const hits = Array.from({ length: 20 }, (_, i) => ({ ...text.response.hits[0], id: 40 - i }));
+    vi.spyOn(chat, 'search').mockResolvedValueOnce({ ...text.response, hits, before: 21 })
+      .mockResolvedValueOnce(none.response);
+    await start('peas');
+    await screen.findByText('20 messages found so far.');
+    await fireEvent.click(button('Show older'));
+    await screen.findByText('20 messages found.');
+    expect(screen.queryByText('Show older')).toBeNull();
+  });
+
   it('caps each press, follows the exclusive cursor, keeps earlier hits on failure and retries', async () => {
     const search = vi.spyOn(chat, 'search');
     for (let i = 0; i < 4; i++) search.mockResolvedValueOnce({ ...partial.response, before: 44 - i });
@@ -2460,8 +2499,9 @@ describe('Search messages in Earlier', () => {
     await start('peas');
     expect(screen.getByText('Searching…')).toBeTruthy();
     await fireEvent.input(box(), { target: { value: 'hidden' } });
-    expect(search.mock.calls[0][3].aborted).toBe(true);
+    expect(search.mock.calls[0][3].aborted).toBe(false);
     await fireEvent.submit(screen.getByRole('search'));
+    expect(search.mock.calls[0][3].aborted).toBe(true);
     release(text.response);
     await screen.findByText('No messages found.');
     expect(screen.queryByText('peas')).toBeNull();

@@ -29,11 +29,12 @@
   const labels = { name: 'File: ', caption: 'Caption: ', title: 'Title: ', text: '' };
   let field: HTMLInputElement;
   let query = $state('');
-  let searching = $state(false);
+  // Paging and retries belong to the submitted words while the owner edits the field.
+  let terms = $state('');
+  const searching = $derived(!!terms);
   let busy = $state(false);
   let searchFailed = $state(false);
-  const terms = $derived(query.trim().replace(/\s+/gu, ' ').normalize());
-  const tooLong = $derived([...terms].length > 120);
+  let tooLong = $state(false);
   let hits = $state<SearchHit[]>([]);
   let cursor = $state<number | null>();
   let scanned = $state('');
@@ -45,11 +46,14 @@
   let position = 0;
   const opened = $derived(hits.find(h => h.id === target && h.session === session));
   const outcome = $derived.by(() => {
-    if (!searching) return '';
     if (tooLong) return 'Use up to 120 characters.';
+    if (!searching) return '';
     if (searchFailed) return 'Could not search messages.';
     if (busy) return 'Searching…';
-    if (hits.length) return hits.length + (hits.length === 1 ? ' message found.' : ' messages found.');
+    if (hits.length) {
+      const count = hits.length + (hits.length === 1 ? ' message' : ' messages');
+      return count + (cursor ? ' found so far.' : ' found.');
+    }
     return cursor ? 'Nothing found back to ' + scanned + '.' : 'No messages found.';
   });
 
@@ -57,7 +61,8 @@
 
   function reset() {
     searchRequest?.abort();
-    searching = busy = false;
+    terms = '';
+    tooLong = busy = false;
     searchFailed = false;
     scanned = '';
     hits = [];
@@ -74,11 +79,14 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!terms) return clear();
+    const nextTerms = query.trim().replace(/\s+/gu, ' ').normalize();
+    if (!nextTerms) return clear();
+    tooLong = [...nextTerms].length > 120;
+    if (tooLong) return;
     reset();
-    searching = true;
+    terms = nextTerms;
     calendar = false;
-    if (!tooLong) void find();
+    void find();
   }
 
   async function find(continuing = false) {
@@ -249,10 +257,9 @@
     </div>
     <form role="search" onsubmit={submit}>
       <input type="search" aria-label="Search messages" placeholder="Search messages" autocomplete="off"
-        enterkeyhint="search" bind:this={field} value={query}
-        oninput={e => { query = e.currentTarget.value; if (searching) reset(); }} />
+        enterkeyhint="search" bind:this={field} bind:value={query} oninput={() => tooLong = false} />
       <button type="submit">Search</button>
-      {#if query}<button type="button" onclick={clear}>Clear</button>{/if}
+      {#if query || searching}<button type="button" onclick={clear}>Clear</button>{/if}
     </form>
     <div role="status">{outcome}</div>
     {#if searching}
@@ -387,7 +394,7 @@
     font-size: 1rem; font-weight: 400; line-height: 1.45; color: var(--text); overflow-wrap: anywhere;
     text-decoration: none;
   }
-  .hit strong { font-weight: 700; }
+  .hit strong { font-weight: 700; text-decoration: underline; text-underline-offset: 0.15em; }
   .hit:hover { background: var(--surface-hover); }
   .hit[aria-current], .reader :global([data-found]) { background: var(--tab-active-bg); }
   .reader :global([data-found]) {
