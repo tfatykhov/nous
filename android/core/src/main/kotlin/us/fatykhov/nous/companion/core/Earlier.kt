@@ -101,7 +101,7 @@ class Earlier(
         }
     }
 
-    /** With the chat: the pairing has ended, or this device may not chat. */
+    /** With the chat: the pairing has ended, or the chat is closed. */
     fun clear() {
         counting?.cancel()
         counts = null; countsFailed = false; days = null; session = null

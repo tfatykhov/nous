@@ -474,13 +474,15 @@ class EarlierScreenTest {
         wait("its messages again") { there("Here is a plan.") }
     }
 
-    /** The messages stay in memory then, but nothing of them on the screen. */
     @Test fun while_the_chat_asks_for_a_sign_in_not_even_the_title_is_shown() {
         start(Route.Earlier()); wait("the list") { there("The garden") }
         press("The garden"); wait("its messages") { there("Here is a plan.") && there("The garden") }
         signIn = true
         wait("the notice") { graph.chat.state == ChatState.SIGN_IN }
         rule.waitForIdle(); assertFalse(there("The garden")); assertTrue(there("Earlier conversation"))
+        assertTrue("nothing can come back without a connection", graph.earlier.run { list.rows.isEmpty() && reader.rows.isEmpty() })
+        signIn = false; rule.runOnIdle { graph.chat.retry() }
+        wait("all of it is read again") { there("Here is a plan.") }
     }
 
     @Test fun a_reply_for_telegram_has_no_stop_and_history_goes_with_the_permission() {
