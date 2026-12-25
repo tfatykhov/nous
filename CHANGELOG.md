@@ -4,7 +4,7 @@ All notable changes to Nous. Release notes for each version also live on the [Gi
 
 # v1.7.0 — Chat on the Web and Android
 
-**755 commits, 135 pull requests, 824 files changed since v1.6.0** (December 17 → December 25, 2026)
+**765 commits, 137 pull requests, 833 files changed since v1.6.0** (December 17 → December 25, 2026)
 
 Start a conversation on the web, continue on your phone and pick it up in your private Telegram chat. While Nous works, you can follow each step, then find reports and files in Updates. Chat is off by default, and you choose which paired phones can use it.
 
@@ -16,7 +16,7 @@ Start a conversation on the web, continue on your phone and pick it up in your p
 - **Updates.** Read a report, open the files that came with it and ask Nous a question about the result.
 - **Earlier and Search.** Choose a day or find a phrase and open the conversation at the matching message.
 - **Android companion.** Signed beta releases bring chat, cards, file previews and reply alerts to phones and tablets.
-- **Read aloud and Next steps.** Listen to a finished reply or choose one of the follow-ups Nous offers.
+- **Read aloud and Next steps.** Listen to a reply with a voice on your device or an optional Deepgram voice, or choose one of the follow-ups Nous offers.
 - **Team reviews.** Reviewers check the owner's attachments and the changes to the code. Minor notes can accompany a pass.
 - **Commitments.** See whether Nous is ready to follow up, what it has done today and what is waiting for you.
 - **Internet access by goal.** Give a sandbox access to selected sites or turn off its internet connection.
@@ -30,6 +30,7 @@ Start a conversation on the web, continue on your phone and pick it up in your p
 - **New chat** starts a conversation for the companion and Telegram together. Messages sent in Telegram while the switch is off stay separate. Turning chat off hides the conversation and Updates. A reply already in progress can finish.
 - Chat features below come with the switch. **Details** shows the steps behind a reply, time spent, which service was used and why a step failed. When available, pictures show what Nous sees in a browser or on a computer.
 - Read tables, charts and code in the reply. Answer a short question or form in place. Copy a reply or choose **Read aloud** to use a voice on the device. The web reader needs an installed English voice. On Android, use the app.
+- **A natural voice** is optional. Save a Deepgram key under **Settings → Heartbeat, alerts and companion → Companion app** and pick one of four English voices. With it you can start listening while Nous is still writing. The text being read is sent to Deepgram, with its use for model improvement turned off in each request. The key stays on the server, encrypted with the host's key file. A daily limit (10,000 characters by default) caps the cost. If Deepgram cannot answer, the voice on the device takes over. The Android app gains this in its next beta.
 - The latest finished reply can offer up to two **Next steps**. Choosing one sends its words once, even if the same reply is open on another device. Your draft stays in the message field.
 - **Earlier** opens read-only conversations by local date. **Search** finds words in current and earlier messages, including table cells, file names and captions. It ignores case, keeps accents distinct and opens the match in context. It does not search the contents of attached files.
 
@@ -44,11 +45,11 @@ Start a conversation on the web, continue on your phone and pick it up in your p
 
 ## Android Companion (F097)
 
-- **18 signed prereleases** from `0.1.86-beta` through [`0.1.239-beta`](https://github.com/tfatykhov/nous/releases/tag/0.1.239-beta). The Android app has its own version numbers. To follow it in Obtainium, include prereleases and filter titles with `^Android `.
+- **19 signed prereleases** from `0.1.86-beta` through [`0.1.241-beta`](https://github.com/tfatykhov/nous/releases/tag/0.1.241-beta). The Android app has its own version numbers. To follow it in Obtainium, include prereleases and filter titles with `^Android `.
 - On larger screens the app can show chat beside a card. Drag the divider to give one more space. The app follows the device's appearance by default. Choose Light or Dark in Settings. The web companion also remembers its own appearance choice. Cards show when a request is in progress, and you can open reply details without losing your place.
 - **Save** opens Android's file picker. Pick a destination, follow the download and open the saved copy with an app on the device.
 - Push is enabled by default and needs server configuration. With chat and notifications allowed, the phone that asked for a reply can alert you when it finishes. The push contains no reply text. Reports are silent, while warnings and results can sound an alert.
-- **Coming after 0.1.239-beta ([#1230](https://github.com/tfatykhov/nous/pull/1230)).** Back from Settings returns to the card, message or update you were reading. **Earlier** loads the next page as you scroll. If loading fails, retry without losing the messages already on screen.
+- **New in 0.1.241-beta ([#1230](https://github.com/tfatykhov/nous/pull/1230)).** Back from Settings returns to the card, message or update you were reading. **Earlier** loads the next page as you scroll. If loading fails, retry without losing the messages already on screen.
 
 ---
 
@@ -92,7 +93,7 @@ Goals and team formation remain off by default. The following changes apply when
 ## Commands and Scripts
 
 - **Separate account** (opt-in). Set `NOUS_COMMAND_USER=nous-shell` to run shell commands, schedule guards, workflow checks, video inspection and Python scripts as the image's command user. Leave it empty to use the application's account. The workspace group lets commands and coding jobs edit shared files. Owner-only entries stay private unless explicitly handed over.
-- **Python scripts** run in a separate process. `run_python` is enabled by default. Scripted data sources for cards remain off unless you enable `NOUS_A2UI_AGENT_SCRIPT_SOURCE_ENABLED`. Both kinds of script start in the workspace with the command environment. The application handles memory calls and preserves dates and identifiers in the results. Card refreshes can read memory and cannot call `learn_fact`. A timeout stops the script and children still in its process group.
+- **Python scripts** run in a separate process. `run_python` is enabled by default. Scripted data sources for cards remain off unless you enable `NOUS_A2UI_AGENT_SCRIPT_SOURCE_ENABLED`. Both kinds of script start in the workspace with the command environment. The application handles memory calls and preserves dates and identifiers in the results. Card refreshes can read memory and cannot call `learn_fact`. A `run_python` script publishes a card it built with `publish_app(app)`, under the same rules as `compose_surface`. A timeout stops the script and children still in its process group.
 
 ---
 
@@ -119,10 +120,10 @@ Goals and team formation remain off by default. The following changes apply when
 
 | | v1.6.0 | v1.7.0 |
 |---|---:|---:|
-| Migrations (highest number) | 152 | 166 |
-| Tables | 102 | 106 |
-| Python test files under `tests/` | 959 | 1,005 |
-| Pull requests since the previous release | 87 | 135 |
+| Migrations (highest number) | 152 | 167 |
+| Tables | 102 | 107 |
+| Python test files under `tests/` | 959 | 1,006 |
+| Pull requests since the previous release | 87 | 137 |
 
 ---
 
@@ -130,7 +131,7 @@ Goals and team formation remain off by default. The following changes apply when
 
 1. **Before starting the new image**, back up the database and workspace. For a custom Compose file, add the named volume `nous-chat-files` and mount it on the `nous` service at `/var/lib/nous/chat-files`. Keep it with the database when moving or restoring the installation. Set `stop_grace_period: 60s` on that service.
 2. **Existing workspaces.** Run [`scripts/ops/share_workspace.sh`](scripts/ops/share_workspace.sh) once for a volume that does not yet use the shared group. If enabling the command account, stop Nous and all workspace writers first. Run the script in a one-off container on the same volume with the workspace, `claude-runner` and `nous-shell` as its first three arguments. Review any owner-only paths to pass after them and verify the resulting ownership before starting Nous. The script header gives both commands.
-3. **Migrations 153–166** run at startup. They cover review attachments and coverage (153–154), resuming work and approvals (155–156), task budgets, sandbox internet and retries (157–159), chat, phone permission, steps and files (160–164), Updates (165) and action observations (166).
+3. **Migrations 153–167** run at startup. They cover review attachments and coverage (153–154), resuming work and approvals (155–156), task budgets, sandbox internet and retries (157–159), chat, phone permission, steps and files (160–164), Updates (165), action observations (166) and the Read aloud voice (167).
 4. **Database roles.** If you use [`db_roles.sql`](scripts/ops/db_roles.sql), rerun it after migrations, then run [`verify_db_roles.sql`](scripts/ops/verify_db_roles.sql). Expect `131 checks passed` with all migrations applied.
 5. **Sandbox deployments.** Run `docker compose --profile box build` and restart the gate with the rebuilt image before restricting a goal's internet access. An older gate keeps its last accepted settings. Check saved site lists against the destinations, including redirects, shown in the [sandbox guide](docs/reference/sandbox.md).
 
