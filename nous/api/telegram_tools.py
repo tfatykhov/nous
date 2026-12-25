@@ -92,7 +92,7 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         send_label: str | None = None,  # harness 2b: read by the idempotency key, not by the send
         step_id: str | None = None,
         _chat_delivery: ChatDelivery | None = None,
-        _keep: Callable[[str, bytes, str | None], None] | None = None,  # background work: a copy for Updates
+        _keep: Callable[[str, bytes, str | None, str], None] | None = None,  # background work: a copy for Updates
     ) -> dict[str, Any]:
         """Attach a file to the app reply, or use Telegram's sendPhoto or sendDocument.
 
@@ -225,7 +225,7 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
             filename = os.path.basename(file_path)
             if _keep is not None:
                 try:
-                    _keep(filename, content, caption)
+                    _keep(filename, content, caption, str(target_chat))
                 except Exception as exc:
                     logger.warning("Cannot keep a delivered file (%s)", type(exc).__name__)
             copied = _chat_delivery is None
@@ -277,7 +277,7 @@ async def _send_designated(
     step_id: str | None,
     caption: str | None,
     cleanup: bool,
-    keep: Callable[[str, bytes, str | None], None] | None = None,
+    keep: Callable[[str, bytes, str | None, str], None] | None = None,
 ) -> dict[str, Any]:
     if cleanup:
         return _error("The designated artifact must be retained for verification.")
@@ -381,7 +381,7 @@ async def _upload_snapshot(outcome, binding, client, token, chat, file_path, cap
     if keep is not None:
         try:
             content.seek(0)
-            keep(os.path.basename(file_path), await asyncio.to_thread(content.read), caption)
+            keep(os.path.basename(file_path), await asyncio.to_thread(content.read), caption, chat)
         except Exception as exc:
             logger.warning("Cannot keep a delivered file (%s)", type(exc).__name__)
     if binding.verify is not None:

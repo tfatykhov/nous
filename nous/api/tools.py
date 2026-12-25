@@ -502,7 +502,7 @@ class ToolDispatcher:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
         self.action_watch = None
-        self.background_files: Callable[[ExecutionContext, str, bytes, str | None], None] | None = None
+        self.background_files: Callable[[ExecutionContext, str, bytes, str | None, str], None] | None = None
         self.action_step: Callable[[str, str, dict[str, str] | None], None] | None = None
         self._schemas: dict[str, dict[str, Any]] = {}  # P0-7 fix
         self._tool_schema_cache: dict[str, list[dict[str, Any]]] = {}  # F036
