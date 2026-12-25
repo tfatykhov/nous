@@ -112,7 +112,8 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
             working = m.running && status != null && chat.state.open,
             steps = steps,
             sign = m === last && m.role != "user" && !m.running,
-            again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty() && m.parts.none { it is ChatPart.File },   // only words can be sent again
+            again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty() && m.parts.none { it is ChatPart.File } &&   // only words can be sent again
+                !m.pressed,   // sent again it would be the owner's own message, with all its rights
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
         )
     } + chat.entries.map { ChatRow(it.clientId, it.at, entry = it) }

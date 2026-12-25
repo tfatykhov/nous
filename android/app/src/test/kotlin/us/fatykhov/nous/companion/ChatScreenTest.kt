@@ -234,6 +234,14 @@ class ChatScreenTest {
         for (one in listOf(first, second)) assertTrue("inside the screen", one.left >= 0.dp && one.right <= 390.dp)
     }
 
+    @Test fun a_next_step_whose_reply_broke_off_is_not_sent_again_as_a_message() {
+        val lost = reply(4, status = "failed")
+        hold(listOf(yours(3, "Show it as a table"), lost)); open()
+        assertEquals(1, count("Send again"))
+        hold(listOf(yours(3, "Show it as a table").copy(clientId = "next:2"), lost))
+        assertEquals(0, count("Send again"))
+    }
+
     @Test fun a_next_step_counts_half_a_second_after_it_came_and_one_that_is_gone_goes_into_the_field() {
         hold(listOf(yours(1, "q"), reply(2, text("a")).copy(next = next)))
         rule.runOnIdle { held.draft = "First this." }

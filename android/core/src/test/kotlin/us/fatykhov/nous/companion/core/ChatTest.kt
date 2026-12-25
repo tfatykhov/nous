@@ -448,6 +448,22 @@ class ChatTest {
         assertEquals("half a thought", chat.draft)
     }
 
+    @Test fun a_late_answer_to_one_press_does_not_meet_another() = runTest {
+        val server = ChatServer(LIST to offer("r1"))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.takeStep(12, step) {}; runCurrent()
+        val newer = """,{"id":14,"role":"assistant","origin":"companion","status":"done","at":"2030-01-02T10:02:00+00:00","parts":[{"type":"text","text":"More."}],"next":$steps}"""
+        server.answer("$LIST?after=12&seen=r1", offer("r2", newer = newer)); runCurrent()
+        assertTrue(chat.offers(14) { false })
+        chat.takeStep(14, step) {}; runCurrent()
+        assertEquals(1, server.http.bodies.size, "one at a time")
+        server.answer(SEND, null); runCurrent()
+        chat.takeStep(14, step) {}; runCurrent()
+        assertEquals(2, server.http.bodies.size)
+        assertEquals(StepPress(14, sending = true), chat.step)
+    }
+
     @Test fun a_next_step_that_is_gone_moves_into_the_field_and_a_taken_one_does_not() = runTest {
         for ((code, draft) in listOf("STEP_GONE" to "half a thought\n$step", "STEP_TAKEN" to "half a thought")) {
             val server = ChatServer(LIST to offer("r1"), SEND to error(409, code))
@@ -470,12 +486,17 @@ class ChatTest {
             offer("r") to true, offer("r", status = "stopped") to false, offer("r", newer = newer) to false,
             offer("r", card("question", "open")) to false, offer("r", card("question", "closed")) to true, offer("r", card("micro_app", "open")) to true,
         )) {
-            val chat = chat(ChatServer(LIST to page), file = folder.newFile())
+            val kept = folder.newFile()
+            val chat = chat(ChatServer(LIST to page), file = kept)
             chat.onScreen(true); runCurrent()
             assertEquals(offered, chat.offers(12) { false }, page.body)
             if ("question" in page.body) assertTrue(chat.offers(12) { it == "s" }, "answered here")
             chat.send("something else")
             assertFalse(chat.offers(12) { true }, "a message is on its way")
+            val later = chat(ChatServer(LIST to page), file = kept)
+            later.onScreen(true); runCurrent()
+            assertTrue(later.entries.single().setAside)
+            assertEquals(offered, later.offers(12) { false }, "one that was left behind does not count")
         }
     }
 

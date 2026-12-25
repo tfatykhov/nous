@@ -57,6 +57,8 @@ data class ChatMessage(
     /** What the owner could say next, as plain text: a finished reply can offer up to two. */
     val next: List<String> = emptyList(),
 ) {
+    /** A next step that was pressed: the words are Nous's, and it may do less than a message that the owner writes. */
+    val pressed: Boolean get() = role == "user" && clientId?.startsWith(NEXT) == true
     /** Only a running message can still change. */
     val running: Boolean get() = status == "running"
 
@@ -491,7 +493,7 @@ class Chat(
     /** The reply [id] offers its next steps: nothing is newer or on its way, and nothing in it waits for an answer. [answered] knows the cards that were answered here. */
     fun offers(id: Long, answered: (String) -> Boolean): Boolean {
         val m = messages.lastOrNull()?.takeIf { it.id == id && it.role == "assistant" && it.status == "done" && it.next.isNotEmpty() } ?: return false
-        return entries.isEmpty() && m.parts.none { it is ChatPart.Card || it is ChatPart.Surface && it.kind != "micro_app" && it.state != "closed" && !answered(it.surfaceId) }
+        return underWay() == null && m.parts.none { it is ChatPart.Card || it is ChatPart.Surface && it.kind != "micro_app" && it.state != "closed" && !answered(it.surfaceId) }
     }
 
     /**
@@ -500,7 +502,7 @@ class Chat(
      */
     fun takeStep(message: Long, text: String, toField: () -> Unit) {
         val before = step?.takeIf { it.message == message }
-        if (state != ChatState.LIVE || before != null && (before.sending || before.over)) return
+        if (state != ChatState.LIVE || stepJob?.isActive == true || before != null && (before.sending || before.over)) return
         step = StepPress(message, sending = true)
         changed()
         val body = buildJsonObject { put("next", buildJsonObject { put("message", message); put("text", text) }) }.toString()
@@ -819,6 +821,8 @@ private const val BUSY_PAUSE_MS = 5_000L
 private const val SEND_FOR_MS = 60_000L
 private const val ROUND_MS = 300L
 private const val SECOND_TAP_MS = 500L
+/** Begins the `client_id` of a next step that was pressed. */
+private const val NEXT = "next:"
 /** Begins the `client_id` of the owner's answer to a card. */
 private const val CARD = "card:"
 const val MOST_FILES = 5
