@@ -14,6 +14,7 @@ Each tool returns MCP-compliant response format and handles errors gracefully.
 from __future__ import annotations
 
 import copy
+import functools
 import inspect
 import json
 import logging
@@ -500,6 +501,7 @@ class ToolDispatcher:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
         self.action_watch = None
+        self.background_files: Callable[[ExecutionContext, str, bytes, str | None], None] | None = None
         self.action_step: Callable[[str, str, dict[str, str] | None], None] | None = None
         self._schemas: dict[str, dict[str, Any]] = {}  # P0-7 fix
         self._tool_schema_cache: dict[str, list[dict[str, Any]]] = {}  # F036
@@ -819,6 +821,8 @@ class ToolDispatcher:
             args = {k: v for k, v in args.items() if not k.startswith("_")}
             if name == "send_file" and ctx.chat_delivery is not None:
                 args["_chat_delivery"] = ctx.chat_delivery
+            if name == "send_file" and is_background and self.background_files is not None:
+                args["_keep"] = functools.partial(self.background_files, ctx)
             if name == "browser_task" and ctx.chat_delivery is not None:
                 args["_on_view"] = ctx.chat_delivery.view
             if name.startswith(MCP_TOOL_PREFIX) and ctx.chat_delivery is not None and outcome is not None:

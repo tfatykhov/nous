@@ -53,5 +53,45 @@
   "read": {"ids": [18]},
   "read_all": {"up_to": 18},
   "after_read": {"unread": 0},
-  "alert": {"type": "update", "id": "18", "kind": "result"}
+  "alert": {"type": "update", "id": "18", "kind": "result"},
+  "files": {
+    "result": {
+      "id": 19,
+      "kind": "report",
+      "source": "Scheduled task",
+      "group": "tasks",
+      "needs_look": false,
+      "title": "Garden week",
+      "preview": "The beds are ready.",
+      "created_at": "2026-12-23T12:00:00+00:00",
+      "read_at": null,
+      "body": "The beds are ready.",
+      "parts": [
+        {"type": "text", "text": "The beds are ready."},
+        {"type": "image", "id": "00000000-0000-4000-8000-000000000021", "name": "beds.png", "media_type": "image/png", "size": 85000, "width": 320, "height": 200, "caption": "The new beds"}
+      ]
+    },
+    "result_without_files": [
+      {"type": "text", "text": "The beds are ready."},
+      {"type": "text", "text": "Picture: beds.png"}
+    ],
+    "own": {
+      "id": 20,
+      "kind": "report",
+      "source": "Goal",
+      "group": "goals",
+      "needs_look": false,
+      "title": "plan.pdf and 2 more",
+      "preview": "Sent to Telegram: plan.pdf, beds.png, walk.mp4",
+      "created_at": "2026-12-23T12:00:00+00:00",
+      "read_at": null,
+      "body": "Sent to Telegram: plan.pdf, beds.png, walk.mp4",
+      "parts": [
+        {"type": "text", "text": "Sent to Telegram: plan.pdf, beds.png, walk.mp4"},
+        {"type": "file", "id": "00000000-0000-4000-8000-000000000022", "name": "plan.pdf", "media_type": "application/pdf", "size": 42000, "width": null, "height": null, "caption": null},
+        {"type": "image", "id": "00000000-0000-4000-8000-000000000021", "name": "beds.png", "media_type": "image/png", "size": 85000, "width": 320, "height": 200, "caption": "The new beds"},
+        {"type": "video", "id": "00000000-0000-4000-8000-000000000023", "name": "walk.mp4", "media_type": "video/mp4", "size": 2400000, "width": 640, "height": 360, "caption": null, "preview": true, "seconds": 12}
+      ]
+    }
+  }
 }

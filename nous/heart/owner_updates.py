@@ -17,6 +17,7 @@ from nous.storage.models import ChatMessage, Intention, OwnerUpdate
 logger = logging.getLogger(__name__)
 
 WRITE_TIMEOUT = 3.0
+FILES_KEY = "files:"  # nous/api/background_files.py: the files of one run
 
 
 def plain(text: str) -> str:
@@ -79,6 +80,7 @@ class OwnerUpdates:
                         OwnerUpdate.created_at >= start,
                         OwnerUpdate.created_at < startup,
                         OwnerUpdate.read_at.is_(None),
+                        ~OwnerUpdate.source_key.startswith(FILES_KEY),  # these never alert
                     )
                 )
             for update_id in ids:
