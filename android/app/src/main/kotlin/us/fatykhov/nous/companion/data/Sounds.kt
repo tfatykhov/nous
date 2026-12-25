@@ -5,20 +5,30 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaDataSource
+import android.media.MediaPlayer
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import us.fatykhov.nous.companion.core.Http
+import us.fatykhov.nous.companion.core.NoSpeech
+import us.fatykhov.nous.companion.core.ReadVoice
 import us.fatykhov.nous.companion.core.pieces
 
 /** An audio file of the chat. It keeps its place while another one plays. */
@@ -27,17 +37,22 @@ class Sound internal constructor(internal val source: FileSource, val player: Vi
     var trouble by mutableStateOf<Trouble?>(null); internal set
 }
 
-/** The audio files of the chat and the voice that reads a reply, one at a time. Kept here, so that a file plays on while the person scrolls or looks at another screen. On the main thread. */
-class Sounds(private val context: Context, private val copies: FileCopies, private val scope: CoroutineScope) {
+/** The audio files of the chat and the voice that reads a reply, one at a time. Kept here, so that a file plays on while the person scrolls or looks at another screen. On the main thread.
+ * [heard] takes an answer that refused something and says whether there is still a chat. */
+class Sounds(private val context: Context, private val copies: FileCopies, private val http: OkHttpTransport, private val scope: CoroutineScope, private val heard: suspend (Http.Response) -> Boolean) {
     private val all = HashMap<String, Sound>()
     /** The one that is loading or open. */
     var now by mutableStateOf<Sound?>(null); private set
     private var job: Job? = null
     /** The id of the reply that is read aloud. */
     var reading by mutableStateOf<Long?>(null); private set
-    /** The reply that could not be read, and why. */
+    /** The reply that could not be read, or not with the chosen voice, and why. */
     var unread by mutableStateOf<Pair<Long, String>?>(null); private set
     private var voice: Job? = null
+    /** Which voice is chosen on the web; null while that is not known, or where Nous has no such choice. */
+    var chosen by mutableStateOf<ReadVoice?>(null); private set
+    private var asking: Job? = null
+    private val sound = context.getSystemService(AudioManager::class.java)
 
     fun of(source: FileSource): Sound = all.getOrPut(source.key) { Sound(source, VideoPlayer(context, music = true)) }
 
@@ -63,18 +78,89 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
     /** Something else is to be heard. */
     fun pause() { hush(); now?.let { pause(it) } }
 
-    /** Reads [texts] aloud with a voice of this device that works without a network. */
+    /** Asks which voice is chosen. Without an answer the last one stays. */
+    fun look() {
+        asking?.cancel()
+        asking = scope.launch {
+            val res = try { http.get("/conversation/voice") } catch (_: IOException) { return@launch }
+            if (res.status == 200) chosen = ReadVoice.of(res.body) else if (res.status == 404 || res.status == 405) chosen = null
+        }
+    }
+
+    /** Reads [texts], a whole reply, aloud with the chosen voice. What does not come from Nous is read by a voice of this device that works without a network. */
     fun read(reply: Long, texts: List<String>) {
         pause()
         unread = null
         reading = reply
-        val mine = scope.launch {
-            val trouble = speak(texts.flatMap { it.pieces() })
-            if (trouble != null) unread = reply to trouble
-            reading = null
+        lateinit var mine: Job
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(SPEECH)
+            .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK && voice === mine) hush() }.build()
+        mine = scope.launch {
+            try {
+                val left = if (chosen?.name == null) texts else fromNous(reply, texts, focus)
+                val trouble = if (left.isEmpty()) null else speak(left.flatMap { it.pieces() }, focus)
+                if (trouble != null) unread = reply to trouble
+                reading = null
+            } finally { sound.abandonAudioFocusRequest(focus) }
         }
         voice = mine
     }
+
+    /** Plays what Nous sends, piece by piece, each asked for while the one before it plays. Returns what is left for the voice of this device: nothing after the last piece. */
+    private suspend fun fromNous(reply: Long, texts: List<String>, focus: AudioFocusRequest): List<String> = coroutineScope {
+        fun piece(n: Int) = async { try { http.speech(reply, n) } catch (_: IOException) { null } }
+        var at = 0
+        var why: String? = NOT_NOW
+        var written: Deferred<List<String>>? = null
+        try {
+            var next = if (chosen?.usable == true) piece(0) else null
+            while (next != null) {
+                val came = withTimeoutOrNull(15_000) { next?.await() } ?: break
+                if (came.refusal != null) {
+                    if (!heard(came.refusal)) return@coroutineScope emptyList()   // the chat says why
+                    val no = NoSpeech(came.refusal)
+                    why = if (no.device) null else no.why ?: NOT_NOW
+                    break
+                }
+                next = if (came.more) piece(at + 1) else null
+                // Fetched now, because a lost connection is the likeliest reason to need them.
+                if (at == 0 && next != null) written = async { try { ReadVoice.pieces(http.get("/conversation/voice/$reply/pieces").body) } catch (_: IOException) { emptyList() } }
+                if (at == 0 && !focus.take() || !play(came.sound ?: break)) break
+                at++
+                if (next == null) return@coroutineScope emptyList()
+            }
+            if (why != null) unread = reply to "$why The voice of this device reads instead."
+            withTimeoutOrNull(5_000) { written?.await() }?.takeIf { at in 1 until it.size }?.drop(at) ?: texts
+        } finally { coroutineContext.cancelChildren() }
+    }
+
+    /** Plays one piece from memory. False when the device cannot. */
+    private suspend fun play(mp3: ByteArray): Boolean {
+        val ended = CompletableDeferred<Boolean>()
+        val player = MediaPlayer()
+        try {
+            player.setAudioAttributes(SPEECH)
+            player.setOnPreparedListener { it.start() }
+            player.setOnCompletionListener { ended.complete(true) }
+            player.setOnErrorListener { _, _, _ -> ended.complete(false); true }
+            player.setOnInfoListener { _, what, _ -> if (what == MediaPlayer.MEDIA_INFO_AUDIO_NOT_PLAYING) ended.complete(false); false }
+            try { player.setDataSource(InMemory(mp3)); player.prepareAsync() } catch (_: Exception) { return false }
+            return withTimeoutOrNull(120_000) { ended.await() } == true   // a piece is less than a minute long
+        } finally { player.release() }
+    }
+
+    private class InMemory(private val bytes: ByteArray) : MediaDataSource() {
+        override fun getSize() = bytes.size.toLong()
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (position >= bytes.size) return -1
+            val n = minOf(size, bytes.size - position.toInt())
+            bytes.copyInto(buffer, offset, position.toInt(), position.toInt() + n)
+            return n
+        }
+        override fun close() {}
+    }
+
+    private fun AudioFocusRequest.take() = sound.requestAudioFocus(this) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
 
     /** Ends the reading. It never goes on by itself. */
     fun hush() {
@@ -84,8 +170,8 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         unread = null
     }
 
-    /** Every reading has an engine of its own, so what an ended one still reports reaches nobody. Null when all was read or another app took the sound. */
-    private suspend fun speak(texts: List<String>): String? {
+    /** Every reading has an engine of its own, so what an ended one still reports reaches nobody. Null when all was read. */
+    private suspend fun speak(texts: List<String>, focus: AudioFocusRequest): String? {
         val installed = context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).map { it.serviceInfo.packageName }
         val chosen = Settings.Secure.getString(context.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
         val names = listOf(null) + installed.filter { it != chosen }   // null: the one chosen in Android's settings
@@ -93,7 +179,7 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         for (name in names) {
             val engine = start(name, 15_000L / names.size) ?: continue   // the button must not say "Stop" for long while nothing is heard
             started = true
-            try { if (engine.takeVoice()) return engine.read(texts) } finally { engine.stop(); engine.shutdown() }
+            try { if (engine.takeVoice()) return engine.read(texts, focus) } finally { engine.stop(); engine.shutdown() }
         }
         return if (started || installed.isEmpty()) NO_VOICE else NOT_READ
     }
@@ -108,26 +194,20 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         return engine.takeIf { works }
     }
 
-    private suspend fun TextToSpeech.read(texts: List<String>): String? {
+    private suspend fun TextToSpeech.read(texts: List<String>, focus: AudioFocusRequest): String? {
         val ended = CompletableDeferred<String?>()
-        val sound = context.getSystemService(AudioManager::class.java)
-        val speech = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(speech)
-            .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) ended.complete(null) }.build()
-        if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return NOT_READ
-        try {
-            setAudioAttributes(speech)
-            setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) {}
-                override fun onDone(id: String?) { if (id == texts.lastIndex.toString()) ended.complete(null) }
-                @Deprecated("Deprecated in Java") override fun onError(id: String?) { ended.complete(NOT_READ) }
-            })
-            for ((i, text) in texts.withIndex()) if (speak(text, TextToSpeech.QUEUE_ADD, null, i.toString()) != TextToSpeech.SUCCESS) return NOT_READ
-            // An engine that dies says nothing. Between two texts it can be silent for a moment, so it is asked twice.
-            var silent = false
-            while (withTimeoutOrNull(5_000) { ended.join() } == null) if (isSpeaking) silent = false else if (silent) return NOT_READ else silent = true
-            return ended.await()
-        } finally { sound.abandonAudioFocusRequest(focus) }
+        if (!focus.take()) return NOT_READ
+        setAudioAttributes(SPEECH)
+        setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) { if (id == texts.lastIndex.toString()) ended.complete(null) }
+            @Deprecated("Deprecated in Java") override fun onError(id: String?) { ended.complete(NOT_READ) }
+        })
+        for ((i, text) in texts.withIndex()) if (speak(text, TextToSpeech.QUEUE_ADD, null, i.toString()) != TextToSpeech.SUCCESS) return NOT_READ
+        // An engine that dies says nothing. Between two texts it can be silent for a moment, so it is asked twice.
+        var silent = false
+        while (withTimeoutOrNull(5_000) { ended.join() } == null) if (isSpeaking) silent = false else if (silent) return NOT_READ else silent = true
+        return ended.await()
     }
 
     /** The voice chosen in Android's settings if it fits, or else one that does. One that is not installed is never set, because that would load it. */
@@ -145,10 +225,12 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         now = null
     }
 
-    fun clear() { stop(); all.clear() }
+    fun clear() { stop(); all.clear(); asking?.cancel(); chosen = null }
 
     private companion object {
         val ENGLISH = setOf("en", "eng")   // some engines name it with three letters
+        val SPEECH: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        const val NOT_NOW = "The chosen voice is not available right now."
         const val NO_VOICE = "This device has no English voice installed."
         const val NOT_READ = "This reply could not be read aloud."
     }

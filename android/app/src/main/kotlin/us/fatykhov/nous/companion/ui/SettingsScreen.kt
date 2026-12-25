@@ -166,8 +166,21 @@ private fun ThisDevice(graph: AppGraph) {
             }
         }
         Hairline()
-        if (allowed) Text("You switch chat on or off in the dashboard: open Integrations, scroll to Devices.", style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(vertical = 12.dp))
-        else {
+        if (allowed) {
+            Text("You switch chat on or off in the dashboard: open Integrations, scroll to Devices.", style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(vertical = 12.dp))
+            AskForVoice(graph)
+            graph.sounds.chosen?.takeIf { chat == ChatState.LIVE }?.let {
+                Hairline()
+                Text(
+                    when {
+                        it.name == null -> "Read aloud uses the voice of this device."
+                        it.usable -> "Read aloud uses the voice ${it.name} from Deepgram."
+                        else -> "The voice ${it.name} from Deepgram is not available right now, so Read aloud uses the voice of this device."
+                    } + " You change it in the dashboard, under Settings.",
+                    style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(vertical = 12.dp),
+                )
+            }
+        } else {
             Text(if (refused == Refusal.TOKEN_REJECTED) PairingWords.TOKEN_REJECTED else PairingWords.NOT_PAIRED, style = NousType.small, color = LocalNousTheme.current.text, modifier = Modifier.padding(vertical = 12.dp))
             NousButton(onClick = LocalOpenPairing.current, modifier = Modifier.fillMaxWidth(), kind = ButtonKind.Primary) { Text("Pair this device") }
         }

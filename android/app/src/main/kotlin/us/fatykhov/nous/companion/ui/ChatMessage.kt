@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import us.fatykhov.nous.companion.core.About
 import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.Chat
@@ -365,6 +366,13 @@ private fun End(words: String?, sign: SignPlace?, copy: ReplyWords?) {
         }
         if (copy != null) ReplyButtons(copy, Modifier.offset(x = 12.dp))   // the last word ends where the line ends
     }
+}
+
+/** Which voice reads is asked each time the screen comes to the front, so that a press need not wait for it. */
+@Composable
+internal fun AskForVoice(graph: AppGraph) {
+    val live = rememberShown(graph) { graph.chat.state == ChatState.LIVE }
+    LifecycleStartEffect(graph, live) { if (live) graph.sounds.look(); onStopOrDispose { } }
 }
 
 /** An ended reply as it is [copied], and as it is read aloud when there is something to read. */

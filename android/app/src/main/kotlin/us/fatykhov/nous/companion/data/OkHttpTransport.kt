@@ -94,6 +94,15 @@ class OkHttpTransport(
         return uploads.newCall(req).await()
     }
 
+    /** One piece of a reply as sound. OkHttp throws when less comes than was announced. */
+    suspend fun speech(reply: Long, piece: Int): Speech {
+        val body = """{"reply_id":$reply,"piece":$piece}""".toRequestBody("application/json".toMediaType())
+        return plain.newCall(Request.Builder().url(url("/conversation/voice")).post(body).build()).await { res ->
+            val pieces = res.header("X-Voice-Pieces")?.toIntOrNull()
+            if (res.code == 200 && pieces != null) res.use { Speech(it.body.bytes(), piece + 1 < pieces, null) } else Speech(null, false, res.toCore())
+        }
+    }
+
     override suspend fun putJson(path: String, body: String): Http.Response {
         val req = Request.Builder().url(url(path)).put(body.toRequestBody("application/json".toMediaType())).build()
         return plain.newCall(req).await()
@@ -150,14 +159,19 @@ class OkHttpTransport(
      * socket already buffered (found on the emulator: `/health` passed, the
      * 44 KB micro-app snapshots did not).
      */
-    private suspend fun Call.await(): Http.Response = suspendCancellableCoroutine { cont ->
+    private suspend fun Call.await(): Http.Response = await { it.toCore() }
+
+    private suspend fun <T> Call.await(read: (Response) -> T): T = suspendCancellableCoroutine { cont ->
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) { if (cont.isActive) cont.resumeWithException(e) }
             override fun onResponse(call: Call, response: Response) {
-                val core = try { response.toCore() } catch (e: IOException) { if (cont.isActive) cont.resumeWithException(e); return }
+                val core = try { read(response) } catch (e: IOException) { if (cont.isActive) cont.resumeWithException(e); return }
                 cont.resume(core)
             }
         })
         cont.invokeOnCancellation { cancel() }
     }
 }
+
+/** The [sound] of one piece and whether [more] follow, or the answer in its place. */
+class Speech(val sound: ByteArray?, val more: Boolean, val refusal: Http.Response?)

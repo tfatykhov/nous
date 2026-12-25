@@ -62,7 +62,7 @@ class AppGraph(
     /** What Nous attached to its replies and what cards show, as far as it was looked at. */
     val copies = FileCopies(File(appContext.cacheDir, "chat-files"), { settings.baseUrl }, http.files, http.elsewhere, mainScope)
     val downloads = Downloads(appContext, copies, mainScope)
-    val sounds = Sounds(appContext, copies, mainScope)
+    val sounds: Sounds = Sounds(appContext, copies, http, mainScope) { chat.heard(it); chat.state.open }
     val pictures = Pictures()
     /** What the person attaches, on its way to Nous. */
     val uploads: Uploads = Uploads(appContext, http, copies, mainScope) { chat }

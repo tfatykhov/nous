@@ -10,7 +10,16 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
+import java.net.InetAddress
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
+import okio.Buffer
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -20,7 +29,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowMediaPlayer
 import org.robolectric.shadows.ShadowTextToSpeech
+import us.fatykhov.nous.companion.ui.open
+import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.Paired
 import us.fatykhov.nous.companion.data.AppGraph
 
 /** The voice that reads a reply: which one, what ends it, and that an ended one changes nothing. */
@@ -131,5 +144,142 @@ class ReadAloudTest {
         heard(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
         assertFalse("a short sound of another app does not end it", engine.isShutdown)
         assertEquals(1L, sounds.reading)
+    }
+
+    // A voice from Nous.
+
+    private val asked = CopyOnWriteArrayList<String>()
+    /** What Nous answers to the request for a piece; null: with sound. */
+    private var piece: (Int) -> MockResponse? = { null }
+    private var choice = """{"provider":"deepgram","voice":"v","usable":true,"voices":[{"id":"v","name":"Vera"}]}"""
+    private var written = answer(200, """{"pieces":["One.","Two.","Three."]}""")
+    private var players = 0
+    private val server = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body?.utf8().orEmpty()
+                asked += "${request.method} ${request.url.encodedPath}$body"
+                return when (request.url.encodedPath) {
+                    "/conversation/voice" -> if (request.method == "GET") answer(200, choice) else {
+                        assertTrue(body, body.startsWith("{\"reply_id\":1,\"piece\":"))
+                        piece(body.substringAfterLast(":").dropLast(1).toInt()) ?: MockResponse.Builder().code(200).addHeader("X-Voice-Pieces", "3").body(Buffer().write(ByteArray(500))).build()
+                    }
+                    "/conversation/voice/1/pieces" -> written
+                    else -> answer(200, """{"rev":"1","reset":false,"more":false,"messages":[]}""")
+                }
+            }
+        }
+    }
+    @After fun close() { sounds.clear(); server.close() }
+    private fun answer(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
+    private fun refusal(code: Int, name: String) = answer(code, """{"error":{"code":"$name","message":"A sentence."}}""")
+    private fun until(what: String, step: Long = 0, true_: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!true_()) { assertTrue("$what: $asked, ${sounds.reading} ${sounds.unread} ${graph.chat.state}", System.currentTimeMillis() < end); main.idleFor(java.time.Duration.ofMillis(step)); Thread.sleep(5) }
+    }
+    private val posts get() = asked.filter { it.startsWith("POST") }.map { it.substringAfterLast(":").dropLast(1).toInt() }
+    /** Each piece lasts a second. The voice of the device is there too. */
+    private fun chosen() {
+        english()
+        ShadowMediaPlayer.setMediaInfoProvider { players++; ShadowMediaPlayer.MediaInfo(1_000, 0) }
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        graph.settings.baseUrl = "http://localhost:${server.port}"
+        assertTrue(graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), graph.settings.baseUrl))
+        graph.chat.onScreen(true); until("the chat") { graph.chat.state == ChatState.LIVE }; graph.chat.onScreen(false); asked.clear()
+        sounds.look(); until("the choice") { sounds.chosen != null }
+    }
+    private val byDevice get() = if (ShadowTextToSpeech.getLastTextToSpeechInstance() == null) emptyList() else engine.spokenTextList
+
+    @Test fun a_chosen_voice_reads_the_pieces_in_order_and_asks_for_one_ahead() {
+        chosen()
+        assertEquals("Vera", sounds.chosen?.name)
+        begin()
+        until("the first plays") { players == 1 && posts.size == 2 }
+        assertEquals("not a third before the second plays", listOf(0, 1), posts)
+        assertEquals("the press did not ask again which voice", 1, asked.count { it == "GET /conversation/voice" })
+        until("the second plays", 100) { players == 2 }
+        until("the third is asked for") { posts.size == 3 }
+        assertEquals(1L, sounds.reading)
+        until("all was read", 100) { sounds.reading == null }
+        assertEquals(listOf(0, 1, 2), posts); assertEquals(3, players); assertNull(sounds.unread)
+        assertNull("the device said nothing", ShadowTextToSpeech.getLastTextToSpeechInstance())
+    }
+
+    @Test fun what_does_not_come_is_read_by_the_device_from_there_with_one_sentence() {
+        chosen()
+        piece = { if (it == 1) refusal(429, "VOICE_LIMIT") else null }
+        begin()
+        until("the device goes on", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
+        speaks()
+        assertEquals(listOf("Two.", "Three."), byDevice)
+        assertEquals(1L to "A sentence. The voice of this device reads instead.", sounds.unread)
+        main.idle(); assertNull(sounds.reading)
+    }
+
+    @Test fun without_the_first_piece_or_the_list_the_device_reads_the_whole_reply() {
+        chosen()
+        val general = "The chosen voice is not available right now. The voice of this device reads instead."
+        // A piece that ends too early is none.
+        val short = MockResponse.Builder().code(200).addHeader("X-Voice-Pieces", "3").body(Buffer().write(ByteArray(500_000))).onResponseBody(SocketEffect.ShutdownConnection).build()
+        for ((nth, no) in listOf(0 to short, 0 to answer(502, "<html></html>"), 2 to refusal(503, "PROOF_NOT_CHECKED"))) {
+            piece = { if (it == nth) no else null }
+            if (nth > 0) written = answer(503, "{}")
+            val before = ShadowTextToSpeech.getLastTextToSpeechInstance()
+            begin(); until("the device reads", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() !== before }
+            speaks()
+            assertEquals(listOf("Saturday", "The market is open."), byDevice); assertEquals(1L to general, sounds.unread)
+            main.idle()
+        }
+    }
+
+    @Test fun a_sound_that_the_player_refuses_counts_as_none() {
+        chosen()
+        ShadowMediaPlayer.setMediaInfoProvider { null }
+        begin(); until("the device reads") { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
+        speaks()
+        assertEquals(listOf("Saturday", "The market is open."), byDevice)
+    }
+
+    @Test fun the_device_reads_without_a_word_where_its_voice_is_the_choice() {
+        chosen()
+        piece = { refusal(409, "DEVICE_VOICE") }
+        begin(); until("the device reads") { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
+        assertNull(sounds.unread)
+        sounds.hush(); asked.clear()
+        for (other in listOf("""{"provider":"device","voice":"v","usable":false}""", """{"provider":"deepgram","voice":"v","usable":false}""")) {
+            choice = other; val last = sounds.chosen
+            sounds.look(); until("the choice") { sounds.chosen !== last }
+            begin(); speaks()
+            assertEquals(listOf("Saturday", "The market is open."), byDevice)
+            assertEquals("only a voice that was chosen is missed", "deepgram" in other, sounds.unread != null)
+            main.idle()
+        }
+        assertEquals("nothing was asked of Nous", emptyList<Int>(), posts)
+    }
+
+    @Test fun stop_and_a_call_end_a_chosen_voice_and_nothing_goes_on() {
+        chosen()
+        val audio = shadowOf(graph.appContext.getSystemService(AudioManager::class.java))
+        val call = {
+            val focus = audio.lastAudioFocusRequest.audioFocusRequest
+            (focus.javaClass.getMethod("getOnAudioFocusChangeListener").invoke(focus) as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        }
+        for (end in listOf({ sounds.hush() }, call)) {
+            asked.clear(); players = 0
+            begin(); until("it plays") { players == 1 && posts.size == 2 }
+            end()
+            main.idleFor(java.time.Duration.ofSeconds(30)); Thread.sleep(100); main.idle()
+            assertNull(sounds.reading); assertNull(sounds.unread)
+            assertEquals(listOf(0, 1), posts); assertEquals(1, players)
+            assertNull("the device does not take over", ShadowTextToSpeech.getLastTextToSpeechInstance())
+        }
+    }
+
+    @Test fun when_the_chat_is_refused_the_chat_says_so_and_nothing_is_read() {
+        chosen()
+        piece = { refusal(403, "DEVICE_CHAT_NOT_ALLOWED") }
+        begin(); until("the chat is closed") { sounds.reading == null }
+        assertFalse(graph.chat.state.open); assertNull(sounds.unread)
+        assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
     }
 }

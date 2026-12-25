@@ -59,10 +59,12 @@ class ChatStartTest {
 
     /** What Nous answers to a read of the chat. */
     @Volatile private var chat = page
+    @Volatile private var voice = none
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) = when {
                 "/conversation/" !in request.target -> json(200, "{}")
+                request.target == "/conversation/voice" -> voice
                 "seen=" in request.target -> json(200, """{"rev":"r1","reset":false,"more":false,"messages":[]}""").newBuilder().headersDelay(20, TimeUnit.SECONDS).build()
                 else -> chat
             }
@@ -206,6 +208,19 @@ class ChatStartTest {
         rule.onNodeWithText("You switch chat on or off in the dashboard: open Integrations, scroll to Devices.").assertExists()
     }
     @Test fun settings_say_that_this_phone_may_chat() = settingsSay(page, ChatState.LIVE, "Allowed")
+    @Test fun settings_name_the_voice_that_reads_aloud_once_nous_has_said_it() {
+        settingsSay(page, ChatState.LIVE, "Allowed")
+        rule.onNodeWithText("Read aloud", substring = true).assertDoesNotExist()   // a Nous without the choice
+        val change = " You change it in the dashboard, under Settings."
+        for ((said, words) in listOf(
+            "deepgram\",\"usable\":true" to "Read aloud uses the voice Vera from Deepgram.", "device\",\"usable\":false" to "Read aloud uses the voice of this device.",
+            "deepgram\",\"usable\":false" to "The voice Vera from Deepgram is not available right now, so Read aloud uses the voice of this device.",
+        )) {
+            voice = json(200, """{"provider":"$said,"voice":"v","voices":[{"id":"v","name":"Vera"}]}""")
+            open("Chat"); open("Settings")
+            rule.waitUntil(5_000) { rule.onAllNodes(hasText(words + change)).fetchSemanticsNodes().size == 1 }
+        }
+    }
     @Test fun settings_say_that_this_phone_may_not_chat() = settingsSay(notAllowed, ChatState.NOT_ALLOWED, "Not allowed")
     @Test fun settings_say_that_the_chat_is_off() = settingsSay(off, ChatState.OFF, "Off")
     @Test fun settings_do_not_guess() = settingsSay(broken, ChatState.NOT_CONNECTED, "Not known yet")
