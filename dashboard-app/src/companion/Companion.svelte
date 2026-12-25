@@ -503,7 +503,7 @@
     </nav>
   {/if}
 
-  <div class="shell" class:chatting={route.view === 'chat' || showingUpdates} class:roomy class:history={earlier !== undefined || showingUpdates} inert={drawerUp ? true : undefined}>
+  <div class="shell" class:opened={route.view === 'surface'} class:chatting={route.view === 'chat' || showingUpdates} class:roomy class:history={earlier !== undefined || showingUpdates} inert={drawerUp ? true : undefined}>
     <InstallPrompt />
 
     <main>
@@ -621,8 +621,8 @@
     align-items: center;
     gap: 0.75rem;
   }
-  /* Beside a list the brand sits over the list, not over the cards. */
-  .app.with-list .rail-inner {
+  /* Keep both ends of the bar fixed as the page and card list change. */
+  .app.wide .rail-inner {
     max-width: none;
   }
   .shell {
@@ -634,7 +634,8 @@
     flex-direction: column;
     gap: 1rem;
   }
-  .shell.history { max-width: 1120px; }
+  .shell.history, .shell.opened { max-width: 1120px; }
+  .shell.opened :global(.md > :is(p, ul, ol, blockquote)) { max-width: 640px; }
   /* The two update panes share what remains below the bar, even when the links wrap. */
   .reading-updates { display: flex; flex-direction: column; height: 100dvh; }
   .reading-updates .rail { flex: none; }
@@ -660,6 +661,10 @@
     box-sizing: border-box;
   }
   .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25em;
+    min-height: 44px;
     color: var(--rail-ink);
     text-decoration: none;
     font-weight: 700;
@@ -676,6 +681,7 @@
   }
   /* The open surface's name, where the brand was: the phone bar says where you are. */
   .bar-title {
+    flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -684,7 +690,7 @@
     font-size: 1.05rem;
     letter-spacing: -0.01em;
   }
-  /* Cards or Chat: the white raised pill marks where you are, as in the list. */
+  /* The current place uses the same quiet fill as the current card in the list. */
   .places {
     display: flex;
     min-width: 0;
@@ -709,17 +715,23 @@
     font-variant-numeric: tabular-nums;
     font-weight: 700;
   }
-  .app:not(.wide) .rail-inner:has(.places) {
+  .app:not(.wide) .rail-inner {
     gap: clamp(0.25rem, 3vw - 0.5rem, 0.75rem);
-    flex-wrap: wrap;
   }
-  .app:not(.wide) .rail:has(.places) {
+  .app:not(.wide) .rail {
     --inset: clamp(0.5rem, 4vw - 0.4rem, 1rem);
     padding-inline: calc(var(--inset) + env(safe-area-inset-left)) calc(var(--inset) + env(safe-area-inset-right));
   }
   .app:not(.wide) .places a {
     padding-inline: clamp(0.3rem, 2vw - 0.1rem, 0.85rem);
   }
+  .app:not(.wide) .rail-inner:has(.menu, .conn:not(.live)) .places a {
+    font-size: clamp(0.8125rem, 3.25vw, 0.875rem);
+    min-width: 44px;
+    justify-content: center;
+    padding-inline: clamp(0.125rem, 5vw - 1.1rem, 0.85rem);
+  }
+  .app:not(.wide) .conn:not(.live) { padding-inline: 0.25rem; }
   .app:not(.wide) .menu ~ .places ~ .conn.live {
     display: none;
   }
@@ -773,6 +785,10 @@
   .bar-title ~ .conn {
     flex: none; /* a long title gives way, not the state */
   }
+  :global([data-appearance='dark']) .conn {
+    background: var(--rail-lift);
+    color: var(--rail-ink);
+  }
   .conn.live {
     color: var(--ok);
   }
@@ -781,8 +797,10 @@
   .conn.resyncing {
     color: var(--warn);
   }
-  /* The pill stays light in both themes. Use the header's own ink pair. */
-  :global([data-appearance='dark']) .rail .conn,
+  :global([data-appearance='dark']) .conn.error,
+  :global([data-appearance='dark']) .conn.refused {
+    color: var(--crit);
+  }
   :global([data-theme='nous-dark']) .rail .conn {
     color: var(--rail);
   }
@@ -802,6 +820,11 @@
     gap: 0.4rem;
     cursor: pointer;
     flex: none;
+  }
+  .app:not(.wide) .menu {
+    font-size: 0.8125rem;
+    gap: 0.25rem;
+    padding-inline: 0.375rem;
   }
   .menu:focus-visible {
     border-radius: 999px;
@@ -910,7 +933,6 @@
   .chip:hover {
     background: var(--rail-lift);
   }
-  /* The selected surface is the white raised pill, as every switch in the dashboard (finish review fix 2). */
   .chip.active {
     background: var(--tab-active-bg);
     color: var(--text);
@@ -944,21 +966,23 @@
     flex-direction: column;
     gap: 1rem;
   }
-  /* A surface is a card in its own theme: these tokens resolve at the
-     section, which carries data-theme. The named themes keep the old card
-     (radius 12, a hairline border, no shadow) through the legacy group. */
   .surface {
     position: relative;
+    min-width: 0;
+  }
+  /* A named theme needs its own ground even on a page of its own. */
+  .surface.linked,
+  .surface[data-theme]:not([data-theme='nous-default']) {
     background: var(--surface);
-    border: var(--card-border);
-    border-radius: var(--radius);
-    box-shadow: var(--card-shadow);
     padding: 1.1rem;
   }
   /* In the feed a card carries its "Open" (to the focused view) in a strip of
      its own above the content, so the word never sits on the surface's first
      component (an app's header stamp, an ApprovalPanel's border). */
   .surface.linked {
+    border: var(--card-border);
+    border-radius: var(--radius);
+    box-shadow: var(--card-shadow);
     padding-top: 2.75rem;
   }
   /* A 44px-tall target across the strip's corner. */

@@ -22,8 +22,9 @@
     display: flex;
     flex-direction: column;
     gap: 0.15rem;
-    padding: 0.7rem 0.85rem;
+    padding: 0.7rem min(0.85rem, 3vw);
     min-width: 0;
+    overflow-wrap: anywhere;
     background: var(--nested-bg);
     border: var(--card-border);
     border-left: var(--tile-rule-width) solid var(--border);

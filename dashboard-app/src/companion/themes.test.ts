@@ -553,8 +553,8 @@ const PAPER_ROOT: Record<string, string> = {
   '--tablist-rule': '0 solid transparent',
   '--tablist-pad': '3px',
   '--tablist-radius': '999px',
-  '--tab-active-bg': '#ffffff',
-  '--tab-active-shadow': '0 1px 3px rgba(18, 48, 79, 0.12)',
+  '--tab-active-bg': '#dbe6ef',
+  '--tab-active-shadow': 'none',
   '--tab-underline': 'transparent',
   '--tile-rule-width': '0',
   '--badge-tint': '13%',
@@ -682,6 +682,13 @@ describe('contrast per theme (WCAG: text 4.5, marks 3)', () => {
       expect(fails).toEqual([]);
     });
   }
+
+  it('quiet selections keep the text and the active tab label legible', () => {
+    const t = SHEET.resolved('nous-default');
+    for (const ink of ['--text', '--accent', '--muted']) {
+      expect(contrast(t[ink], t['--tab-active-bg'])).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 
   it('the bar: the brand on navy, and each connection state word on its light pill, at least 4.5; the focus ring 3', () => {
     const r = SHEET.resolved('nous-default');

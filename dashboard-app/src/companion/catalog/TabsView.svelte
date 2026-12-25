@@ -106,7 +106,7 @@
     flex-direction: column;
     min-width: 0;
   }
-  /* Paper: pill segments on a soft track, the active one raised. A legacy
+  /* Pill segments on a soft track with a quiet selection. A legacy
      theme holds no track and the accent underline. */
   .tablist {
     display: flex;
@@ -138,6 +138,10 @@
     background: var(--tab-active-bg);
     box-shadow: var(--tab-active-shadow);
     border-bottom-color: var(--tab-underline);
+  }
+  :global(.surface:not([data-theme])) button.active,
+  :global(.surface[data-theme='nous-default']) button.active {
+    font-weight: 600;
   }
   button:focus-visible {
     outline: 2px solid var(--accent);

@@ -6,9 +6,9 @@
   // amber with a chip so the gap is visible, never silent.
   import Renderer from '../Renderer.svelte';
   import { store } from '../store.svelte';
-  import { resolveDynamic, toDisplayString } from '../functions';
+  import { resolveDynamic, splitTruncation, toDisplayString } from '../functions';
   import { pendingActionOf } from '../activity';
-  import type { Scope } from '../pointer';
+  import { absolute, getPointer, type Scope } from '../pointer';
   import type { A2uiComponent } from '../store.svelte';
 
   let {
@@ -50,6 +50,22 @@
     return () => clearInterval(t);
   });
   const dimmed = $derived(store.currentActivity(surfaceId, nowTick) !== null);
+  // F128: a grid-3 whose direct Row or Column holds only ScoreCards shows
+  // them all side by side or one below another, never two and one: a lone
+  // third goal looks like it matters less. How many columns, 0 for any
+  // other section.
+  const goalColumns = $derived.by(() => {
+    const components = store.surfaces[surfaceId]?.components ?? {};
+    const box = typeof comp.child === 'string' ? components[comp.child] : undefined;
+    if (layout !== 'grid-3' || !box || !['Row', 'Column'].includes(box.component)) return 0;
+    const isGoal = (id: unknown) => typeof id === 'string' && components[id]?.component === 'ScoreCard';
+    const kids = box.children as unknown;
+    if (Array.isArray(kids)) return kids.every(isGoal) ? Math.min(3, kids.length) : 0;
+    const { componentId, path } = (kids ?? {}) as { componentId?: unknown; path?: unknown };
+    if (!isGoal(componentId) || typeof path !== 'string') return 0;
+    const items = getPointer(ctx.dataModel, absolute(path, scope));
+    return Array.isArray(items) ? Math.min(3, splitTruncation(items).rows.length) : 0;
+  });
   const caption = $derived(toDisplayString(resolveDynamic(comp.caption, ctx)));
   // Accordion open state is renderer-local, exactly like Tabs selection: the
   // catalog gives Section no `open` property, so whether a section is
@@ -60,7 +76,15 @@
   const collapsible = $derived(layout === 'accordion');
 </script>
 
-<section class="app-section {layout}" class:model={modelSupplied} class:open class:dim={dimmed}>
+<section
+  class="app-section {layout}"
+  class:goals={goalColumns > 0}
+  class:two-goals={goalColumns === 2}
+  class:three-goals={goalColumns === 3}
+  class:model={modelSupplied}
+  class:open
+  class:dim={dimmed}
+>
   {#if collapsible}
     <!-- APG disclosure: the BUTTON goes inside the H3, not the reverse — an
          h3 inside a button is invalid button content, and screen readers
@@ -207,6 +231,30 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
     gap: 0.6rem;
+  }
+  /* F128: only ScoreCards. All columns when each gets 140px, else one. The
+     width: see grid-2 above. */
+  .app-section.goals {
+    container-type: inline-size;
+    width: 100%;
+    min-width: 0;
+  }
+  .app-section.goals > :global(.col),
+  .app-section.goals > :global(.row) {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  @container (min-width: calc(280px + 0.6rem)) {
+    .app-section.two-goals > :global(.col),
+    .app-section.two-goals > :global(.row) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (min-width: calc(420px + 1.2rem)) {
+    .app-section.three-goals > :global(.col),
+    .app-section.three-goals > :global(.row) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
   /* F096 §4.2 cards: grid-3's 140px is sized for tiles; a MetricCard with a
      56px sparkline needs ~220px or its caption wraps twice and the chart
