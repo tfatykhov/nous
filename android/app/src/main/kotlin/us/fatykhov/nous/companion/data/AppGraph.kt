@@ -23,6 +23,7 @@ import us.fatykhov.nous.companion.push.PushManager
 import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.Earlier
 import us.fatykhov.nous.companion.core.Functions
+import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.SecretBox
 import us.fatykhov.nous.companion.core.SurfaceStore
 import us.fatykhov.nous.companion.core.SyncEngine
@@ -88,14 +89,17 @@ class AppGraph(
         get() = field.also { chatChanges.intValue }
     private val updateChanges = mutableIntStateOf(0)
     /** Read like the chat. In memory only: a report stays off the disk. */
-    val updates: Updates = Updates(http, mainScope, refused = { chat.retry() }, wanted = { UpdateAlerts.shown(appContext) })
+    val updates: Updates = Updates(http, mainScope, refused = ::refused, wanted = { UpdateAlerts.shown(appContext) })
         .apply { onChange { updateChanges.intValue++ } }
         get() = field.also { updateChanges.intValue }
     private val earlierChanges = mutableIntStateOf(0)
-    /** Read like the chat. In memory only. Behind Settings the chat does not ask why there was no answer, so what was searched for goes. */
-    val earlier: Earlier = Earlier(http, mainScope, steadyMs = SystemClock::elapsedRealtime) { if (chat.visible) chat.retry() else earlier.search.clear() }
+    /** Read like the chat. In memory only. */
+    val earlier: Earlier = Earlier(http, mainScope, steadyMs = SystemClock::elapsedRealtime) { refused(it) }
         .apply { onChange { earlierChanges.intValue++ } }
         get() = field.also { earlierChanges.intValue }
+
+    /** The chat finds out why, unless the answer says it. */
+    private suspend fun refused(answer: Http.Response) { chat.heard(answer); if (chat.state.open) chat.retry() }
 
     init {
         var told: Pair<Int?, List<Update>>? = null

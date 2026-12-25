@@ -774,6 +774,12 @@ class Chat(
     }
 
     /**
+     * An answer that refused another request about the chat's messages. What it says of the chat itself counts at once, also off the screen.
+     * Without a page read, another 404 than CHAT_OFF may only mean that the server does not know that request.
+     */
+    suspend fun heard(res: Http.Response) { if (pageRead || res.status != 404 && res.status != 405 || "\"CHAT_OFF\"" in res.body) ask { res } }
+
+    /**
      * Sorts every answer, by its status first. Returns a good one and a refusal of this one request, or null when
      * the request may go out again. An answer that says why there is no chat sets [state] and ends the reading
      * and the sending, the one that asked included.

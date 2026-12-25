@@ -265,7 +265,9 @@ class EarlierScreenTest {
         rule.runOnIdle { route = Route.Earlier() }; look("some"); wait("a search with more to come") { there("4 messages found so far for \"some\".") }
         rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()
         off = true; rule.runOnIdle { graph.earlier.search.more() }
-        wait("an answer without messages ends it") { graph.earlier.search.run { words.isEmpty() && hits.isEmpty() && !on && !failed && !loading } }
+        wait("a chat that is closed is closed behind Settings too") { graph.chat.state == ChatState.OFF }
+        assertTrue(graph.earlier.search.run { words.isEmpty() && hits.isEmpty() && !on && !failed && !loading })
+        rule.waitForIdle(); systemBack(); rule.waitForIdle(); assertEquals("without a chat to the cards", Route.Inbox, route)
         off = false
         rule.runOnIdle { route = Route.Earlier("old") }; wait("a conversation") { there("Here is a plan.") }
         rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()

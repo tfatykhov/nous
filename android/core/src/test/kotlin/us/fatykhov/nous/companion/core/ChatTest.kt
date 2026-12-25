@@ -269,6 +269,23 @@ class ChatTest {
         }
     }
 
+    @Test fun a_refusal_of_another_request_counts_at_once_also_off_the_screen() = runTest {
+        for ((answer, state) in listOf(
+            error(403, "DEVICE_CHAT_NOT_ALLOWED") to ChatState.NOT_ALLOWED, error(404, "CHAT_OFF") to ChatState.OFF, res(401, "") to ChatState.SIGN_IN,
+            res(404, "Not Found") to ChatState.LIVE, res(400, "") to ChatState.LIVE, res(503, "") to ChatState.LIVE,
+        )) {
+            val chat = chat(ChatServer(LIST to page("first-page")), token = true)
+            chat.onScreen(true); runCurrent(); chat.onScreen(false)
+            chat.heard(answer)
+            assertEquals(state, chat.state, "${answer.status} ${answer.body}")
+        }
+        val chat = chat(ChatServer())
+        chat.heard(res(404, "Not Found"))
+        assertEquals(ChatState.LOADING, chat.state, "before a page it may only not know the request")
+        chat.heard(error(404, "CHAT_OFF"))
+        assertEquals(ChatState.OFF, chat.state)
+    }
+
     @Test fun leaving_the_screen_starts_no_read() = runTest {
         val waiting = "$LIST?after=102&seen=k7-31"
         val server = ChatServer(LIST to page("first-page"))
