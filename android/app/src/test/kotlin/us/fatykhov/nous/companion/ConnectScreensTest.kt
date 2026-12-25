@@ -669,6 +669,6 @@ class ConnectScreensTest {
         rule.runOnIdle { route = Route.Inbox; graph.engine.connect() }
         waitForText("Can't reach Nous")
         rule.runOnIdle { graph.engine.stop() }   // no retry under the picture
-        assertReadable("Not connected")
+        assertReadable("Offline")
     }
 }

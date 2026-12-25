@@ -171,7 +171,7 @@ fun LivePill(connection: Connection, refused: Refusal?) {
     val t = LocalNousTheme.current
     val lost = connection == Connection.ERROR
     val word = if (connection == Connection.ERROR && refused != null) "Not paired" else when (connection) {
-        Connection.LIVE -> "Live"; Connection.CONNECTING -> "Connecting"; Connection.RESYNCING -> "Resyncing"; Connection.ERROR -> "Not connected"
+        Connection.LIVE -> "Live"; Connection.CONNECTING -> "Connecting"; Connection.RESYNCING -> "Resyncing"; Connection.ERROR -> "Offline"
     }
     Text(word, style = NousType.pill, color = if (lost) t.warn else t.bar, modifier = Modifier.background(if (lost) t.warnTint else t.barSoft, CircleShape).padding(horizontal = 10.dp, vertical = 3.dp).semantics { contentDescription = "Connection: ${word.lowercase()}" })
 }
