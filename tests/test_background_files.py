@@ -206,6 +206,124 @@ async def test_a_workflow_shows_it_with_its_result_unless_that_goes_elsewhere(wo
         assert (await detail(w, rows["report"]))["parts"][1]["name"] == "beds.png"
 
 
+@pytest.mark.parametrize("workflow", [False, True])
+@pytest.mark.parametrize("read_first", [False, True])
+async def test_a_late_result_takes_the_files_place(world, workflow, read_first):
+    w = world
+    ago = datetime.now(UTC) - timedelta(hours=2)
+    if workflow:
+        w.settings.dag_delivery_telegram_enabled = True
+        dag = uuid.uuid4()
+        work = intention(w, session=w.session, kind="dag", source=dag)
+        await add(
+            w,
+            ExecutionDAG(
+                id=dag, agent_id=w.agent, name="Week", status="completed", completed_at=ago, delivery_generation=2
+            ),
+            work,
+        )
+        ctx = ExecutionContext(kind="dag_node", session_id="s", dag_id=dag, root_intention_id=work.id)
+        key, source = f"dag:{dag}:g2", "Workflow"
+    else:
+        ctx = await task(w)
+        async with w.db.session() as s:
+            row = await s.get(Subtask, ctx.subtask_id)
+            row.status, row.completed_at = "completed", ago
+            await s.commit()
+        key, source = f"subtask:{ctx.subtask_id}:completed", "Background task"
+    await send(w, ctx)
+    await w.background.show_left_over()
+    (held,) = await table(w, OwnerUpdate)
+    if read_first:
+        await _send(w.app, "POST", "/updates/read", headers=HEADERS, json={"ids": [held.id]})
+        assert (await detail(w, held.id))["read_at"] is not None
+
+    updates = OwnerUpdates(w.db, w.settings)
+    try:
+        if workflow:
+            assert await updates.record(f"dag:{dag}:g1", source, "Previous", "Earlier attempt.")
+            assert (await detail(w, held.id))["body"] == held.body
+            await asyncio.gather(*updates._tasks)
+        updates.push = AsyncMock()
+        assert await updates.record(key, source, "Garden", "Done.", session_id=w.session)
+        await asyncio.gather(*updates._tasks)
+        await w.background.show_left_over()
+        rows = await table(w, OwnerUpdate)
+        assert [r.title for r in rows] == (["Previous", "Garden"] if workflow else ["Garden"])
+        result = rows[-1]
+        assert result.id > held.id and result.created_at > held.created_at
+        assert (result.source_key, result.kind, result.read_at) == (key, "result", None)
+        page = (await _send(w.app, "GET", "/updates?limit=1", headers=HEADERS)).json()
+        assert page["updates"][0]["id"] == result.id
+        # A delayed read is about the file notice alone, even when the client marked the whole page.
+        for body in ({"ids": [held.id]}, {"up_to": held.id}):
+            await _send(w.app, "POST", "/updates/read", headers=HEADERS, json=body)
+        shown = await detail(w, result.id)
+        assert shown["read_at"] is None
+        text, file = shown["parts"]
+        assert text["text"] == "Done." and file["name"] == "beds.png"
+
+        await _send(w.app, "POST", "/updates/read", headers=HEADERS, json={"ids": [result.id]})
+        assert await updates.record(key, source, "Garden", "Done.", session_id=w.session)
+        await asyncio.gather(*updates._tasks)
+        assert [r.id for r in await table(w, OwnerUpdate)] == [r.id for r in rows]
+        assert (await detail(w, result.id))["read_at"] is not None
+        updates.push.notify_update.assert_awaited_once_with(result.id, "result")
+    finally:
+        await updates.close()
+
+
+async def test_a_sweep_skips_an_uncommitted_result(world):
+    w = world
+    ctx = await task(w)
+    await send(w, ctx)
+    async with w.db.session() as s:
+        row = await s.get(Subtask, ctx.subtask_id)
+        row.status, row.completed_at = "completed", datetime.now(UTC) - timedelta(hours=2)
+        await s.commit()
+    updates = OwnerUpdates(w.db, w.settings)
+    key = f"subtask:{ctx.subtask_id}:completed"
+    async with w.db.session() as s:
+        await updates._insert(s, key, "Background task", "Garden", "Done.", "report", None)
+        await asyncio.wait_for(w.background.show_left_over(), 3)
+        await s.commit()
+    await updates.close()
+    assert [r.source_key for r in await table(w, OwnerUpdate)] == [key]
+
+
+async def test_a_cancelled_workflow_lists_only_files_it_sent(world):
+    w = world
+    w.settings.dag_delivery_telegram_enabled = True
+    now = datetime.now(UTC)
+    for sent in (True, False):
+        dag = uuid.uuid4()
+        work = intention(w, session=w.session, kind="dag", source=dag)
+        await add(
+            w,
+            ExecutionDAG(
+                id=dag, agent_id=w.agent, name="Week", status="cancelled", completed_at=now - timedelta(hours=2)
+            ),
+            work,
+        )
+        if sent:
+            await send(w, ExecutionContext(kind="dag_node", session_id="s", dag_id=dag, root_intention_id=work.id))
+        else:
+            await add(
+                w,
+                ChatMessage(
+                    agent_id=w.agent,
+                    role="result",
+                    origin="background",
+                    status="deleted",
+                    client_key=f"files:dag:{dag}:g0",
+                    parts=[],
+                ),
+            )
+    await w.background.show_left_over()
+    (result,) = await table(w, OwnerUpdate)
+    assert result.body == "Sent to Telegram: beds.png"
+
+
 async def test_a_run_that_ended_without_its_result_gets_one_quiet_row(world):
     w = world
     long_ago = datetime.now(UTC) - timedelta(hours=2)
@@ -244,7 +362,7 @@ async def test_a_run_that_ended_without_its_result_gets_one_quiet_row(world):
         "report",
         "Background task",
     )
-    assert (row.title, row.body) == ("Weigh", "Ended without a result in Updates. Sent to Telegram: beds.png, plan.pdf")
+    assert (row.title, row.body) == ("Weigh", "Sent to Telegram: beds.png, plan.pdf")
     assert [p["type"] for p in (await detail(w, row.id))["parts"]] == ["text", "image", "file"]
     # A retry ends the run before it for good, while it goes on itself. The check looks as soon as Nous starts.
     await change(ExecutionDAG, dag, delivery_generation=1)
@@ -272,7 +390,11 @@ async def test_a_key_that_cannot_be_read_does_not_stop_the_other_lines(world, ca
         row.status, row.completed_at = "failed", datetime.now(UTC) - timedelta(hours=2)
         await s.commit()
     await w.background.show_left_over()
-    assert [r.source_key for r in await table(w, OwnerUpdate)] == [f"files:subtask:{ctx.subtask_id}"]
+    await w.background.show_left_over()
+    await BackgroundFiles(w.chat).show_left_over()
+    (result,) = await table(w, OwnerUpdate)
+    assert result.source_key == f"files:subtask:{ctx.subtask_id}"
+    assert result.body.startswith("Ended without a result")
     assert caplog.text.count("cannot be read") == 2 and "private-words" not in caplog.text
 
 
