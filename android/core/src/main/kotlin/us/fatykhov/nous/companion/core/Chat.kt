@@ -819,6 +819,15 @@ private fun about(of: JsonElement?): About? = (of as? JsonObject)?.let { o -> (o
 
 private fun files(of: JsonElement?): List<ChatFile> = (of as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { ChatFile.of(it["type"]?.stringOrNull.orEmpty(), it) }
 
+/** Asks for the reply [id] alone. */
+fun replyPath(id: Long) = "/conversation/messages?after=${id - 1}&limit=1&$ALL_PARTS"
+
+/** The reply [id] out of the answer to [replyPath], or null when it is gone or a new chat has begun after it. Throws when it cannot be read. */
+fun replyIn(body: String, id: Long): ChatMessage? {
+    val page = Page(Json.parseToJsonElement(body).jsonObject, emptyMap(), 0)
+    return page.messages.find { it.id == id && it.role == "assistant" && id >= (page.start ?: 0) }
+}
+
 /** One answer to a read. Throws when anything in it cannot be read: a page counts as a whole or not at all. */
 internal class Page(o: JsonObject, held: Map<Long, ChatMessage>, at: Long) {
     val rev = o.text("rev")
