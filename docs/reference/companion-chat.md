@@ -9,6 +9,8 @@ companion app share the same sessions. The server handles these reads in `nous/a
 Open Appearance in the top bar. Same as device follows the browser, even while the page is open.
 Light and Dark stay fixed. The browser remembers the choice locally and applies it before the chat loads.
 If storage is blocked, the choice lasts for the page. A named card theme applies only inside that card.
+Arrow keys apply the next or previous choice without closing the menu. Enter, Space, clicking a choice
+or Escape closes the menu and returns focus to Appearance. Clicking outside the menu closes it too.
 
 ## The switch
 
@@ -294,6 +296,7 @@ scale, dimensions and colours. A chart stays at its position in the reply, even 
   Express a share as a percentage. Larger datasets arrive as text tables with up to 60 rows and the omitted count.
 - `figures` has 1 to 4 `items`, each with a `label` and a formatted string `value` (up to 16 characters). Optional
   fields are a `delta` string (up to 24 characters) and `tone` (`neutral`, `good`, `bad` or `warn`).
+  On the web four figures form two equal rows of two or one row of four, in reading order.
 - Offer a numeric table for each chart. Show it immediately if a plot cannot be drawn. The
   [shared cases](../../tests/fixtures/chat/charts.json) include the expected part or input error, text table,
   Telegram result, English screen reader sentence and rounded axis values in ascending order.
@@ -344,9 +347,9 @@ Announce a new step politely once. A clock tick or a late reason must stay silen
 
 When the reply ends, keep the still sign and a summary such as “4 steps, 1 min 44 sec.” If steps failed, say so
 in the error colour on a line of its own below it, so that a long label leaves Copy and Details in place.
-One failed step is named by its `label`: “1 step did not work: Searched the web.” Its `detail` says why Nous took
-the step, not why it failed. Several are counted: “2 steps did not work.” Pressing the line opens Details with the
-first failed step in view.
+One failed step is named by its `label`: “1 step did not work: Searched the web.” Add no full stop to a label that
+ends with one, or with ! ? or an ellipsis. Its `detail` says why Nous took the step, not why it failed. Several
+are counted: “2 steps did not work.” Pressing the line opens Details with the first failed step in view.
 Put Copy reply before Details. A reply without steps has no Details. The shared examples above supply
 the data, final summaries and panel rows. Ignore the old live summary and earlier-items prompt.
 
@@ -503,6 +506,9 @@ in step 2). If a `reset` emptied your list after you asked for the page, throw t
 
 ### Earlier conversations
 
+On the web, use the same quiet selection colour for the current date filter and conversation as for
+the selected place in the top bar. Keep the filter's outline and the row's current-page indication.
+
 These reads use the same authentication, chat permission and switch as the live chat. Use the device's
 IANA time zone for `tz`, for example `America/New_York`, and group rows by the local date of `at`. Keep
 date strings as calendar days. A day runs from local midnight to the next local midnight, including when
@@ -565,12 +571,16 @@ neither the count nor the reports.
 The web companion keeps the selected group for the life of the page. All shows every update.
 Needs a look collects unread items marked for attention and those marked for attention from today,
 including read ones. Other items appear once under their local day. Opening an update preserves the
-position of its row. On a new list read the groups reflect the latest read state.
+position of its row. While the reader is open on a wide screen, refresh the visible list on each revision.
+Keep existing rows in their groups, classify arrivals on receipt and keep the selected row in the list
+even when it moves past a page boundary. Mark that row with `aria-current="true"`. On returning to
+the list, use the latest read state for grouping.
 
 From 900 px wide the reader opens beside the list. On smaller screens, Back to updates returns to the
 list. A link can open an update outside the chosen group. The live chat continues in the background.
-With a group selected, Mark all as read takes the newest id from an unfiltered page before sending
-`up_to`, so the action covers all groups even when the current group is empty.
+Show Mark all as read only under All, since it covers every group. Use the newest listed id for
+`up_to`. Announce success in a status message and return focus to the Updates heading. If the list
+fails to load, explain how to retry before marking all as read.
 
 ### Updates in the conversation
 
@@ -652,6 +662,24 @@ Otherwise two messages can change places, or one sent again lands in the new cha
   marker with this `client_id`, unless the chat was empty or already ended with a marker (then the 202 is all). No
   answer or 5xx: send it again with the same `client_id`; it counts once. Repeat it by yourself for a minute at most:
   if none of them had arrived, a later one would begin a new chat in the middle of what went on in Telegram.
+
+## Alert for a finished reply
+
+When a reply asked for by a paired phone has ended and is saved, the server sends that phone one FCM data message,
+for example `{"type":"reply","id":"42","status":"done"}`. The three values are strings: `id` is the id of the reply and
+`status` is `done` or `failed`. It has no `v`, so apps that do not know the type ignore it. It has high priority, is
+sent at once, also in quiet hours, and FCM holds it for up to an hour.
+
+- No other phone gets it. The phone must still be paired, allowed to chat and have notifications on, and the chat must
+  be on. A reply asked for on the web or in Telegram, a `result` link, and a reply that ends as `stopped` or
+  `interrupted` send none.
+- None is sent when a card for a decision (priority 2) made in the same reply has sent its own alert, or when the owner
+  has written again or started a new chat after the question, also while the reply was still being made. This is
+  checked again before the one second try, whose data is the same as the first.
+- The message carries no words. Read the reply with `GET /conversation/messages?after=<id - 1>&limit=1` (without
+  `seen`, so that it answers at once), with the same options and proof as any other read.
+- Whether the app is in front, and what the alert says, is decided on the phone. The reply never waits for the alert,
+  and a failed alert only leaves a line in the log.
 
 ## Errors
 

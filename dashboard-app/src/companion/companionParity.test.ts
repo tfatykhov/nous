@@ -71,8 +71,6 @@ const PARITY: Record<string, string> = {
   '--card-shadow': '--card-shadow',
   '--card-border': '--card-border',
   '--field-border': '--field-border',
-  '--tab-active-bg': '--tab-active-bg',
-  '--tab-active-shadow': '--tab-active-shadow',
   // the seven frames
   '--f-conversation': '--f-conversation',
   '--f-question': '--f-question',
@@ -87,6 +85,7 @@ const PARITY: Record<string, string> = {
 const RAIL_PARITY: Record<string, string> = {
   '--rail': '--surface',
   '--rail-ink': '--text',
+  '--tab-active-bg': '--text', // the quiet blue used for selected rows and tabs
   '--rail-mute': '--muted',
   '--rail-focus': '--focus-ring',
   '--rail-lift': '--surface-hover',
@@ -135,6 +134,7 @@ const COMPANION_OWN: Record<string, string> = {
   '--option-border': 'a ChoicePicker option card: its outline',
   '--option-selected-bg': 'a ChoicePicker option card: the chosen wash',
   '--picker-pad': 'a ChoicePicker frame: none on paper (the options are the cards)',
+  '--tab-active-shadow': 'a companion selection lies flat on its track',
   '--tablist-bg': 'the tab track (the prototype .tabs)',
   '--tablist-rule': 'the legacy underline rule under the tabs; none on paper',
   '--tablist-pad': 'the tab track inset',

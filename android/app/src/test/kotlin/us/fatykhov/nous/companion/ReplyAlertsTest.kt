@@ -156,6 +156,17 @@ class ReplyAlertsTest {
         push(136); assertTrue("left, but not yet stopped by Android", shown() != null)
     }
 
+    @Test fun a_later_try_of_a_push_says_nothing_again() {
+        val minutes = { m: Long -> shadowOf(Looper.getMainLooper()).idleFor(m, TimeUnit.MINUTES) }
+        push(162); assertTrue(shown() != null)
+        ReplyAlerts.forget(app); minutes(10); push(162)
+        assertNull("read in the app", shown())
+        process.currentState = Lifecycle.State.RESUMED; push(164)
+        process.currentState = Lifecycle.State.CREATED; minutes(10); push(164); push(162)
+        assertNull("it came while the app was in front", shown())
+        push(166); assertTrue("a newer answer", shown() != null)
+    }
+
     @Test fun it_goes_with_the_pairing() {
         push(142); assertTrue(shown() != null)
         graph.credential.clear(); shadowOf(Looper.getMainLooper()).idle()
