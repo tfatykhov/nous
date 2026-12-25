@@ -69,8 +69,19 @@ def shared_umask():
     os.umask(before)
 
 
+_SCRIPT = """
+import os, json, asyncio, httpx
+print(os.getuid(), os.environ.get("DB_PASSWORD"))
+try:
+    print(open(f"/proc/{os.getppid()}/environ").read())
+except OSError:
+    print("refused")
+"""
+
+
 async def test_the_application_runs_no_file_of_the_command_user(monkeypatch, tmp_path, shared_umask):
     from nous.api.builtin_tools import bash_tool, read_file_tool, write_file_tool
+    from nous.api.tools import create_programmatic_tools
     from nous.api.video_inspection import video_preview
     from nous.config import Settings
     from nous.dag.orchestrator import DAGOrchestrator, compute_workspace_path
@@ -94,7 +105,9 @@ async def test_the_application_runs_no_file_of_the_command_user(monkeypatch, tmp
         os.chown(folder, 0, user.pw_gid)
         folder.chmod(0o3775 if folder == workspace else 0o2775)
 
-    settings = Settings(workspace_dir=str(workspace), dag_workspace_root=workspace / "dag-status")
+    settings = Settings(
+        workspace_dir=str(workspace), dag_workspace_root=workspace / "dag-status", programmatic_tools_enabled=True
+    )
     dag = SimpleNamespace(id=uuid4(), created_at=None, origin="user")
     node = SimpleNamespace(id=uuid4(), dag_id=dag.id, name="step", completion_check="python3 -c 'import json'")
     orch = DAGOrchestrator(store=AsyncMock(), subtask_mgr=None, dynamic_loader=None, settings=settings)
@@ -129,6 +142,13 @@ async def test_the_application_runs_no_file_of_the_command_user(monkeypatch, tmp
     node.completion_check = "python -m nous.dag.typed_checks pr owner/repo --pr 5"
     # "pending": the check ran and got no answer. A check that cannot start its own module is "failed".
     assert (await orch._run_completion_check(node, lineage_internal=True)).status == "pending"
+    # A script and a card's script: the process that runs them loads its own code, not a file of the workspace.
+    tools = create_programmatic_tools(AsyncMock(), AsyncMock(), settings)
+    said = await tools["run_python"](_SCRIPT)
+    assert said["content"][0]["text"].split() == [str(user.pw_uid), "None", "refused"], said
+    code = "import os, json, httpx\nresult = [os.getuid(), os.environ.get('DB_PASSWORD')]"
+    card = await tools["run_script_structured"](code)
+    assert str(user.pw_uid) in str(card) and SECRET not in str(card)
     assert not list(marks.iterdir())
 
     # The user's own commands do load them, as that user and without the password.
