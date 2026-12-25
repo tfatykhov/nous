@@ -36,7 +36,7 @@ from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
 from nous.observability.model_calls import CallContext, context_kwargs
 from nous.team_task import PathRefused, WriteFolder, _opened_file, check_room, file_in_folders
-from nous.utils import agent_command_env, kill_process_group
+from nous.utils import agent_command_env, command_start, command_user, kill_process_group
 
 logger = logging.getLogger(__name__)
 
@@ -254,11 +254,15 @@ async def bash_tool(
             await outcome.watch.check("deletion", outcome.watch.command, command)
         proc = await asyncio.create_subprocess_shell(
             command,
-            stdin=asyncio.subprocess.DEVNULL if _lineage and (_lineage_build or _goal_commands) else None,
+            stdin=asyncio.subprocess.DEVNULL
+            if (_lineage and (_lineage_build or _goal_commands)) or command_user() is not None
+            else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(workspace),
-            env=_lineage_env(_lineage_build, "" if _lineage_runner else _gh_repo) if _lineage else agent_command_env(),
+            **command_start(
+                _lineage_env(_lineage_build, "" if _lineage_runner else _gh_repo) if _lineage else agent_command_env()
+            ),
             # Own process group, so a timeout or a cancelled turn can stop the
             # whole command (``a; b``, pipelines), not only the /bin/sh parent.
             start_new_session=True,
@@ -689,6 +693,14 @@ class _ParentMissing(Exception):
     to be created): the target is absent."""
 
 
+def _hand_over(fd: int) -> None:
+    """A new entry at the top of the workspace belongs to the user the agent's commands run as: there only the owner
+    of an entry may rename or remove it. Best effort: the write itself does not depend on it."""
+    with contextlib.suppress(KeyError, OSError):
+        if (user := command_user()) is not None:
+            os.fchown(fd, user.pw_uid, -1)
+
+
 def _open_parent_beneath(root: Path, target: Path, *, create: bool) -> int:
     """An O_DIRECTORY descriptor of ``target``'s parent, reached by walking
     down from the workspace ``root`` one component at a time with
@@ -715,7 +727,8 @@ def _open_parent_beneath(root: Path, target: Path, *, create: bool) -> int:
     except FileNotFoundError as exc:
         raise _ParentMissing(str(root)) from exc
     try:
-        for part in parts[:-1]:
+        for depth, part in enumerate(parts[:-1]):
+            made = False
             try:
                 nxt = os.open(part, dir_flags, dir_fd=fd)
             except FileNotFoundError:
@@ -723,9 +736,12 @@ def _open_parent_beneath(root: Path, target: Path, *, create: bool) -> int:
                     raise _ParentMissing(part) from None
                 try:
                     os.mkdir(part, dir_fd=fd)
+                    made = True
                 except FileExistsError:
                     pass
                 nxt = os.open(part, dir_flags, dir_fd=fd)
+            if made and depth == 0:
+                _hand_over(nxt)
             os.close(fd)
             fd = nxt
     except OSError as exc:
@@ -864,6 +880,8 @@ def atomic_replace_bytes(
                 view = memoryview(data)
                 while view:
                     view = view[os.write(fd, view) :]
+                if pre.stat is None and dfd is not None and target.parent == root:
+                    _hand_over(fd)
                 # A set-id bit survives a replace only together with the id it
                 # refers to: it is never on the new file while that file has
                 # another owner (setuid) or group (setgid) than the replaced
@@ -1050,7 +1068,14 @@ def _write_text_in_place(target: Path, content: str, root: Path) -> None:
                     try:
                         return os.open(name, flags & ~os.O_CREAT, dir_fd=dfd)
                     except FileNotFoundError:
-                        return os.open(name, flags, 0o666, dir_fd=dfd)
+                        pass
+                    try:
+                        fd = os.open(name, flags | os.O_EXCL, 0o666, dir_fd=dfd)
+                    except FileExistsError:  # made by another writer in between
+                        return os.open(name, flags & ~os.O_CREAT, dir_fd=dfd)
+                    if target.parent == root:
+                        _hand_over(fd)
+                    return fd
                 except OSError as exc:
                     if exc.errno == errno.ELOOP:
                         raise PreconditionFailed(f"{name!r} is a symlink") from exc

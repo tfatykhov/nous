@@ -13,32 +13,32 @@ Each tool returns MCP-compliant response format and handles errors gracefully.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import copy
 import functools
 import inspect
 import json
 import logging
 import math
-import os
+import pickle
 import re
-import signal
-import subprocess
 import sys
-import sysconfig
-import threading
-import time
-import weakref
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
+
+from pydantic import ValidationError
 
 from nous import cancel_provenance, worker_options
 from nous import judge as outside_judge  # F118: the running judge's accessor only (nous/judge/__init__.py)
 from nous.api.call_outcome import CallOutcome, ReceivedCall
 from nous.api.call_outcome import _current as _outcome_var  # the one setter (harness 2b)
 from nous.api.execution_context import ExecutionContext, resolve_context
+from nous.api.script_process import HEADER
 from nous.api.tool_classes import (
     BOX_TOOLS,
     MCP_TOOL_PREFIX,
@@ -51,7 +51,8 @@ from nous.brain import continuation, intentions
 from nous.brain.brain import Brain
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.brain.schemas import GRADED_OUTCOMES, NON_PREDICTION_OUTCOMES, ReasonInput, RecordInput
-from nous.config import PROGRAMMATIC_TOOLS_TIMEOUT_GRACE_SECONDS, Settings
+from nous.cognitive.execution_ledger import redact_error_text
+from nous.config import Settings
 from nous.handlers.tool_notes import ToolNoteStore, is_tool_notes_procedure, render_notes
 from nous.heart.exemplars import parse_label
 from nous.heart.heart import Heart
@@ -76,10 +77,11 @@ from nous.observability.retrieval_logger import get_active as get_active_retriev
 from nous.observability.retrieval_trace import RETURNED_TO_SCRIPT, SLICED_OFF
 from nous.runtime_config import RuntimeConfig
 from nous.skills.parser import SkillParser
+from nous.storage.models import Subtask
 from nous.tool_markup import clean_model_text, leaked_values, markup_note
 from nous.tool_names import CHANGED_TOOLS, ToolAlias, canonical_tool_names, changed_tools_note
+from nous.utils import agent_command_env, command_start, kill_process_group, short_error
 from nous.utils import leaked_markup_start as _leak_tail_start
-from nous.utils import short_error
 
 logger = logging.getLogger(__name__)
 
@@ -5315,12 +5317,6 @@ def register_subtask_tools(
 
 _MAX_WRITES = 5
 
-# Seconds the awaiting coroutine waits past the script deadline before giving
-# up on the worker thread. The in-thread trace hook normally raises at the
-# deadline, so this grace only matters when the thread is stuck below Python
-# level (a blocking C call), which no in-process mechanism can interrupt.
-_TIMEOUT_GRACE = PROGRAMMATIC_TOOLS_TIMEOUT_GRACE_SECONDS
-
 # Keys the pre-2026-08-25 in-script `recall_deep` returned, via
 # `FactSummary.model_dump()`, mapped to the value used when the field does not
 # apply to a result type. Facts get real values out of `metadata`; episodes,
@@ -5358,327 +5354,40 @@ _LEGACY_FACT_KEYS: dict[str, Any] = {
 }
 
 _active_runs = 0
-_active_runs_lock = threading.Lock()
 
-
-class ScriptDeadlineExceeded(BaseException):
-    """Raised inside the run_python worker thread when its deadline passes.
-
-    Derives from BaseException, not Exception, so ordinary agent code using
-    `try/except Exception` cannot swallow its own timeout.
-    """
-
-
-# The real hooks, bound ONCE at import, before any script exists. A run must
-# never look up "the original" through `sys.settrace` itself: that attribute is
-# process-global, so a run starting while another was in flight captured the
-# OTHER run's guard as its original and, on exit, restored it for the whole
-# process. Every later run then installed that run's long-expired tracer
-# (2026-09-26 prod wedge).
-_REAL_SETTRACE = sys.settrace
-_REAL_SETPROFILE = sys.setprofile
-
-# `.tracer`: the deadline tracer of the script running on THIS thread, or None.
-_run_state = threading.local()
-
-# Every process a script starts through `subprocess` is created by this one
-# function, on the script's own thread. Bound at import, like the hooks above.
-_POPEN = subprocess.Popen
-_POPEN_INIT_CODE = _POPEN.__init__.__code__
-# What `Popen` calls once its fork has set `pid`, before it waits for the exec.
-# Private, so looked up with care: where it is missing, nothing is done there.
-_POPEN_FORKED_CODE = getattr(getattr(_POPEN, "_close_pipe_fds", None), "__code__", None)
-
-# How long a timed-out call waits, after killing what the script had started,
-# for its worker and for the memory calls it cancelled, both together; a worker
-# that was waiting for one of those processes is back in milliseconds, and a
-# cancelled memory call that finishes a write first takes as long as that write.
-# Stays under the second that
-# `Settings._validate_programmatic_tools_timeout` leaves between
-# `timeout + grace` and `tool_timeout`, so the dispatcher's own timeout cannot
-# replace this call's result.
-_KILL_SETTLE_SECONDS = 0.5
-
-
-def _guarded_settrace(func):  # noqa: ANN001, ANN202 - mirrors sys.settrace
-    """`sys.settrace` once run_python has been used.
-
-    On a thread running a script it reinstalls that script's deadline tracer,
-    so a script cannot remove or replace it; on every other thread it is the
-    real function.
-    """
-    tracer = getattr(_run_state, "tracer", None)
-    _REAL_SETTRACE(func if tracer is None else tracer)
-
-
-def _guarded_setprofile(func):  # noqa: ANN001, ANN202 - mirrors sys.setprofile
-    """`sys.setprofile` counterpart: ignored on a script thread, real elsewhere."""
-    if getattr(_run_state, "tracer", None) is None:
-        _REAL_SETPROFILE(func)
-
-
-def _protected_prefixes() -> tuple[str, ...]:
-    """Filename prefixes of code the deadline must never interrupt."""
-    paths = sysconfig.get_paths()
-    roots = {paths[k] for k in ("stdlib", "platstdlib", "purelib", "platlib") if paths.get(k)}
-    roots.add(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # nous/
-    return ("<frozen",) + tuple(os.path.normcase(os.path.join(r, "")) for r in roots)
-
-
-# Stdlib, installed packages, frozen importlib and nous itself: never traced,
-# so the deadline cannot fire inside them. Raising from a trace hook is an
-# asynchronous exception; inside such code it can land between a lock's
-# acquire and its release, and the dying thread keeps the lock forever. That is
-# how an expired tracer killed a thread inside `threading._delete` holding
-# `_active_limbo_lock`, after which every `Thread.start` blocked.
-_PROTECTED_PREFIXES = _protected_prefixes()
-
-# Methods whose body IS a release: never traced, and callbacks they drive are
-# never a raise point.
-_RELEASE_METHODS = frozenset({"__exit__", "__aexit__"})
-
-
-def _deadline_tracer(deadline: float, timeout: float):  # noqa: ANN202 - CPython trace fn
-    """Build the per-run trace hook that raises once `deadline` has passed.
-
-    It raises only at a LOOP-ITERATION BOUNDARY in script-owned code:
-    - the back-edge of a Python loop: a line event whose bytecode offset did
-      not advance in that frame. The implicit `__exit__` of a `with` block
-      gets a line event back on the `with` LINE, but it moves FORWARD in
-      bytecode, so it is never one;
-    - the second-or-later entry of a script function re-entered from one call
-      site without that caller advancing a line: a C-driven loop such as
-      `map`, `reduce`, `sorted(key=)`, or `sum` resuming a genexpr.
-    Never inside stdlib, packages, frozen importlib or nous (not traced at
-    all), never on a forward edge — so a single call between `acquire()` and
-    `try:` is not a raise point — and never inside `__exit__`/`__aexit__` or
-    callbacks they drive. Non-terminating Python must loop, so every runaway
-    reaches a boundary; the clock is read at each one since they are rarer
-    than trace events.
-
-    Residual, accepted (KeyboardInterrupt semantics): a resource a script
-    acquired by hand, outside `with`/`try`, and holds across a loop can leak,
-    and cleanup code that itself loops can be cut short; only process
-    isolation closes that. A runaway living entirely inside library code is
-    not interruptible — the same documented limit as a blocking C call.
-
-    One library frame does get a hook, which never raises:
-    `subprocess.Popen.__init__`. As that frame starts, the new `Popen` is
-    noted in `.children` of the tracer, so a call that times out can find
-    and kill what its script started. It notes a weak reference: the object
-    lives exactly as long as the script keeps it, as it does without the hook.
-    Once the call has given up, a new process is killed as `Popen` enters
-    `_close_pipe_fds`, right after its fork: the constructor returns only
-    after the exec, which a slow `preexec_fn` can hold for as long as it likes.
-    """
-    owned: dict[Any, bool] = {}  # verdict per code object; dies with the run
-    message = f"execution timed out ({timeout}s)"
-
-    def _new_local():  # noqa: ANN202 - CPython trace fn
-        # Per-frame history, kept on the frame's own local hook so a nested
-        # call can never overwrite a caller's: [last line offset, offset of the
-        # call site last entered from here, consecutive entries from it].
-        state = [-1, -1, 0]
-
-        def _local(frame, event, arg):  # noqa: ANN001, ANN202 - CPython trace signature
-            if event == "line":
-                state[2] = 0  # this frame advanced: its next call is a new visit
-                lasti = frame.f_lasti
-                back_edge = lasti <= state[0]
-                state[0] = lasti
-                if back_edge and time.monotonic() >= deadline:
-                    raise ScriptDeadlineExceeded(message)
-            return _local
-
-        _local.owner = _tracer
-        _local.state = state
-        return _local
-
-    def _popen_hook(frame, event, arg):  # noqa: ANN001, ANN202 - CPython trace signature
-        # Local hook of `subprocess.Popen.__init__`. It never raises: as that
-        # frame returns after the call gave up, it kills the new process.
-        if event == "return" and _tracer.expired:
-            _kill_script_processes([frame.f_locals.get("self")])  # nothing it starts from here on may live
-        return _popen_hook
-
-    def _tracer(frame, event, arg):  # noqa: ANN001, ANN202 - CPython trace signature
-        # Global hook: 'call' for every new frame, and again each time a
-        # generator resumes — which keeps its own hook, so its history spans
-        # resumes and a loop inside it shows its back-edges.
-        if frame.f_code is _POPEN_INIT_CODE:
-            # Noted as the constructor starts, not as it returns: it can block
-            # after its fork (a slow `preexec_fn`), and its process must then
-            # be there for the kill to find.
-            try:
-                # Weakly: a pipe or a process entry the script has let go of
-                # must not be kept alive by this list.
-                _tracer.children.append(weakref.ref(frame.f_locals.get("self")))
-            except TypeError:
-                pass  # `__init__` was called on something that is not a `Popen`
-            return _popen_hook
-        if frame.f_code is _POPEN_FORKED_CODE and _tracer.expired:
-            _kill_script_processes([frame.f_locals.get("self")])  # the frame itself is stdlib: left untraced below
-        local = frame.f_trace
-        if getattr(local, "owner", None) is not _tracer:
-            code = frame.f_code
-            is_owned = owned.get(code)
-            if is_owned is None:
-                is_owned = owned[code] = not os.path.normcase(code.co_filename).startswith(_PROTECTED_PREFIXES)
-            if not is_owned or code.co_name in _RELEASE_METHODS:
-                return None
-            local = _new_local()
-        # Repeated entry from one call site of an owned caller that has not
-        # advanced a line since: a C-driven loop. An untraced caller —
-        # `__exit__`/`__aexit__`, stdlib, nous — has no hook here, so callbacks
-        # it drives are never a raise point.
-        caller = frame.f_back
-        caller_hook = caller.f_trace if caller is not None else None
-        if getattr(caller_hook, "owner", None) is _tracer:
-            site = caller_hook.state
-            lasti = caller.f_lasti
-            if site[2] and site[1] == lasti:
-                site[2] += 1
-                if time.monotonic() >= deadline:
-                    raise ScriptDeadlineExceeded(message)
-            else:
-                site[1], site[2] = lasti, 1
-        return local
-
-    _tracer.children = []  # weak references to the `subprocess.Popen` objects the script has created
-    _tracer.expired = False  # True once the call has returned as timed out
-    return _tracer
-
-
-def _descendants(pids: list[int]) -> list[int]:
-    """Every process that one of `pids` started, directly or through others,
-    and that still has it as an ancestor. Read from Linux `/proc`; where there
-    is none, nothing is found."""
-    started: dict[int, list[int]] = {}
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return []
-    for entry in entries:
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"/proc/{entry}/stat", "rb") as stat:
-                # "pid (comm) state ppid ...", and comm may contain a ")".
-                parent = int(stat.read().rpartition(b")")[2].split()[1])
-        except OSError:
-            continue  # it ended while this was reading
-        started.setdefault(parent, []).append(int(entry))
-    found: list[int] = []
-    queue = list(pids)
-    while queue:
-        for pid in started.get(queue.pop(), ()):
-            found.append(pid)
-            queue.append(pid)
-    return found
-
-
-def _kill_script_processes(procs: list[Any]) -> list[int]:
-    """Kill each of `procs` that is still running, and whatever it started.
-
-    `procs` are what the trace hook noted: objects a script created with
-    `subprocess.Popen` or a subclass of it, or `None` where the script has let
-    go of one. Only a `subprocess.Popen` itself is acted on. Its `poll` and
-    `kill` take the object's own lock without waiting for it, so this is safe
-    from another thread while the script's thread waits for the process.
-    Returns the pids that were signalled.
-    """
-    # Only `subprocess.Popen` itself, which skips `None` too. A subclass the
-    # script wrote is left alone: its own `poll` and `kill` would run here, on
-    # the event loop or inside the trace hook. A `Popen` whose process never
-    # started has no pid.
-    running = [
-        proc
-        for proc in procs
-        if type(proc) is _POPEN and getattr(proc, "pid", None) is not None and proc.poll() is None
-    ]
-    # Stop them before looking, and stop what each look finds: a stopped
-    # process starts nothing, so a look that finds nothing new has found all
-    # there is below them. Read before a parent is gone. A tree still changing
-    # after eight looks is killed as far as it was found.
-    if hasattr(signal, "SIGSTOP"):
-        for proc in running:
-            try:
-                proc.send_signal(signal.SIGSTOP)
-            except OSError:
-                continue  # not ours to signal
-        # One that ended before its stop was collected by it, so its pid may
-        # be another process's by now: nothing under it is looked for or killed.
-        running = [proc for proc in running if proc.returncode is None]
-    below: list[int] = []  # what the looks found and stopped: only these are killed
-    seen: list[int] = []
-    for _ in range(8):
-        try:
-            found = [pid for pid in _descendants([proc.pid for proc in running]) if pid not in seen]
-        except Exception:
-            # The script's processes are stopped by now. A look that fails
-            # ends the looking, and what was found is killed, rather than left
-            # stopped, holding its worker and the run slot for good.
-            logger.warning("run_python: could not look for what a script's processes started", exc_info=True)
-            break
-        if not found:
-            break
-        for pid in found:
-            try:
-                os.kill(pid, signal.SIGSTOP)
-            except OSError:
-                continue  # not ours to signal, or it has ended and by the kill its pid may be another's
-            below.append(pid)
-        seen += found
-    killed: list[int] = []
-    for proc in running:
-        try:
-            proc.kill()
-        except OSError:
-            continue  # not ours to signal
-        killed.append(proc.pid)
-    for pid in below:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            continue  # it has ended, or is not ours to signal
-        killed.append(pid)
-    return killed
+_SCRIPT_PROCESS = Path(__file__).with_name("script_process.py")
+# The parts of a script's last message, each a text or missing.
+_OUTCOME = ("error", "output", "text", "json")
+# The most a script may send in one message.
+_MAX_SCRIPT_MESSAGE = 64 * 1024 * 1024
+# How long a timed-out call waits for the memory calls it cancelled: one that finishes a write first takes as long as
+# that write. With the kill it stays inside the slack Settings keeps between the script's time limit and tool_timeout.
+_CANCEL_SETTLE_SECONDS = 0.5
+# Memory calls of one script that run at the same time; the others wait.
+_MAX_SCRIPT_CALLS = 8
+# What a script may look for that only the program has.
+_PROGRAM_ONLY = re.compile(r"\b(environ|getenv|nous|asyncpg|psycopg2?|sqlalchemy)\b")
 
 
 def run_python_active_runs() -> int:
-    """Number of run_python executions currently occupying a worker thread."""
-    with _active_runs_lock:
-        return _active_runs
+    """Number of run_python scripts running now."""
+    return _active_runs
 
 
-def _acquire_run_slot(max_concurrent: int) -> bool:
-    """Take a concurrency slot if one is free."""
-    global _active_runs
-    with _active_runs_lock:
-        if _active_runs >= max_concurrent:
-            return False
-        _active_runs += 1
-        return True
-
-
-def _release_run_slot() -> None:
-    global _active_runs
-    with _active_runs_lock:
-        _active_runs -= 1
-
-
-# Bound at import, before any script exists. The `json` MODULE object is
-# injected into script scope, so a script can assign `json.loads = ...`; using
-# the attribute later would then dispatch agent-authored code on the main event
-# loop, after the deadline and run slot are gone (codex P1).
-# JSON classes captured at import for use as CLOSURE locals below. They are
-# deliberately NOT used through module attributes at call time: a script may
-# `import nous.api.tools` and rebind a module global, and it may also rebind
-# `json._default_decoder`. Both encode and decode therefore happen inside the
-# deadline-protected worker, using these classes, so nothing a script can
-# reach ever executes on the main event loop (codex P1).
-_JSON_DECODER_CLS = json.JSONDecoder
-_JSON_ENCODER_CLS = json.JSONEncoder
+async def _script_message(proc: asyncio.subprocess.Process) -> dict[str, Any] | None:
+    """The next message of a script's process, or None when it has ended."""
+    try:
+        (size,) = HEADER.unpack(await proc.stdout.readexactly(HEADER.size))
+        if size > _MAX_SCRIPT_MESSAGE:
+            raise RuntimeError(f"the script sent {size} bytes at once, max {_MAX_SCRIPT_MESSAGE}")
+        message = await asyncio.to_thread(json.loads, await proc.stdout.readexactly(size))
+    except (asyncio.IncompleteReadError, ConnectionError):
+        return None
+    if not isinstance(message, dict) or (
+        "call" not in message and not all(message.get(k) is None or isinstance(message[k], str) for k in _OUTCOME)
+    ):
+        return {"error": "the script's process sent an answer that is not one"}
+    return message
 
 
 def create_programmatic_tools(
@@ -5697,25 +5406,6 @@ def create_programmatic_tools(
     injects it into the _learn_fact closure so script-learned facts get
     fact→episode edges (F022 P2-1 fix).
     """
-    import asyncio
-    import builtins
-    import collections
-    import concurrent.futures
-    import datetime
-    import functools
-    import io
-    import itertools
-    import json
-    import math
-    import re
-    import statistics
-
-    # Captured HERE, at closure creation, before any script can run. Reading
-    # these through module attributes inside the worker would still be a
-    # post-script lookup, and `import nous.api.tools; T._JSON_DECODER_CLS = ...`
-    # would win (codex P1 — proved by test_decoding_never_happens_on_the_event_loop).
-    _enc_cls = _JSON_ENCODER_CLS
-    _dec_cls = _JSON_DECODER_CLS
 
     async def run_python(
         code: str,
@@ -5740,8 +5430,8 @@ def create_programmatic_tools(
         mutate memory repeatedly with nobody in the loop; reads are the whole
         point of a dashboard and stay available.
         """
+        global _active_runs
         write_count = {"n": 0}
-        output_buf = io.StringIO()
         # F022 P2-1: Capture active episode at call time so _learn_fact can
         # link script-learned facts to the current episode without the model
         # needing to pass the UUID.
@@ -5749,12 +5439,9 @@ def create_programmatic_tools(
         if _session_id and episode_id_resolver is not None:
             _active_episode_id = episode_id_resolver(_session_id)
 
-        # F071 + F055 parity, resolved HERE on the main loop.
+        # F071 + F055 parity.
         #
-        # Both are read from state the worker thread cannot see:
-        # `CURRENT_TURN_EXCLUDE_IDS` is a ContextVar (not propagated into an
-        # executor thread), and the activator calls are coroutines. Without
-        # these, in-script recall ranks against cold state and can return
+        # Without these, in-script recall ranks against cold state and can return
         # memories already in the system prompt — i.e. the "same retrieval as
         # the tool" claim would be false in exactly the way that is hardest to
         # notice, since the results still look plausible.
@@ -5777,84 +5464,29 @@ def create_programmatic_tools(
             and getattr(heart, "_residual_activator", None) is not None
         )
 
-        # Get the running event loop so threads can schedule DB coroutines back on it.
-        # Using run_coroutine_threadsafe instead of asyncio.run() prevents deadlocks:
-        # asyncio.run() creates a NEW loop in the thread, which can't access the
-        # connection pool belonging to the main loop. run_coroutine_threadsafe schedules
-        # the coroutine on the MAIN loop while it's awaiting the executor — no deadlock.
-        loop = asyncio.get_running_loop()
         timeout = settings.programmatic_tools_timeout
         if _timeout_override is not None:
             # A caller with a SHORTER enclosing deadline (the A2UI source
-            # budget) must push it down here, not merely cancel its own await:
-            # `asyncio.wait_for` stops the waiter while the worker thread keeps
-            # its run slot until this deadline, so concurrent slow refreshes
-            # would starve every later run_python of slots (codex P1).
+            # budget) pushes it down here, so that its script gets the timed-out
+            # answer and gives its run slot back within that budget.
             timeout = max(1.0, min(float(timeout), float(_timeout_override)))
         if (outcome := _outcome_var.get()) and outcome.watch:
             await outcome.watch.check("deletion", outcome.watch.command, code, python=True)
-        deadline = time.monotonic() + timeout
-        # The script's memory calls that have started on the main loop. Weak:
-        # one that has ended drops out by itself.
-        _memory_tasks: weakref.WeakSet = weakref.WeakSet()
 
-        async def _on_loop(coro):  # noqa: ANN001, ANN202 - any memory coroutine
-            """Run one memory call of the script on the main loop.
-
-            The call's timeout arm runs on this loop too, so the check here and
-            the arm cannot interleave: once the call has given up, no memory
-            call starts, and one that had started is in `_memory_tasks` for the
-            arm to cancel, and wait for, before it answers.
-            """
-            if _tracer.expired:
-                # The call has returned as timed out: what the script wrote to
-                # memory from here on, a retry would write again.
-                coro.close()  # it never started
-                raise ScriptDeadlineExceeded(f"execution timed out ({timeout}s)")
-            _memory_tasks.add(asyncio.current_task())
-            return await coro
-
-        def _schedule(coro):
-            """Schedule a coroutine on the main loop and block the thread until done.
-
-            Uses deadline-relative timeout so per-call budget tracks remaining
-            wall time — prevents thread from outliving the main asyncio.wait_for.
-
-            CANCELS the future on timeout. `Future.result(timeout=...)` only
-            stops waiting; without the cancel the coroutine keeps running on the
-            main loop after the worker has reported an error and released its
-            concurrency slot — so stalled work accumulates OUTSIDE
-            `programmatic_tools_max_concurrent`, and a still-running
-            `run_recall_pipeline` can go on doing DB work and mutating a trace
-            that has already been committed. Latent before, and much likelier
-            now that a single call is a ~5s retrieval rather than a fact lookup.
-            """
-            remaining = max(0.1, deadline - time.monotonic())
-            fut = asyncio.run_coroutine_threadsafe(_on_loop(coro), loop)
-            try:
-                return fut.result(timeout=remaining)
-            except TimeoutError:
-                # Since 3.11 `concurrent.futures.TimeoutError` IS the builtin
-                # `TimeoutError`, so this one clause covers both.
-                fut.cancel()
-                raise
-
-        def _load_residual() -> None:
+        async def _load_residual() -> None:
             """Resolve F055 state on first use, inside the script's deadline.
 
-            Runs on the worker thread, so the activator's coroutines go through
-            `_schedule` — which means these reads are bounded by the script
-            deadline and charged to a held run slot, unlike an eager read before
-            the executor. Fails open to cold recall, exactly as the tool does.
+            Bounded by the script deadline and charged to a held run slot, unlike an eager
+            read before the script. Fails open to cold recall, exactly as the tool does.
             """
             if _residual_state["loaded"] or not _residual_on:
                 return
             _residual_state["loaded"] = True
             try:
                 act = heart._residual_activator
-                turn = _schedule(act.current_turn(brain.agent_id, _session_id))
+                turn = await act.current_turn(brain.agent_id, _session_id)
                 _residual_state["turn"] = turn
-                _residual_state["acts"] = _schedule(act.compute_activations(brain.agent_id, _session_id, turn))
+                _residual_state["acts"] = await act.compute_activations(brain.agent_id, _session_id, turn)
             except Exception:
                 logger.warning(
                     "F055: compute_activations failed for %s/%s in run_python, continuing cold",
@@ -5866,7 +5498,7 @@ def create_programmatic_tools(
 
         _own_session_state: dict[str, Any] = {"loaded": False, "ids": None}
 
-        def _load_own_session() -> dict[str, set[str]] | None:
+        async def _load_own_session() -> dict[str, set[str]] | None:
             """The calling conversation's rows, resolved on first use like F055 state.
 
             Fails open, as the tool does: without them the conversation is not excluded.
@@ -5876,7 +5508,7 @@ def create_programmatic_tools(
                 from nous.api.retrieval_pipeline import own_session_exclusions
 
                 try:
-                    _own_session_state["ids"] = _schedule(own_session_exclusions(heart, _session_id))
+                    _own_session_state["ids"] = await own_session_exclusions(heart, _session_id)
                 except Exception:
                     logger.warning(
                         "run_python recall_deep: own-session lookup failed for %s; its conversation is not excluded",
@@ -5885,7 +5517,7 @@ def create_programmatic_tools(
                     )
             return _own_session_state["ids"]
 
-        def _recall_deep(query: str, limit: int = 5) -> list[dict]:
+        async def _recall_deep(query: str, limit: int = 5) -> list[dict]:
             """The same retrieval the `recall_deep` TOOL runs — not a fact search.
 
             Until 2026-08-25 this was `heart.search_facts`, i.e. a hybrid search
@@ -5904,8 +5536,8 @@ def create_programmatic_tools(
             """
             from nous.api.retrieval_pipeline import run_recall_pipeline
 
-            _load_residual()
-            _own_session = _load_own_session()
+            await _load_residual()
+            _own_session = await _load_own_session()
 
             # Mirrors the tool's `chunks_rerank`. A script passes no
             # memory_types, so the tool's `search_all` branch is always taken and
@@ -5931,22 +5563,10 @@ def create_programmatic_tools(
             )
 
             def _commit(tr) -> None:
-                """Commit from the MAIN loop, never from this worker thread.
-
-                `RetrievalLogger.commit` schedules the DB write via
-                `_schedule_bg`, which calls `asyncio.get_running_loop()` — in an
-                executor thread that raises, and the except branch calls
-                `coro.close()`. The write would be silently discarded and the
-                trace would survive only in the in-memory ring, which has no
-                reader (both dashboard endpoints query Postgres). Every script
-                retrieval would therefore be recorded nowhere — the exact
-                invisibility this change exists to end. `call_soon_threadsafe`
-                marshals it back, mirroring what `_schedule` does for coroutines.
-                """
                 if _rl is None or tr is None:
                     return
                 try:
-                    loop.call_soon_threadsafe(_rl.commit, tr)
+                    _rl.commit(tr)
                 except Exception:
                     logger.warning(
                         "F091: script retrieval trace commit failed",
@@ -5955,84 +5575,41 @@ def create_programmatic_tools(
 
             def _fail_trace(exc: BaseException) -> None:
                 """Commit the PARTIAL trace: a crashed retrieval must not look
-                like one that never happened. Mirrors the tool's error path.
-
-                Runs with the deadline tracer OFF. nous frames are never traced
-                (`_PROTECTED_PREFIXES`), so the walk in `undeliver_all`/
-                `finalize` cannot be interrupted either way; turning it off
-                keeps that true should anything here call back into script
-                code.
-
-                Uses `_REAL_SETTRACE`, NOT `sys.settrace`: on a script thread
-                the guard discards its argument and reinstalls `_tracer`, so
-                `sys.settrace(None)` here RE-ARMS the deadline instead of
-                clearing it, which is what the first version of this fix did —
-                inert, and looking exactly like a fix. Per-thread, and `_run`'s
-                finally clears the hook regardless, so this stays local.
-                """
+                like one that never happened. Mirrors the tool's error path."""
                 if _tr is None:
                     return
-                # Off for the duration of cleanup, then RESTORED, whatever the
-                # exception. A script can catch it and carry on running: an
-                # ordinary Exception with `try: recall_deep(...) except
-                # Exception: pass`, and ScriptDeadlineExceeded too, with a bare
-                # `except:`. Leaving the tracer off would hand it a thread with
-                # no deadline enforcement at all — reopening the `while True:
-                # pass` hole the tracer exists to close, holding a worker and a
-                # concurrency slot indefinitely. A script that is dying loses
-                # the hook anyway: `_run`'s finally clears it.
-                try:
-                    _REAL_SETTRACE(None)
-                except Exception:  # pragma: no cover - defensive
-                    pass
-                try:
-                    _tr.undeliver_all(SLICED_OFF, "script_recall_failed")
-                    _tr.leg("script_recall", attempted=True, error=short_error(exc))
-                    _tr.finalize([])
-                    _commit(_tr)
-                finally:
-                    try:
-                        _REAL_SETTRACE(_tracer)
-                    except Exception:  # pragma: no cover - defensive
-                        pass
+                _tr.undeliver_all(SLICED_OFF, "script_recall_failed")
+                _tr.leg("script_recall", attempted=True, error=short_error(exc))
+                _tr.finalize([])
+                _commit(_tr)
 
             # EVERYTHING that decides what the script receives sits inside this
             # try, and the success trace is committed only after `out` exists.
-            # The `_schedule` deadline can expire during the backfill or the
-            # dict construction, and a trace committed before those would assert
+            # The deadline can expire during the backfill, and a trace committed before those would assert
             # `returned_to_script` for every survivor while the script actually
             # received a timeout error and nothing at all. The tool commits late
             # for the same reason (see the note at its own commit site: the
             # parent-episode fetch still changes what reaches the model).
             try:
-                results, _stats = _schedule(
-                    run_recall_pipeline(
-                        query=query,
-                        heart=heart,
-                        brain=brain,
-                        settings=settings,
-                        limit=limit,
-                        rerank_by_score=rerank,
-                        trace=_tr,
-                        residual_activations=_residual_state["acts"] or None,  # F055
-                        exclude_ids=_script_exclude_ids,  # F071
-                        own_session=_own_session,
-                    )
+                results, _stats = await run_recall_pipeline(
+                    query=query,
+                    heart=heart,
+                    brain=brain,
+                    settings=settings,
+                    limit=limit,
+                    rerank_by_score=rerank,
+                    trace=_tr,
+                    residual_activations=_residual_state["acts"] or None,  # F055
+                    exclude_ids=_script_exclude_ids,  # F071
+                    own_session=_own_session,
                 )
                 out = _apply_script_limit(
                     results,
-                    _build_script_results(results),
+                    await _build_script_results(results),
                     limit,
                     _tr,
                 )
-            except (Exception, ScriptDeadlineExceeded) as e:
-                # ScriptDeadlineExceeded derives from BaseException ON PURPOSE,
-                # so agent code cannot swallow its own timeout with
-                # `except Exception` — which means a bare `except Exception`
-                # here misses the single likeliest failure in this block. The
-                # deadline firing mid-conversion is exactly the case this
-                # error path exists for, and it would otherwise commit no trace
-                # at all.
+            except BaseException as e:  # also the cancel of a script that ran out of time
                 _fail_trace(e)
                 raise
 
@@ -6051,8 +5628,7 @@ def create_programmatic_tools(
             # F055: advance activation for later turns. Without this a scripted
             # recall reads residual state but never contributes to it, so the
             # session's activation depends on which calling path was used.
-            # Scheduled onto the main loop (the activator is async and this is a
-            # worker thread) and never awaited — matching the tool, where it is
+            # Never awaited — matching the tool, where it is
             # deliberately fire-and-forget so the request returns immediately.
             # Same predicate as the read side, by reference rather than
             # restated: a consumer that re-derives its producer's control flow
@@ -6075,14 +5651,12 @@ def create_programmatic_tools(
                         )
                         for r in results[: len(out)]
                     ]
-                    loop.call_soon_threadsafe(
-                        lambda: asyncio.ensure_future(
-                            heart._residual_activator.record_surfaced(
-                                agent_id=brain.agent_id,
-                                session_id=_session_id,
-                                current_turn=_residual_state["turn"] + 1,
-                                surfaced=_surfaced,
-                            )
+                    asyncio.ensure_future(
+                        heart._residual_activator.record_surfaced(
+                            agent_id=brain.agent_id,
+                            session_id=_session_id,
+                            current_turn=_residual_state["turn"] + 1,
+                            surfaced=_surfaced,
                         )
                     )
                 except Exception:
@@ -6093,11 +5667,11 @@ def create_programmatic_tools(
 
             return out
 
-        def _build_script_results(results: list) -> list[dict]:
+        async def _build_script_results(results: list) -> list[dict]:
             """Convert pipeline results into the dicts the script receives.
 
-            Separated so it runs INSIDE the caller's try: the `_schedule`
-            deadline can expire in here, and a success trace committed before
+            Separated so it runs INSIDE the caller's try: the deadline can
+            expire in here, and a success trace committed before
             this returns would claim `returned_to_script` for rows the script
             never got.
             """
@@ -6114,7 +5688,7 @@ def create_programmatic_tools(
             _filled: dict = {}
             if _needs:
                 try:
-                    _filled = _schedule(heart.facts.fetch_legacy_fields(_needs))
+                    _filled = await heart.facts.fetch_legacy_fields(_needs)
                 except Exception:
                     # Better to fall through to the None defaults than to fail
                     # the whole recall over a compatibility backfill.
@@ -6237,15 +5811,15 @@ def create_programmatic_tools(
                     tr.mark_not_delivered(r.id, r.type, SLICED_OFF, "script_limit")
             return out[:limit]
 
-        def _recall_recent(hours: int = 24, limit: int = 5) -> list[dict]:
-            results = _schedule(heart.list_episodes(limit=limit, hours=hours))
+        async def _recall_recent(hours: int = 24, limit: int = 5) -> list[dict]:
+            results = await heart.list_episodes(limit=limit, hours=hours)
             return [r.model_dump() if hasattr(r, "model_dump") else r for r in results]
 
-        def _list_tasks(status: str | None = None) -> list[dict]:
-            results = _schedule(heart.subtasks.list(status=status))
-            return [r.model_dump() if hasattr(r, "model_dump") else r for r in results]
+        async def _list_tasks(status: str | None = None) -> list[dict]:
+            results = await heart.subtasks.list(status=status)
+            return [{c.key: getattr(r, c.key) for c in Subtask.__mapper__.column_attrs} for r in results]
 
-        def _learn_fact(
+        async def _learn_fact(
             content: str,
             category: str = "technical",
             subject: str | None = None,
@@ -6260,17 +5834,15 @@ def create_programmatic_tools(
             params = _LEARN_FACT_PARAMS
             content, _ = clean_model_text(content, tool="run_python.learn_fact", field="content", params=params)
             subject, _ = clean_model_text(subject, tool="run_python.learn_fact", field="subject", params=params)
-            result = _schedule(
-                heart.learn(
-                    FactInput(
-                        content=content,
-                        category=category,
-                        subject=subject,
-                        confidence=confidence,
-                        source="user_direct",  # F023/F038: +0.15 admission bonus
-                        source_episode_id=ep_uuid,
-                        mentioned_at=datetime.datetime.now(UTC),  # `datetime` is the module in this scope
-                    )
+            result = await heart.learn(
+                FactInput(
+                    content=content,
+                    category=category,
+                    subject=subject,
+                    confidence=confidence,
+                    source="user_direct",  # F023/F038: +0.15 admission bonus
+                    source_episode_id=ep_uuid,
+                    mentioned_at=datetime.now(UTC),
                 )
             )
             # F023/F038: Handle FactRejected (user_direct gets +0.15 bonus
@@ -6278,9 +5850,6 @@ def create_programmatic_tools(
             if hasattr(result, "admitted") and not result.admitted:
                 return f"rejected: {content[:60]} (score={result.composite_score:.2f})"
             return f"stored: {content[:60]}"
-
-        def _print(*args: object) -> None:
-            output_buf.write(" ".join(str(a) for a in args) + "\n")
 
         def _fail(text: str) -> dict[str, Any]:
             """One exit shape per mode, so a structured caller never has to
@@ -6290,105 +5859,48 @@ def create_programmatic_tools(
                 return {"ok": False, "result": None, "output": "", "error": text}
             return {"content": [{"type": "text", "text": text}], "is_error": True}
 
-        def _writes_disabled(*_a, **_kw):
+        async def _writes_disabled(*_a, **_kw):
             raise RuntimeError(
                 "learn_fact is disabled in dashboard data sources — a stored "
                 "script re-runs on every refresh, so a write would repeat "
                 "unattended. Read memory freely; write from a normal turn."
             )
 
-        namespace: dict[str, Any] = {
-            # Full builtins: the allowlist that used to live here bought no
-            # security (the same agent holds an unrestricted `bash` tool) and
-            # broke harmless code — `import`, `except Exception`, class bodies.
-            "__builtins__": builtins,
-            # Nous memory functions
+        functions = {
             "recall_deep": _recall_deep,
             "recall_recent": _recall_recent,
             "list_tasks": _list_tasks,
             "learn_fact": _learn_fact if _allow_writes else _writes_disabled,
-            "print": _print,
-            "result": None,
-            # Pre-injected for convenience — `import` also works.
-            "json": json,
-            "re": re,
-            "math": math,
-            "datetime": datetime,
-            "collections": collections,
-            "itertools": itertools,
-            "functools": functools,
-            "statistics": statistics,
         }
 
-        # Deadline enforcement inside the worker thread. asyncio.wait_for only
-        # cancels the *await* — the thread keeps running — so a pure-Python
-        # spin loop (`while True: pass`) would otherwise hold a thread (and the
-        # GIL) inside the API process forever. A trace hook fires on every line
-        # of the executing script and raises once the deadline passes.
-        _tracer = _deadline_tracer(deadline, timeout)
-        # Set when the worker thread leaves `_run`: from then on the script
-        # runs nothing and its slot is free.
-        finished = threading.Event()
+        room = asyncio.Semaphore(_MAX_SCRIPT_CALLS)
 
-        def _run() -> None:
+        async def _answer(proc: asyncio.subprocess.Process, message: dict[str, Any]) -> None:
+            """Run one memory call of the script and send its result, or its error, back."""
+            call = message.get("call")
             try:
-                # P1 Fix 1: a script must not remove its own deadline via
-                # sys.settrace/setprofile (slot leak). The guards are
-                # process-wide and thread-aware, so this is a write of the SAME
-                # constants on every run — nothing is captured, nothing is
-                # restored per run, and a concurrent run cannot inherit this
-                # run's tracer. Re-asserted here in case a script reassigned
-                # the attributes.
-                sys.settrace = _guarded_settrace
-                sys.setprofile = _guarded_setprofile
-                _run_state.tracer = _tracer
-                _REAL_SETTRACE(_tracer)
-                exec(compile(code, "<nous_script>", "exec"), namespace)
-                if _structured:
-                    # Serialize INSIDE the worker, under the deadline tracer
-                    # (codex P1). `default=str` can invoke an agent-authored
-                    # `__str__`; doing that on the main loop after the slot and
-                    # deadline are gone would let a blocking or looping method
-                    # stall every request, outside the script's own timeout.
-                    # Here the tracer still fires on its lines, and anything it
-                    # raises lands in the outer handlers as a script error.
-                    # `allow_nan=False` rejects NaN/Infinity, which json emits
-                    # as non-standard tokens that Postgres JSONB then refuses
-                    # at commit time (codex P2) — explicit here beats a commit
-                    # failure later.
-                    def _jsonable(obj):
-                        # Numeric types must stay NUMBERS. `default=str` alone
-                        # turned a Decimal reading into "1.5", which survives
-                        # persistence and every shape check but the renderer
-                        # accepts only finite JS numbers — so the chart drew
-                        # nothing, silently (codex P2). Everything else still
-                        # degrades to its string form.
-                        import decimal
-
-                        if isinstance(obj, decimal.Decimal):
-                            return float(obj)
-                        return str(obj)
-
-                    _encoded = _enc_cls(default=_jsonable, allow_nan=False).encode(namespace.get("result"))
-                    namespace["__nous_chars__"] = len(_encoded)
-                    if _max_result_chars is not None and len(_encoded) > _max_result_chars:
-                        # Oversized: never decode it (codex P1) — not here, and
-                        # certainly not on the loop.
-                        namespace["__nous_obj__"] = None
-                    else:
-                        # Decode HERE, in the worker, under the deadline tracer.
-                        namespace["__nous_obj__"] = _dec_cls().decode(_encoded)
-            finally:
-                # Clear the hook FIRST, with the real function: this executor
-                # thread goes on to run stdlib teardown after `_run` returns,
-                # and must not carry a tracer into it.
-                _REAL_SETTRACE(None)
-                _run_state.tracer = None
-                _release_run_slot()
-                finished.set()
+                function = functions[message["name"]]
+                async with room:
+                    value = await function(*message["args"], **message["kwargs"])
+                answer = pickle.dumps((call, True, pickle.dumps(value)))
+            except Exception as e:
+                # The script gets a diagnostic, without the connection details, SQL parameters or rejected values.
+                if isinstance(e, ValidationError):
+                    problems = e.errors(include_url=False, include_context=False, include_input=False)
+                    detail = "; ".join(f"{'.'.join(map(str, p['loc']))}: {p['msg']}" for p in problems)
+                else:
+                    detail = str(e)
+                password = settings.db_password
+                if isinstance(password, str) and password:
+                    detail = detail.replace(password, "[REDACTED]")
+                detail = redact_error_text(detail.partition("\n")[0])[:400]
+                answer = pickle.dumps((call, False, (type(e).__name__, detail)))
+            with contextlib.suppress(ConnectionError):  # the script has ended
+                proc.stdin.write(HEADER.pack(len(answer)) + answer)
+                await proc.stdin.drain()
 
         max_concurrent = settings.programmatic_tools_max_concurrent
-        if not _acquire_run_slot(max_concurrent):
+        if _active_runs >= max_concurrent:
             if outcome and outcome.watch:
                 outcome.watch.note = None
             logger.warning(
@@ -6405,103 +5917,81 @@ def create_programmatic_tools(
             max_concurrent,
             code,
         )
-        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        _active_runs += 1
+        proc: asyncio.subprocess.Process | None = None
+        calls: set[asyncio.Task[None]] = set()
         try:
-            # await run_in_executor releases the event loop so DB coroutines
-            # scheduled via run_coroutine_threadsafe can actually execute.
-            # The grace covers the trace hook's own check interval; the hook,
-            # not this wait_for, is what actually stops the script.
-            await asyncio.wait_for(loop.run_in_executor(executor, _run), timeout=timeout + _TIMEOUT_GRACE)
-        except (TimeoutError, ScriptDeadlineExceeded):
-            # is_error per MCP (#179): lets downstream consumers (runner
-            # tool_result block, compaction bulk-failure detection)
-            # distinguish a real execution failure from a successful run
-            # whose OUTPUT merely begins with "Error: ".
-            text = f"Error: execution timed out ({timeout}s)"
-            # A timed-out script leaves no process behind. A worker waiting
-            # for a process its script started is out of the trace hook's
-            # reach, so the kill is also what brings it, and its run slot,
-            # back: the call waits a moment for that.
-            _tracer.expired = True  # first: the hook kills whatever starts after this line
-            cancelled = list(_memory_tasks)
-            for task in cancelled:
-                task.cancel()  # a memory call still running does not land after this answer
-            killed = _kill_script_processes([ref() for ref in _tracer.children])
-            # On the loop, not on a thread: the default executor can be busy
-            # for longer than this call has left. One bound for both waits.
-            settled = time.monotonic() + _KILL_SETTLE_SECONDS
-            if cancelled:
-                # A cancel is a request: a write under way, a commit, can still finish.
-                _, pending = await asyncio.wait(cancelled, timeout=_KILL_SETTLE_SECONDS)
-                if pending:
-                    logger.warning(
-                        "run_python: a script timed out after %ss; %d memory call(s) it had started "
-                        "did not stop within %ss of their cancel and may still write",
-                        timeout,
-                        len(pending),
-                        _KILL_SETTLE_SECONDS,
-                    )
-            if killed:
-                logger.warning(
-                    "run_python: a script timed out after %ss; killed %d process(es) it had started (pids %s)",
-                    timeout,
-                    len(killed),
-                    ", ".join(str(pid) for pid in killed),
+            workspace = Path(settings.workspace_dir)
+            workspace.mkdir(parents=True, exist_ok=True)
+            async with asyncio.timeout(timeout):
+                proc = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-I",  # only what the image has installed: no module of a folder the agent writes stands in for it
+                    str(_SCRIPT_PROCESS),
+                    cwd=str(workspace),
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    # Own process group, so that the time limit stops what the script started too.
+                    start_new_session=True,
+                    **command_start(agent_command_env()),
                 )
-                text += f"; killed {len(killed)} process(es) the script had started"
-                while not finished.is_set() and time.monotonic() < settled:
-                    await asyncio.sleep(0.02)
-            if not finished.is_set():
-                # Blocked where neither the trace hook nor a kill reaches it:
-                # "timed out" must not read as "stopped".
-                logger.warning(
-                    "run_python: a script timed out after %ss and is still running (%d chars of code); "
-                    "it keeps its run slot until it returns (%d/%d in use)",
-                    timeout,
-                    len(code),
-                    run_python_active_runs(),
-                    max_concurrent,
-                )
-                text += (
-                    "; the script is still running: it is blocked in a call that cannot be "
-                    "interrupted and keeps its run slot until that call returns"
-                )
-            return _fail(text)
+                job = pickle.dumps({"code": code, "structured": _structured})
+                proc.stdin.write(HEADER.pack(len(job)) + job)
+                while (message := await _script_message(proc)) is not None and "call" in message:
+                    task = asyncio.create_task(_answer(proc, message))
+                    calls.add(task)
+                    task.add_done_callback(calls.discard)
+                done = message or {"error": f"the script's process ended (exit code {await proc.wait()})"}
+        except TimeoutError:
+            logger.warning("run_python: a script timed out after %ss and was stopped", timeout)
+            return _fail(f"Error: execution timed out ({timeout}s)")
         except Exception as e:
             return _fail(f"Error: {type(e).__name__}: {e}")
-        except BaseException as exc:
-            # P1 Fix 2: Translate SystemExit/KeyboardInterrupt to is_error.
-            # ScriptDeadlineExceeded is a BaseException so `except Exception`
-            # can't swallow it. But SystemExit/KeyboardInterrupt are also
-            # BaseException subclasses and would escape past the Exception
-            # catch, propagate through ToolDispatcher.dispatch, and crash
-            # the API process. Catch and translate to is_error.
-            return _fail(f"Error: script raised {type(exc).__name__}: {exc}")
         finally:
-            executor.shutdown(wait=False, cancel_futures=True)
+            # What it had asked of memory does not land after the answer. A cancel is a request: a write under way
+            # can still finish.
+            for task in (running := list(calls)):
+                task.cancel()
+            try:
+                if proc is not None:
+                    with contextlib.suppress(TimeoutError):  # killed at once; what left its group may hold the pipes
+                        await asyncio.wait_for(kill_process_group(proc, even_if_exited=True), 1)
+                if running:
+                    await asyncio.wait(running, timeout=_CANCEL_SETTLE_SECONDS)
+            finally:
+                _active_runs -= 1
 
-        output = output_buf.getvalue()
-        result = namespace.get("result")
+        if error := done.get("error"):
+            if _PROGRAM_ONLY.search(code):
+                error += (
+                    ". A script has no settings, login or services of Nous: read the database with db_query, "
+                    "or in bash with psql, which has the read-only login"
+                )
+            elif error.startswith("ModuleNotFoundError"):
+                error += ". A package you installed with pip works in bash (python3), not here"
+            return _fail(f"Error: {error}")
+        output = done.get("output") or ""
         if _structured:
-            # Decoding pure JSON text runs no user code, so this is safe on the
-            # loop; `result_chars` lets the caller size-check without a second
-            # serialization (and without touching the raw object again).
-            result_chars = int(namespace.get("__nous_chars__") or 4)
-            if _max_result_chars is not None and result_chars > _max_result_chars:
+            encoded = done.get("json") or "null"
+            if _max_result_chars is not None and len(encoded) > _max_result_chars:
                 return _fail(
-                    f"Error: script result is {result_chars} chars — max "
+                    f"Error: script result is {len(encoded)} chars — max "
                     f"{_max_result_chars}; aggregate or limit it in the script"
                 )
+            try:
+                value = await asyncio.to_thread(json.loads, encoded)
+            except (ValueError, RecursionError) as e:
+                return _fail(f"Error: {type(e).__name__}: {e}")
             return {
                 "ok": True,
-                # Already decoded in the worker; NOTHING is parsed on the loop.
-                "result": namespace.get("__nous_obj__"),
-                "result_chars": result_chars,
+                "result": value,
+                "result_chars": len(encoded),
                 "output": output,
                 "error": None,
             }
-        text = output or (str(result) if result is not None else "OK")
-        return {"content": [{"type": "text", "text": text}]}
+        text = done.get("text")
+        return {"content": [{"type": "text", "text": output or ("OK" if text is None else text)}]}
 
     async def run_script_structured(
         code: str,
@@ -6512,8 +6002,7 @@ def create_programmatic_tools(
     ) -> dict[str, Any]:
         """Run agent-authored code and return its `result` object.
 
-        Same sandbox as `run_python` — same run slot, deadline tracer,
-        settrace shims and timeout — differing only in return shape and, by
+        Same process, run slot and timeout as `run_python`, differing only in return shape and, by
         default, in having memory writes disabled. Used by the A2UI
         `agent_script` dashboard source, which re-executes stored code on
         every refresh.
@@ -6743,8 +6232,6 @@ def register_dag_tools(
 ) -> None:
     """F038: Register DAG orchestration tools."""
     from typing import get_args
-
-    from pydantic import ValidationError
 
     from nous.dag.approval import approval_line, card_link
     from nous.dag.schemas import (

@@ -69,6 +69,9 @@ services:
       # tool is not offered.
       - NOUS_READER_DB_USER=${NOUS_READER_DB_USER:-nous_reader}
       - NOUS_READER_DB_PASSWORD=${NOUS_READER_DB_PASSWORD:-}
+      # The user of the image that the agent's commands (bash, completion checks, run guards) run as. Empty: the
+      # application's own.
+      - NOUS_COMMAND_USER=${NOUS_COMMAND_USER:-}
       # The agent's GitHub token: gh and git in the agent, and the built-in PR completion check
       # (python -m nous.dag.typed_checks), which needs it for a private repository.
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}

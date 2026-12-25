@@ -20,13 +20,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from nous.worker_options import DEFAULT_SETS
 
-# Slack `run_python` adds on top of `programmatic_tools_timeout` when awaiting
-# its worker thread (`asyncio.wait_for(..., timeout + GRACE)` in
-# `nous/api/tools.py`), so the thread's own `sys.settrace` deadline gets a chance
-# to raise a useful per-script error before the outer wait gives up. Lives HERE,
-# not in `tools.py`, so `_validate_programmatic_tools_timeout` can account for it
-# without config importing the tool layer; `tools.py` imports this name, and
-# `test_timeout_grace_is_shared` asserts the two never drift apart.
+# What `run_python` may need past `programmatic_tools_timeout` to stop its script's
+# process and the memory calls it had started, before it answers.
 PROGRAMMATIC_TOOLS_TIMEOUT_GRACE_SECONDS = 2.0
 
 # recall_deep precision controls (NOUS_RECALL_DEEP_*). The legs are the entry-leg names the F091 trace gives
@@ -1893,8 +1888,6 @@ class Settings(BaseSettings):
     programmatic_tools_max_concurrent: int = Field(
         4,
         ge=1,
-        # Each run occupies a thread in the API process; a run that ignores its deadline (blocking C call) keeps its
-        # slot until it returns, bounding the blast radius.
         description="Python runs Nous may have going at the same time; a run beyond them is refused for now.",
     )
 
@@ -5596,9 +5589,7 @@ class Settings(BaseSettings):
         `_dispatch_with_keepalive` wraps EVERY tool in
         `asyncio.wait_for(..., tool_timeout)`. If the inner deadline is not
         strictly smaller, the outer cancel fires first: the model gets a generic
-        tool timeout instead of the script's own error, the F091 partial-trace
-        commit never runs, and the executor thread keeps its concurrency slot
-        until the inner deadline finally elapses.
+        tool timeout instead of the script's own error.
 
         A cross-field validator, not a test on the defaults — the defaults are
         90 and 120, but an operator setting only `NOUS_TOOL_TIMEOUT=60` would
@@ -5617,12 +5608,9 @@ class Settings(BaseSettings):
         Clamping degrades to LESS script budget, never to a wrong reading, and
         says so at WARNING.
         """
-        # The real inner wait is `timeout + GRACE` — `run_python` awaits its
-        # worker on `asyncio.wait_for(..., timeout + PROGRAMMATIC_TOOLS_TIMEOUT_
-        # GRACE_SECONDS)`. Validating the nominal value alone would pass
-        # `programmatic_tools_timeout=119, tool_timeout=120` while the inner wait
-        # actually runs to 121s, so the outer cancel still wins — the exact
-        # failure this guard exists to prevent, just two seconds later.
+        # `run_python` answers up to GRACE after its own limit. Validating the
+        # nominal value alone would pass `programmatic_tools_timeout=119,
+        # tool_timeout=120`, where the outer cancel can still win.
         # With run_python disabled the invariant has no runtime consumer, so
         # enforcing it would refuse startup — or clamp — over a dormant field.
         # A guard is only worth a boot failure where the thing it guards runs.

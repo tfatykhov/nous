@@ -117,7 +117,7 @@ from nous.heartbeat.dynamic import FINAL_RUN_FINDINGS_KEY, DynamicCheckLimitReac
 from nous.observability.github_verify import GitHubReader
 from nous.storage.models import DAGNode, ExecutionDAG
 from nous.team_task import PathRefused, _read_bytes
-from nous.utils import agent_command_env, kill_process_group
+from nous.utils import agent_command_env, command_start, command_user, kill_process_group
 
 if TYPE_CHECKING:
     from nous.dag.delivery import DAGResultDelivery
@@ -2351,16 +2351,19 @@ class DAGOrchestrator:
                 # The built-in PR check, exactly (lineage_refuses_check): every
                 # argument's charset excludes whitespace, so splitting on the
                 # single spaces gives its argv. This interpreter, not PATH's,
-                # and -P: the node's directory is not put on sys.path, so no
-                # file in it can stand in for the module.
+                # and -P -s: neither the node's directory nor the user's own
+                # site folder is on sys.path, so no file there can stand in
+                # for a module.
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable,
                     "-P",
+                    "-s",
                     *cmd.strip().split(" ")[1:],
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=cwd_arg,
-                    env=check_env,
+                    stdin=asyncio.subprocess.DEVNULL if command_user() is not None else None,
+                    **command_start(check_env),
                     start_new_session=True,
                 )
             else:
@@ -2369,7 +2372,8 @@ class DAGOrchestrator:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=cwd_arg,
-                    env=check_env,
+                    stdin=asyncio.subprocess.DEVNULL if command_user() is not None else None,
+                    **command_start(check_env),
                     # Own process group, so that a timeout stops the whole
                     # command and not only the /bin/sh that started it.
                     start_new_session=True,
