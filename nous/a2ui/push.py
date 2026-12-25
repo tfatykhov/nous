@@ -36,12 +36,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 from sqlalchemy import ColumnElement, exists, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.storage.models import A2uiDevice, A2uiPushInstallation, OwnerUpdate
+from nous.storage.models import A2uiDevice, A2uiPushInstallation, A2uiSurface, ChatMessage, OwnerUpdate
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ _DISMISS_TTL_SECONDS = 28 * 24 * 3600
 _SURFACE_TTL_MAX_SECONDS = 24 * 3600
 _SURFACE_TTL_MIN_SECONDS = 60
 _TEST_TTL_SECONDS = 3600
+_REPLY_TTL_SECONDS = 3600
 # The wait before the one second try of a send (and of the sign-in token); tests set it to 0.
 _RETRY_DELAY_SECONDS = 10.0
 
@@ -389,26 +391,29 @@ class PushService:
             ],
         }
 
-    def _paired(self, *, chat: bool = False) -> ColumnElement[bool]:
-        """Whether a paired phone holds the installation."""
+    def _paired(self, *, chat: bool = False, device_id: UUID | None = None) -> ColumnElement[bool]:
+        """Whether a paired phone, or the one with ``device_id``, holds the installation."""
         paired = exists().where(
             A2uiDevice.agent_id == self._settings.agent_id,
             A2uiDevice.installation_id == A2uiPushInstallation.installation_id,
             A2uiDevice.revoked_at.is_(None),
         )
+        if device_id is not None:
+            paired = paired.where(A2uiDevice.id == device_id)
 
         return paired.where(A2uiDevice.chat_allowed.is_(True)) if chat else paired
 
-    async def _recipients(self, *, chat: bool = False) -> list[tuple[str, str]]:
-        """`(installation_id, token)` for every install that can receive: with proof required, a paired phone's only."""
+    async def _recipients(self, *, chat: bool = False, device_id: UUID | None = None) -> list[tuple[str, str]]:
+        """`(installation_id, token)` for every install that can receive: with proof required, a paired phone's only.
+        With ``device_id``, that phone's only."""
         agent_id = self._settings.agent_id
         query = select(A2uiPushInstallation).where(
             A2uiPushInstallation.agent_id == agent_id,
             A2uiPushInstallation.fcm_token.is_not(None),
             A2uiPushInstallation.notifications_enabled.is_(True),
         )
-        if chat or self._settings.companion_proof_required:
-            query = query.where(self._paired(chat=chat))
+        if chat or device_id is not None or self._settings.companion_proof_required:
+            query = query.where(self._paired(chat=chat, device_id=device_id))
         async with self._db.session() as session:
             rows = (await session.execute(query)).scalars().all()
         return [(r.installation_id, r.fcm_token) for r in rows if r.fcm_token]
@@ -460,6 +465,44 @@ class PushService:
             ttl_seconds=24 * 3600,
             high_priority=kind != "report",
             still_open=unread,
+        )
+
+    async def notify_reply(self, message_id: int, status: str, device_id: UUID) -> None:
+        """Tell the phone that asked that its reply has ended (``done`` or ``failed``). At once, also in quiet hours:
+        the owner is waiting for it. The phone fetches the text with its own chat permission. Not sent when the owner
+        has written or started a new chat after the question, or when a decision card of this reply sent an alert."""
+        if not self.configured:
+            return
+        agent_id = self._settings.agent_id
+
+        async def wanted() -> bool:
+            if not self._settings.companion_chat_enabled:
+                return False
+            async with self._db.session() as session:
+                reply = await session.scalar(
+                    select(ChatMessage).where(ChatMessage.agent_id == agent_id, ChatMessage.id == message_id)
+                )
+                if reply is None:
+                    return False
+                newer = exists().where(
+                    ChatMessage.agent_id == agent_id,
+                    ChatMessage.id > message_id,
+                    ChatMessage.role.in_(("user", "new")),
+                )
+                decision = exists().where(
+                    A2uiSurface.agent_id == agent_id,
+                    A2uiSurface.surface_id.in_([p["surface_id"] for p in reply.parts if p["type"] == "surface"]),
+                    A2uiSurface.priority >= 2,
+                    A2uiSurface.push_notified_at >= reply.created_at,
+                )
+                return bool(await session.scalar(select(~newer & ~decision)))
+
+        await self._send(
+            {"type": "reply", "id": str(message_id), "status": status},
+            ttl_seconds=_REPLY_TTL_SECONDS,
+            high_priority=True,
+            still_open=wanted,
+            device_id=device_id,
         )
 
     async def notify_surface(
@@ -546,15 +589,16 @@ class PushService:
         ttl_seconds: int,
         high_priority: bool,
         still_open: Callable[[], Awaitable[bool]] | None = None,
+        device_id: UUID | None = None,
     ) -> int:
-        """Fan out to every recipient and return how many messages the push service accepted.
+        """Fan out to every recipient, or to the phone with ``device_id``. Returns how many messages were accepted.
 
         A send that ended in a network error, a timeout or a 5xx, and a failed sign-in token, get one more try
         `_RETRY_DELAY_SECONDS` later. A 429 does not.
         """
         if not self.configured:
             return 0
-        chat = data.get("type") == "update"
+        chat = data.get("type") in ("update", "reply")
         recipients = [] if chat else await self._recipients()
         if not chat and not recipients:
             return 0
@@ -574,7 +618,7 @@ class PushService:
         if chat:
             if still_open is None or not await still_open():
                 return 0
-            recipients = await self._recipients(chat=True)
+            recipients = await self._recipients(chat=True, device_id=device_id)
             if not recipients:
                 return 0
         accepted, again = await self._round(token, recipients, data, ttl_seconds, high_priority)
@@ -585,7 +629,7 @@ class PushService:
             # Read anew: a phone may have been removed or have got another token meanwhile.
             ids = {installation_id for installation_id, _ in again}
             try:
-                fresh = await self._recipients(chat=True) if chat else await self._recipients()
+                fresh = await self._recipients(chat=True, device_id=device_id) if chat else await self._recipients()
                 again = [recipient for recipient in fresh if recipient[0] in ids]
             except Exception:  # what the first round got accepted still counts
                 logger.warning("F097: phones not read for a second try; push not repeated", exc_info=True)
