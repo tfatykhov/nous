@@ -21,7 +21,9 @@ import us.fatykhov.nous.companion.ui.plain
  */
 object ReplyAlerts {
     private const val ID = 4
-    private const val REPLY = "reply"
+    private const val FILE = "reply_alerts"
+    /** As long as the server's push lives. */
+    private const val PUSH_LIVES = 3600_000L
 
     /** Counts how often it was taken away: what was asked for before that is not shown after it. */
     private var ended = 0
@@ -29,8 +31,7 @@ object ReplyAlerts {
     /** Blocks the thread it is called on, like [UpdateAlerts.received]. */
     fun received(graph: AppGraph, data: Map<String, String>) {
         val id = data["id"]?.toLongOrNull()?.takeIf { it > 0 } ?: return
-        // Noted also when nothing is said: the second try can come after the person has left.
-        if (!graph.tokenSent() || Announced.already(data) || inFront()) return
+        if (!graph.tokenSent() || Announced.already(data) || id <= last(graph.appContext) || seen(graph.appContext, id)) return
         val of = synchronized(this) { ended }
         val got = runBlocking { withTimeoutOrNull(8_000) { UpdateAlerts.ask(graph, replyPath(id)) } }
         // An answer without a code is a proxy's, which says nothing about it.
@@ -39,7 +40,7 @@ object ReplyAlerts {
             return
         }
         val reply = if (got?.ok != true) null else try { replyIn(got.body, id) ?: return } catch (_: Exception) { null }
-        if (reply?.status == "stopped" || !graph.tokenSent() || inFront()) return
+        if (reply?.status == "stopped" || !graph.tokenSent() || seen(graph.appContext, id)) return
         val (title, text) = words(data["status"], reply)
         synchronized(this) { if (of == ended) post(graph.appContext, id, title, text) }
     }
@@ -58,17 +59,24 @@ object ReplyAlerts {
     }
 
     private fun post(ctx: Context, id: Long, title: String, text: String?) {
-        val nm = manager(ctx)
-        // Pushes can overtake each other.
-        if (nm.activeNotifications.any { it.id == ID && it.notification.extras.getLong(REPLY) > id }) return
+        if (id <= last(ctx)) return   // pushes can overtake each other
         // On the locked screen Android shows the title alone, if the owner has it hide what is private.
         fun builder() = Notification.Builder(ctx, PushManager.CHANNEL_ANSWERS).setSmallIcon(R.drawable.ic_notification).setContentTitle(title)
         val one = builder().setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(builder().build())
             .setAutoCancel(true).setContentIntent(UpdateAlerts.open(ctx, "nouscompanion://c/$id"))
         if (text != null) one.setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
-        one.extras.putLong(REPLY, id)
-        nm.notify(ID, one.build())
+        note(ctx, id)
+        manager(ctx).notify(ID, one.build())
     }
+
+    /** The newest reply that an alert was shown for, or that came while the app was in front. A second try of its push says nothing, also when Android has ended the app in between. */
+    private fun last(ctx: Context): Long = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).run {
+        if (System.currentTimeMillis() - getLong("at", 0) in 0..PUSH_LIVES) getLong("id", 0) else 0
+    }
+    @Synchronized private fun note(ctx: Context, id: Long) {
+        if (id > last(ctx)) ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putLong("id", id).putLong("at", System.currentTimeMillis()).apply()
+    }
+    private fun seen(ctx: Context, id: Long) = inFront().also { if (it) note(ctx, id) }
 
     /** The chat was opened, a new one has begun, the pairing has ended, or this device may not chat. */
     @Synchronized fun forget(ctx: Context) { ended++; manager(ctx).cancel(ID) }
