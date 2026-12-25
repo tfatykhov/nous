@@ -42,7 +42,7 @@ class Sound internal constructor(internal val source: FileSource, val player: Vi
 }
 
 /** The audio files of the chat and the voice that reads a reply, one at a time. Kept here, so that a file plays on while the person scrolls or looks at another screen. On the main thread.
- * [heard] takes an answer that refused something, and [hush] is called when it closes the chat. [spoken] gives the texts of a finished reply. */
+ * [heard] takes an answer that refused something, and [closed] is called when it closes the chat. [spoken] gives the texts of a finished reply. */
 class Sounds(
     private val context: Context, private val copies: FileCopies, private val http: OkHttpTransport, private val scope: CoroutineScope,
     private val heard: suspend (Http.Response) -> Unit, private val spoken: (Long) -> List<String>?,
@@ -84,6 +84,9 @@ class Sounds(
 
     /** Something else is to be heard. */
     fun pause() { hush(); now?.let { pause(it) } }
+
+    /** There is no chat any more, so nothing is asked of Nous either. The next one asks for the choice again. */
+    fun closed() { hush(); chosen = null }
 
     /** Asks which voice is chosen. Without an answer the last one stays. */
     fun look() {
@@ -146,7 +149,7 @@ class Sounds(
                     if (came.more) next = piece(at + 1)
                     if (came.more && !running && written == null) written = async { words(reply) }   // now, because a lost connection is the likeliest reason to need them
                 }
-                if (!played) break
+                if (!played) { next?.cancel(); break }   // it costs money and would not be heard
                 at++
                 if (next == null) return@coroutineScope emptyList()
             }

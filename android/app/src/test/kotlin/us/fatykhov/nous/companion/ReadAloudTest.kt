@@ -155,6 +155,7 @@ class ReadAloudTest {
     private var choice = """{"provider":"deepgram","voice":"v","usable":true,"voices":[{"id":"v","name":"Vera"}]}"""
     private var written = answer(200, """{"pieces":["One.","Two.","Three."]}""")
     private var players = 0
+    private var talk = "[]"
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -166,7 +167,7 @@ class ReadAloudTest {
                         piece(body.substringAfterLast(":").dropLast(1).toInt()) ?: MockResponse.Builder().code(200).addHeader("X-Voice-Pieces", "3").body(Buffer().write(ByteArray(500))).onResponseEnd(SocketEffect.ShutdownConnection).build()   // and hangs up
                     }
                     "/conversation/voice/1/pieces" -> written
-                    else -> answer(200, """{"rev":"1","reset":false,"more":false,"messages":[]}""")
+                    else -> answer(200, """{"rev":"1","reset":false,"more":false,"messages":$talk}""")
                 }
             }
         }
@@ -241,6 +242,16 @@ class ReadAloudTest {
         begin(); until("the device reads") { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
         speaks()
         assertEquals(listOf("Saturday", "The market is open."), byDevice)
+    }
+
+    @Test fun a_sound_that_breaks_off_ends_the_request_for_the_next_one() {
+        chosen()
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(1_000, 0).apply { scheduleErrorAtOffset(500, 1, 0) } }
+        piece = { if (it == 0) some(-1) else answer(202, "") }
+        written = answer(200, """{"pieces":["One."],"running":true}""")
+        beginEarly(); until("the next one is asked for") { posts.size == 2 }
+        until("it waits for the rest", 100) { asked.count { it.endsWith("/pieces") } >= 5 }
+        assertEquals("not again", listOf(0, 1), posts)
     }
 
     @Test fun the_device_reads_without_a_word_where_its_voice_is_the_choice() {
@@ -320,6 +331,17 @@ class ReadAloudTest {
         assertEquals(1L to "This reply could not be read aloud.", sounds.unread)
     }
 
+    @Test fun without_nous_the_finished_reply_on_the_screen_is_read_also_in_an_earlier_conversation() {
+        chosen()
+        talk = """[{"id":1,"role":"assistant","origin":"companion","status":"done","at":"2030-01-02T10:00:00+00:00","parts":[{"type":"text","text":"The market is open."}]}]"""
+        graph.earlier.open("s"); until("the conversation") { graph.earlier.reader.rows.size == 1 }
+        assertEquals("it is not in the chat", emptyList<Any>(), graph.chat.messages)
+        piece = { if (it == 0) some(-1) else answer(502, "") }; written = answer(503, "{}")
+        beginEarly(); until("the device reads", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
+        speaks()
+        assertEquals(listOf("The market is open."), byDevice)
+    }
+
     @Test fun what_comes_after_stop_or_a_call_is_not_heard() {
         chosen()
         val audio = shadowOf(graph.appContext.getSystemService(AudioManager::class.java))
@@ -344,12 +366,13 @@ class ReadAloudTest {
     @Test fun when_the_chat_is_refused_the_chat_says_so_and_nothing_is_read() {
         val no = refusal(403, "DEVICE_CHAT_NOT_ALLOWED")
         chosen()
-        for (refuse in listOf({ piece = { no } }, { piece = { null }; written = no }, { written = answer(200, "{}"); piece = { if (it == 1) no else null } })) {
+        for (refuse in listOf({ piece = { refusal(404, "CHAT_OFF") } }, { piece = { no } }, { piece = { null }; written = no }, { written = answer(200, "{}"); piece = { if (it == 1) no else null } })) {
             graph.chat.onScreen(true); until("the chat") { graph.chat.state == ChatState.LIVE }; graph.chat.onScreen(false)
             sounds.look(); until("the choice") { sounds.chosen != null }   // it went with the chat
             refuse()
             begin(); until("the chat is closed", 10) { sounds.reading == null }
             assertFalse(graph.chat.state.open); assertNull(sounds.unread)
+            assertNull("another press asks nothing of Nous", sounds.chosen)
             assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
         }
     }
