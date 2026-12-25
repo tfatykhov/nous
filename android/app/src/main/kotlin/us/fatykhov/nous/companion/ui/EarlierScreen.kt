@@ -38,7 +38,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -159,9 +159,9 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
 /** The words to search for, and what came of it. The one button searches for them, and afterwards takes them away. */
 @Composable
 private fun SearchField(graph: AppGraph, today: LocalDate, type: (String) -> Unit, find: () -> Unit) {
-    val t = LocalNousTheme.current; val focus = LocalFocusManager.current
+    val t = LocalNousTheme.current; val keyboard = LocalSoftwareKeyboardController.current
     val search = graph.earlier.search   // asked for here: handed over, it is the same one each time, and a change would not be seen
-    val go = { focus.clearFocus(); find() }   // the keyboard makes room for what is found
+    val go = { keyboard?.hide(); find() }   // it makes room for what is found; the focus stays, or a keyboard of the tablet would go on at Back
     Column(Modifier.widthIn(max = LocalLine.current).fillMaxWidth().padding(bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             NousField(

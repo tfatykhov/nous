@@ -197,7 +197,7 @@ internal fun ChatRowView(row: ChatRow, graph: AppGraph, chat: () -> Chat, place:
 
 /** A line around the message, outside its place, so that nothing moves when it goes. */
 private fun Modifier.marked(t: NousTheme) = drawBehind {
-    val out = 6.dp.toPx()
+    val out = 8.dp.toPx()
     drawRoundRect(t.accent, Offset(-out, -out), Size(size.width + 2 * out, size.height + 2 * out), CornerRadius(Dimens.tile.toPx()), Stroke(2.dp.toPx()))
 }
 
