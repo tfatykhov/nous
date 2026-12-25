@@ -1560,6 +1560,33 @@ async def test_steps_match_client_fixture_and_survive_the_last_save(env, monkeyp
     assert answer["parts"][0]["text"] == "Before\n\nAfter"
 
 
+async def test_a_failed_step_says_why_in_a_sentence_of_its_own(env):
+    from pathlib import Path
+
+    from nous.api.chat_steps import FAILURES
+
+    fixture = json.loads((Path(__file__).parent / "fixtures/chat/step-failures.json").read_text(encoding="utf-8"))
+    told = [item.get("failure") for item in fixture[0]["steps"]["items"]]
+    assert told == [*FAILURES.values(), None]
+    turn = (await telegram(env)).turn
+    codes = [*FAILURES, None, "a later code"]
+    for code in codes:
+        await env.chat._take(turn, StreamEvent(type="tool_run", tool_name="bash"))
+        await env.chat._take(turn, StreamEvent(type="tool_end", tool_name="bash", is_error=True, failure=code))
+    await env.chat._take(turn, StreamEvent(type="tool_run", tool_name="bash"))
+    await env.chat._take(turn, StreamEvent(type="tool_end", tool_name="bash", failure="slow"))
+
+    async def shown():
+        return [item.get("failure") for item in (await env.chat.page())["messages"][-1]["steps"]["items"]]
+
+    assert (await shown())[:-1] == [*told, None, None]  # while it runs, before the open last line
+    await env.chat.finish(turn, "done")
+    assert await shown() == [*told, None, None]
+    saved = (await row(env, turn.id)).steps["items"]
+    assert [item.get("failure") for item in saved] == [*codes, None]
+    assert "failure" not in saved[-1]
+
+
 async def test_a_failed_step_keeps_its_reason_without_a_path(env):
     turn = (await telegram(env)).turn
     for reason in (

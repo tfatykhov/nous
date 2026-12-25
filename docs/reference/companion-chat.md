@@ -113,6 +113,24 @@ Markdown: show it as it was typed.
 titles and addresses in order with blank lines. Separate table cells with tabs. Omit steps, times, files, charts
 and cards. Hide Copy when nothing remains.
 
+**Read aloud** sits beside Copy reply on a finished reply and says Stop while it reads. It starts only by a press.
+[Examples](../../tests/fixtures/chat/spoken.json) shared by clients give the exact texts, one per paragraph, heading or
+list item.
+
+- Read prose without its marks, numbered items with their number, and code inside a sentence. Put a space for each emoji (the
+  list is in `markdown.ts`) and join spaces to one. Say a link by its name, and “Link” for a bare address.
+- Announce what only the screen shows: “Table on screen.”, “Chart on screen.”, “Card on screen.”, “Code on screen.”, the
+  same one twice in a row only once. A code block named `text`, `txt`, `markdown`, `md`, `email` or `mail` is read as
+  words. One without a name is code here, whatever its look. Skip files, pictures, web media, steps and next steps.
+- Hide the button when only announcements would remain.
+- Use only an English voice that is installed on the device and needs no network. If there is none, a press says “This
+  device has no English voice installed.” Never fall back to a voice from the network, and start no download. A browser
+  on Android does not say for certain which voice it uses, so there a press says “Read aloud works in the Nous app on
+  this device.”
+- One sound at a time: reading pauses audio and video, and playing one, or pressing a video of another site, stops the
+  reading. It also stops at New chat, on leaving the chat or hiding the page, and when access ends, and never resumes by
+  itself. Send nothing about it to the server.
+
 **Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
 A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the
@@ -363,7 +381,11 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   line. A tool that no service has registered, and a reply saved before the names, say “a connected service”.
   The optional `detail` is the latest redacted reason, up to 120
   characters. A file path in it is cut to the file's name. Never infer a reason from a tool name or show an argument.
-- Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
+- Every item carries all six fields. A failed item can also carry `failure`: why it failed, as one finished sentence of
+  the server, such as “It took too long.” Show it instead of “It did not work.” A failure of an unknown kind and older
+  replies have none. It is never the text of the error.
+  [Examples with every sentence](../../tests/fixtures/chat/step-failures.json) have the form of the ones below.
+- A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
   alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
   drops thinking under ten seconds when it ends. Writing is part of the total only. The list stops growing at 40 lines.
 - A finished summary counts lines. Subtract the displayed whole seconds from the whole total for thinking and writing.
@@ -404,7 +426,7 @@ the data, final summaries and panel rows. Ignore the old live summary and earlie
 - Keep **Close** beside **What Nous is doing**. Show the live picture first, then every step in order.
   Each row has its full label, a proportional duration bar and a time. Give the running item and each failed
   item its reason (`detail`).
-  Append “It did not work.” or “Stopped.” where applicable. Offer the saved pictures at their step.
+  Append the step’s `failure`, or “It did not work.” without one, or “Stopped.” where applicable. Offer the saved pictures at their step.
   Follow new rows only while the reader is at the end of the list.
 - On completion leave the panel open, change its heading to **What Nous did** and append **Thinking
   and writing** with the remaining time. The panel stays closed if the reader never opened it.

@@ -7,6 +7,13 @@
     <!-- Android 17+ at targetSdk 37: private/tailnet addresses need this (spec §5). -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
+    <!-- "Read aloud" talks to the device's own voices; Android 11+ hides them from an app that does not say so. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".NousApp"
         android:label="Nous Companion"

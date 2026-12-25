@@ -17,7 +17,9 @@
   import ChatChart from './ChatChart.svelte';
   import LargeView from './LargeView.svelte';
   import CopyButton from './CopyButton.svelte';
-  import { replyText } from './markdown';
+  import ReadAloud from './ReadAloud.svelte';
+  import { aloud } from './aloud.svelte';
+  import { replyText, spokenText } from './markdown';
   import Steps from './Steps.svelte';
   import NextSteps from './NextSteps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
@@ -171,6 +173,20 @@
       },
     };
   }
+
+  // ---- one sound at a time ----
+  function quiet(but?: EventTarget | null) {
+    root?.querySelectorAll<HTMLMediaElement>('audio, video').forEach((other) => other !== but && other.pause());
+  }
+  // The reading ends when its reply leaves the screen, and with the right to read it.
+  $effect(() => {
+    void earlier;
+    void unavailable;
+    return () => aloud.stop();
+  });
+  $effect(() => {
+    if (!reading && aloud.id && !chat.messages.some((m) => m.id === aloud.id)) aloud.stop();
+  });
 
   let scroll = $state<HTMLElement>();
   $effect.pre(() => {
@@ -340,6 +356,7 @@
     if (!canStart) return;
     note = '';
     selected = undefined;
+    aloud.stop();
     if (!(await chat.startNew())) note = 'Could not start a new chat. Try again.';
   }
 
@@ -536,7 +553,10 @@
   }
 </script>
 
-<svelte:document onvisibilitychange={() => visible = document.visibilityState !== 'hidden'} />
+<svelte:document onvisibilitychange={() => {
+  visible = document.visibilityState !== 'hidden';
+  if (!visible) aloud.stop();
+}} />
 <svelte:window onscroll={onScroll} onresize={() => atEnd && toEnd()} />
 
 {#snippet closed(part: Part, words: string)}
@@ -586,6 +606,7 @@
         <li><a class="result" href={'#/updates/' + m.parts[0]?.update}>{m.parts[0]?.text}</a></li>
       {:else}
         {@const words = m.role === 'assistant' && m.status !== 'running' ? replyText(m.parts) : ''}
+        {@const texts = words ? spokenText(m.parts) : []}
         {@const alone = m.id === signed && !m.steps?.items.length}
         <li class="reply" aria-busy={m.status === 'running'}>
           <span class="sr">Nous</span>
@@ -639,6 +660,7 @@
           {#if !reading && offering === m.id}<NextSteps message={m.id} words={m.next!} onpress={refocus} ongone={toField} />{/if}
           {#snippet copy()}
             {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
+            {#if texts.length}<ReadAloud id={m.id} {texts} onstart={quiet} announce={message => say(message, 'aloud')} />{/if}
           {/snippet}
           {#snippet meta()}
             <div class="meta">
@@ -676,8 +698,8 @@
 {/snippet}
 
 <!-- One sound at a time. The play event does not bubble, so it is caught on the way down. -->
-<div class="chat" bind:this={root} onplaycapture={(e) =>
-  root?.querySelectorAll<HTMLMediaElement>('audio, video').forEach((other) => other !== e.target && other.pause())} style:--composer-height={composerHeight + 'px'}>
+<div class="chat" bind:this={root} onplaycapture={(e) => (aloud.stop(), quiet(e.target))}
+  onclickcapture={(e) => (e.target as Element).closest('.gate.video') && aloud.stop()} style:--composer-height={composerHeight + 'px'}>
   {#if !reading}<h1 class="sr">Chat</h1>{/if}
   {#if chat.status === 'off'}
     <p class="state">The chat is switched off. <a href="#/">Back to the cards</a></p>

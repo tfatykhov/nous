@@ -145,6 +145,41 @@ describe('the way to the chat, while it has never answered', () => {
   });
 });
 
+describe('the question at the start whether the chat is on', () => {
+  const page = { rev: 'r', messages: [], reset: false, more: false };
+  it.each<[string, string, () => Response, string[]]>([
+    ['the cards, chat on', '#/', () => Response.json(page), ['limit=1', 'first page']],
+    ['the cards, chat off', '#/', () => Response.json({ error: { code: 'CHAT_OFF' } }, { status: 404 }), ['limit=1']],
+    ['the chat itself', '#/chat', () => Response.json(page), ['first page']],
+    ['no connection at first', '#/', () => Response.json({}, { status: 503 }), ['limit=1', 'limit=1']],
+  ])('is asked once: %s', async (_, hash, answer, expected) => {
+    vi.mocked(chat.open).mockRestore();
+    vi.mocked(chat.probe).mockRestore();
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (path: string) => {
+      const query = new URL(path, 'http://x').searchParams;
+      if (query.has('after')) return new Promise(() => {}); // the read that waits for news
+      asked.push(query.has('limit') ? 'limit=1' : 'first page');
+      return answer();
+    });
+    chat.close();
+    Object.assign(chat, { available: false, answered: false, seen: null });
+    location.hash = hash;
+    await new Promise((r) => setTimeout(r, 0));
+    store.connection = 'connecting';
+    render(Companion);
+    store.connection = 'live'; // the cards are there before the chat has answered
+    await new Promise((r) => setTimeout(r, 20));
+    if (expected[1] === 'limit=1') expect(asked).toEqual(['limit=1']);
+    store.connection = 'resyncing';
+    await tick();
+    store.connection = 'live';
+    await new Promise((r) => setTimeout(r, 20));
+    chat.close();
+    expect(asked).toEqual(expected);
+  });
+});
+
 describe('what the screen says', () => {
   it.each([
     ['off', 'The chat is switched off.'],
@@ -805,7 +840,7 @@ describe('the field in a browser without field-sizing', () => {
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../tests/fixtures/chat', name), 'utf8'));
 const replies: {
   steps: NonNullable<Message['steps']>; summary: string; failed?: string; lines: string[][]; time?: string; earlier?: string;
-}[] = fixture('steps.json');
+}[] = [...fixture('steps.json'), ...fixture('step-failures.json')];
 const tables: {
   name: string; markdown: string; streaming?: boolean; visible?: string; table: Omit<TableBlock, 'type'> | null;
 }[] = fixture('tables.json');
