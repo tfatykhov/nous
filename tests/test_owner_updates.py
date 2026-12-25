@@ -250,6 +250,43 @@ async def test_chat_links_from_tasks_and_committed_continuations(feed):
     assert "Full answer" not in w.model.seen(-1)
 
 
+async def test_update_groups_filter_before_paging_and_keep_total_unread(feed):
+    samples = [
+        ("Check", "report", "checks"),
+        ("Workflow", "result", "tasks"),
+        ("Scheduled task", "report", "tasks"),
+        ("Background task", "warning", "tasks"),
+        ("Check", "warning", "checks"),
+        ("Goal", "report", "goals"),
+        ("Other", "report", "tasks"),
+    ]
+    for i, (source, kind, _) in enumerate(samples):
+        await feed.updates.record(str(i), source, "Waiting for the owner", "Check", kind=kind)
+    items = await rows(feed)
+    assert len(items) == len(samples)
+    page = await api(feed, "/updates")
+    assert len(page["updates"]) == len(samples)
+    for item, (source, kind, group) in zip(reversed(page["updates"]), samples, strict=True):
+        detail = await api(feed, f"/updates/{item['id']}")
+        assert item["source"] == source
+        assert item["group"] == detail["group"] == group
+        assert item["needs_look"] is detail["needs_look"] is (kind == "warning")
+    await api(feed, "/updates/read", {"ids": [items[4].id]})
+    first = await api(feed, "/updates?group=checks&limit=1")
+    assert first["more"] and first["unread"] == 6
+    assert [row["id"] for row in first["updates"]] == [items[4].id]
+    second = await api(feed, f"/updates?group=checks&limit=1&before={items[4].id}")
+    assert not second["more"] and second["unread"] == 6
+    assert [row["id"] for row in second["updates"]] == [items[0].id]
+    for group, indices in (("goals", [5]), ("tasks", [6, 3, 2, 1])):
+        page = await api(feed, f"/updates?group={group}")
+        assert not page["more"] and page["unread"] == 6
+        assert [row["id"] for row in page["updates"]] == [items[i].id for i in indices]
+    for group in ("", "all", "unknown"):
+        error = await api(feed, f"/updates?group={group}", code=400)
+        assert error["error"]["code"] == "BAD_REQUEST"
+
+
 async def test_read_state_pagination_ownership_and_question(feed):
     w = feed
     for n in range(3):

@@ -525,6 +525,12 @@ neither the count nor the reports.
   The limit defaults to 30 and is clamped to 1 through 100. Each row has a positive integer `id`, a `kind`
   of `report`, `warning` or `result`, plain `source`, `title` and `preview` (up to 200 characters), and
   offset timestamps `created_at` and `read_at`. A null `read_at` means unread.
+- Rows include `group` and `needs_look`. A Check belongs to `checks`, a Goal to `goals` and all other sources
+  to `tasks`. Warnings have `needs_look: true`. On older servers, show rows without a group only under All
+  and use `kind == "warning"` when `needs_look` is absent.
+- Pass `group=checks`, `group=tasks` or `group=goals` to filter before paging. Omit the parameter for All.
+  Other values return 400 `BAD_REQUEST`. The cursor and `more` apply to that group. The unread count
+  always includes every group.
 - `GET /updates/{id}` returns the same fields plus the complete `body` string and ordered `parts`.
   Render the text, tables, code and charts with the reply renderer. Treat every string as data, never HTML.
   A fenced block labelled `chart` containing valid chart JSON uses the same validation and table fallback

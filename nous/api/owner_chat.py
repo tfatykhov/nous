@@ -37,7 +37,7 @@ from urllib.parse import unquote
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import String, cast, delete, func, or_, select, update
+from sqlalchemy import String, case, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1113,11 +1113,16 @@ def _update_parts(body: str) -> list[dict[str, Any]]:
     return parts + _text(body[start:]) if start < len(body) else parts
 
 
+_UPDATE_GROUPS = {"Check": "checks", "Goal": "goals"}
+
+
 def _update_item(row: OwnerUpdate) -> dict[str, Any]:
     return {
         "id": row.id,
         "kind": row.kind,
         "source": row.source,
+        "group": _UPDATE_GROUPS.get(row.source, "tasks"),
+        "needs_look": row.kind == "warning",
         "title": row.title,
         "preview": plain(row.body)[:200],
         "created_at": row.created_at.isoformat(),
@@ -1203,6 +1208,11 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             raise BadId("before and limit must be whole numbers.") from None
         limit = 30 if limit is None else min(max(limit, 1), PAGE_MAX)
         query = select(OwnerUpdate).where(OwnerUpdate.agent_id == chat._settings.agent_id)
+        group = request.query_params.get("group")
+        if group is not None:
+            if group != "tasks" and group not in _UPDATE_GROUPS.values():
+                raise BadId("Choose checks, tasks or goals.")
+            query = query.where(case(_UPDATE_GROUPS, value=OwnerUpdate.source, else_="tasks") == group)
         if before is not None:
             query = query.where(OwnerUpdate.id < before)
         async with chat._db.session() as s:
