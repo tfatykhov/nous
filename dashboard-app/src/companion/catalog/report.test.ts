@@ -409,6 +409,35 @@ describe('DataTableView with a usual-range strip (F128)', () => {
     }
   });
 
+  it('measures a live change in one cell and waits while the table is hidden', async () => {
+    let room = 500;
+    const measured = vi.fn();
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => room);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.tagName === 'TABLE') measured();
+      return { width: this.textContent?.includes('Longer') ? 550 : 100 } as DOMRect;
+    });
+    seed({ night: [row(cases.strips[0].row)] });
+    const { container } = mount(DataTableView, table);
+    const element = container.querySelector('table')!;
+    const change = async (key: string, value: string) => {
+      store.apply(null, { updateDataModel: { surfaceId: SURFACE, path: '/night/0/' + key, value } });
+      await tick();
+    };
+    expect(element.classList.contains('beside')).toBe(true);
+    await change('label', 'Longer reading');
+    expect(element.classList.contains('beside')).toBe(false);
+    await change('label', 'Reading');
+    expect(element.classList.contains('beside')).toBe(true);
+    await change('usual', 'Longer range');
+    expect(element.style.getPropertyValue('--words')).toBe('550px');
+    room = 0;
+    measured.mockClear();
+    await change('usual', 'Short');
+    expect(measured).not.toHaveBeenCalled();
+    expect(element.style.getPropertyValue('--words')).toBe('550px');
+  });
+
   it('chooses one place for the whole table, by whether it fits on unbroken lines', async () => {
     let resized = () => {};
     vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resized = cb; } observe() {} disconnect() {} }); // prettier-ignore

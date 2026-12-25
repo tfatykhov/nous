@@ -64,6 +64,13 @@
       unknown
     >[];
   });
+  // A live patch can change one field without replacing the row or the array.
+  // Share the rendered cells with the width measurement so it tracks those fields too.
+  const cells = $derived(rows.map(row => columns.map((col, j) => ({
+    col,
+    text: toDisplayString(row[col.key]),
+    strip: ranged?.at === j ? rangeStrip(row[ranged.field]) : null,
+  }))));
   const emptyText = $derived(
     typeof comp.emptyText === 'string' && comp.emptyText.trim() ? comp.emptyText : 'no rows',
   );
@@ -83,9 +90,10 @@
     return () => document.fonts?.removeEventListener('loadingdone', again);
   });
   $effect(() => {
-    void [rows, columns, width, fontsLoaded];
+    void [cells, width, fontsLoaded];
     if (!table || !ranged) return;
     const room = table.parentElement!.clientWidth;
+    if (!room) return;
     table.classList.add('measure');
     textWidth = Math.ceil(Math.max(0, ...[...table.querySelectorAll('.words')].map((w) => w.getBoundingClientRect().width)));
     beside = Math.ceil(table.getBoundingClientRect().width) <= room;
@@ -113,11 +121,9 @@
       </tr>
     </thead>
     <tbody>
-      {#each rows as row, i (i)}
+      {#each cells as row, i (i)}
         <tr>
-          {#each columns as col, j (j)}
-            {@const text = toDisplayString(row[col.key])}
-            {@const strip = ranged?.at === j ? rangeStrip(row[ranged.field]) : null}
+          {#each row as { col, text, strip }, j (j)}
             <!-- A single-token cell (a date, a count, an id) never breaks:
                  browsers treat "-" as a break opportunity, so "2026-08-31"
                  wrapped as "2026-/08-31" on a phone. Multi-word cells still
