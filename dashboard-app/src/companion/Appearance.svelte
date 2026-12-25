@@ -16,13 +16,27 @@
     root.style.colorScheme = appearance;
   }
 
-  function choose(value: Choice) {
+  function choose(value: Choice, confirm = true) {
     choice = value;
     apply();
+    if (confirm) closeMenu();
     try {
       localStorage.setItem('nous.companion.appearance', value);
     } catch {
       // Storage may be disabled. The selection still lasts for this page.
+    }
+  }
+
+  function navigate(event: KeyboardEvent, index: number) {
+    const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key];
+    if (step) {
+      event.preventDefault();
+      const next = (index + step + options.length) % options.length;
+      choose(options[next][0], false);
+      menu.querySelectorAll('input')[next].focus();
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      choose(options[index][0]);
     }
   }
 
@@ -33,26 +47,32 @@
   });
 
   function dismiss(event: Event) {
-    if (menu.open && !menu.contains(event.target as Node)) menu.open = false;
+    if (!menu.open || menu.contains(event.target as Node)) return;
+    // Tab and outside controls keep the focus they just received.
+    if (event.type === 'focusin') menu.open = false;
+    else closeMenu();
+  }
+
+  function closeMenu() {
+    menu.open = false;
+    trigger.focus();
   }
 
   function escape(event: KeyboardEvent) {
-    if (menu.open && event.key === 'Escape') {
-      menu.open = false;
-      trigger.focus();
-    }
+    if (menu.open && event.key === 'Escape') closeMenu();
   }
 </script>
 
-<svelte:window onpointerdown={dismiss} onfocusin={dismiss} onkeydown={escape} />
+<svelte:window onclick={dismiss} onfocusin={dismiss} onkeydown={escape} />
 
 <details bind:this={menu}>
   <summary bind:this={trigger}>Appearance</summary>
   <fieldset>
     <legend>Appearance</legend>
-    {#each options as [value, label]}
+    {#each options as [value, label], index}
       <label>
-        <input type="radio" name="appearance" {value} checked={choice === value} onchange={() => choose(value)} />
+        <input type="radio" name="appearance" {value} checked={choice === value}
+          onkeydown={event => navigate(event, index)} onclick={() => choose(value)} />
         {label}
       </label>
     {/each}
@@ -72,7 +92,7 @@
     padding-inline: 0.5rem;
   }
   @media (max-width: 420px) {
-    summary { font-size: 0.8125rem; padding-inline: 0.25rem; }
+    summary { font-size: 0.8125rem; padding-inline: 0.125rem; }
   }
   summary::-webkit-details-marker { display: none; }
   summary:hover, details[open] summary { text-decoration: underline; text-underline-offset: 0.25em; }
