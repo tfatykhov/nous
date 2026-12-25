@@ -47,7 +47,11 @@ def _complete(line: str) -> str:
     for match in re.finditer(_SPAN + r"|[`\[]|" + _STOP.pattern, line, re.I):
         if match[0] in ("`", "["):
             break
-        if match[0][0] in ".!?" and (not item or match.start() >= item.start(2)):
+        # A span has a group, also an image's "![".
+        if match.lastindex is None and (not item or match.start() >= item.start(2)):
+            before = _INLINE.sub(_inline, re.sub(r"^#{1,6}\s+", "", line[: match.start()]))
+            if match[0] == "." and _clean(before).isdigit():
+                continue  # "### 1. Setup": pieces() keeps the number with its title
             cut = match.end()
     return line[:cut]
 

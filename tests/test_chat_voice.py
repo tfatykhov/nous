@@ -273,6 +273,21 @@ def test_unstable_tail_does_not_escape(tail):
 
 
 @pytest.mark.parametrize(
+    ("text", "final"),
+    [
+        ("### 1. Setup\n\nInstall it. Run it.", ["1. Setup", "Install it.", "Run it."]),
+        ("**2. Results**\nAll fine.", ["2. Results", "All fine."]),
+        ("![icon](https://example.org/a.png) Status is fine.", ["icon Status is fine."]),
+    ],
+)
+def test_a_heading_number_stays_with_its_title_while_growing(text, final):
+    assert pieces([{"type": "text", "text": text}]) == final
+    for end in range(len(text) + 1):
+        live = pieces([{"type": "text", "text": text[:end]}], growing=True)
+        assert live == final[: len(live)]
+
+
+@pytest.mark.parametrize(
     ("tail", "expected"),
     [
         ("Item | Cost\n---|---\napple | 2\n\nDone.", ["Table on screen.", "Done."]),
