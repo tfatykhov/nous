@@ -156,13 +156,14 @@ class ReadAloudTest {
     private var written = answer(200, """{"pieces":["One.","Two.","Three."]}""")
     private var players = 0
     private var talk = "[]"
+    private var late = 0L
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = request.body?.utf8().orEmpty()
                 asked += "${request.method} ${request.url.encodedPath}$body"
                 return when (request.url.encodedPath) {
-                    "/conversation/voice" -> if (request.method == "GET") answer(200, choice) else {
+                    "/conversation/voice" -> if (request.method == "GET") answer(200, choice).newBuilder().headersDelay(late, java.util.concurrent.TimeUnit.MILLISECONDS).build() else {
                         assertTrue(body, Regex("""\{"reply_id":[12],"piece":\d\}""").matches(body))
                         piece(body.substringAfterLast(":").dropLast(1).toInt()) ?: MockResponse.Builder().code(200).addHeader("X-Voice-Pieces", "3").body(Buffer().write(ByteArray(500))).onResponseEnd(SocketEffect.ShutdownConnection).build()   // and hangs up
                     }
@@ -361,6 +362,13 @@ class ReadAloudTest {
         asked.clear(); begin()
         assertEquals("during a call nothing is asked for", 1L to "This reply could not be read aloud.", sounds.unread)
         assertEquals(emptyList<Int>(), posts); assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
+    }
+
+    @Test fun a_late_word_about_the_voice_changes_nothing_after_the_chat_has_closed() {
+        chosen()
+        late = 300; asked.clear(); sounds.look(); until("it is asked") { asked.size == 1 }
+        sounds.closed(); Thread.sleep(600); main.idle()
+        assertNull(sounds.chosen)
     }
 
     @Test fun when_the_chat_is_refused_the_chat_says_so_and_nothing_is_read() {

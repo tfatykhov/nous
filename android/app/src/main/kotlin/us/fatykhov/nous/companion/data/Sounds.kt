@@ -86,7 +86,7 @@ class Sounds(
     fun pause() { hush(); now?.let { pause(it) } }
 
     /** There is no chat any more, so nothing is asked of Nous either. The next one asks for the choice again. */
-    fun closed() { hush(); chosen = null }
+    fun closed() { hush(); asking?.cancel(); chosen = null }
 
     /** Asks which voice is chosen. Without an answer the last one stays. */
     fun look() {
