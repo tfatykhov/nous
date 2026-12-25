@@ -87,7 +87,10 @@ def command_user() -> Any:
         return None
     import pwd  # POSIX only
 
-    return pwd.getpwnam(name)
+    user = pwd.getpwnam(name)
+    if user.pw_uid == 0 or user.pw_gid == 0:
+        raise PermissionError("NOUS_COMMAND_USER must have a non-root user and group")
+    return user
 
 
 def command_start(env: dict[str, str]) -> dict[str, Any]:

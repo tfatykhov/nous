@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -370,7 +371,7 @@ internal fun FieldName(text: String) {
 @Composable
 internal fun NousField(
     value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, wrong: Boolean = false,
-    style: TextStyle = NousType.body, keyboard: KeyboardOptions = KeyboardOptions.Default, visual: VisualTransformation = VisualTransformation.None,
+    style: TextStyle = NousType.body, keyboard: KeyboardOptions = KeyboardOptions.Default, actions: KeyboardActions = KeyboardActions.Default, visual: VisualTransformation = VisualTransformation.None,
     readOnly: Boolean = false, singleLine: Boolean = true, minLines: Int = 1, placeholder: String = "", above: @Composable () -> Unit = {}, below: @Composable () -> Unit = {},
 ) {
     val t = LocalNousTheme.current
@@ -378,7 +379,7 @@ internal fun NousField(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     BasicTextField(
-        value, onValueChange, modifier.widthIn(max = NO_END).alpha(if (enabled) 1f else PAUSED), enabled = enabled, readOnly = readOnly, textStyle = style.copy(color = t.text), keyboardOptions = keyboard,
+        value, onValueChange, modifier.widthIn(max = NO_END).alpha(if (enabled) 1f else PAUSED), enabled = enabled, readOnly = readOnly, textStyle = style.copy(color = t.text), keyboardOptions = keyboard, keyboardActions = actions,
         singleLine = singleLine, minLines = minLines, maxLines = if (singleLine) 1 else 8, visualTransformation = visual, interactionSource = interaction, cursorBrush = SolidColor(t.accent),
     ) { typed ->
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

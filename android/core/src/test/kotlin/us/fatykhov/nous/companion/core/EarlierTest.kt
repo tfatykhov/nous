@@ -6,6 +6,11 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import java.io.File
 import java.io.IOException
 import java.time.LocalDate
 import java.time.YearMonth
@@ -102,6 +107,94 @@ class EarlierTest {
         assertEquals(emptyList(), e.reader.rows)
         runCurrent()
         assertFalse(e.reader.loading || e.reader.failed)
+    }
+
+    private val search = "POST /conversation/search"
+    private fun hits(ids: Iterable<Int>, before: Int?, back: String = "2026-11-03T14:00:00+00:00") = res(200, """{"hits":[${ids.joinToString {
+        """{"id":$it,"session":"s","at":"2026-12-23T12:00:00+00:00","role":"user","current":false,"field":"text","left":"","match":"map","right":""}"""
+    }}],"before":$before,"scanned_to":"$back"}""")
+
+    @Test fun every_shared_answer_of_a_search_is_read() = runTest {
+        val shared = Json.parseToJsonElement(File("../../tests/fixtures/chat/search.json").readText()).jsonArray.map { it.jsonObject }
+        for (case in shared) {
+            answers[search] = { res(200, case.getValue("response").toString()) }
+            val e = earlier()
+            e.search.type(case.getValue("request").jsonObject.text("q")); e.search.find()
+            assertTrue(e.search.loading)
+            runCurrent()
+            val expected = case.getValue("response").jsonObject.getValue("hits").jsonArray.map { it.jsonObject }
+            assertEquals(expected.map { o -> listOf("left", "match", "right", "field", "session").map(o::text) }, e.search.hits.map { listOf(it.left, it.match, it.right, it.field, it.session) }, case.text("name"))
+            assertEquals(expected.map { it.text("role") == "user" }, e.search.hits.map { it.mine })
+            assertFalse(e.search.loading || e.search.failed)
+        }
+        assertEquals(1, shared.count { it.getValue("response").jsonObject.getValue("before").toString() == "41" }, "one with more to search")
+    }
+
+    @Test fun a_search_goes_on_until_twenty_are_found_with_four_requests_at_most() = runTest {
+        val pages = ArrayDeque(listOf(hits(100 downTo 86, 86), hits(emptyList(), 70), hits(60 downTo 56, 56), hits(emptyList(), 50), hits(emptyList(), 40), hits(emptyList(), 30), hits(emptyList(), 20, "2026-11-02T14:00:00+00:00"), hits(9..9, null)))
+        answers[search] = { pages.removeFirst() }
+        val s = earlier().search
+        s.type("  the \t map ")
+        assertFalse(s.on, "typing asks nothing")
+        s.find(); runCurrent()
+        assertEquals(20 to 56L, s.hits.size to s.before)
+        assertEquals(listOf("""{"q":"the map","limit":20}""", """{"q":"the map","before":86,"limit":5}""", """{"q":"the map","before":70,"limit":5}"""), http.bodies)
+        s.type("another"); s.more(); runCurrent()
+        assertTrue(http.bodies.all { "the map" in it }, "it goes on with the words it began with"); s.type("  the \t map ")
+        assertEquals(7, http.bodies.size, "four without a hit, then the reader decides")
+        assertEquals("2026-11-02T14:00:00+00:00" to 20L, s.back to s.before)
+        s.more(); runCurrent()
+        assertEquals(21 to null, s.hits.size to s.before)
+        assertEquals("  the \t map ", s.words)
+    }
+
+    @Test fun a_lost_search_keeps_what_was_found_and_a_search_for_other_words_ends_it() = runTest {
+        answers[search] = { hits(40 downTo 21, 21) }
+        val e = earlier(); val s = e.search
+        s.find(); assertFalse(s.on, "nothing to search for")
+        s.type("map"); s.find(); runCurrent()
+        s.open(s.hits.first())
+        for (answer in listOf({ throw IOException("connection lost") }, { res(404, "<html>") })) {
+            answers[search] = answer
+            s.more(); runCurrent()
+            assertEquals(listOf(true, false, 20, 21L), listOf(s.failed, s.loading, s.hits.size, s.before))
+        }
+        assertTrue(s.same); s.type("maps"); assertTrue(s.on && !s.same)
+        s.type("a".repeat(121)); val asked = http.bodies.size
+        s.find(); runCurrent()
+        assertTrue(s.on && s.asked == "map" && s.tooLong && !s.loading && s.hits.size == 20, "what is there stays")
+        assertEquals(asked, http.bodies.size)
+        answers[search] = { hits(20 downTo 1, null) }
+        s.type("maps"); assertFalse(s.tooLong)
+        s.more(); s.find()
+        assertEquals(listOf(true, false, true, 0, null), listOf(s.on, s.failed, s.loading, s.hits.size, s.opened))
+        runCurrent()
+        assertEquals((20 downTo 1).map { it.toLong() }, s.hits.map { it.id }); assertTrue("maps" in http.bodies.last())
+        answers[search] = { hits(22 downTo 3, null) }
+        s.find(); runCurrent()
+        assertEquals((22 downTo 3).map { it.toLong() }, s.hits.map { it.id }, "the same words once more begin at the newest message")
+        s.type("a".repeat(119) + "e\u0301"); s.find()
+        assertFalse(s.tooLong, "counted as Nous counts them")
+        s.clear(); runCurrent()
+        assertEquals(listOf("", false, 0), listOf(s.words, s.on, s.hits.size), "an answer on its way does not come in")
+        s.type("map"); s.find(); s.type("  "); runCurrent()
+        assertEquals(listOf("  ", "", 0, false), listOf(s.words, s.asked, s.hits.size, s.loading), "an emptied field ends it too")
+    }
+
+    @Test fun what_was_found_goes_with_the_permission() = runTest {
+        answers[search] = { hits(listOf(9), 9) }
+        val e = earlier(); val s = e.search
+        s.type("map"); s.find(); runCurrent()
+        answers[search] = { res(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}""") }
+        s.more(); runCurrent()
+        assertEquals(listOf(emptyList<Hit>(), true, 1), listOf(s.hits, s.failed, refused))
+        answers[search] = { hits(listOf(9), 9) }
+        s.find(); runCurrent(); assertEquals(1, s.hits.size)
+        answers[reader("s", 0)] = { res(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}""") }
+        e.open("s"); runCurrent()
+        assertEquals(listOf(emptyList<Hit>(), false), listOf(s.hits, s.on), "also when a conversation says so")
+        e.clear()
+        assertEquals("" to false, s.words to s.on)
     }
 
     @Test fun a_month_says_which_days_have_conversations() = runTest {

@@ -47,6 +47,7 @@ if [ -n "$user" ]; then
     echo "the application is running here: stop it first and run this in a container of its own (see the top of this script)" >&2
     exit 1
   fi
+  [ "$(id -u "$user")" != 0 ] && [ "$(id -g "$user")" != 0 ] || refuse "use a non-root user and group"
 fi
 fixed=("$jobs" "${own[@]}")
 [ -z "$user" ] || fixed+=("${kept[@]/#/$workspace/}" "${hidden[@]/#/$workspace/}")
@@ -77,9 +78,14 @@ for path in "${paths[@]}"; do
     continue
   fi
   [ "$path" = "$name" ] || refuse "$path is not a folder"
-  for file in "$entry" "$entry-wal" "$entry-shm"; do
+  # Change the database last. A retry can finish a partly handed set while its main file is still ours.
+  for file in "$entry-wal" "$entry-shm" "$entry"; do
     [ -e "$file" ] || [ -L "$file" ] || continue
     [ -n "$(find "$file" -maxdepth 0 -type f -links 1)" ] || refuse "$file is a link or has a second name"
+    owner="$(stat -c %U "$file")"
+    if [ "$owner" = "$user" ]; then continue; fi
+    [ "$owner" = "$(id -un)" ] || refuse "$file belongs to $owner"
+    [ -z "$(find "$file" -maxdepth 0 -perm /077)" ] || refuse "$file is open to others"
     handed+=("$file")
   done
 done

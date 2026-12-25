@@ -48,7 +48,7 @@ async function englishVoice(speech: SpeechSynthesis): Promise<SpeechSynthesisVoi
 class Aloud {
   /** The reply that is being read; 0 is none. */
   id = $state(0);
-  /** Why the reply `of` is not read. */
+  /** Why the reply `of` is not read. It stays until the next press, or until the chat clears it. */
   note = $state({ of: 0, text: '' });
 
   private run = 0; // a callback of an older reading changes nothing
@@ -57,6 +57,7 @@ class Aloud {
 
   async start(id: number, texts: string[]): Promise<void> {
     this.stop();
+    this.clear();
     const run = this.run;
     const speech = globalThis.speechSynthesis as SpeechSynthesis | undefined;
     if (onAndroid()) return this.end(id, ANDROID);
@@ -90,11 +91,14 @@ class Aloud {
   stop(): void {
     this.run += 1;
     clearTimeout(this.dead);
-    this.note = { of: 0, text: '' };
     if (!this.id) return;
     this.id = 0;
     this.saying = undefined;
     speechSynthesis.cancel();
+  }
+
+  clear(): void {
+    this.note = { of: 0, text: '' };
   }
 
   private end(id: number, why: string): void {

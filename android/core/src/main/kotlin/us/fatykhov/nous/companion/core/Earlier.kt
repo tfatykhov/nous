@@ -8,17 +8,28 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.text.Normalizer
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 
 /** A conversation before the current one. It counts for the day of its [first] message, which came [at] this moment (ISO 8601). */
 data class Conversation(val session: String, val first: Long, val at: String, val messages: Int, val title: String, val telegram: Boolean)
+
+/** A message with the words searched for: the plain text around its first [match]. [field]: where that stands ("text", or "name", "caption" or "title" of a file). [current]: in the current conversation. */
+data class Hit(
+    val id: Long, val session: String, val at: String, val mine: Boolean, val current: Boolean,
+    val field: String, val left: String, val match: String, val right: String,
+)
 
 /** The days from the first to the last, both included. */
 data class Days(val from: LocalDate, val to: LocalDate)
@@ -48,6 +59,8 @@ class Earlier(
         Page(o, held.associateBy { it.id }, steadyMs()).let { it.messages to it.more }
     }
     var session: String? = null; private set
+
+    val search = Search()
 
     /** How many conversations began on each day of the month last asked for; null until that is here. */
     var counts: Map<LocalDate, Int>? = null; private set
@@ -92,17 +105,113 @@ class Earlier(
     fun clear() {
         counting?.cancel()
         counts = null; countsFailed = false; days = null; session = null
-        list.clear(); reader.clear()
+        list.clear(); reader.clear(); search.reset(); search.words = ""
         changed()
     }
 
     /** What Nous refuses to show again is not shown from before either. */
     private suspend fun <R : Any> ask(path: String, parse: (JsonObject) -> R): R? =
-        askJson(parsing, { list.drop(); reader.drop(); counts = null; refused() }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
+        askJson(parsing, { if (it == 401 || it == 403) search.reset(); list.drop(); reader.drop(); counts = null; refused() }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
 
     private fun conversation(o: JsonObject) = Conversation(
         o.text("session"), o.getValue("first").jsonPrimitive.long, o.text("at"), o.getValue("messages").jsonPrimitive.int, o.text("title"), o.getValue("telegram").jsonPrimitive.boolean,
     )
+
+    /**
+     * A search in the messages that Nous keeps, the newest first. The words go nowhere but into the request,
+     * and with what was found they are held in memory only, until other words are searched for or "Earlier" is left.
+     */
+    inner class Search {
+        /** In the field, as typed. */
+        var words = ""; internal set
+        /** What was searched for. It stays while other words are typed. */
+        var asked = ""; private set
+        /** Before a search the conversations stand there. */
+        val on get() = asked.isNotEmpty()
+        /** The field holds no other words than those searched for. */
+        val same get() = on && term == asked
+        /** The words were not searched for, because they are more than Nous takes. */
+        var tooLong = false; private set
+        var hits: List<Hit> = emptyList(); private set
+        /** Older messages than this one were not searched yet; null when all were. */
+        var before: Long? = null; private set
+        /** When the oldest message searched so far came (ISO 8601). */
+        var back: String? = null; private set
+        var loading = false; private set
+        var failed = false; private set
+        /** The one that was opened last. */
+        var opened: Hit? = null; private set
+        private var job: Job? = null
+
+        private val term get() = Normalizer.normalize(words.trim().replace(SPACES, " "), Normalizer.Form.NFC)
+
+        /** An emptied field ends the search. */
+        fun type(words: String) {
+            if (words == this.words) return
+            if (words.isBlank()) reset()
+            this.words = words; tooLong = false
+            changed()
+        }
+
+        fun clear() {
+            if (words.isEmpty() && !on) return
+            words = ""
+            reset()
+            changed()
+        }
+
+        internal fun reset() {
+            job?.cancel()
+            asked = ""; tooLong = false; loading = false; failed = false
+            drop()
+        }
+
+        private fun drop() { hits = emptyList(); before = null; back = null; opened = null }
+
+        fun open(hit: Hit) { opened = hit; changed() }
+
+        /** Begins with the words in the field, also when it held the same ones before. */
+        fun find() {
+            val words = term
+            if (words.isEmpty()) return clear()
+            if (words.codePointCount(0, words.length) > 120) { tooLong = true; changed(); return }
+            reset()
+            asked = words
+            more()
+        }
+
+        /** Up to 20 more, with at most four requests: one of them may search many messages and find nothing. Also after [failed]. */
+        fun more() {
+            if (!on || loading) return
+            failed = false; loading = true
+            changed()
+            job = scope.launch {
+                val most = hits.size + 20
+                var requests = 0
+                do {
+                    val body = buildJsonObject { put("q", asked); before?.let { put("before", it) }; put("limit", most - hits.size) }.toString()
+                    val page = askJson(parsing, { if (it == 401 || it == 403) drop(); refused() }) { http.postJson("/conversation/search", body) }
+                        ?.let { withContext(parsing) { try { found(it) } catch (_: Exception) { null } } }
+                    if (page == null) { failed = true; break }
+                    hits = (hits + page.first).distinctBy { it.id }
+                    before = page.second
+                    back = page.third ?: back
+                    changed()
+                } while (before != null && hits.size < most && ++requests < 4)
+                loading = false
+                changed()
+            }
+        }
+
+        private fun found(o: JsonObject) = Triple(
+            o.getValue("hits").jsonArray.map { hit(it.jsonObject) }, o.getValue("before").jsonPrimitive.longOrNull, o.getValue("scanned_to").jsonPrimitive.contentOrNull,
+        )
+
+        private fun hit(o: JsonObject) = Hit(
+            o.getValue("id").jsonPrimitive.long, o.text("session"), o.text("at"), o.text("role") == "user", o.getValue("current").jsonPrimitive.boolean,
+            o.text("field"), o.text("left"), o.text("match"), o.text("right"),
+        )
+    }
 
     /** Rows that come page by page. [next] is what the request for the page after the last row says, [parse] gets the rows held so far. */
     inner class Pages<T : Any>(private val id: (T) -> Long, private val next: (T?) -> String, private val parse: (JsonObject, List<T>) -> Pair<List<T>, Boolean>) {
@@ -158,3 +267,5 @@ class Earlier(
         }
     }
 }
+
+private val SPACES = JsRegex.compile("""\s+""")

@@ -2477,20 +2477,21 @@ describe('Search messages in Earlier', () => {
       messages: [message(text.messages[2])], more: false, rev: 'a', reset: false,
     });
     const { container } = await start('peas');
-    await screen.findByText('2 messages found so far.');
+    await screen.findByText('2 messages found so far for "peas".');
     const row = screen.getByRole('link', { name: /You.*peas/ });
     await fireEvent.click(row);
     await vi.waitFor(() => expect(container.querySelector('li[data-found]')).toBeTruthy());
     const opened = container.querySelector('li[data-found]');
     await fireEvent.input(box(), { target: { value: 'beans' } });
     expect(row.isConnected).toBe(true);
+    expect(screen.getByText('2 messages found so far for "peas".')).toBeTruthy();
     expect(container.querySelector('li[data-found]')).toBe(opened);
     await fireEvent.click(button('Show older'));
     expect(search.mock.calls.at(-1)?.slice(0, 2)).toEqual(['peas', 7]);
-    await screen.findByText('2 messages found.');
+    await screen.findByText('2 messages found for "peas".');
     expect(container.querySelector('li[data-found]')).toBe(opened);
     await fireEvent.click(button('Search'));
-    await screen.findByText('No messages found.');
+    await screen.findByText('No messages found for "beans".');
     expect(search.mock.calls.at(-1)?.slice(0, 2)).toEqual(['beans', undefined]);
     await vi.waitFor(() => expect(container.querySelector('.reader li')).toBeNull());
   });
@@ -2500,9 +2501,9 @@ describe('Search messages in Earlier', () => {
     vi.spyOn(chat, 'search').mockResolvedValueOnce({ ...text.response, hits, before: 21 })
       .mockResolvedValueOnce(none.response);
     await start('peas');
-    await screen.findByText('20 messages found so far.');
+    await screen.findByText('20 messages found so far for "peas".');
     await fireEvent.click(button('Show older'));
-    await screen.findByText('20 messages found.');
+    await screen.findByText('20 messages found for "peas".');
     expect(screen.queryByText('Show older')).toBeNull();
   });
 
@@ -2512,18 +2513,18 @@ describe('Search messages in Earlier', () => {
     search.mockResolvedValueOnce({ ...images.response, before: 21 }).mockRejectedValueOnce(new Error('lost'))
       .mockResolvedValueOnce(none.response);
     await start('map');
-    await screen.findByText(/Nothing found back to/);
+    await screen.findByText(/^Nothing found for "map" back to /);
     expect(search).toHaveBeenCalledTimes(4);
-    expect(screen.queryByText('No messages found.')).toBeNull();
+    expect(screen.queryByText(/No messages found/)).toBeNull();
     button('Show older').focus();
     await fireEvent.click(button('Show older'));
-    await screen.findByText('Could not search messages.');
+    await screen.findByText('Could not search for "map".');
     await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: /Caption:.*Straße/ })));
     expect(search.mock.calls.slice(4).map(([, before, limit]) => [before, limit])).toEqual([[41, 20], [21, 18]]);
     expect(screen.getByRole('link', { name: /Caption:.*Straße/ })).toBeTruthy();
     expect(screen.getByRole('link', { name: /File:.*Straße/ })).toBeTruthy();
     await fireEvent.click(button('Try again'));
-    expect(await screen.findByText('2 messages found.')).toBeTruthy();
+    expect(await screen.findByText('2 messages found for "map".')).toBeTruthy();
     expect(screen.queryByText('Show older')).toBeNull();
   });
 
@@ -2538,12 +2539,28 @@ describe('Search messages in Earlier', () => {
     await fireEvent.submit(screen.getByRole('search'));
     expect(search.mock.calls[0][3].aborted).toBe(true);
     release(text.response);
-    await screen.findByText('No messages found.');
+    await screen.findByText('No messages found for "hidden".');
     expect(screen.queryByText('peas')).toBeNull();
     await fireEvent.click(button('Clear'));
     expect(document.activeElement).toBe(box());
     expect(box().value).toBe('');
     expect(button('Choose dates')).toBeTruthy();
+  });
+
+  it('goes back to the conversations when the field is emptied, and not while other words are typed', async () => {
+    vi.spyOn(chat, 'search').mockResolvedValue({ ...text.response, before: null });
+    vi.spyOn(chat, 'conversation').mockResolvedValue({ messages: [message(text.messages[2])], more: false, rev: 'a', reset: false });
+    await start('peas');
+    await fireEvent.click(await screen.findByRole('link', { name: /You.*peas/ }));
+    box().focus();
+    await fireEvent.input(box(), { target: { value: 'p' } });
+    expect(screen.getByText('2 messages found for "peas".')).toBeTruthy();
+    await fireEvent.input(box(), { target: { value: '' } });
+    expect(button('Choose dates')).toBeTruthy();
+    expect(screen.queryByText(/messages found/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
+    expect(location.hash).toBe('#/chat/earlier');
+    expect(document.activeElement).toBe(box());
   });
 
   it('does not present a different message as a missing hit', async () => {

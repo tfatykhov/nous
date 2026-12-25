@@ -117,7 +117,7 @@ from nous.heartbeat.dynamic import FINAL_RUN_FINDINGS_KEY, DynamicCheckLimitReac
 from nous.observability.github_verify import GitHubReader
 from nous.storage.models import DAGNode, ExecutionDAG
 from nous.team_task import PathRefused, _read_bytes
-from nous.utils import agent_command_env, command_start, kill_process_group
+from nous.utils import agent_command_env, command_start, command_user, kill_process_group
 
 if TYPE_CHECKING:
     from nous.dag.delivery import DAGResultDelivery
@@ -2362,6 +2362,7 @@ class DAGOrchestrator:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=cwd_arg,
+                    stdin=asyncio.subprocess.DEVNULL if command_user() is not None else None,
                     **command_start(check_env),
                     start_new_session=True,
                 )
@@ -2371,6 +2372,7 @@ class DAGOrchestrator:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=cwd_arg,
+                    stdin=asyncio.subprocess.DEVNULL if command_user() is not None else None,
                     **command_start(check_env),
                     # Own process group, so that a timeout stops the whole
                     # command and not only the /bin/sh that started it.
