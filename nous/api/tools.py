@@ -887,26 +887,26 @@ class ToolDispatcher:
                         # A coordinator cancels the runs of its own session's tasks only.
                         **({"_team_runs_only": True} if ctx.coordinator else {}),
                     }
-                if name == "bash":
-                    # The lineage shell: the command runs with an allowlisted environment, not the
-                    # process's API keys. Same condition as the lineage_bash_allowed enforcement. A build
-                    # command (git, pytest, ruff, make) runs the repo's code: it gets no GitHub token either.
-                    # A runner.sh command gets no GH_REPO: the Claude Code job it starts would inherit it.
-                    command = str(args.get("command", ""))
-                    runner = lineage_runs_runner(command)
-                    if goal_commands:
-                        # A call that runs any command: the lineage environment, never the build one (so git push
-                        # keeps the code-host token), and no stdin.
-                        args = {
-                            **args,
-                            "_lineage": True,
-                            "_lineage_build": False,
-                            "_lineage_runner": runner,
-                            "_goal_commands": True,
-                        }
-                    else:
-                        build = lineage_runs_build(command)
-                        args = {**args, "_lineage": True, "_lineage_build": build, "_lineage_runner": runner}
+            if name == "bash" and (ctx.authority == AUTHORITY_INTERNAL or ctx.suggested_step):
+                # The lineage shell: the command runs with an allowlisted environment, not the
+                # process's API keys. Same condition as the lineage_bash_allowed enforcement. A build
+                # command (git, pytest, ruff, make) runs the repo's code: it gets no GitHub token either.
+                # A runner.sh command gets no GH_REPO: the Claude Code job it starts would inherit it.
+                command = str(args.get("command", ""))
+                runner = lineage_runs_runner(command)
+                if goal_commands:
+                    # A call that runs any command: the lineage environment, never the build one (so git push
+                    # keeps the code-host token), and no stdin.
+                    args = {
+                        **args,
+                        "_lineage": True,
+                        "_lineage_build": False,
+                        "_lineage_runner": runner,
+                        "_goal_commands": True,
+                    }
+                else:
+                    build = lineage_runs_build(command)
+                    args = {**args, "_lineage": True, "_lineage_build": build, "_lineage_runner": runner}
             if ctx.channel and name in ("spawn_task", "dag_create"):
                 # F098: the channel outlives the session, so the result can
                 # reach the conversation after the session has expired.

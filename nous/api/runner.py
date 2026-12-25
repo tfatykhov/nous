@@ -1474,7 +1474,14 @@ class AgentRunner:
         # A step that Nous suggested and the owner pressed approves nothing that goes out, whatever the modes say.
         if ctx.suggested_step:
             why = tool_policy.suggested_step_violation(
-                ctx, tool_name, tool_input, stamps=intentions_enabled(self._settings)
+                ctx,
+                tool_name,
+                tool_input,
+                stamps=intentions_enabled(self._settings),
+                workspace_dir=self._settings.workspace_dir,
+                lineage_shell=self._settings.f099_lineage_shell,
+                build_commands=self._settings.f099_lineage_build_commands,
+                extra_write_dirs=self._settings.f099_lineage_write_dirs,
             )
             if why is not None:
                 logger.warning("Harness: refused %r in a pressed step (session=%s)", tool_name, session_id)

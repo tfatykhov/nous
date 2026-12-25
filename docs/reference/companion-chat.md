@@ -255,9 +255,12 @@ itself after a pause. Both are final: remove the buttons and show the `message`.
 the message field, below a draft if there is one, and set the focus there: sent from there they are the owner's own
 message. Keep the buttons on 429, 5xx or a lost response.
 
-A pressed step has fewer rights than a message the owner writes. It approves nothing: tools that send, buy, delete or
-use a connected service are refused, and a task, schedule or check it starts may only work inside Nous. Nous then
-prepares what it can and asks the owner to say the rest in their own words.
+A pressed step has fewer rights than a message the owner writes: those of background work, plus what belongs to the
+reply itself (a chart, a quick question, media, an attached file, a card from plain data). It approves nothing. Tools
+that send, buy, delete or use a connected service are refused, and so are Python, scripts, Claude Code jobs and
+changes to identity, censors and skills. bash only reads, files go into one folder, and a task, schedule or check it
+starts may only work inside Nous. Nous then prepares what it can and tells the owner which part needs a message in
+their own words.
 
 A client that does not ask gets the reply without the steps, and so does Telegram.
 [Examples](../../tests/fixtures/chat/next-steps.json) are shared by clients.

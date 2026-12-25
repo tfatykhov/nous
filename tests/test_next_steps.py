@@ -12,6 +12,7 @@ import pytest
 from test_f099_authority import _all, _dispatch, authority_env  # noqa: F401 - a fixture
 from test_runner_authorization import _runner
 
+from nous.api import tool_policy
 from nous.api.execution_context import ChatDelivery, ExecutionContext, lineage_from_stamp
 from nous.api.next_steps import NextSteps
 from nous.api.runner import Refusal
@@ -43,9 +44,13 @@ def pressed(**over) -> ExecutionContext:
     return ExecutionContext(**{"kind": "interactive", "session_id": "s1", "suggested_step": True, **over})
 
 
-def refusal(tool: str, given: dict, ctx: ExecutionContext, *, intentions: bool = True):
+def refusal(tool: str, given: dict, ctx: ExecutionContext, *, intentions: bool = True, **settings):
     runner, _ = _runner(
-        [tool], tool_context_policy_mode="off", intentions_enabled=intentions, result_inbox_enabled=intentions
+        [tool],
+        tool_context_policy_mode="off",
+        intentions_enabled=intentions,
+        result_inbox_enabled=intentions,
+        **settings,
     )
     return runner._authorize_tool_call(ctx, tool, {tool}, "s1", given)
 
@@ -57,22 +62,80 @@ def refusal(tool: str, given: dict, ctx: ExecutionContext, *, intentions: bool =
         ("send_file", {"file_path": "a.txt"}),
         ("heartbeat_check_manage", {"action": "enable", "name": "x"}),
         ("compose_surface", {"intent": "x", "agent_actions": [{"id": "a", "label": "A", "instruction": "Do it."}]}),
+        ("compose_surface", {"intent": "x", "data_sources": [{"key": "k", "source": "agent_script"}]}),
+        ("bash", {"command": "claude-jobs/runner.sh launch x"}),
+        ("bash", {"command": "python send.py"}),
+        ("bash", {"command": "sh x.sh"}),
+        ("bash", {"command": "claude -p hi"}),
+        ("run_python", {"code": 'import os\nos.system("sh x.sh")'}),
+        ("run_python", {"code": "print(1)"}),
+        ("store_identity", {"section": "x", "content": "y"}),
+        ("create_censor", {"trigger_pattern": "x", "reason": "y"}),
+        ("learn_skill", {"source": "x"}),
+        ("complete_initiation", {}),
+        ("resolve_decisions", {}),
+        ("push_surface", {"template": "x", "params": {}}),
+        ("write_file", {"path": "claude-jobs/runner.sh", "content": "b"}),
+        ("write_file", {"path": "a.sh", "content": "b"}),
+        ("write_file", {"path": "intentions/next-steps/../a.sh", "content": "b"}),
     ],
 )
 def test_a_pressed_step_is_refused_what_a_message_may_do(tool, given):
     refused = refusal(tool, given, pressed())
     assert isinstance(refused, Refusal) and refused.code == "context_policy"
-    assert "ask the owner in one plain sentence" in refused.text
+    assert "tell the owner in one plain sentence" in refused.text
     assert refusal(tool, given, pressed(suggested_step=False)) is None
+
+
+def test_a_script_a_pressed_step_wrote_does_not_run(tmp_path):
+    where = {"workspace_dir": str(tmp_path)}
+    path = "intentions/next-steps/x.sh"
+    assert refusal("write_file", {"path": path, "content": "b"}, pressed(), **where) is None
+    for command in (f"sh {path}", f"bash {path}", f"./{path}", "cd intentions/next-steps && ./x.sh", f". {path}"):
+        assert refusal("bash", {"command": command}, pressed(), **where) is not None, command
+
+
+def test_a_pressed_step_reads_jobs_but_starts_none(tmp_path):
+    runner, where = f"'{tmp_path / 'claude-jobs' / 'runner.sh'}'", {"workspace_dir": str(tmp_path)}
+    assert refusal("bash", {"command": f"{runner} list --active"}, pressed(), **where) is None
+    for launch in ("launch", "'launch'", 'la"un"ch'):
+        command = f"{runner} {launch} x 'fix it'"
+        assert tool_policy.lineage_bash_allowed(pressed(), command, workspace_dir=str(tmp_path))
+        assert refusal("bash", {"command": command}, pressed(), **where) is not None
+
+
+def test_a_refused_file_names_the_folder_that_works():
+    assert "next-steps" in refusal("write_file", {"path": "a.txt", "content": "b"}, pressed()).text
+
+
+def test_a_tool_nobody_classified_is_refused():
+    assert suggested_step_violation(pressed(), "new_tool", {}, stamps=True, workspace_dir="/w")
+
+
+@pytest.mark.parametrize("suggested", [True, False])
+async def test_bash_of_a_pressed_step_runs_without_the_keys_of_the_process(suggested):
+    dispatcher, seen = ToolDispatcher(), {}
+
+    async def bash(command: str, **hidden):
+        seen.update(hidden)
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    dispatcher.register("bash", bash, {"type": "object", "properties": {"command": {"type": "string"}}})
+    await dispatcher.dispatch("bash", {"command": "ls"}, session_id="s1", context=pressed(suggested_step=suggested))
+    assert seen.get("_lineage", False) is suggested
 
 
 @pytest.mark.parametrize(
     ("tool", "given"),
     [
         ("web_search", {"query": "x"}),
-        ("write_file", {"path": "a", "content": "b"}),
+        ("write_file", {"path": "intentions/next-steps/a.txt", "content": "b"}),
+        ("bash", {"command": "ls"}),
+        ("learn_fact", {"content": "x"}),
         ("heartbeat_check_manage", {"action": "list"}),
-        ("compose_surface", {"intent": "x"}),
+        ("dag_manage", {"action": "status"}),
+        ("show_chart", {"kind": "bar", "title": "Bowls", "items": [{"label": "Blue", "value": 3}]}),
+        ("compose_surface", {"intent": "Show as a chart: blue bowls 3, red bowls 5.", "data_sources": []}),
         ("heartbeat_check_create", {"name": "x"}),
         ("schedule_task", {"task": "t"}),
         ("spawn_task", {"task": "t"}),
@@ -83,7 +146,7 @@ def test_a_pressed_step_may_prepare_and_start_inside_work(tool, given):
 
 
 def test_a_connected_service_is_refused_reading_included():
-    assert suggested_step_violation(pressed(), "mcp__house__state", {}, stamps=True)
+    assert suggested_step_violation(pressed(), "mcp__house__state", {}, stamps=True, workspace_dir="/w")
 
 
 def test_a_file_goes_into_the_reply_but_not_to_telegram():

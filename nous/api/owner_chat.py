@@ -1108,7 +1108,7 @@ def _shown_part(
         return _surface(part, states.get(part["surface_id"]))
     if part["type"] == "text" and role == "assistant":
         text = _clean(part["text"])
-        return {**part, "text": text if tables else tables_to_lists(text)}
+        return {"type": "text", "text": text if tables else tables_to_lists(text)}
     return part
 
 
