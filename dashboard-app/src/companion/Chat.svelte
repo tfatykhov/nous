@@ -928,6 +928,10 @@
     font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
   }
+  :global([data-appearance='dark']) .bubble {
+    background: var(--mine, var(--accent-glow));
+    border-color: transparent;
+  }
   .mine .meta {
     max-width: 100%;
     padding-top: 0.25rem;
