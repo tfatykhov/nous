@@ -1,5 +1,6 @@
 package us.fatykhov.nous.companion.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -111,7 +112,8 @@ internal fun chatRows(chat: Chat): List<ChatRow> {
             working = m.running && status != null && chat.state.open,
             steps = steps,
             sign = m === last && m.role != "user" && !m.running,
-            again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty() && m.parts.none { it is ChatPart.File },   // only words can be sent again
+            again = m.role == "user" && reply != null && (reply.status == "failed" || reply.status == "interrupted") && reply.parts.isEmpty() && m.parts.none { it is ChatPart.File } &&   // only words can be sent again
+                !m.pressed,   // sent again it would be the owner's own message, with all its rights
             moved = m.parts.mapNotNull { (it as? ChatPart.Surface)?.surfaceId }.filter { newest[it] != m.id }.toSet(),
         )
     } + chat.entries.map { ChatRow(it.clientId, it.at, entry = it) }
@@ -285,7 +287,25 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
             LocalLive.current?.takeIf { it.view.now.reply == message.id }, graph, open, details,
         ) else if (row.steps != null) StepsDone(row.steps, sign, words, open, details) { graph.details = Details(message.id, row.past, row.steps.firstFailed) }
         else if (ended == null && (alone != null || copy != null)) End(null, alone, copy)
+        if (!row.past && message.next.isNotEmpty() && rememberShown(chat, message.id) { chat().offers(message.id) { it in graph.store.answeredInChat } }) NextSteps(message, chat, place)
         graph.sounds.unread?.takeIf { it.first == message.id }?.let { Quiet(it.second, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+    }
+}
+
+/** What the owner could say next. A press is their next message. */
+@Composable
+private fun NextSteps(message: ChatMessage, chat: () -> Chat, place: ChatPlace) {
+    val since = remember { SystemClock.uptimeMillis() }
+    val press = rememberShown(chat, message.id) { chat().step?.takeIf { it.message == message.id } }
+    val live = rememberShown(chat) { chat().state == ChatState.LIVE }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (press?.over != true) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (words in message.next) NousButton({
+                // They come up where the finger may already be on its way to something else.
+                if (SystemClock.uptimeMillis() - since >= 500) chat().takeStep(message.id, words) { place.write = true }
+            }, enabled = live && press?.sending != true) { Text(words) }
+        }
+        (if (press?.sending == true) "Sending" else press?.note)?.let { Quiet(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
 }
 
