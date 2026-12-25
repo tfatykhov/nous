@@ -167,6 +167,95 @@ def test_the_script_hands_the_top_entries_to_the_command_user(tmp_path: Path) ->
             assert handed == {".claude-home", "gc.log", "job-1", "job-1/status", "job-1/link"}
 
 
+def _run(workspace: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", "-s", str(workspace), str(os.getgid()), *arguments],
+        input=SCRIPT.read_text(),
+        text=True,
+        capture_output=True,
+    )
+
+
+def _owners(folder: Path) -> dict[str, tuple[int, int]]:
+    return {str(p.relative_to(folder)): (p.lstat().st_uid, _mode(p)) for p in folder.rglob("*") if not p.is_symlink()}
+
+
+@pytest.fixture
+def named(tmp_path: Path) -> Path:
+    """A workspace with entries that are open to their owner only."""
+    workspace = tmp_path / "workspace"
+    for name in ["notes", "closed/deep", "keys", "skills"]:
+        (workspace / name).mkdir(parents=True)
+    for name in ["notes/a.db", "notes/a.db-wal", "notes/b", "closed/deep/c", "keys/one", "keys/two", "skills/d"]:
+        (workspace / name).write_text("x")
+        (workspace / name).chmod(0o600)
+    for name in ["closed", "closed/deep", "keys"]:
+        (workspace / name).chmod(0o700)
+    (tmp_path / "outside").write_text("x")
+    (workspace / "closed" / "link").symlink_to(tmp_path / "outside")
+    (workspace / "way").symlink_to(workspace / "notes")
+    os.link(workspace / "notes" / "b", workspace / "notes" / "twice")
+    return workspace
+
+
+@pytest.mark.skipif(os.name != "posix" or os.getuid() != 0, reason="only root gives files away")
+def test_named_paths_go_to_the_command_user_and_keep_their_mode(named: Path) -> None:
+    import pwd
+
+    uid = pwd.getpwnam("daemon").pw_uid
+    done = _run(named, "daemon", "notes/a.db", "closed/...", "keys", "keys/one")
+    assert done.returncode == 0, done.stderr
+    owners = _owners(named)
+    handed = {name for name, (owner, _) in owners.items() if owner == uid}
+    named_ones = {"notes/a.db", "notes/a.db-wal", "closed", "closed/deep", "closed/deep/c", "keys", "keys/one"}
+    assert handed == {"notes", *named_ones}  # notes: every open entry at the top
+    assert all(name in done.stdout for name in named_ones)
+    assert {owners[name][1] for name in ["notes/a.db", "notes/a.db-wal", "closed/deep/c", "keys/one"]} == {0o600}
+    assert owners["closed"][1] == owners["keys"][1] == 0o700
+    assert (named.parent / "outside").stat().st_uid == (named / "closed" / "link").lstat().st_uid == 0
+
+    # A folder the user has is not walked again.
+    (named / "closed" / "later").write_text("x")
+    done = _run(named, "daemon", "closed/...")
+    assert done.returncode == 0 and "has it already: closed/..." in done.stdout
+    assert (named / "closed" / "later").stat().st_uid == 0
+
+
+@posix
+@pytest.mark.parametrize(
+    ("path", "why"),
+    [
+        ("notes/...", "name its files"),
+        ("notes", "name its files"),
+        ("notes/twice", "second name"),
+        ("notes/none", "is missing"),
+        ("way/a.db", "leads through a link"),
+        ("keys/one/...", "is not a folder"),
+        ("skills/d", "folder of the application"),
+        ("keys/../notes/b", "not a plain path"),
+        ("/etc/hostname", "not a plain path"),
+        ("", "not a plain path"),
+    ],
+)
+def test_a_path_that_cannot_be_handed_over_stops_the_script_first(named: Path, path: str, why: str) -> None:
+    import pwd
+
+    if os.getuid() != 0 and why in ("name its files", "second name", "is not a folder"):
+        pytest.skip("only root gives files away")
+    before = _owners(named)
+    user = "daemon" if os.getuid() == 0 else pwd.getpwall()[0].pw_name
+    done = _run(named, user, "keys", path) if os.getuid() == 0 else _run(named, user, path)
+    assert done.returncode == 1 and why in done.stderr and "nothing was changed" in done.stderr
+    assert _owners(named) == before
+
+
+@posix
+def test_paths_need_the_command_user(named: Path) -> None:
+    before = _owners(named)
+    done = _run(named, "", "keys")
+    assert done.returncode == 1 and "need the user" in done.stderr and _owners(named) == before
+
+
 @posix
 def test_the_script_waits_for_the_application_to_stop(tmp_path: Path) -> None:
     import pwd

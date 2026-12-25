@@ -17,6 +17,11 @@
 # the repositories of the jobs, links, and what is open to its owner only. The old job folders, the archive and the
 # clean-up's log and lock go to the jobs' user (the owner of .claude-home), who cleans them up.
 #
+# After the user: paths below the folder that are open to their owner only and that the commands need. They go to the
+# user as well and keep their mode. A folder goes over without its content; "folder/..." takes the content along. A
+# folder must be closed to its group and to others: in an open one, name the files. A database's -wal and -shm go with
+# it. What the user has already is skipped. Every entry is printed. Name the paths once, not at each later run.
+#
 # A file or folder that is open to its owner only stays so. The application's own folders (attachments, goals,
 # browser-task) stay readable and are written by the application only; the job folder is written by its group only; an
 # entry at the top is renamed or removed by its owner only.
@@ -25,12 +30,15 @@ set -euo pipefail
 workspace="${1:-/tmp/nous-workspace}"
 group="${2:-claude-runner}"
 user="${3:-}"
+paths=("${@:4}")
 workspace="${workspace%/}"
 jobs="$workspace/claude-jobs"
 own=("$workspace/attachments" "$workspace/goals" "$workspace/browser-task")
 # The application's too, but written by the group: made here so that no other user makes them first.
 kept=(intentions dag-status skills plugins companion-assets heartbeat)
 hidden=(.nous-undo .nous-reviews)
+
+refuse() { echo "not handed over, nothing was changed: $1" >&2; exit 1; }
 
 [ -d "$workspace" ] && [ ! -L "$workspace" ] || { echo "not a folder: $workspace" >&2; exit 1; }
 if [ -n "$user" ]; then
@@ -44,6 +52,36 @@ fixed=("$jobs" "${own[@]}")
 [ -z "$user" ] || fixed+=("${kept[@]/#/$workspace/}" "${hidden[@]/#/$workspace/}")
 for folder in "${fixed[@]}"; do
   [ ! -L "$folder" ] || { echo "a link, not a folder: $folder" >&2; exit 1; }
+done
+
+[ -n "$user" ] || [ "${#paths[@]}" -eq 0 ] || refuse "paths need the user before them"
+handed=() with_content=()
+for path in "${paths[@]}"; do
+  name="${path%/...}"
+  case "/$name/" in *//* | */./* | */../*) refuse "$path is not a plain path below the folder" ;; esac
+  for folder in "$jobs" "${own[@]}" "${kept[@]}" "${hidden[@]}"; do
+    [ "${name%%/*}" != "${folder##*/}" ] || refuse "$path is in a folder of the application or of the jobs"
+  done
+  entry="$workspace"
+  while IFS= read -r part; do
+    entry="$entry/$part"
+    [ ! -L "$entry" ] || refuse "$path leads through a link"
+  done < <(tr / '\n' <<< "$name")
+  [ -e "$entry" ] || refuse "$path is missing"
+  owner="$(stat -c %U "$entry")"
+  if [ "$owner" = "$user" ]; then echo "has it already: $path"; continue; fi
+  [ "$owner" = "$(id -un)" ] || refuse "$path belongs to $owner"
+  if [ -d "$entry" ]; then
+    [ -z "$(find "$entry" -maxdepth 0 -perm /077)" ] || refuse "$path is open to others: name its files"
+    if [ "$path" != "$name" ]; then with_content+=("$entry"); else handed+=("$entry"); fi
+    continue
+  fi
+  [ "$path" = "$name" ] || refuse "$path is not a folder"
+  for file in "$entry" "$entry-wal" "$entry-shm"; do
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    [ -n "$(find "$file" -maxdepth 0 -type f -links 1)" ] || refuse "$file is a link or has a second name"
+    handed+=("$file")
+  done
 done
 
 # Made here if missing: a new folder at the top would pass the shared group on.
@@ -90,6 +128,10 @@ if [ -n "$user" ]; then
   # A link, a file with a second name and an entry open to its owner only stay as they are.
   find "$workspace" -mindepth 1 -maxdepth 1 "${keep[@]}" -perm /077 \( -type d -o -type f -links 1 \) \
     -exec chown -h "$user" {} +
+  # The folder itself comes last: a run that stopped halfway takes up the rest when it is started again.
+  [ "${#with_content[@]}" -eq 0 ] || find "${with_content[@]}" -depth -xdev -user "$(id -u)" \
+    ! -type l ! \( -type f -links +1 \) -exec chown -c -h "$user" {} +
+  [ "${#handed[@]}" -eq 0 ] || chown -c -h "$user" "${handed[@]}"
 fi
 
 echo "shared with $group; open to their owner only, left as they are: $(find "$workspace" -xdev \( "${private[@]}" \) -prune -print | wc -l)"
