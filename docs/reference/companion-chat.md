@@ -146,7 +146,9 @@ list item.
 - The owner can store, replace or remove the key and change the daily character limit. The key is write only and
   sealed with the host credential file. The limit defaults to 10,000 characters per UTC day across devices. Samples
   count too. Nous counts a piece when requesting audio, refunds explicit provider refusals and keeps the charge
-  for a cancelled request. Only one piece is requested ahead of playback. Both ends keep audio in memory.
+  for a cancelled request. The web player requests up to three pieces ahead
+  of playback, because a long sentence can take longer to make than a short one to play. Both ends keep audio in
+  memory.
 - Stop, leaving the chat, hiding the page and playing other media end playback and cancel pending work. For manual
   reading, if a piece fails the web player uses the installed voice from that piece, or from the beginning if it cannot get the remaining
   words. It never starts cloud speech as a fallback for a missing device voice.

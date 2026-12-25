@@ -389,12 +389,14 @@ describe('Deepgram playback', () => {
   it('repeats only an unpaid wait, then ends quietly at the next index', async () => {
     const live = mp3();
     live.headers.set('X-Voice-Pieces', '-1');
+    // The three pieces ahead wait together. When the reply ends after one, the first is told so and the others are refused.
+    const past = () => Response.json({ error: { code: 'BAD_VOICE_REQUEST', message: 'No.' } }, { status: 400 });
     get.mockResolvedValueOnce(live)
-      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 })).mockResolvedValueOnce(past()).mockResolvedValueOnce(past())
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const playing = aloud.start(10, []);
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(4));
-    expect(get.mock.calls.slice(1).map(([, options]) => JSON.parse(options.body).piece)).toEqual([0, 1, 1]);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(6));
+    expect(get.mock.calls.slice(1).map(([, options]) => JSON.parse(options.body).piece)).toEqual([0, 1, 2, 3, 1]);
     expect(aloud.id).toBe(10);
     audio.onended!();
     await playing;
@@ -408,32 +410,66 @@ describe('Deepgram playback', () => {
     live.headers.set('X-Voice-Pieces', '-1');
     const last = mp3();
     last.headers.set('X-Voice-Pieces', '2');
-    get.mockResolvedValueOnce(live).mockResolvedValueOnce(last);
+    get.mockResolvedValueOnce(live).mockResolvedValueOnce(last)
+      .mockResolvedValue(new Response(null, { status: 204 }));
     const playing = aloud.start(10, []);
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(5));
     audio.onended!();
     await settle();
     audio.onended!();
     await playing;
     expect(aloud.id).toBe(0);
-    expect(get).toHaveBeenCalledTimes(3);
+    expect(get).toHaveBeenCalledTimes(5);
     expect(words()).toEqual([]);
   });
 
-  it('unlocks once during the press and never fetches more than one ahead', async () => {
+  it('prepares three pieces while one plays and keeps their order when a later one is ready first', async () => {
+    const sent: Record<number, (r: Response) => void> = {};
+    const heard: string[] = [];
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL(bytes: Blob) { return 'blob:' + bytes.size; }
+      static revokeObjectURL() {}
+    });
+    audio.play.mockImplementation(async () => { if (audio.src.startsWith('blob:')) heard.push(audio.src); });
+    get.mockImplementation((_path: string, options: RequestInit) =>
+      new Promise<Response>((resolve) => { sent[JSON.parse(String(options.body)).piece] = resolve; }));
+    const piece = (n: number) => new Response('x'.repeat(n + 1), {
+      headers: { 'content-type': 'audio/mpeg', 'X-Voice-Pieces': '5' },
+    });
+    const playing = aloud.start(10, []);
+    sent[0](piece(0));
+    await vi.waitFor(() => expect(Object.keys(sent)).toEqual(['0', '1', '2', '3']));
+    sent[3](piece(3));
+    sent[2](piece(2));
+    audio.onended!();
+    await settle();
+    expect(heard).toEqual(['blob:1']);
+    sent[1](piece(1));
+    await vi.waitFor(() => expect(Object.keys(sent)).toHaveLength(5));
+    sent[4](piece(4));
+    for (let n = 2; n <= 5; n += 1) {
+      await vi.waitFor(() => expect(heard).toHaveLength(n));
+      audio.onended!();
+    }
+    await playing;
+    audio.play.mockImplementation(async () => {});
+    expect(heard).toEqual(['blob:1', 'blob:2', 'blob:3', 'blob:4', 'blob:5']);
+  });
+
+  it('unlocks once during the press and asks for each piece once', async () => {
     agent = 'Android';
     const playing = aloud.start(10, ['Hello']);
     expect(audio.play).toHaveBeenCalled();
     expect(requests).toEqual([0]);
-    await vi.waitFor(() => expect(requests).toEqual([0, 1]));
+    await vi.waitFor(() => expect(requests).toEqual([0, 1, 2]));
     expect(aloud.id).toBe(10);
     audio.onended!();
-    await vi.waitFor(() => expect(requests).toEqual([0, 1, 2]));
+    await settle();
     audio.onended!();
-    await vi.waitFor(() => expect(aloud.id).toBe(10));
     await settle();
     audio.onended!();
     await playing;
+    expect(requests).toEqual([0, 1, 2]);
     expect(aloud.id).toBe(0);
     expect(Audio).toHaveBeenCalledOnce();
     expect(words()).toEqual([]);
@@ -441,10 +477,10 @@ describe('Deepgram playback', () => {
 
   it('finishes the playing piece then uses the local voice from a failed lookahead', async () => {
     const long = 'Long sentence. '.repeat(22).trim();
-    get.mockResolvedValueOnce(mp3()).mockRejectedValueOnce(new Error())
+    get.mockResolvedValueOnce(mp3()).mockRejectedValueOnce(new Error()).mockResolvedValueOnce(mp3())
       .mockResolvedValueOnce(Response.json({ pieces: ['Already read.', long, 'Last.'] }));
     const playing = aloud.start(4, ['All the words.']);
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(4));
     expect(words()).toEqual([]);
     audio.onended!();
     await playing;
@@ -455,10 +491,10 @@ describe('Deepgram playback', () => {
   });
 
   it('ends without reading again when only the look ahead past the last piece failed', async () => {
-    get.mockResolvedValueOnce(mp3()).mockRejectedValueOnce(new Error())
+    get.mockResolvedValueOnce(mp3()).mockRejectedValueOnce(new Error()).mockResolvedValueOnce(mp3())
       .mockResolvedValueOnce(Response.json({ pieces: ['Already read.'] }));
     const playing = aloud.start(4, ['Already read.']);
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(4));
     audio.onended!();
     await playing;
     expect([words(), aloud.id, aloud.note.text]).toEqual([[], 0, '']);
@@ -480,7 +516,7 @@ describe('Deepgram playback', () => {
     second.headers.set('X-Voice-Pieces', '2');
     get.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
     const playing = aloud.start(10, ['Hello']);
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(4));
     audio.onended!();
     await settle();
     audio.onended!();

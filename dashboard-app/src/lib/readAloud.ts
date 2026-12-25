@@ -52,6 +52,9 @@ async function sound(body: object, signal: AbortSignal): Promise<Response> {
 
 type AudioPiece = { bytes: Blob; count: number };
 
+// Flux needs up to nine seconds for a long sentence, longer than a short one before it plays.
+const AHEAD = 3;
+
 // Unlock one detached element during the gesture on Safari with a moment of silent PCM.
 // A play event inside the chat would stop the reader itself.
 export class VoicePlayer {
@@ -95,9 +98,9 @@ export class VoicePlayer {
     const audio = this.audio;
     const signal = this.cancel.signal;
     const fetchNext = (piece: number) => this.fetchPiece('reply_id' in source ? { ...source, piece } : source);
-    let next = fetchNext(0);
+    const queue = [fetchNext(0)];
     while (!signal.aborted) {
-      const part = await next;
+      const part = await queue.shift();
       if (signal.aborted || !part) return;
       if (part instanceof Error) throw part;
       this.url = URL.createObjectURL(part.bytes);
@@ -106,7 +109,9 @@ export class VoicePlayer {
         this.finish = audio.onended = () => resolve();
         audio.onerror = () => reject(new Error());
         audio.play().then(() => {
-          if (!signal.aborted && this.piece + 1 < part.count) next = fetchNext(this.piece + 1);
+          while (!signal.aborted && queue.length < AHEAD && this.piece + queue.length + 1 < part.count) {
+            queue.push(fetchNext(this.piece + queue.length + 1));
+          }
         }, reject);
       });
       await played;
