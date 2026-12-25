@@ -1,4 +1,5 @@
-"""Owner chat progress. Only fixed words, durations and the runner's redacted reason leave here."""
+"""Owner chat progress. Only fixed words, the owner's name for a connected service, durations and the runner's redacted
+reason leave here."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from nous.api.chat_screens import new_run
-from nous.api.tool_classes import TOOL_CLASSES, mcp_tool_background
+from nous.api.tool_classes import TOOL_CLASSES, mcp_tool_background, mcp_tool_identity
 from nous.api.tool_loading import LOADER_NAME
 from nous.tool_names import CHANGED_TOOLS
 
@@ -45,10 +46,23 @@ def tool_kind(name: str) -> str:
     return "service" if name.startswith("mcp__") else _KINDS.get(name, "other")
 
 
+def service_name(name: str) -> str | None:
+    """The owner's name for the service that registered this tool. The tool's own name, which the model may have
+    invented, is only looked up and never read for it."""
+    identity = mcp_tool_identity(name)
+    return identity.server_name or None if identity else None
+
+
+def _label(kind: str, service: str | None, running: bool) -> str:
+    if service:
+        return f"{'Using' if running else 'Used'} {service}"
+    return _WORDS[kind][0 if running else 1]
+
+
 def card_step(name: str) -> dict[str, str]:
-    """Only fixed words may leave the dispatcher for a card, even for a connected tool."""
+    """Only fixed words and the owner's name for a connected service may leave the dispatcher for a card."""
     kind = tool_kind(name)
-    return {"kind": kind, "label": "Nous is working" if kind == "other" else _WORDS[kind][0]}
+    return {"kind": kind, "label": "Nous is working" if kind == "other" else _label(kind, service_name(name), True)}
 
 
 def activity_name(name: str) -> str:
@@ -62,6 +76,7 @@ def activity_name(name: str) -> str:
 class _Step:
     kind: str
     start: float
+    service: str | None = None  # the owner's name for it, only with the kind "service"
     detail: str | None = None
     state: str = "running"
     seconds: float = 0
@@ -70,7 +85,7 @@ class _Step:
 
     def show(self, now: float) -> dict[str, Any]:
         running = self.state == "running"
-        label = _WORDS[self.kind][0 if running else 1]
+        label = _label(self.kind, self.service, running)
         if self.count > 1:
             label += f", {self.count} times"
         return {
@@ -96,9 +111,9 @@ class Steps:
     def running(self) -> _Step | None:
         return self.items[-1] if self.items and self.items[-1].state == "running" else None
 
-    def _open(self, kind: str, now: float) -> None:
+    def _open(self, kind: str, now: float, service: str | None = None) -> None:
         if len(self.items) < _LIMIT:
-            self.items.append(_Step(kind, now))
+            self.items.append(_Step(kind, now, service))
 
     def _close(self, now: float, state: str = "done") -> None:
         step = self.running
@@ -111,7 +126,7 @@ class Steps:
                 self.items.pop()
         elif len(self.items) > 1 and state == "done":
             previous = self.items[-2]
-            if previous.kind == step.kind and previous.state == "done":
+            if (previous.kind, previous.service, previous.state) == (step.kind, step.service, "done"):
                 previous.seconds += step.seconds
                 previous.count += 1
                 previous.detail = step.detail
@@ -144,17 +159,17 @@ class Steps:
             return True
 
         name = event.tool_name
-        kind = tool_kind(name)
+        kind, service = tool_kind(name), service_name(name)
         if thinking:
             self._close(now)
         elif active:
             # All starts of a model answer can precede its first execution. Keep just the first.
             if event.type == "tool_start":
                 return False
-            if active.kind != kind:
+            if (active.kind, active.service) != (kind, service):
                 self.items.pop()  # the resolved alias supersedes the provisional line
         if not self.running:
-            self._open(kind, now)
+            self._open(kind, now, service)
         if self.running and reason:
             self.running.detail = reason if len(reason) <= 120 else reason[:121].rpartition(" ")[0] or None
         return bool(self.running)
@@ -184,7 +199,7 @@ class Steps:
         if not step or step.kind != "service":
             return run
         # Screens.begin is reached only for calls that may show the computer in this turn.
-        step.kind = "computer"
+        step.kind, step.service = "computer", None
         for item in reversed(self.items):
             if item.kind not in ("think", "computer"):
                 break
@@ -221,5 +236,8 @@ def interrupted(steps: dict[str, Any] | None) -> dict[str, Any] | None:
             if not steps["items"]:
                 return None
         else:
-            last.update(state="stopped", label=_WORDS[last["kind"]][1])
+            label = _WORDS[last["kind"]][1]
+            if last["kind"] == "service":  # the saved label is all that still has the service's name
+                label = "Used" + last["label"].removeprefix("Using")
+            last.update(state="stopped", label=label)
     return steps
