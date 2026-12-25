@@ -2684,7 +2684,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
         """Register a skill from a URL, local path, or raw markdown.
 
         Args:
-            source: URL, local file path, or 'inline' for raw content
+            source: URL, path of a file in the workspace, or 'inline' for raw content
             content: Raw SKILL.md markdown when source is 'inline'
 
         Returns:
@@ -2712,15 +2712,18 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
                     return _tool_error(f"Error: {source} returned HTTP {resp.status_code}")
                 markdown = resp.text
             else:
-                # Local file path
-                import os
+                # A file of the workspace
+                from nous.api.builtin_tools import open_workspace_file
+                from nous.team_task import PathRefused
 
-                workspace = settings.workspace_dir if settings else "."
-                path = os.path.join(workspace, source) if not os.path.isabs(source) else source
-                if not os.path.exists(path):
-                    return _tool_error(f"Error: file not found: {path}")
-                with open(path, encoding="utf-8") as f:
-                    markdown = f.read()
+                try:
+                    with open_workspace_file(source, settings.workspace_dir if settings else ".") as f:
+                        data = f.read(_SKILL_FETCH_MAX_BYTES + 1)
+                except PathRefused as e:
+                    return _tool_error(f"Error: skill file {e}: {source}")
+                if len(data) > _SKILL_FETCH_MAX_BYTES:
+                    return _tool_error(f"Error: skill file is over {_SKILL_FETCH_MAX_BYTES:,} bytes: {source}")
+                markdown = data.decode("utf-8").replace("\r\n", "\n")
 
             # 2. Parse
             manifest = _skill_parser.parse(markdown, source_hint=source)
@@ -3388,7 +3391,7 @@ _LEARN_SKILL_SCHEMA: dict[str, Any] = {
     "properties": {
         "source": {
             "type": "string",
-            "description": ("URL (https://...), local file path relative to workspace, or 'inline' for raw content"),
+            "description": ("URL (https://...), path of a file in the workspace, or 'inline' for raw content"),
         },
         "content": {
             "type": "string",

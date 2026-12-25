@@ -12,6 +12,7 @@ import pytest_asyncio
 
 from nous.cancel_provenance import dag_postmortem, record
 from nous.config import Settings
+from nous.dag._workspace import compute_workspace_path
 from nous.dag.orchestrator import CheckResult, DAGOrchestrator
 from nous.dag.schemas import (
     DAGCreateRequest,
@@ -1104,6 +1105,39 @@ class TestDAGEdgeCases:
         task_arg = call_kwargs.kwargs.get("task", "") if call_kwargs.kwargs else ""
         assert "KEY_FINDING_XYZ" in task_arg
         assert "Context from prior steps" in task_arg
+
+    @pytest.mark.asyncio
+    async def test_the_next_step_is_told_that_a_result_file_was_not_read(
+        self, store, orchestrator, subtask_mgr, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(orchestrator, "_settings", Settings(dag_workspace_root=tmp_path))
+        orchestrator._run_completion_check = AsyncMock(return_value=CheckResult("success"))
+        dag = await store.create(
+            DAGCreateRequest(
+                name="refused-result",
+                nodes=[
+                    DAGNodeSpec(name="make", type=DAGNodeType.subtask, instructions="Make it", completion_check="true"),
+                    DAGNodeSpec(name="use", type=DAGNodeType.subtask, instructions="Use it"),
+                ],
+                edges=[DAGEdgeSpec(from_node="make", to_node="use", edge_type="context_flow")],
+            )
+        )
+        await orchestrator.start_dag(dag.id)
+        folder = compute_workspace_path(dag.id, "make", tmp_path)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "result").write_text("x" * (1024 * 1024 + 1))
+        make = next(n for n in (await store.get_dag(dag.id)).nodes if n.name == "make")
+        subtask_mgr.get.return_value = SimpleNamespace(
+            id=make.subtask_id, status="completed", result="LAST_WORDS", error=None
+        )
+        subtask_mgr.create.reset_mock()
+        for _ in range(3):
+            await orchestrator.tick()
+
+        make = next(n for n in (await store.get_dag(dag.id)).nodes if n.name == "make")
+        assert make.status == "completed"
+        task = subtask_mgr.create.call_args.kwargs["task"]
+        assert "The result file of this step was not read: it is over 1,048,576 bytes.\n\nLAST_WORDS" in task
 
     @pytest.mark.asyncio
     async def test_start_dag_not_found_raises(self, store, orchestrator):

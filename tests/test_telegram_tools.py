@@ -33,11 +33,13 @@ def tmp_svg(tmp_path):
 
 
 @pytest.fixture
-def mock_settings():
+def mock_settings(tmp_path):
     """Create mock settings with Telegram config."""
     s = MagicMock()
     s.telegram_bot_token = "test-bot-token"
     s.telegram_chat_id = "12345"
+    s.workspace_dir = str(tmp_path)
+    s.attachments_dir = ""
     return s
 
 
@@ -76,27 +78,23 @@ def test_detect_no_extension_is_document():
 
 # --- Size validation ---
 
-def test_validate_size_ok(tmp_png):
+def test_validate_size_ok():
     from nous.api.telegram_tools import _validate_file_size
-    ok, msg = _validate_file_size(tmp_png)
+    ok, msg = _validate_file_size("chart.png", 108)
     assert ok is True
     assert msg == ""
 
 
-def test_validate_size_too_large(tmp_path):
+def test_validate_size_too_large():
     from nous.api.telegram_tools import _validate_file_size
-    big = tmp_path / "huge.bin"
-    big.write_bytes(b"\x00" * (50 * 1024 * 1024 + 1))
-    ok, msg = _validate_file_size(str(big))
+    ok, msg = _validate_file_size("huge.bin", 50 * 1024 * 1024 + 1)
     assert ok is False
     assert "50MB" in msg
 
 
-def test_validate_size_photo_downgrade(tmp_path):
+def test_validate_size_photo_downgrade():
     from nous.api.telegram_tools import _validate_file_size
-    big_img = tmp_path / "big.png"
-    big_img.write_bytes(b"\x00" * (10 * 1024 * 1024 + 1))
-    ok, msg = _validate_file_size(str(big_img))
+    ok, msg = _validate_file_size("big.png", 10 * 1024 * 1024 + 1)
     assert ok is True
     assert "document" in msg.lower()
 

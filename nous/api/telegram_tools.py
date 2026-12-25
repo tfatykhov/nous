@@ -3,29 +3,26 @@
 from __future__ import annotations
 
 import asyncio
-import tempfile
 import logging
 import os
+import tempfile
 from collections.abc import Callable
 from typing import Any
 
 import httpx
 
 from nous.api import telegram_delivery
+from nous.api.builtin_tools import open_workspace_file, remove_workspace_file
 from nous.api.call_outcome import CallOutcome, TelegramDelivery, current_outcome
 from nous.api.execution_context import ChatDelivery
 from nous.api.tools import _tool_error
 from nous.api.video_inspection import VideoRefused, inspect_video
 from nous.cognitive.execution_ledger import CHAT_FILE_SHOWN
 from nous.config import Settings
+from nous.team_task import PathRefused
 
 logger = logging.getLogger(__name__)
 
-
-def _read_bytes(path: str, limit: int = -1) -> bytes:
-    """Read a file's bytes (run off-loop via asyncio.to_thread — AS-6)."""
-    with open(path, "rb") as f:
-        return f.read(limit)
 
 # Telegram Bot API base URL
 _TG_API = "https://api.telegram.org/bot{token}/{method}"
@@ -50,27 +47,30 @@ def _detect_send_method(file_path: str) -> str:
     return "sendDocument"
 
 
-def _validate_file_size(file_path: str) -> tuple[bool, str]:
-    """Validate file size against Telegram limits.
+def _validate_file_size(file_path: str, size: int) -> tuple[bool, str]:
+    """Validate a file's size against the limits.
 
     Returns (ok, message). If ok=True but message is non-empty,
     it's a warning (e.g., photo will be sent as document).
     """
-    size = os.path.getsize(file_path)
     if size > _MAX_FILE_SIZE:
-        return False, f"File too large ({size / 1024 / 1024:.1f}MB). Telegram limit is 50MB."
+        return False, f"File too large ({size / 1024 / 1024:.1f}MB). The limit is 50MB."
     if size > _MAX_PHOTO_SIZE and _detect_send_method(file_path) == "sendPhoto":
         return True, f"Photo is {size / 1024 / 1024:.1f}MB (>10MB). Will send as document instead."
     return True, ""
 
 
-def _file_problem(args: dict[str, Any]) -> str | None:
-    """Why send_file could not send the file these arguments name, read without sending; None when it could."""
-    file_path = args.get("file_path")
-    if not isinstance(file_path, str) or not os.path.isfile(file_path):
-        return f"File not found: {file_path}"
-    ok, message = _validate_file_size(file_path)
-    return None if ok else message
+def _load(file_path: str, settings: Settings, *, read: bool = True) -> tuple[bytes, str | None, str]:
+    """(content, None, size note) of the file to send, or (b"", why it cannot be sent, ""). Blocking."""
+    try:
+        with open_workspace_file(file_path, settings.workspace_dir, settings.attachments_dir) as f:
+            ok, note = _validate_file_size(file_path, os.fstat(f.fileno()).st_size)
+            content = f.read(_MAX_FILE_SIZE + 1) if ok and read else b""
+    except PathRefused as e:
+        return b"", f"File {e}: {file_path}", ""
+    if len(content) > _MAX_FILE_SIZE:  # it grew since its size was read
+        ok, note = _validate_file_size(file_path, len(content))
+    return (content, None, note) if ok else (b"", note, "")
 
 
 def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
@@ -97,7 +97,7 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         """Attach a file to the app reply, or use Telegram's sendPhoto or sendDocument.
 
         Args:
-            file_path: Path to the file to send.
+            file_path: The file to send: in the workspace, a relative path starts there.
             caption: Optional caption for the file.
             chat_id: Telegram chat ID. Defaults to NOUS_TELEGRAM_CHAT_ID.
             cleanup: If True, delete the file after successful send.
@@ -146,20 +146,13 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         if step_id is not None:
             return _error("A delivery step requires its authorized goal session.")
 
-        # Validate file exists
-        if not os.path.isfile(file_path):
-            return _error(f"File not found: {file_path}")
-
-        # Validate size
-        ok, size_msg = _validate_file_size(file_path)
-        if not ok:
-            return _error("File too large. The limit is 50MB." if local else size_msg)
+        # AS-6: off the event loop, so a large or slow file doesn't block it.
+        content, problem, size_msg = await asyncio.to_thread(_load, file_path, settings)
+        if problem:
+            return _error(problem)
 
         if local:
             try:
-                content = await asyncio.to_thread(_read_bytes, file_path, _MAX_FILE_SIZE + 1)
-                if len(content) > _MAX_FILE_SIZE:
-                    return _error("File too large. The limit is 50MB.")
                 kept = await _chat_delivery.save(os.path.basename(file_path), content, caption)
             except Exception as exc:
                 logger.warning("Cannot attach a chat file (%s)", type(exc).__name__)
@@ -169,7 +162,7 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
             if outcome is not None:
                 outcome.external_ref = f"chat:{kept}"
             if cleanup:
-                _cleanup(file_path)
+                _cleanup(file_path, settings)
             return _ok(CHAT_FILE_SHOWN)
 
         # Determine send method
@@ -183,21 +176,14 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         url = _TG_API.format(token=token, method=method)
 
         # Harness Phase 2b: what REACHED Telegram decides the outcome. Before
-        # the request leaves (the file read, a connection or pool that never
-        # opened) a failure is definite -- it frees the send's idempotency key.
-        # Once it may have arrived, a failure is uncertain -- it holds the key,
-        # so a retry never sends twice.
-        try:
-            # AS-6: read off the event loop so a large/slow file doesn't block it.
-            content = await asyncio.to_thread(_read_bytes, file_path)
-            files = {file_key: (os.path.basename(file_path), content)}
-            data: dict[str, str] = {"chat_id": target_chat}
-            if caption:
-                data["caption"] = caption
-        except Exception as e:
-            logger.error("Unexpected error sending file %s: %s", file_path, type(e).__name__)
-            return _error(f"Failed to send file: {type(e).__name__}")
-
+        # the request leaves (a connection or pool that never opened) a
+        # failure is definite -- it frees the send's idempotency key. Once it
+        # may have arrived, a failure is uncertain -- it holds the key, so a
+        # retry never sends twice.
+        files = {file_key: (os.path.basename(file_path), content)}
+        data: dict[str, str] = {"chat_id": target_chat}
+        if caption:
+            data["caption"] = caption
         try:
             response = await http_client.post(url, files=files, data=data)
         except _NEVER_SENT as e:
@@ -235,7 +221,7 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
                 except Exception as exc:
                     logger.warning("Cannot keep a delivered file (%s)", type(exc).__name__)
             if cleanup and copied:
-                _cleanup(file_path)
+                _cleanup(file_path, settings)
             warning = f" (Note: {size_msg})" if size_msg else ""
             return _ok(
                 f"File sent successfully: {filename} via {method} to chat {target_chat}.{warning}"
@@ -253,10 +239,10 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
     return send_file
 
 
-def _cleanup(file_path: str) -> None:
+def _cleanup(file_path: str, settings: Settings) -> None:
     try:
-        os.remove(file_path)
-    except OSError:
+        remove_workspace_file(file_path, settings.workspace_dir, settings.attachments_dir)
+    except (OSError, PathRefused):
         logger.warning("Failed to clean up file: %s", file_path)
 
 
@@ -426,7 +412,7 @@ _SEND_FILE_SCHEMA = {
         },
         "file_path": {
             "type": "string",
-            "description": "Absolute path to the file to send.",
+            "description": "Absolute path to the file to send, in the workspace.",
         },
         "caption": {
             "type": "string",
@@ -458,4 +444,9 @@ def register_telegram_tools(
     """Keep the normal dispatcher and policy path even for a tokenless app."""
     dispatcher.chat_file_only = not settings.telegram_bot_token
     handler = create_send_file_tool(settings, http_client)
-    dispatcher.register("send_file", handler, _SEND_FILE_SCHEMA, dry_check=_file_problem)
+
+    def file_problem(args: dict[str, Any]) -> str | None:
+        """Why send_file could not send the file these arguments name, read without sending; None when it could."""
+        return _load(str(args.get("file_path") or ""), settings, read=False)[1]
+
+    dispatcher.register("send_file", handler, _SEND_FILE_SCHEMA, dry_check=file_problem)
