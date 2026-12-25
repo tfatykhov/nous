@@ -555,12 +555,10 @@ class ConnectScreensTest {
         var size by mutableStateOf(1f)
         rule.setContent { DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(size)) { CompanionApp(graph, route) { route = it } } }
         fun under(below: String, above: String) = bounds(below).top >= bounds(above).bottom
-        val pairs = listOf("nous.example.ts.net" to "Address of Nous", "Send a test" to "On when Nous needs you", "Open web companion" to "Connection details")
+        val pairs = listOf("nous.example.ts.net" to "Address of Nous", "Send a test" to "On when Nous needs you", "Opens the browser" to "Web companion")
         for ((right, left) in pairs) assertTrue("$right beside $left", bounds(right).left >= bounds(left).right && !under(right, left))
         rule.runOnIdle { size = 2f }
         for ((right, left) in pairs) assertTrue("$right under $left", under(right, left))
-        val wide = listOf("Connection details", "Open web companion").map { button(it).getUnclippedBoundsInRoot().width }
-        assertEquals("as wide as the page", listOf(358f, 358f), wide.map { it.value })
         rule.onNodeWithText("Version", substring = true).performScrollTo().assertIsDisplayed()
     }
 
@@ -671,6 +669,6 @@ class ConnectScreensTest {
         rule.runOnIdle { route = Route.Inbox; graph.engine.connect() }
         waitForText("Can't reach Nous")
         rule.runOnIdle { graph.engine.stop() }   // no retry under the picture
-        assertReadable("Not connected")
+        assertReadable("Offline")
     }
 }

@@ -20,8 +20,8 @@ from nous.cognitive.bash_side_effect import command_runs as _command_runs
 from nous.cognitive.bash_side_effect import command_string as _command_string
 from nous.cognitive.bash_side_effect import exec_target as _exec_target
 from nous.cognitive.bash_side_effect import simple_commands as _simple_commands
-
 from nous.resource_link_privacy import diagnostic_copy
+from nous.security.secrets import RunPattern
 
 logger = logging.getLogger(__name__)
 
@@ -555,14 +555,17 @@ def classify_ingress(tool_name: str, tool_input: dict[str, Any] | None = None) -
     return cls.ingress if cls is not None else "none"
 
 
-_REDACT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"[A-Z_]{2,}=\S+"), "[REDACTED_ENV]"),
+_MYSQL = r"\b(?:mysql|mysqldump|mysqladmin|mariadb)\b"
+_REDACT_PATTERNS: list[tuple[re.Pattern[str] | RunPattern, str]] = [
+    (re.compile(r"(?<![A-Z_])[A-Z_]{2,}=\S+"), "[REDACTED_ENV]"),
     (re.compile(r"Bearer\s+\S+", re.IGNORECASE), "Bearer [REDACTED]"),
     # user:password@host - the password may itself contain '@', so match to the LAST '@'
-    (re.compile(r"://[^/\s:@]+:\S+@"), "://[REDACTED]@"),
+    # With no final @, a later user in the same non-space run cannot match either.
+    (RunPattern(r"://[^/\s:@]+:\S+@", r"://[^/\s:@]+:\S*"), "://[REDACTED]@"),
     (re.compile(r"(-u\s+)[^\s:]+:\S+"), r"\1[REDACTED]"),
     # -p<password> only for tools that take it that way (not find -path, cp -pr, ssh -p 22)
-    (re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^|;&]*?\s-p)(?!\s)\S+"), r"\1[REDACTED]"),
+    # All starts up to the command separator share the same password option.
+    (RunPattern(rf"({_MYSQL}[^|;&]*?\s-p)(?!\s)\S+", rf"{_MYSQL}[^|;&]*"), r"\1[REDACTED]"),
     (re.compile(r"(\bsshpass\s+-p\s*)\S+"), r"\1[REDACTED]"),
     (re.compile(r"(--(?:password|passwd|api-key|api_key|token|secret)[=\s])\S+", re.IGNORECASE),
      r"\1[REDACTED]"),
@@ -589,14 +592,17 @@ def redact_text(text: str) -> str:
 # stored as written. Each is a format that identifies itself (a provider key
 # prefix, a JWT, a credential label) or a blob that no prose or path looks like.
 _B64 = "A-Za-z0-9+/_"
-_ERROR_REDACT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+_TOKEN_LABEL = r"(?<![A-Za-z0-9])token['\"]?\s*:\s*"
+_BARE_CHAR = r"[^\s'\",;&)}\]]"
+_ERROR_REDACT_PATTERNS: list[tuple[re.Pattern[str] | RunPattern, str]] = [
     (re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{20,}"), "[REDACTED_KEY]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}"), "[REDACTED_KEY]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}"), "[REDACTED_KEY]"),
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "[REDACTED_KEY]"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}"), "[REDACTED_KEY]"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), "[REDACTED_JWT]"),
+    (RunPattern(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", r"\beyJ[A-Za-z0-9_-]*"),
+     "[REDACTED_JWT]"),
     # No \b before the digits: a bot-token URL is `.../bot<digits>:<token>`.
     (re.compile(r"(?<!\d)\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"), "[REDACTED_BOT_TOKEN]"),
     # A bare `Basic <b64>`: the value must look encoded, so "Basic authentication" survives.
@@ -613,10 +619,13 @@ _ERROR_REDACT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
      r"\1[REDACTED]"),
     # A bare `token:` is the label most likely to be prose ("token: expired"),
     # so its value must hold a digit.
-    (re.compile(
-        r"(?<![A-Za-z0-9])(token['\"]?\s*:\s*)(?:'(?=[^']*\d)[^']*'|\"(?=[^\"]*\d)[^\"]*\""
-        r"|(?=[^\s'\",;&)}\]]*\d)[^\s'\",;&)}\]]{6,})", re.IGNORECASE),
-     r"\1[REDACTED]"),
+    # A failed unquoted run has no digit. Leave its final six characters for a
+    # possible "token:" whose value starts after the space or quote ending this run.
+    (RunPattern(
+        rf"({_TOKEN_LABEL})(?:'(?=[^']*\d)[^']*'|\"(?=[^\"]*\d)[^\"]*\""
+        rf"|(?={_BARE_CHAR}*\d){_BARE_CHAR}{{6,}})",
+        rf"{_TOKEN_LABEL}{_BARE_CHAR}*(?={_BARE_CHAR}{{6}})",
+        re.IGNORECASE), r"\1[REDACTED]"),
     # https://<long token>@host (redact_text covers user:password@)
     (re.compile(r"(://)[A-Za-z0-9_.~%-]{20,}@"), r"\1[REDACTED]@"),
     (re.compile(r"([?&](?:key|sig|signature|auth|x-amz-signature|x-amz-credential)=)[^&\s'\"]+", re.IGNORECASE),

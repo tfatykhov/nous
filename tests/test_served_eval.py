@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,12 @@ from nous_eval.served import cli, compare, db, inputs, judge, pin, score, settin
 # ---------------------------------------------------------------------------
 # A fake judge: an item is relevant iff it shares a word of 6+ letters with the query
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unthrottled_judge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the judge pipeline, with no interval between calls to the in-process fake."""
+    monkeypatch.setattr(cli, "judge_units", partial(cli.judge_units, min_interval_s=0.0))
 
 
 def _words(text: str) -> set[str]:
@@ -837,6 +844,7 @@ async def _seed_corpus(agent: str) -> dict[str, str]:
 
 
 @pytest.mark.postgres_only
+@pytest.mark.usefixtures("unthrottled_judge")
 async def test_offline_smoke_both_entry_points(tmp_path: Path, db, monkeypatch: pytest.MonkeyPatch) -> None:
     from conftest import MockEmbeddingProvider
 
@@ -1753,6 +1761,7 @@ def test_read_order_check_is_none_when_nothing_printed_an_id() -> None:
 
 
 @pytest.mark.parametrize("check", ["read_order_mismatches", "text_unmatched", "output_mismatches"])
+@pytest.mark.usefixtures("unthrottled_judge")
 async def test_judge_refuses_a_run_whose_read_order_checks_failed(tmp_path: Path, check: str) -> None:
     rows = _arm_rows(12)
     run = _write_run(tmp_path, "r", rows)

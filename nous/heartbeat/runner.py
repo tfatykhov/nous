@@ -38,7 +38,15 @@ from nous.heartbeat.dynamic import (
     render_findings,
 )
 from nous.heartbeat.finding_store import FindingStore
-from nous.heartbeat.plain_words import open_findings_message, urgent_message
+from nous.heartbeat.plain_words import (
+    check_label,
+    failed_follow_up,
+    open_findings_message,
+    sentence,
+    shorten,
+    stuck_workflows,
+    urgent_message,
+)
 from nous.heartbeat.quiet_hours import in_quiet_hours
 from nous.heartbeat.registry import BaseCheck, CheckRegistry
 from nous.heartbeat.schemas import CheckResult, Finding, FindingAction, HeartbeatResult, SuppressionReport
@@ -56,7 +64,7 @@ _ESCALATION_LADDER: dict[str, str] = {"low": "normal", "normal": "high", "high":
 # threshold, not proof: a tick is as slow as the slowest thing it awaits.
 _DAG_STALL_TIMEOUTS = 3
 
-# Telegram rejects a text over 4096 characters (nous/dag/delivery.py cuts at the same length).
+# Telegram rejects a text over 4096 characters: the tests hold the overdue watcher's messages to this.
 _TELEGRAM_MAX_CHARS = 3900
 
 
@@ -593,8 +601,9 @@ class HeartbeatRunner:
         # Nothing reads a CRITICAL line, so a person is told as well. The
         # sender returns at once when Telegram is not configured, and it only
         # logs a send that fails or that Telegram rejects; the line above has
-        # the text in full.
-        await self._send_telegram(f"[Heartbeat] {reason}"[:_TELEGRAM_MAX_CHARS], title="Workflow stalled")
+        # the details. Its key comes from them: a second stall is a new entry.
+        title, text = stuck_workflows(pending_for)
+        await self._send_telegram(text, title=title, source_key=check_key(reason))
         if self.dag_stall_action is not None:
             self.dag_stall_action(reason)
 
@@ -1097,7 +1106,7 @@ class HeartbeatRunner:
                     ]
                     if ack_items:
                         title, text = open_findings_message(check_name, [t.finding for t in ack_items])
-                        await self._send_telegram(text, title=title)
+                        await self._send_telegram(text, title=title, source_key=f"{check_key(text)}:{check_name}")
 
             findings = routed_findings
 
@@ -1332,10 +1341,10 @@ class HeartbeatRunner:
                 session_id = f"dynamic-callback-{check.name}-{uuid4().hex[:8]}"
 
         # Layer 2: Both attempts failed — send Telegram notification
-        await self._send_telegram(
-            f"[Heartbeat] Callback failed for check '{check.name}' — manual follow-up needed",
-            title=f"Check failed: {check.name}",
-        )
+        title = shorten(f"Check failed: {check_label(check.name)}")
+        text = failed_follow_up(check.name)
+        # Two checks can read alike ("gate_watch" and "gate-watch"): each keeps an entry of its own.
+        await self._send_telegram(text, title=title, source_key=f"{check_key(text)}:{check.check_id}")
 
         # Layer 3: Create warning Finding
         failure_finding = Finding(
@@ -1387,25 +1396,25 @@ class HeartbeatRunner:
         # Group by check_name
         by_check: dict[str, list] = {}
         for item in items:
-            by_check.setdefault(item.finding.check_name, []).append(item)
+            by_check.setdefault(item.finding.check_name or item.finding.source, []).append(item)
 
-        lines = [f"[Heartbeat] Daily digest ({len(items)} tracked findings):"]
+        noun = "finding" if len(items) == 1 else "findings"
+        lines = [f"Daily digest ({len(items)} {noun})"]
         for check_name, check_items in sorted(by_check.items()):
-            lines.append(f"\n{check_name} ({len(check_items)}):")
-            for item in check_items[:5]:  # cap per check
-                # Mark items near escalation with arrow
-                near_escalation = ""
+            lines.append(f"\n{check_label(check_name)} ({len(check_items)})")
+            for item in check_items[:5]:
+                urgency = item.finding.urgency
+                seen = "Seen once" if item.seen_count == 1 else f"Seen {item.seen_count} times"
+                message = shorten(sentence(item.finding))
+                stop = "" if message.endswith((".", "?", "!", "…")) else "."
+                lines.append(f"{urgency.capitalize()} priority. {message}{stop} {seen}.")
                 if item.first_seen is not None:
                     age_h = (datetime.now(UTC) - item.first_seen).total_seconds() / 3600
-                    urgency = item.finding.urgency
                     threshold = {"low": 72, "normal": 24, "high": 12}.get(urgency, 24)
                     if age_h >= threshold * 0.75:
-                        near_escalation = " \u2b06\ufe0f"
-                lines.append(
-                    f"  - [{item.finding.urgency}] {item.finding.summary[:60]} (x{item.seen_count}){near_escalation}"
-                )
+                        lines[-1] += " Due for review soon."
             if len(check_items) > 5:
-                lines.append(f"  ... and {len(check_items) - 5} more")
+                lines.append(f"And {len(check_items) - 5} more")
 
         await self._send_telegram("\n".join(lines), title="Daily digest", kind="report")
         logger.info("F034.1: Sent daily digest with %d findings", len(items))

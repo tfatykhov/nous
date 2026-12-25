@@ -146,7 +146,10 @@ async def test_a_root_not_on_the_card_is_refused_and_nothing_is_called(context):
     runner.cancel_root.assert_not_awaited()
 
 
-@pytest.mark.parametrize("key", [None, "", proposal_key(uuid.uuid4()), "intention:active:extra", "dag-approval:x"])
+@pytest.mark.parametrize(
+    "key",
+    [None, "", pytest.param(proposal_key(uuid.uuid4()), id="proposal"), "intention:active:extra", "dag-approval:x"],
+)
 async def test_a_card_without_the_active_key_refuses_the_verb(key):
     runner = _runner()
     router = _router(runner)

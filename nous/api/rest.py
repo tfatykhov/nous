@@ -158,7 +158,8 @@ def create_app(
     companion = CompanionProof(settings, owner_guard)
     # F127: the owner's one chat. The components are lazy proxies here, so nothing of them is read while building.
     owner_chat = OwnerChat(
-        database=database, settings=settings, runner=runner, guard=owner_guard, surfaces=surface_service
+        database=database, settings=settings, runner=runner, guard=owner_guard, surfaces=surface_service,
+        push=push_service,
     )
 
     def _context_view() -> Any | None:

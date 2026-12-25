@@ -1,0 +1,44 @@
+{
+  "comment": "Next steps of a reply: what the server takes out of the text, and what a client gets with next=1.",
+  "texts": [
+    {"text": "Done.\n\n[[next: Set a monitor for new updates]]\n[[next: Show it as a table]]", "shown": "Done.", "steps": ["Set a monitor for new updates", "Show it as a table"]},
+    {"text": "Fertig.\n[[next: Zeig mir die Preise]]\n\n", "shown": "Fertig.", "steps": ["Zeig mir die Preise"]},
+    {"text": "Done.\n[[next: One]]\n[[next: Two]]\n[[next: Three]]", "shown": "Done.", "steps": ["One", "Two"]},
+    {"text": "Done.\n[[next: Again]]\n[[next: Again]]", "shown": "Done.", "steps": ["Again"]},
+    {"text": "```\ncode\n```\n[[next: Run it]]", "shown": "```\ncode\n```", "steps": ["Run it"]},
+    {"text": "```npm i```\n[[next: Run it]]", "shown": "```npm i```", "steps": ["Run it"]},
+    {"text": "| A | B |\n|---|---|\n| 1 | 2 |\n\n[[next: Sort it by B]]", "shown": "| A | B |\n|---|---|\n| 1 | 2 |", "steps": ["Sort it by B"]},
+
+    {"text": "Done.\n[[next: Cut off he", "shown": "Done.", "steps": []},
+    {"text": "Done.\n[[ne", "shown": "Done.", "steps": []},
+    {"text": "Done.\n[[next: Whole]]\n[[next: Cut", "shown": "Done.", "steps": ["Whole"]},
+    {"text": "Done.\n[[next: One [[next: Two]] ]]", "shown": "Done.", "steps": []},
+    {"text": "Done.\n[[next: Search for this year's PostgreSQL releases]]", "shown": "Done.", "steps": ["Search for this year's PostgreSQL releases"]},
+    {"text": "Done.\n[[next: Compare every plan of the garden in one table and keep it on]]", "shown": "Done.", "steps": ["Compare every plan of the garden in one table and keep it on"]},
+    {"text": "Done.\n[[next: Compare every plan of the garden in one table and keep it one]]", "shown": "Done.", "steps": []},
+    {"text": "Done.\n[[next: Open example.com]]\n[[next: /new]]\n[[next: 42]]\n[[next: ]]", "shown": "Done.", "steps": []},
+    {"text": "Done.\n[[next: Write to a@example.com]]\n[[next: Open https://example.com]]", "shown": "Done.", "steps": []},
+
+    {"text": "Steps look like this:\n\n```\n[[next: Do it]]\n```\n\nThat is all.", "shown": "Steps look like this:\n\n```\n[[next: Do it]]\n```\n\nThat is all.", "steps": []},
+    {"text": "```\n[[next: Do it]]\n```", "shown": "```\n[[next: Do it]]\n```", "steps": []},
+    {"text": "I write `[[next: Do it]]` at the end.", "shown": "I write `[[next: Do it]]` at the end.", "steps": []},
+    {"text": "> [[next: Do it]]", "shown": "> [[next: Do it]]", "steps": []},
+    {"text": "First.\n[[next: Do it]]\nThen more.", "shown": "First.\n[[next: Do it]]\nThen more.", "steps": []},
+    {"text": "See [the list](https://example.com/a)", "shown": "See [the list](https://example.com/a)", "steps": []},
+    {"text": "- [ ] water\n- [x] soil", "shown": "- [ ] water\n- [x] soil", "steps": []},
+    {"text": "It ends with [", "shown": "It ends with [", "steps": []}
+  ],
+  "message": {
+    "id": 12,
+    "role": "assistant",
+    "origin": "companion",
+    "status": "done",
+    "session_id": "s1",
+    "client_id": null,
+    "created_at": "2030-01-02T10:00:00+00:00",
+    "parts": [{"type": "text", "text": "Two updates came out this week."}],
+    "steps": null,
+    "next": ["Set a monitor for new updates", "Show it as a table"]
+  },
+  "press": {"next": {"message": 12, "text": "Set a monitor for new updates"}}
+}

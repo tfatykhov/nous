@@ -1692,9 +1692,8 @@ class TestOnCompleteExecution:
 
         runner._send_telegram.assert_called_once()
         telegram_text = runner._send_telegram.call_args[0][0]
-        assert "fail_check" in telegram_text
-        assert "Callback failed" in telegram_text
-        assert runner._send_telegram.await_args.kwargs["title"] == "Check failed: fail_check"
+        assert telegram_text == "The follow-up for Fail check failed twice. Please check it."
+        assert runner._send_telegram.await_args.kwargs["title"] == "Check failed: Fail check"
 
     @pytest.mark.asyncio
     async def test_execute_callback_both_fail_finding(self):

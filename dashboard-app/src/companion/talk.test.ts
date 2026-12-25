@@ -248,8 +248,8 @@ describe('reading', () => {
     const s = new Server();
     const c = start(s);
     await until(() => c.status === 'live' && s.waiting.length === 1);
-    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1'], ['files', '1'], ['views', '1'], ['updates', '1'], ['cards', '1'], ['media', '1']]);
-    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1' && q.get('updates') === '1' && q.get('cards') === '1' && q.get('media') === '1')).toBe(true);
+    expect([...s.reads[0].entries()]).toEqual([['tables', '1'], ['charts', '1'], ['files', '1'], ['views', '1'], ['updates', '1'], ['cards', '1'], ['media', '1'], ['next', '1']]);
+    expect(s.reads.every((q) => q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1' && q.get('views') === '1' && q.get('updates') === '1' && q.get('cards') === '1' && q.get('media') === '1' && q.get('next') === '1')).toBe(true);
     expect(s.reads[1].get('after')).toBe('0');
     expect(s.reads[1].get('seen')).toBe(s.rev);
   });
@@ -297,7 +297,7 @@ describe('reading', () => {
     s.mode = 'on';
     await until(() => c.status === 'live');
     expect(ids(c)).toEqual([1, 2, 3]);
-    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 7 && q.get('media') === '1' && q.get('cards') === '1' && q.get('views') === '1' && q.get('updates') === '1' && q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1'))).toBe(true); // first read again, no seen
+    expect(s.reads.every((q, i) => i === s.reads.length - 1 || (q.size === 8 && q.get('next') === '1' && q.get('media') === '1' && q.get('cards') === '1' && q.get('views') === '1' && q.get('updates') === '1' && q.get('tables') === '1' && q.get('charts') === '1' && q.get('files') === '1'))).toBe(true); // first read again, no seen
   });
 
   it('keeps the old seen when a page in the middle fails, and goes on from the highest id held', async () => {
@@ -1198,6 +1198,16 @@ it('posts only the quick answer even with a question about a report waiting', as
   expect(c.about.id).toBe(99);
 });
 
+it('posts a next step by its reply, with nothing of the draft', async () => {
+  const send = vi.fn().mockResolvedValue(Response.json({ id: 12 }, { status: 202 }));
+  const c = new Chat({ fetchImpl: send });
+  c.about = { id: 99, title: 'Notes' };
+  await c.takeStep(12, 'Show it as a table');
+  expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({ next: { message: 12, text: 'Show it as a table' } });
+  expect(c.pending).toEqual([]);
+  expect(c.about.id).toBe(99);
+});
+
 describe('the current conversation', () => {
   it('stops older reads at start and keeps an accepted divider for the polling cursor only', async () => {
     const s = new Server();
@@ -1254,7 +1264,7 @@ it('reads an old session with the chat part switches without changing the live s
   await c.conversation('past', new AbortController().signal, 5);
   const query = new URL(fetchImpl.mock.calls[0][0], 'http://x').searchParams;
   expect(Object.fromEntries(query)).toEqual({
-    session: 'past', before: '5', tables: '1', charts: '1', files: '1', views: '1', updates: '1', cards: '1', media: '1',
+    session: 'past', before: '5', tables: '1', charts: '1', files: '1', views: '1', updates: '1', cards: '1', media: '1', next: '1',
   });
   expect(c.unread).toBe(4);
   expect(c.updatesRev).toBe('current');
@@ -1283,4 +1293,20 @@ it('polls from the earliest unfinished reply across New chat until each one ends
   await until(() => c.previous.length === 0 && s.waiting.length === 1);
   expect(s.reads.at(-1)?.get('after')).toBe(String(s.start));
   expect(c.shown).toEqual([]);
+});
+
+describe('private message search', () => {
+  it('keeps terms in the JSON body and never sends them as a chat turn', async () => {
+    const fetchImpl = vi.fn(async (_path: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json({ hits: [], before: null, scanned_to: null }));
+    const chat = new Chat({ fetchImpl });
+    const signal = new AbortController().signal;
+    await chat.search('street & garden?', undefined, 20, signal);
+    await chat.search('street & garden?', 192, 7, signal);
+    expect(fetchImpl.mock.calls.map(([path, init]) => [path, init?.method, JSON.parse(String(init?.body))])).toEqual([
+      ['/conversation/search', 'POST', { q: 'street & garden?', limit: 20 }],
+      ['/conversation/search', 'POST', { q: 'street & garden?', before: 192, limit: 7 }],
+    ]);
+    expect(chat.pending).toEqual([]);
+  });
 });

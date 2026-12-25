@@ -76,6 +76,7 @@ describe('Identity view', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.unstubAllGlobals();
   });
 
@@ -96,7 +97,9 @@ describe('Identity view', () => {
 
   it('saving an edited identity section PUTs to /identity/{section}', async () => {
     render(Identity);
-    const character = (await screen.findByLabelText('character')) as HTMLTextAreaElement;
+    // The field is present before the initial GET fills it.
+    const character = await screen.findByDisplayValue(IDENTITY.sections.character);
+    expect(character).toBe(screen.getByLabelText('character'));
 
     await fireEvent.input(character, { target: { value: 'Curious, precise, and kind' } });
     // Save button lives in the same card as the character textarea.
@@ -114,7 +117,6 @@ describe('Identity view', () => {
   });
 
   it("the default goal prompt's card sits between the agent identity and the profile facts", async () => {
-    cleanup(); // the smoke tests above leave their render in the body
     const prompt = { enabled: true, text: 'Work in small steps.', is_default: true, default: 'Work in small steps.',
       max_chars: 1500, updated_at: null, updated_by: null };
     const answer = vi.mocked(fetch).getMockImplementation()!;
@@ -138,7 +140,6 @@ const TWO_FACTS = { facts: [CORE_FACT, FACTS.facts[0]], total: 2 };
 describe('Identity in the paper look', () => {
   let failSave = false;
   beforeEach(() => {
-    cleanup(); // the smoke tests above leave their render in the body
     failSave = false;
     vi.stubGlobal('confirm', () => true);
     vi.stubGlobal('fetch', vi.fn(async (url: string, opts?: RequestInit) => {

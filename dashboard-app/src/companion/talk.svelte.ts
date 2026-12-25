@@ -14,6 +14,8 @@ export interface Step {
   state: 'running' | 'done' | 'failed' | 'stopped';
   seconds: number;
   count: number;
+  /** Why it failed, in the server's words. */
+  failure?: string;
   /** The runs of Nous's browser in this step, or of a computer it uses, and how many pictures each has: 0 until the first
    * one of a computer is there, and then with its size. */
   views?: { run: string; count: number; source?: 'computer'; width?: number; height?: number }[];
@@ -71,6 +73,8 @@ export interface Message {
   activity: { state: string; tool?: string } | null;
   steps?: { seconds: number; items: Step[] } | null;
   parts: Part[];
+  /** What the owner may say next with one press, in the words of the reply. */
+  next?: string[];
 }
 
 /** A message the owner wrote that the list does not show yet. */
@@ -99,7 +103,25 @@ export interface Conversation {
   telegram: boolean;
 }
 
-const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1';
+export interface SearchHit {
+  id: number;
+  session: string;
+  at: string;
+  role: 'user' | 'assistant';
+  current: boolean;
+  field: 'text' | 'name' | 'caption' | 'title';
+  left: string;
+  match: string;
+  right: string;
+}
+
+export interface SearchPage {
+  hits: SearchHit[];
+  before: number | null;
+  scanned_to: string | null;
+}
+
+const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&next=1';
 
 interface Page {
   start?: number;
@@ -169,6 +191,9 @@ export class Chat {
   private loadingOlder = false;
   private start = 0;
   private pumping = false;
+  private asking: Promise<void> | undefined; // one question at a time
+  /** The last probe got an answer, also when that was no. */
+  answered = false;
 
   constructor(opts: ChatOptions = {}) {
     this.fetchImpl = opts.fetchImpl ?? ((...args) => fetch(...args));
@@ -180,11 +205,16 @@ export class Chat {
   /** Is the chat switched on? Asked until it is known to be; an answer that says neither changes nothing. */
   async probe(): Promise<void> {
     if (this.available || this.ctl) return;
+    await (this.asking ??= this.ask().finally(() => (this.asking = undefined)));
+  }
+
+  private async ask(): Promise<void> {
     try {
       await this.read('limit=1', new AbortController().signal);
-      this.available = true;
-    } catch {
+      this.available = this.answered = true;
+    } catch (err) {
       // off, signed out or no connection: nothing is shown, and the page asks again later
+      this.answered = err instanceof Ended;
     }
   }
 
@@ -259,14 +289,7 @@ export class Chat {
         fails = 0;
       } catch (err) {
         if (run !== this.run) return;
-        if (err instanceof Ended) {
-          this.status = err.status;
-          if (err.status === 'off') this.available = false;
-          this.unread = 0;
-          this.about = null;
-          this.halt();
-          return;
-        }
+        if (this.ended(err)) return;
         this.status = 'offline'; // a lost connection, a timeout, any 5xx, whatever its body
         await sleep(Math.min(this.backoffMs * 2 ** fails++, 30000), ctl.signal);
       }
@@ -286,6 +309,21 @@ export class Chat {
     if (page.unread != null) this.unread = page.unread;
     if (page.updates_rev != null) this.updatesRev = page.updates_rev;
     return page;
+  }
+
+  // A refusal while reading a snapshot or searching ends access just like a refused live read.
+  ended(err: unknown): boolean {
+    if (!(err instanceof Ended)) return false;
+    this.status = err.status;
+    if (err.status === 'off') this.available = false;
+    this.unread = 0;
+    this.about = null;
+    this.halt();
+    return true;
+  }
+
+  search(q: string, before: number | undefined, limit: number, signal: AbortSignal) {
+    return this.call<SearchPage>('/conversation/search', 'POST', { q, before, limit }, signal);
   }
 
   earlier(params: URLSearchParams, signal: AbortSignal) {
@@ -310,7 +348,7 @@ export class Chat {
   }
 
   report(id: number, signal: AbortSignal) {
-    return this.call<Report>(`/updates/${id}`, 'GET', undefined, signal);
+    return this.call<Report>(`/updates/${id}?files=1`, 'GET', undefined, signal);
   }
 
   async markRead(change: { ids: number[] } | { up_to: number }) {
@@ -544,9 +582,18 @@ export class Chat {
   }
 
   /** An answer has its own idempotency key on the server. Leave the draft and its update alone. */
-  async answerCard(card: CardAnswer): Promise<void> {
+  answerCard(card: CardAnswer): Promise<void> {
+    return this.answer({ card });
+  }
+
+  /** Say a next step of this reply. The server lets one through for each reply, so a repeat is safe. */
+  takeStep(message: number, text: string): Promise<void> {
+    return this.answer({ next: { message, text } });
+  }
+
+  private async answer(body: { card: CardAnswer } | { next: { message: number; text: string } }): Promise<void> {
     try {
-      const reply = await this.call<{ id: number }>('/conversation/messages', 'POST', { card });
+      const reply = await this.call<{ id: number }>('/conversation/messages', 'POST', body);
       if (!reply.id) throw new Error('missing reply');
       if (!this.ctl) this.readAgain();
     } catch (err) {

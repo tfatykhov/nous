@@ -118,7 +118,7 @@ private val BESIDE = 12.dp
  * so that its length moves nothing; a press on it [show]s that step.
  */
 @Composable
-internal fun StepsDone(steps: Steps, sign: SignPlace? = null, copy: String? = null, open: Boolean = false, details: () -> Unit = {}, show: () -> Unit = {}) = Column {
+internal fun StepsDone(steps: Steps, sign: SignPlace? = null, copy: ReplyWords? = null, open: Boolean = false, details: () -> Unit = {}, show: () -> Unit = {}) = Column {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
         // As high as the buttons also without them beside it: the sign keeps its place when those go below.
         Row(Modifier.heightIn(min = Dimens.touch), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -126,10 +126,8 @@ internal fun StepsDone(steps: Steps, sign: SignPlace? = null, copy: String? = nu
             Text(steps.summary, style = NousType.small, color = LocalNousTheme.current.muted)
         }
         // Its words end where the line ends, or begin under those of the summary.
-        Row(Modifier.padding(start = 8.dp).offset(x = 12.dp)) {
-            if (copy != null) CopyReply(copy)
-            DetailsButton(open, Modifier, details)
-        }
+        val buttons = Modifier.padding(start = 8.dp).offset(x = 12.dp)
+        if (copy == null) DetailsButton(open, buttons, details) else ReplyButtons(copy, buttons) { DetailsButton(open, Modifier, details) }
     }
     steps.failed?.let { words ->
         Box(

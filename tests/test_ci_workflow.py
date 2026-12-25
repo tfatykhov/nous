@@ -9,6 +9,10 @@ import sys
 import textwrap
 import zipfile
 from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import yaml
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 RULESET = Path(__file__).resolve().parent.parent / "scripts" / "ops" / "main-ruleset.json"
@@ -110,7 +114,7 @@ def test_the_role_script_runs_again_after_the_later_migrations() -> None:
 
 
 def _jobs_running_on_every_pull_request() -> set[str]:
-    """Names of the jobs whose workflow runs on every pull request: no path filter and no job-level ``if:``."""
+    """Names of the jobs whose workflow runs on every pull request: no path filter and only unconditional jobs."""
     names = set()
     for workflow in sorted(WORKFLOWS.glob("*.yml")):
         text = workflow.read_text()
@@ -119,7 +123,8 @@ def _jobs_running_on_every_pull_request() -> set[str]:
             continue
         for body in re.split(r"^  [\w-]+:[ \t]*\n", text.split("\njobs:\n", 1)[1], flags=re.M)[1:]:
             name = re.search(r"^    name: (.+)$", body, re.M)
-            if name and not re.search(r"^    if:", body, re.M):
+            condition = re.search(r"^    if:[ \t]*(.*)$", body, re.M)
+            if name and (not condition or condition.group(1) == "always()"):
                 names.add(name.group(1).strip().strip("\"'"))
     return names
 
@@ -133,6 +138,145 @@ def test_every_required_check_runs_on_every_pull_request_and_comes_from_actions(
     checks = next(r for r in rules if r["type"] == "required_status_checks")["parameters"]["required_status_checks"]
     assert {c["context"] for c in checks} <= names, checks
     assert all(c.get("integration_id") == GITHUB_ACTIONS_APP_ID for c in checks), checks
+
+
+def test_web_check_covers_shared_inputs_and_skips_only_known_unrelated_changes(tmp_path, monkeypatch):
+    assert "Web" in _jobs_running_on_every_pull_request()
+    web = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["web"]
+    assert web["permissions"] == {"contents": "read"}
+    checkout, changes, *work = web["steps"]
+    assert checkout["with"]["persist-credentials"] is False
+    assert changes["shell"] == "python"
+    assert changes["env"]["BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
+    assert all(step["if"] == "steps.changes.outputs.skip != 'true'" for step in work)
+    setup, install, _ = work
+    node = setup["with"]["node-version"]
+    assert f"FROM node:{node}-slim AS dashboard" in (WORKFLOWS.parents[1] / "Dockerfile").read_text()
+    assert setup["with"]["cache-dependency-path"] == "dashboard-app/package-lock.json"
+    assert install["working-directory"] == "dashboard-app" and install["run"] == "npm ci"
+
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    git("init", "-q")
+    git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "base")
+    output = tmp_path / "result"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    def skips(base):
+        output.write_text("")
+        monkeypatch.setenv("BASE", base)
+        exec(changes["run"], {})
+        return output.read_text().strip() == "skip=true"
+
+    assert not skips("0" * 40)  # a push without a reachable previous tip
+    for name in (
+        "dashboard-app/src/lib/new.test.ts",
+        "tests/fixtures/chat/case.json",
+        "tests/fixtures/a2ui/examples/case.json",
+        "nous/a2ui/catalogs/basic/catalog.json",
+        "android/app/src/main/res/drawable/ic_launcher_foreground.xml",
+        ".github/workflows/ci.yml",
+        "nous/other.py",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        git("add", name)
+        assert skips(git("write-tree")) == (name == "nous/other.py")
+        git("reset", "-q")
+
+
+def test_web_check_requires_each_command(monkeypatch):
+    web = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["web"]
+    step = web["steps"][-1]
+    assert step["working-directory"] == "dashboard-app"
+    assert step["shell"] == "python"
+    commands = ["npm test", "npm run check", "npm run build"]
+    jobs = {cmd: Mock() for cmd in commands}
+    monkeypatch.setattr(subprocess, "Popen", lambda args: jobs[" ".join(args)])
+    for job in jobs.values():
+        job.wait.return_value = 0
+    exec(step["run"], {})
+    for job in jobs.values():
+        job.wait.assert_called_once()
+    for cmd, job in jobs.items():
+        job.wait.return_value = 1
+        with pytest.raises(SystemExit, match=cmd):
+            exec(step["run"], {})
+        job.wait.return_value = 0
+
+
+@pytest.mark.parametrize("job", ["test", "db-roles"])
+def test_required_check_needs_every_group_even_after_a_failure(job, monkeypatch):
+    jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]
+    gate = jobs[job]
+    assert gate["needs"] == f"{job}-shards"
+    groups = jobs[gate["needs"]]
+    assert gate["if"] == "always()"
+    assert groups["strategy"] == {"matrix": {"shard": [0, 1, 2, 3]}, "fail-fast": False}
+    last = groups["steps"][-1]
+    assert last["id"] == "done" and "if" not in last
+    assert last["run"] == 'echo "group${{ matrix.shard }}=passed" >> "$GITHUB_OUTPUT"'
+    expected = {f"group{i}": "passed" for i in range(4)}
+    assert groups["outputs"] == {name: "${{ steps.done.outputs." + name + " }}" for name in expected}
+    (step,) = gate["steps"]
+    assert step["env"] == {"RESULTS": "${{ toJSON(needs) }}"}
+    assert step["shell"] == "python"
+
+    def check(result, outputs):
+        monkeypatch.setenv("RESULTS", json.dumps({gate["needs"]: {"result": result, "outputs": outputs}}))
+        exec(step["run"], {})
+
+    check("success", expected)
+    for status in ("failure", "cancelled", "skipped"):
+        with pytest.raises(SystemExit) as error:
+            check(status, expected)
+        assert error.value.code
+    # A missing group cannot be hidden behind an otherwise successful matrix result.
+    for missing in expected:
+        with pytest.raises(SystemExit) as error:
+            check("success", {k: v for k, v in expected.items() if k != missing})
+        assert error.value.code
+
+
+def test_new_test_files_are_collected_once_across_the_workflow_groups(tmp_path):
+    jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]
+    groups = jobs["test-shards"]["strategy"]["matrix"]["shard"]
+    for job in ("test-shards", "db-roles-shards"):
+        (command,) = [s["run"] for s in jobs[job]["steps"] if s.get("run", "").startswith("pytest ")]
+        assert "pytest tests/ " in command and "-p scripts.ci.shard --ci-shard ${{ matrix.shard }}" in command
+    # Run real pytest discovery in a new subdirectory. Every group should have at least one file.
+    folder = tmp_path / "new"
+    folder.mkdir()
+    files = [f"test_example_{i}.py" for i in range(16)]
+    for name in files:
+        (folder / name).write_text("def test_example(): pass\n")
+
+    found = []
+    for group in groups:
+        output = subprocess.check_output(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "--collect-only",
+                "-p",
+                "scripts.ci.shard",
+                "--ci-shard",
+                str(group),
+                "--rootdir",
+                str(tmp_path),
+                str(folder),
+            ],
+            cwd=WORKFLOWS.parents[1],
+            text=True,
+        )
+        found.extend(Path(line.split("::")[0]).name for line in output.splitlines() if "::test_example" in line)
+    assert sorted(found) == sorted(files)
 
 
 def test_migrations_099_to_106_are_applied_again_as_the_application_role() -> None:

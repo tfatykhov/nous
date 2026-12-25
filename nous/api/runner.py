@@ -45,6 +45,7 @@ from nous.api.cache_optimizer import CacheBreakDetector
 from nous.api.cache_optimizer import _hash as cache_hash
 from nous.api.call_outcome import ArtifactAccess, CallOutcome, ReceivedCall, TelegramDelivery
 from nous.api.execution_context import ChatDelivery, DeliveryRefused
+from nous.api.chat_steps import failure_code
 from nous.api.compaction import ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext, is_background_session, resolve_context
@@ -56,6 +57,7 @@ from nous.api.models import (  # noqa: F401 — re-exported for backward compat
     Conversation,
     Message,
 )
+from nous.api.next_steps import NextSteps
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.api.session_referent import ChannelLastReply
 from nous.api.smart_compress import add_cache_key, smart_compress
@@ -68,6 +70,7 @@ from nous.autonomy import tool_guard
 from nous.brain.brain import Brain
 from nous.brain.continuation import INTENT_SESSION_PREFIX
 from nous.brain.intentions import AUTHORITY_INTERNAL
+from nous.brain.intentions import enabled as intentions_enabled
 from nous.cognitive.action_gate import ActionGate
 from nous.cognitive.claim_verifier import (
     ClaimVerifier,
@@ -98,7 +101,7 @@ from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
 from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.config import Settings, owner_sends_on
 from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
-from nous.heart.chat_transcript import ChatTurn
+from nous.heart.chat_transcript import FAILED_REPLY, PRESSED_STEP_GATE, ChatTurn, pressed_step, whole_reply
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -1469,6 +1472,31 @@ class AgentRunner:
                 session_id=session_id,
             )
             return Refusal(tool_policy.HEARTBEAT_RESOLVE_TEXT, "context_policy")
+        # A step that Nous suggested and the owner pressed approves nothing that goes out, whatever the modes say.
+        if ctx.suggested_step:
+            why = tool_policy.suggested_step_violation(
+                ctx,
+                tool_name,
+                tool_input,
+                stamps=intentions_enabled(self._settings),
+                workspace_dir=self._settings.workspace_dir,
+                lineage_shell=self._settings.f099_lineage_shell,
+                build_commands=self._settings.f099_lineage_build_commands,
+                extra_write_dirs=self._settings.f099_lineage_write_dirs,
+            )
+            if why is not None:
+                logger.warning("Harness: refused %r in a pressed step (session=%s)", tool_name, session_id)
+                self._log_f026_decision(
+                    "harness_context_policy_violation",
+                    {
+                        "tool_name": tool_name,
+                        "context_kind": ctx.kind,
+                        "violation": "suggested_step",
+                        "mode": "enforce",
+                    },
+                    session_id=session_id,
+                )
+                return Refusal(tool_policy.SUGGESTED_STEP_TEXT.format(why=why), "context_policy")
         # F112: a tool of an external MCP server, whatever the modes say: refused in a kind of turn the table refuses
         # (tool_policy.mcp_client_tool_allowed: background work only for a server marked available to it, never for an
         # inbound MCP caller), refused when the MCP client has no such tool registered, and refused when this turn
@@ -3680,18 +3708,28 @@ class AgentRunner:
         extra_tools: dict[str, tuple[dict, Any]] | None = None,
         chat_delivery: ChatDelivery | None = None,
         about: OwnerUpdate | None = None,
+        suggested_step: bool = False,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Full chat turn with streaming, including tool loops.
 
         Mirrors run_turn() flow but yields StreamEvents as they arrive.
-        Tool calls execute between stream segments.
+        Tool calls execute between stream segments. ``suggested_step``: the message is a next step of the last reply
+        that the owner pressed.
         """
         if not self._dispatcher:
             raise RuntimeError("No tool dispatcher set -- call set_dispatcher() first")
 
         _agent_id = agent_id or self._settings.agent_id
         # stream_chat serves REST /chat/stream only — a person is in the loop.
-        _ctx = ExecutionContext(kind="interactive", session_id=session_id, channel=channel, chat_delivery=chat_delivery)
+        _ctx = ExecutionContext(
+            kind="interactive",
+            session_id=session_id,
+            channel=channel,
+            chat_delivery=chat_delivery,
+            suggested_step=suggested_step,
+        )
+        asked = pressed_step(user_message) if suggested_step else user_message  # for the model
+        gate_message = pressed_step(user_message, PRESSED_STEP_GATE) if suggested_step else user_message
 
         # Sync activity refresh before any long-running work. See run_turn
         # for rationale — the bus is queued, so message_received emission
@@ -3741,7 +3779,7 @@ class AgentRunner:
                 _ctx = dataclasses.replace(_ctx, decision_id=turn_context.decision_id)
 
             # Append user message (text-only; upgraded to multimodal after censor check)
-            conversation.messages.append(Message(role="user", content=user_message, text_content=user_message))
+            conversation.messages.append(Message(role="user", content=asked, text_content=user_message))
             _stream_turn_id = uuid4()  # F108: see run_turn
             call_indexes = itertools.count()  # F108: the place of each call in the turn, across every segment
 
@@ -3959,6 +3997,25 @@ class AgentRunner:
             _consumer_closed = False  # F108: the consumer closed this generator mid-turn, for the turn row
             _gate_due = False  # F111: the loop reached its terminal point (not the max_turns fallback)
             _gate_footer: str | None = None  # F111: yielded just before "done", never stored
+            shown: list[str] = []  # the text the reader saw, a paragraph per tool in between, as Turn.write joins it
+            after_tool = True
+            # Whoever is told to write the marks, and Telegram in the same chat, never shows one.
+            next_steps = NextSteps() if chat_delivery is not None or platform == "companion" else None
+            offered: list[str] = []
+            full_reply: str | None = None  # `shown` as it went into the conversation; response_text is its last part
+
+            def show(text: str) -> None:
+                nonlocal after_tool
+                if after_tool:
+                    shown.append("")
+                    after_tool = False
+                shown[-1] += text
+
+            def keep_reply(status: str) -> None:
+                nonlocal full_reply
+                if full_reply is None:
+                    full_reply = whole_reply("\n\n".join(shown), status)
+                    conversation.messages.append(Message(role="assistant", content=full_reply))
 
             # F071: scope the per-turn exclusion set to the streaming tool
             # loop — recall_deep can be dispatched inside the for-turn
@@ -4014,8 +4071,15 @@ class AgentRunner:
                         else self._stream_tool_segment(window, system_prompt, messages, _stream_loop_context)
                     )
                     async for event in segment:
+                        # Steps before a tool are not at the end of the reply.
+                        if next_steps is not None and event.type in ("tool_start", "error"):
+                            if rest := next_steps.finish()[0]:
+                                text_parts.append(rest)
+                                show(rest)
+                                yield StreamEvent(type="text_delta", text=rest)
                         if event.type == "error":
                             error = event.text
+                            keep_reply("failed")
                             yield event
                             return
 
@@ -4061,13 +4125,17 @@ class AgentRunner:
                             }
 
                         elif event.type == "text_delta":
-                            text_parts.append(event.text)
                             # Also track in block for content reconstruction
                             for idx in sorted(all_blocks, reverse=True):
                                 if all_blocks[idx]["type"] == "text":
                                     all_blocks[idx]["text_parts"].append(event.text)
                                     break
-                            yield event
+                            if next_steps is not None:  # the model's own block above keeps every word it wrote
+                                event = dataclasses.replace(event, text=next_steps.feed(event.text))
+                            if event.text:
+                                text_parts.append(event.text)
+                                show(event.text)
+                                yield event
 
                         # -- Tool blocks --
                         elif event.type == "tool_start":
@@ -4077,6 +4145,7 @@ class AgentRunner:
                                 "name": event.tool_name,
                                 "input_parts": [],
                             }
+                            after_tool = True
                             yield event
 
                         elif event.type == "tool_input_delta":
@@ -4152,6 +4221,12 @@ class AgentRunner:
                     # after the tool_use, flipping the stop_reason). Terminal only when there
                     # are no tool calls to dispatch.
                     if not tool_calls:
+                        if next_steps is not None:
+                            rest, offered = next_steps.finish()
+                            if rest.strip():
+                                text_parts.append(rest)
+                                show(rest)
+                                yield StreamEvent(type="text_delta", text=rest)
                         response_text = "".join(text_parts)
                         _gate_due = True  # F111: the gate runs below, once the reply is stored and checked
                         break
@@ -4275,7 +4350,7 @@ class AgentRunner:
                                     session_id=session_id,
                                     started_at=call_started,
                                 )
-                            yield StreamEvent(type="tool_end", tool_name=tc["name"], is_error=True)
+                            yield StreamEvent(type="tool_end", tool_name=tc["name"], is_error=True, failure="mistake")
                             continue
 
                         # An old tool name becomes the call to its target before any check (tc is left as
@@ -4311,7 +4386,7 @@ class AgentRunner:
                                     session_id=session_id,
                                     started_at=call_started,
                                 )
-                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True)
+                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True, failure="mistake")
                             continue
 
                         received = self._receive(tool_name, tool_input)
@@ -4377,7 +4452,7 @@ class AgentRunner:
                                     session_id=session_id,
                                     started_at=call_started,
                                 )
-                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True)
+                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True, failure="mistake")
                             continue
 
                         # Harness: was this tool offered this turn, and may this context use it?
@@ -4435,7 +4510,9 @@ class AgentRunner:
                                 ledger.current_turn if ledger else None,
                                 refusal.code,
                             )
-                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True)
+                            yield StreamEvent(
+                                type="tool_end", tool_name=tool_name, is_error=True, failure="not_allowed"
+                            )
                             continue
 
                         # F022: Auto-inject source_episode_id into learn_fact.
@@ -4453,7 +4530,7 @@ class AgentRunner:
                                     tool_name,
                                     dispatch_input,
                                     ledger,
-                                    user_message=user_message,
+                                    user_message=gate_message,
                                 )
                             self._log_f026_decision(
                                 "f026_action_gate",
@@ -4645,6 +4722,11 @@ class AgentRunner:
                             duration_ms = int((time.monotonic() - start_time) * 1000)
                         else:
                             duration_ms = 0
+                        failure = None
+                        if is_error:
+                            failure = (
+                                "not_allowed" if gated else failure_code(tool_name, result_text, outcome.uncertain)
+                            )
                         # After the in-memory ledger, which keeps the head of the tool's own output.
                         result_text = _with_alias_note(alias_note, result_text)
 
@@ -4715,7 +4797,7 @@ class AgentRunner:
                                 offered_names,
                                 ledger,
                                 _stream_call_context,
-                                user_message,
+                                gate_message,
                                 _stream_turn_id,
                                 _stream_turn_number,
                                 next(call_indexes),
@@ -4727,6 +4809,7 @@ class AgentRunner:
                             tool_name=tool_name,
                             tool_input={} if is_error else dispatch_input,
                             is_error=is_error,
+                            failure=failure,
                         )
 
                     # F120 On: the loads' words after the results, in a block of their own
@@ -4764,25 +4847,31 @@ class AgentRunner:
                         response_text = self._extract_text(final.content)
                     except Exception:
                         response_text = "I reached the maximum number of tool iterations."
+                    if next_steps is not None:
+                        response_text, offered = next_steps.take(response_text)
+                    if response_text:
+                        shown.append(response_text)
+                        yield StreamEvent(type="text_delta", text=response_text)  # it did not come from the stream
 
-                # Store assistant response
-                conversation.messages.append(Message(role="assistant", content=response_text))
+                keep_reply("done")
 
             except Exception as e:
                 logger.error("Streaming error: %s", e)
                 error = str(e)
-                response_text = "I encountered an error processing your request."
-                conversation.messages.append(Message(role="assistant", content=response_text))
+                response_text = FAILED_REPLY
+                keep_reply("failed")
                 _caught_exc = e
             except asyncio.CancelledError:
                 # Client disconnect — treat as clean exit, still run cleanup
                 logger.info("Stream cancelled (client disconnect) for session %s", session_id)
                 error = "cancelled"
+                keep_reply("stopped")
                 _caught_exc = None
             except GeneratorExit:
                 # F108: the consumer closed the generator mid-turn (aclose()). The turn row says "cancelled", as for a
-                # client disconnect. Only the row: post_turn gets what it got before. GeneratorExit must propagate.
+                # client disconnect. Only the row: post_turn gets no error. GeneratorExit must propagate.
                 _consumer_closed = True
+                keep_reply("stopped")
                 raise
             else:
                 _caught_exc = None
@@ -4857,6 +4946,7 @@ class AgentRunner:
                 # out but never returned to the pool.
                 turn_result = TurnResult(
                     response_text=response_text,
+                    full_reply=full_reply,
                     tool_results=all_tool_results,
                     error=error,
                     thinking_blocks=all_thinking_blocks,
@@ -4889,6 +4979,8 @@ class AgentRunner:
             if _gate_due and not error and (dead_man := self._dead_man_line(_ctx, session_id)):
                 # F111 PR B1: as the footer, after the reply is stored; never part of the conversation.
                 yield StreamEvent(type="text_delta", text=f"\n\n{dead_man}")
+            if offered and chat_delivery is not None and chat_delivery.app:
+                yield StreamEvent(type="next_steps", text="\n".join(offered))
             yield StreamEvent(type="done", stop_reason="end_turn", usage=total_usage)
 
     # ------------------------------------------------------------------
@@ -6528,6 +6620,14 @@ You are answering in the chat of the companion app. Format accordingly:
 - Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
 - Use send_file for pictures, videos or files in this reply (no card or app needed, a path is not a link).
 - An app or card you make in this turn is shown inside your reply. Do not paste a link to it.
+- Only the text after your last tool call is sure to reach the owner; longer text between tool calls can be lost.
+  Make all tool calls first, then write the complete answer once.
+  Only ask_with_card comes last: put everything the owner needs for the decision into the card.
+- When a next step would clearly help, end the reply with one or two lines like
+  [[next: Set a monitor for new updates]]
+  The owner sees them as buttons, and a press sends you these words. Write them in the language of the reply, as the
+  owner would say them, in at most 40 characters, without an address. Offer only what your own tools can do now:
+  never sending, buying, deleting or approving, and nothing that needs a connected service. Most replies need none.
 - Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
   An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.
 """
@@ -6552,6 +6652,8 @@ For structured information, use this style:
 Rules:
 - When available, show_chart and show_web_media return the lines to send.
 - When available, ask_with_card returns the lines to send.
+- Only the text after your last tool call is sure to reach the owner; longer text between tool calls can be lost.
+  Make all tool calls first, then write the complete answer once.
 - Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
 - NEVER use markdown tables (| col | col |). Use bullet lists instead.
 - NEVER use ## headers in your response. Use emoji + **bold** for section headers.
@@ -7529,7 +7631,8 @@ Rules:
                     i
                     for i, turn in enumerate(turns)
                     if turn.asked_at <= saved_at
-                    and asked == next((part["text"] for part in turn.parts if part["type"] == "text"), turn.user)
+                    and asked
+                    in (turn.content, next((part["text"] for part in turn.parts if part["type"] == "text"), turn.user))
                 ]
                 if same:
                     first = same[-1]
@@ -7540,7 +7643,7 @@ Rules:
                 messages.append(Message(role="assistant", content=turns[first].assistant))
                 first += 1
         for turn in turns[first:]:
-            messages.append(Message(role="user", content=turn.user, text_content=turn.user))
+            messages.append(Message(role="user", content=turn.content, text_content=turn.user))
             messages.append(Message(role="assistant", content=turn.assistant))
 
     async def _load_saved_conversation(self, session_id: str) -> tuple[Conversation | None, datetime | None]:

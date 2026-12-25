@@ -8,6 +8,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { chat } from './talk.svelte';
   import Chat from './Chat.svelte';
+  import type { Upload } from './ChatUploads.svelte';
   import Appearance from './Appearance.svelte';
   import Updates from './Updates.svelte';
   import { resolveDynamic, toDisplayString } from './functions';
@@ -28,7 +29,7 @@
     if (m) return { view: 'surface', id: decodeURIComponent(m[1]) };
     const update = /^#\/updates(?:\/(\d+))?$/.exec(h);
     if (update) return { view: 'updates', id: update[1] ? Number(update[1]) : undefined };
-    const earlier = /^#\/chat\/earlier(?:\/([a-zA-Z0-9_-]+))?$/.exec(h);
+    const earlier = /^#\/chat\/earlier(?:\/([a-zA-Z0-9_-]+(?:\/message\/[1-9]\d*)?))?$/.exec(h);
     if (earlier) return { view: 'chat', earlier: earlier[1] ?? '' };
     if (h === '#/chat') return { view: 'chat' };
     return { view: 'feed' };
@@ -208,6 +209,18 @@
   }
 
   let route = $state<View>(parseHash());
+  let chatChecked = $state(false);
+
+  // An upload belongs to the draft, also while Cards or Updates take the place of Chat.
+  let uploads = $state<Upload[]>([]);
+  const keepingDraft = $derived(store.connection !== 'refused');
+  $effect(() => {
+    if (!keepingDraft) return;
+    return () => {
+      for (const item of uploads) item.controller.abort();
+      uploads = [];
+    };
+  });
 
   // The list of live surfaces is ONE element: a drawer under the Menu button
   // on a phone, a permanent sidebar on a wide screen. `wide` is the only
@@ -249,6 +262,15 @@
     void closeDrawer();
   }
 
+  // The existing guarded chat read carries the unread count on all three screens. On a direct visit to the chat it comes
+  // before the first probe below, which then has nothing left to ask.
+  const reading = $derived(store.connection !== 'refused' && (chat.available || route.view === 'chat'));
+  $effect(() => {
+    if (!reading) return;
+    untrack(() => chat.open());
+    return () => chat.close();
+  });
+
   onMount(() => {
     route = parseHash();
     const onHash = () => {
@@ -269,7 +291,7 @@
     };
     document.addEventListener('visibilitychange', onVisible);
     void transport.connect();
-    void chat.probe();
+    void chat.probe().finally(() => chatChecked = true);
     const again = setInterval(onVisible, 30000); // until the chat has answered once; then probe() does nothing
     return () => {
       clearInterval(again);
@@ -282,10 +304,9 @@
 
   // A page that could not ask at its start (no connection) asks when the card stream opens.
   $effect(() => {
-    if (store.connection === 'live') void chat.probe();
+    if (store.connection === 'live' && !chat.answered) void chat.probe();
   });
 
-  // The existing guarded chat read carries the unread count on all three screens.
   // The controls can wrap at larger text sizes. Keep sticky panes below the whole bar.
   function measureBar(node: HTMLElement) {
     if (typeof ResizeObserver === 'undefined') return;
@@ -296,13 +317,6 @@
     observer.observe(bar);
     return { destroy: () => observer.disconnect() };
   }
-
-  const reading = $derived(store.connection !== 'refused' && (chat.available || route.view === 'chat'));
-  $effect(() => {
-    if (!reading) return;
-    untrack(() => chat.open());
-    return () => chat.close();
-  });
 
   const feed = $derived(store.ordered());
   const focused = $derived(route.view === 'surface' ? store.surfaces[route.id] : null);
@@ -321,6 +335,7 @@
   const hasList = $derived(feed.length > 1 && !showingUpdates && earlier === undefined);
   // Only the live chat reserves space for Details. Earlier needs both its list and its reader.
   let width = $state(0);
+  const compact = $derived(width <= 480 && hasList && chat.available && store.connection === 'error');
   const roomy = $derived(wide && earlier === undefined && !showingUpdates && width >= (hasList ? 1430 : 1190));
   const barTitle = $derived(
     !wide && hasList && focused ? chipName(focused) || chipLabel(focused) : '',
@@ -414,7 +429,7 @@
 {/snippet}
 <div class="status-fill" aria-hidden="true"></div>
 <div class="app" class:wide class:reading-updates={showingUpdates} class:with-list={wide && hasList}>
-  <header class="rail" inert={drawerUp ? true : undefined}>
+  <header class="rail" class:compact inert={drawerUp ? true : undefined}>
     <div class="rail-inner" use:measureBar>
       {#if hasList && !wide}
         <button
@@ -436,7 +451,7 @@
         <a class="brand" href="#/">Nous <span>Companion</span></a>
         {#if chat.available}{@render places()}{/if}
       {/if}
-      <span class="conn {store.connection}">{store.connection === 'error' ? 'not connected' : store.connection}</span>
+      <span class="conn {store.connection}">{store.connection === 'error' ? 'offline' : store.connection}</span>
       <Appearance />
     </div>
   </header>
@@ -516,9 +531,9 @@
         </p>
         <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
       {:else if route.view === 'chat'}
-        <Chat {card} {roomy} {earlier} />
+        <Chat {card} {roomy} {earlier} bind:uploads />
       {:else if route.view === 'updates'}
-        <Updates id={route.id} {wide} />
+        <Updates id={route.id} {wide} listReady={chat.available || chatChecked} />
       {:else if route.view === 'surface'}
         {#if focused}
           <section class="surface" data-theme={focused.theme || null} aria-label={focused.surfaceId}>
@@ -734,6 +749,17 @@
   .app:not(.wide) .conn:not(.live) { padding-inline: 0.25rem; }
   .app:not(.wide) .menu ~ .places ~ .conn.live {
     display: none;
+  }
+  /* Keep Menu, the connection warning and Appearance on the same row. */
+  .app:not(.wide) .rail.compact { --inset: 0.25rem; }
+  .app:not(.wide) .compact .rail-inner { gap: 0; }
+  .app:not(.wide) .compact .places { gap: clamp(0px, 5vw - 16px, 4px); } /* 320px has no room for one */
+  .app:not(.wide) .compact .conn { margin-right: 2px; }
+  .app:not(.wide) .rail.compact .rail-inner :is(.menu, .places a, :global(summary)) {
+    font-size: 0.75rem;
+    min-width: 44px;
+    padding-inline: 0.125rem;
+    gap: 2px;
   }
   .places a:hover {
     background: var(--rail-lift);

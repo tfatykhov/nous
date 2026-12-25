@@ -33,11 +33,76 @@ jobs:
         run: ruff format --check nous/ tests/
         continue-on-error: true
 
-  test:
-    name: Tests
+  web:
+    name: Web
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # The PR merge has its base as a parent. A push can span several commits.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+
+      - name: Check dashboard and shared inputs
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: python
+        run: |
+          import os, subprocess
+
+          # Keep the Web check on every PR. If the base is unavailable, run everything.
+          inputs = [
+              "dashboard-app/", "tests/fixtures/chat/", "tests/fixtures/a2ui/", "nous/a2ui/catalogs/",
+              "android/app/src/main/res/drawable/ic_launcher_foreground.xml", ".github/workflows/ci.yml",
+          ]
+          diff = subprocess.run(["git", "diff", "--quiet", os.environ["BASE"], "HEAD", "--", *inputs])
+          if diff.returncode == 0:
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("skip=true", file=output)
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: steps.changes.outputs.skip != 'true'
+        with:
+          node-version: 22 # Dockerfile dashboard stage
+          cache: npm
+          cache-dependency-path: dashboard-app/package-lock.json
+
+      - name: Install dashboard dependencies
+        if: steps.changes.outputs.skip != 'true'
+        working-directory: dashboard-app
+        run: npm ci
+
+      - name: Test, type-check and build
+        if: steps.changes.outputs.skip != 'true'
+        working-directory: dashboard-app
+        shell: python
+        run: |
+          import subprocess, sys
+
+          commands = ["npm test", "npm run check", "npm run build"]
+          jobs = {cmd: subprocess.Popen(cmd.split()) for cmd in commands}
+          failed = [cmd for cmd, job in jobs.items() if job.wait()]
+          if failed:
+              sys.exit("Failed: " + ", ".join(failed))
+
+  test-shards:
+    name: Tests (group ${{ matrix.shard }})
+    strategy: &groups
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    # Matrix jobs combine nonempty outputs. A group that never finished cannot sign off.
+    outputs: &receipts
+      group0: ${{ steps.done.outputs.group0 }}
+      group1: ${{ steps.done.outputs.group1 }}
+      group2: ${{ steps.done.outputs.group2 }}
+      group3: ${{ steps.done.outputs.group3 }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: []  # Run tests in parallel with lint (lint is advisory)
 
     services:
       postgres:
@@ -60,6 +125,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install dependencies
         run: pip install -e ".[dev,runtime]" httpx
@@ -86,13 +153,19 @@ jobs:
           DB_PASSWORD: nous_dev_password
           DB_NAME: nous
           NOUS_TEST_DB: postgres
-        run: pytest tests/ -v --tb=short
+        run: pytest tests/ -v --tb=short --durations=20 -p scripts.ci.shard --ci-shard ${{ matrix.shard }}
 
-  db-roles:
-    name: DB roles
+      - &done
+        name: Record completion
+        id: done
+        run: echo "group${{ matrix.shard }}=passed" >> "$GITHUB_OUTPUT"
+
+  db-roles-shards:
+    name: DB roles (group ${{ matrix.shard }})
+    strategy: *groups
+    outputs: *receipts
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: []
 
     services:
       postgres:
@@ -115,6 +188,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install dependencies
         run: pip install -e ".[dev,runtime]" httpx
@@ -205,7 +280,7 @@ jobs:
           # tests/test_db_query_live.py logs in as nous_reader; a missing role fails them here instead of skipping
           NOUS_READER_DB_PASSWORD: cireaderpassword1
           NOUS_REQUIRE_READER_ROLE: "1"
-        run: pytest tests/ -v --tb=short -m "not scoring_writer"
+        run: pytest tests/ -v --tb=short --durations=20 -p scripts.ci.shard --ci-shard ${{ matrix.shard }} -m "not scoring_writer"
 
       - name: Probe, qualified DDL applies under the application role
         env:
@@ -232,3 +307,29 @@ jobs:
             exit 1
           fi
           grep -q "permission denied for schema public" probe.err
+
+      - *done
+
+  test:
+    name: Tests
+    needs: test-shards
+    if: always()
+    runs-on: ubuntu-latest
+    steps: &require-all
+      - name: Require every group to finish successfully
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json, os, sys
+
+          result, = json.loads(os.environ["RESULTS"]).values()
+          if result["result"] != "success" or result["outputs"] != {f"group{i}": "passed" for i in range(4)}:
+              sys.exit(f"Failed or incomplete test groups: {result}")
+
+  db-roles:
+    name: DB roles
+    needs: db-roles-shards
+    if: always()
+    runs-on: ubuntu-latest
+    steps: *require-all

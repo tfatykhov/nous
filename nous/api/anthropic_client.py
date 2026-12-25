@@ -68,6 +68,7 @@ class StreamEvent:
     status: int | None = None  # an error event's HTTP status, when the API answered with one (F120's fallback)
     reason: str | None = None  # tool_run only, after split_reason
     is_error: bool = False  # tool_end
+    failure: str | None = None  # tool_end of a failed call: a code of chat_steps.FAILURES, never the error's text
 
 
 # ---------------------------------------------------------------------------
@@ -636,6 +637,7 @@ class HttpxAnthropicClient(_ModelCallRecording):
             for attempt in range(_MAX_RETRIES + 1):
                 t0 = time.perf_counter()
                 reported = False  # this try's attempt: one per HTTP try, even when its body then fails
+                passed_on = False  # part of the answer is with the caller, who would get it twice from another try
                 try:
                     async with self._http.stream(
                         "POST", "/v1/messages", json=payload,
@@ -700,13 +702,14 @@ class HttpxAnthropicClient(_ModelCallRecording):
                                 if event.type == "error":
                                     yield event
                                     return
+                                passed_on = True
                                 yield event
                         return
 
                 except httpx.TimeoutException as e:
                     if scope is not None and not reported:
                         scope.attempt(None, type(e).__name__, str(e), _ms_since(t0))
-                    if attempt < _MAX_RETRIES:
+                    if attempt < _MAX_RETRIES and not passed_on:
                         delay = _retry_delay(attempt)
                         logger.warning(
                             "Streaming API timeout, retry %d/%d in %.1fs: %s", attempt + 1, _MAX_RETRIES, delay, e

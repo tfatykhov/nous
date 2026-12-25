@@ -9,7 +9,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import event, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from nous.storage.models import ChatMessage, Intention, OwnerUpdate
@@ -17,6 +17,17 @@ from nous.storage.models import ChatMessage, Intention, OwnerUpdate
 logger = logging.getLogger(__name__)
 
 WRITE_TIMEOUT = 3.0
+FILES_KEY = "files:"  # nous/api/background_files.py: the files of one run
+
+
+def file_keys(source_key: str) -> list[str]:
+    """The ``client_key`` of each message that holds the files of the run behind an update (background_files.py)."""
+    kind, _, rest = source_key.partition(":")
+    if kind == "subtask":  # subtask:<id>:<status>
+        return [f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
+    if kind == "dag":  # dag:<id>:g<generation>; the first files kept, on 2026-12-25, have no generation
+        return [FILES_KEY + source_key, f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
+    return [source_key] if source_key.startswith(FILES_KEY) else []
 
 
 def plain(text: str) -> str:
@@ -79,6 +90,7 @@ class OwnerUpdates:
                         OwnerUpdate.created_at >= start,
                         OwnerUpdate.created_at < startup,
                         OwnerUpdate.read_at.is_(None),
+                        ~OwnerUpdate.source_key.startswith(FILES_KEY),  # these never alert
                     )
                 )
             for update_id in ids:
@@ -102,6 +114,20 @@ class OwnerUpdates:
         )
         if from_chat and kind == "report":
             kind = "result"
+        if key.startswith(("subtask:", "dag:")):
+            # Serialize with the sweep on the hidden message. Retire only the file notice.
+            # The result gets its own ID so delayed reads of the notice cannot dismiss it.
+            keys = file_keys(key)
+            held = await s.scalar(
+                select(ChatMessage.id)
+                .where(ChatMessage.agent_id == agent, ChatMessage.client_key.in_(keys))
+                .order_by(ChatMessage.id)
+                .with_for_update()
+            )
+            if held is not None:
+                await s.execute(
+                    delete(OwnerUpdate).where(OwnerUpdate.agent_id == agent, OwnerUpdate.source_key.in_(keys))
+                )
         update_id = await s.scalar(
             insert(OwnerUpdate)
             .values(

@@ -720,10 +720,11 @@ async def test_the_start_makes_the_folder_and_writes_the_checked_text_of_the_inp
 async def test_the_rule_of_a_push_is_told_only_while_the_owner_listed_a_repository(at_once):
     tools_ = Checked(Box())
     block = await tools_.start(TASK, [])
-    assert "The web is reached" in block and "403" not in block and "nous-box/" not in block
+    refusal = "A push that ends with 403 was refused by that rule"
+    assert "The web is reached" in block and refusal not in block and "nous-box/" not in block
     tools_.repositories = True
     block = await tools_.start(TASK, [])
-    assert "403" in block and "nous-box/g12/SHORT-NAME" in block and "/_relay/" not in block
+    assert refusal in block and "nous-box/g12/SHORT-NAME" in block and "/_relay/" not in block
     assert "(g12 is your goal's key)" in block
     tools_.merging = ("o/Site",)
     block = await tools_.start(TASK, [])

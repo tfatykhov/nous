@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import functools
 import inspect
 import json
 import logging
@@ -436,7 +437,8 @@ def _origin_args(ctx: ExecutionContext) -> dict[str, Any]:
     # F099 2d (C12): approving one call does not widen what that call starts. A root intention's own authority is
     # owner, so the stamp of an approved action must say internal_only: what the call spawns is a descendant of the
     # lineage that proposed it and is narrowed like one. Every other kind stamps its own authority.
-    authority = AUTHORITY_INTERNAL if ctx.kind == "approved_action" else ctx.authority
+    # A step that Nous suggested and the owner pressed starts a root of its own, internal_only as well.
+    authority = AUTHORITY_INTERNAL if ctx.kind == "approved_action" or ctx.suggested_step else ctx.authority
     out: dict[str, Any] = {"_origin_kind": ctx.kind, "_origin_authority": authority}
     if ctx.session_id is not None:
         out["_origin_session_id"] = ctx.session_id
@@ -447,7 +449,7 @@ def _origin_args(ctx: ExecutionContext) -> dict[str, Any]:
         out["_decision_id"] = ctx.decision_id
     if ctx.intention_id is not None:
         out["_intention_id"] = str(ctx.intention_id)
-    elif authority == AUTHORITY_INTERNAL:
+    elif authority == AUTHORITY_INTERNAL and not ctx.suggested_step:
         # A damaged stamp failed closed in lineage_from_stamp (no id, but
         # internal_only): refuse the spawn rather than make it a root. Keyed on
         # the stamp, so an approved action with no intention id fails closed too.
@@ -499,6 +501,7 @@ class ToolDispatcher:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
         self.action_watch = None
+        self.background_files: Callable[[ExecutionContext, str, bytes, str | None, str], None] | None = None
         self.action_step: Callable[[str, str, dict[str, str] | None], None] | None = None
         self._schemas: dict[str, dict[str, Any]] = {}  # P0-7 fix
         self._tool_schema_cache: dict[str, list[dict[str, Any]]] = {}  # F036
@@ -818,6 +821,8 @@ class ToolDispatcher:
             args = {k: v for k, v in args.items() if not k.startswith("_")}
             if name == "send_file" and ctx.chat_delivery is not None:
                 args["_chat_delivery"] = ctx.chat_delivery
+            if name == "send_file" and is_background and self.background_files is not None:
+                args["_keep"] = functools.partial(self.background_files, ctx)
             if name == "browser_task" and ctx.chat_delivery is not None:
                 args["_on_view"] = ctx.chat_delivery.view
             if name.startswith(MCP_TOOL_PREFIX) and ctx.chat_delivery is not None and outcome is not None:
@@ -850,6 +855,8 @@ class ToolDispatcher:
                 # F099 section 4.2: where the spawn came from, for its intention
                 # row only. _session_id / _channel below stay the routing keys (I5).
                 args = {**args, **_origin_args(ctx)}
+            if name == "heartbeat_check_create":
+                args = {**args, "_internal_only": ctx.suggested_step}
             if name in BOX_TOOLS:
                 # F125: which task's run calls. None for any other turn, which the tool refuses.
                 args = {**args, "_box": ctx.box}
@@ -879,26 +886,26 @@ class ToolDispatcher:
                         # A coordinator cancels the runs of its own session's tasks only.
                         **({"_team_runs_only": True} if ctx.coordinator else {}),
                     }
-                if name == "bash":
-                    # The lineage shell: the command runs with an allowlisted environment, not the
-                    # process's API keys. Same condition as the lineage_bash_allowed enforcement. A build
-                    # command (git, pytest, ruff, make) runs the repo's code: it gets no GitHub token either.
-                    # A runner.sh command gets no GH_REPO: the Claude Code job it starts would inherit it.
-                    command = str(args.get("command", ""))
-                    runner = lineage_runs_runner(command)
-                    if goal_commands:
-                        # A call that runs any command: the lineage environment, never the build one (so git push
-                        # keeps the code-host token), and no stdin.
-                        args = {
-                            **args,
-                            "_lineage": True,
-                            "_lineage_build": False,
-                            "_lineage_runner": runner,
-                            "_goal_commands": True,
-                        }
-                    else:
-                        build = lineage_runs_build(command)
-                        args = {**args, "_lineage": True, "_lineage_build": build, "_lineage_runner": runner}
+            if name == "bash" and (ctx.authority == AUTHORITY_INTERNAL or ctx.suggested_step):
+                # The lineage shell: the command runs with an allowlisted environment, not the
+                # process's API keys. Same condition as the lineage_bash_allowed enforcement. A build
+                # command (git, pytest, ruff, make) runs the repo's code: it gets no GitHub token either.
+                # A runner.sh command gets no GH_REPO: the Claude Code job it starts would inherit it.
+                command = str(args.get("command", ""))
+                runner = lineage_runs_runner(command)
+                if goal_commands:
+                    # A call that runs any command: the lineage environment, never the build one (so git push
+                    # keeps the code-host token), and no stdin.
+                    args = {
+                        **args,
+                        "_lineage": True,
+                        "_lineage_build": False,
+                        "_lineage_runner": runner,
+                        "_goal_commands": True,
+                    }
+                else:
+                    build = lineage_runs_build(command)
+                    args = {**args, "_lineage": True, "_lineage_build": build, "_lineage_runner": runner}
             if ctx.channel and name in ("spawn_task", "dag_create"):
                 # F098: the channel outlives the session, so the result can
                 # reach the conversation after the session has expired.
@@ -2676,7 +2683,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
         """Register a skill from a URL, local path, or raw markdown.
 
         Args:
-            source: URL, local file path, or 'inline' for raw content
+            source: URL, path of a file in the workspace, or 'inline' for raw content
             content: Raw SKILL.md markdown when source is 'inline'
 
         Returns:
@@ -2704,15 +2711,18 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
                     return _tool_error(f"Error: {source} returned HTTP {resp.status_code}")
                 markdown = resp.text
             else:
-                # Local file path
-                import os
+                # A file of the workspace
+                from nous.api.builtin_tools import open_workspace_file
+                from nous.team_task import PathRefused
 
-                workspace = settings.workspace_dir if settings else "."
-                path = os.path.join(workspace, source) if not os.path.isabs(source) else source
-                if not os.path.exists(path):
-                    return _tool_error(f"Error: file not found: {path}")
-                with open(path, encoding="utf-8") as f:
-                    markdown = f.read()
+                try:
+                    with open_workspace_file(source, settings.workspace_dir if settings else ".") as f:
+                        data = f.read(_SKILL_FETCH_MAX_BYTES + 1)
+                except PathRefused as e:
+                    return _tool_error(f"Error: skill file {e}: {source}")
+                if len(data) > _SKILL_FETCH_MAX_BYTES:
+                    return _tool_error(f"Error: skill file is over {_SKILL_FETCH_MAX_BYTES:,} bytes: {source}")
+                markdown = data.decode("utf-8").replace("\r\n", "\n")
 
             # 2. Parse
             manifest = _skill_parser.parse(markdown, source_hint=source)
@@ -3380,7 +3390,7 @@ _LEARN_SKILL_SCHEMA: dict[str, Any] = {
     "properties": {
         "source": {
             "type": "string",
-            "description": ("URL (https://...), local file path relative to workspace, or 'inline' for raw content"),
+            "description": ("URL (https://...), path of a file in the workspace, or 'inline' for raw content"),
         },
         "content": {
             "type": "string",
@@ -6061,6 +6071,13 @@ def register_heartbeat_tools(dispatcher: ToolDispatcher, loader: Any) -> None:
                 urgent=kwargs.get("urgent", False),
                 on_complete_prompt=kwargs.get("on_complete_prompt"),
                 on_complete_tools=kwargs.get("on_complete_tools"),
+                # A stamp without ids reads as internal_only (execution_context.lineage_from_stamp), in every run and
+                # in the callback.
+                **(
+                    {"metadata": {"intention": {"authority": AUTHORITY_INTERNAL}}}
+                    if kwargs.get("_internal_only") is True
+                    else {}
+                ),
             )
             return {"content": [{"type": "text", "text": f"Created dynamic check: {json.dumps(result)}"}]}
         except ValueError as e:

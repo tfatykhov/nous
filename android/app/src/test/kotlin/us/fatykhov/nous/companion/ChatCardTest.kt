@@ -288,22 +288,22 @@ class ChatCardTest {
         rule.runOnIdle { graph.engine.connect() }
         until("the stream is refused") { says("Open cards are not shown on this device") }
         shown(TITLE)
-        notShown("Loading", "Not connected")
+        notShown("Loading", "Offline")
     }
 
     @Test fun a_missing_card_says_loading_only_with_a_connection() {
         graph.store.connection = Connection.CONNECTING
         show(place(APP))
         shown(TITLE)
-        notShown("Loading", "Not connected")
+        notShown("Loading", "Offline")
         for (state in listOf(Connection.ERROR, Connection.RESYNCING)) {
             rule.runOnIdle { graph.store.connection = state }
-            shown(TITLE, "Not connected")
+            shown(TITLE, "Offline")
             notShown("Loading")
         }
         rule.runOnIdle { graph.store.connection = Connection.LIVE }
         shown(TITLE, "Loading")
-        notShown("Not connected")
+        notShown("Offline")
     }
 
     // ------------------------------------------------------------------ the short app
@@ -517,7 +517,7 @@ class ChatCardTest {
 
     // ------------------------------------------------------------------ not "Loading" for good
 
-    private val readAgain = "GET /conversation/messages?after=6&limit=1&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1"
+    private val readAgain = "GET /conversation/messages?after=6&limit=1&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1"
     private val fetch = "GET /a2ui/surfaces/" + encodeURIComponent(APP)
     private fun times(request: String) = asked.count { it == request }
 
@@ -655,7 +655,7 @@ class ChatCardTest {
         showChat(again = { "closed" })
         shown("one")
         rule.runOnIdle { graph.store.connection = Connection.RESYNCING; graph.store.pruneAbsent(emptySet()) }
-        shown("Not connected")
+        shown("Offline")
         assertEquals(0, times(readAgain))
         rule.runOnIdle { graph.store.connection = Connection.LIVE }
         until("it says why") { says(CLOSED) }
@@ -671,7 +671,7 @@ class ChatCardTest {
         notShown("Loading")
         assertEquals("one try", listOf(1, 1), listOf(times(readAgain), times(fetch)))
         rule.runOnIdle { graph.store.connection = Connection.ERROR }
-        shown("Not connected")
+        shown("Offline")
         rule.runOnIdle { graph.store.connection = Connection.LIVE }
         until("a new connection brings a new try") { times(readAgain) == 2 }
     }

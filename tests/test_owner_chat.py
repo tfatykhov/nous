@@ -16,6 +16,7 @@ import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -1559,6 +1560,49 @@ async def test_steps_match_client_fixture_and_survive_the_last_save(env, monkeyp
     assert answer["parts"][0]["text"] == "Before\n\nAfter"
 
 
+async def test_a_failed_step_says_why_in_a_sentence_of_its_own(env):
+    from pathlib import Path
+
+    from nous.api.chat_steps import FAILURES
+
+    fixture = json.loads((Path(__file__).parent / "fixtures/chat/step-failures.json").read_text(encoding="utf-8"))
+    told = [item.get("failure") for item in fixture[0]["steps"]["items"]]
+    assert told == [*FAILURES.values(), None]
+    turn = (await telegram(env)).turn
+    codes = [*FAILURES, None, "a later code"]
+    for code in codes:
+        await env.chat._take(turn, StreamEvent(type="tool_run", tool_name="bash"))
+        await env.chat._take(turn, StreamEvent(type="tool_end", tool_name="bash", is_error=True, failure=code))
+    await env.chat._take(turn, StreamEvent(type="tool_run", tool_name="bash"))
+    await env.chat._take(turn, StreamEvent(type="tool_end", tool_name="bash", failure="slow"))
+
+    async def shown():
+        return [item.get("failure") for item in (await env.chat.page())["messages"][-1]["steps"]["items"]]
+
+    assert (await shown())[:-1] == [*told, None, None]  # while it runs, before the open last line
+    await env.chat.finish(turn, "done")
+    assert await shown() == [*told, None, None]
+    saved = (await row(env, turn.id)).steps["items"]
+    assert [item.get("failure") for item in saved] == [*codes, None]
+    assert "failure" not in saved[-1]
+
+
+async def test_a_failed_step_keeps_its_reason_without_a_path(env):
+    turn = (await telegram(env)).turn
+    for reason in (
+        "To read /home/sam/plans/garden.md, then C:\\plans\\beds.txt",
+        "See https://a.example/x/y and/or 1/2/2026",
+    ):
+        await env.chat._take(turn, StreamEvent(type="tool_run", tool_name="read_file", reason=reason))
+        await env.chat._take(turn, StreamEvent(type="tool_end", tool_name="read_file", is_error=True))
+    await env.chat.finish(turn, "done")
+    steps = (await row(env, turn.id)).steps["items"]
+    assert [(step["state"], step["detail"]) for step in steps] == [
+        ("failed", "To read garden.md, then beds.txt"),
+        ("failed", "See https://a.example/x/y and/or 1/2/2026"),
+    ]
+
+
 async def test_progress_changes_wake_reads_and_time_alone_does_not(env, monkeypatch):
     from nous.api import chat_steps
 
@@ -1685,3 +1729,113 @@ async def test_chart_is_saved_before_a_stop(env):
     await env.chat.finish(turn, "interrupted")
     after = await row(env, turn.id)
     assert after.status == "stopped" and after.parts == before
+
+
+# ---- next steps ---------------------------------------------------------------------------------------------------
+
+STEPS = json.loads((Path(__file__).parent / "fixtures/chat/next-steps.json").read_text(encoding="utf-8"))["message"]
+
+
+async def offered(env: Env, *more: StreamEvent, end: str = "done") -> int:
+    """A reply that offers the fixture's steps. Its id."""
+
+    async def run(sid, text):
+        yield ev("text_delta", STEPS["parts"][0]["text"])
+        for event in more:
+            yield event
+        yield ev("next_steps", "\n".join(STEPS["next"]))
+        yield ev(end)
+
+    env.runner.script = run
+    reply = await env.chat.send("What is new?", None)
+    await settled(env)
+    env.runner.script = quick
+    return reply
+
+
+async def press(client, reply, text=STEPS["next"][0], **more) -> httpx.Response:
+    return await client.post(
+        "/conversation/messages", json={"next": {"message": reply, "text": text}, **more}, headers=OWNER
+    )
+
+
+async def test_the_steps_of_a_reply_reach_only_a_client_that_asks(env, client):
+    reply = await offered(env)
+    old = (await client.get("/conversation/messages", headers=OWNER)).json()["messages"]
+    new = (await client.get("/conversation/messages?next=1", headers=OWNER)).json()["messages"]
+    assert [m["parts"] for m in old] == [m["parts"] for m in new] and all("next" not in m for m in old)
+    assert (new[-1]["id"], new[-1]["parts"], new[-1]["next"]) == (reply, STEPS["parts"], STEPS["next"])
+    assert new[0]["next"] == []
+
+
+async def test_a_reply_that_fails_or_asks_offers_no_step(env):
+    await offered(env, end="error")
+    assert (await env.chat.page(next_steps=True))["messages"][-1]["next"] == []
+    turn = (await telegram(env)).turn
+    await env.chat._take(turn, ev("text_delta", "Which one?"))
+    turn.card_shown, turn.next = True, ["Do it"]
+    await env.chat.finish(turn, "done")
+    assert (await env.chat.page(next_steps=True))["messages"][-1]["next"] == []
+
+
+async def test_a_press_is_the_owners_message_and_runs_as_a_pressed_step(env, client):
+    reply = await offered(env)
+    answer = await press(client, reply)
+    assert answer.status_code == 202
+    await settled(env)
+    asked, answered = (await rows(env))[-2:]
+    assert answered.id == answer.json()["id"] and asked.client_key == f"next:{reply}"
+    session, words, given = env.runner.calls[-1]
+    assert (session, words) == (answered.session_id, STEPS["next"][0]) and given["suggested_step"] is True
+    assert "suggested_step" not in env.runner.calls[0][2]
+    message = (await env.chat.page(next_steps=True))["messages"][-2]
+    assert message["parts"] == [{"type": "text", "text": STEPS["next"][0]}]
+
+
+async def test_one_press_for_each_reply(env, client):
+    reply = await offered(env)
+    answers = await asyncio.gather(*(press(client, reply, words) for words in STEPS["next"] * 2))
+    await settled(env)
+    assert sorted(a.status_code for a in answers) == [202, 202, 409, 409]
+    assert len({a.json()["id"] for a in answers if a.status_code == 202}) == 1
+    assert {code(a) for a in answers if a.status_code == 409} == {"STEP_TAKEN"}
+    assert len(await rows(env)) == 4 and len(env.runner.calls) == 2
+
+
+@pytest.mark.parametrize("what", ["other words", "a newer message", "a new chat", "an old session", "another reply"])
+async def test_a_step_that_is_not_offered_now_does_nothing(env, client, what):
+    reply, words = await offered(env), STEPS["next"][0]
+    if what == "other words":
+        words = "Send it to everyone"
+    elif what == "a newer message":
+        await env.chat.send("hi", None)
+        await settled(env)
+    elif what == "a new chat":
+        await client.post("/conversation/new", json={}, headers=OWNER)
+    elif what == "an old session":
+        await age_all(env, IDLE + 5)
+    else:
+        reply -= 1
+    before = len(env.runner.calls), len(await rows(env))
+    answer = await press(client, reply, words)
+    assert (answer.status_code, code(answer)) == (409, "STEP_GONE")
+    assert (len(env.runner.calls), len(await rows(env))) == before
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"next": 5},
+        {"next": {"message": "5", "text": "x"}},
+        {"next": {"message": 5}},
+        {"next": {"message": 5, "text": ""}},
+        {"next": {"message": 5, "text": "x" * 61}},
+        {"next": {"message": 5, "text": "x"}, "text": "y"},
+        {"next": {"message": 5, "text": "x"}, "client_id": "c"},
+        {"text": "x", "client_id": "next:5"},
+    ],
+)
+async def test_a_wrong_press_is_a_400(env, client, body):
+    response = await client.post("/conversation/messages", json=body, headers=OWNER)
+    assert (response.status_code, code(response)) == (400, "BAD_REQUEST")
+    assert await rows(env) == []

@@ -90,6 +90,19 @@ describe('the way to the chat', () => {
     expect(screen.getByRole('link', { name: /Cards.*1 from Nous/ })).toBeTruthy();
   });
 
+  it('says offline in every width', async () => {
+    vi.stubGlobal('innerWidth', 390);
+    store.connection = 'error';
+    live('nous:heartbeat:approval_gate:a');
+    live('nous:heartbeat:approval_gate:b');
+    await show();
+    expect(button('Menu, 2 from Nous')).toBeTruthy();
+    expect(screen.getByText('offline')).toBeTruthy();
+    vi.stubGlobal('innerWidth', 1300);
+    await fireEvent.resize(window);
+    expect(screen.getByText('offline')).toBeTruthy();
+  });
+
   it('is asked for again when the card stream opens, and not while the page is refused', async () => {
     store.connection = 'error';
     await show();
@@ -132,13 +145,48 @@ describe('the way to the chat, while it has never answered', () => {
   });
 });
 
+describe('the question at the start whether the chat is on', () => {
+  const page = { rev: 'r', messages: [], reset: false, more: false };
+  it.each<[string, string, () => Response, string[]]>([
+    ['the cards, chat on', '#/', () => Response.json(page), ['limit=1', 'first page']],
+    ['the cards, chat off', '#/', () => Response.json({ error: { code: 'CHAT_OFF' } }, { status: 404 }), ['limit=1']],
+    ['the chat itself', '#/chat', () => Response.json(page), ['first page']],
+    ['no connection at first', '#/', () => Response.json({}, { status: 503 }), ['limit=1', 'limit=1']],
+  ])('is asked once: %s', async (_, hash, answer, expected) => {
+    vi.mocked(chat.open).mockRestore();
+    vi.mocked(chat.probe).mockRestore();
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (path: string) => {
+      const query = new URL(path, 'http://x').searchParams;
+      if (query.has('after')) return new Promise(() => {}); // the read that waits for news
+      asked.push(query.has('limit') ? 'limit=1' : 'first page');
+      return answer();
+    });
+    chat.close();
+    Object.assign(chat, { available: false, answered: false, seen: null });
+    location.hash = hash;
+    await new Promise((r) => setTimeout(r, 0));
+    store.connection = 'connecting';
+    render(Companion);
+    store.connection = 'live'; // the cards are there before the chat has answered
+    await new Promise((r) => setTimeout(r, 20));
+    if (expected[1] === 'limit=1') expect(asked).toEqual(['limit=1']);
+    store.connection = 'resyncing';
+    await tick();
+    store.connection = 'live';
+    await new Promise((r) => setTimeout(r, 20));
+    chat.close();
+    expect(asked).toEqual(expected);
+  });
+});
+
 describe('what the screen says', () => {
   it.each([
     ['off', 'The chat is switched off.'],
     ['signin', 'Sign in again to chat.'],
     ['loading', 'Loading the chat.'],
     ['live', 'No messages yet. What you write here and in Telegram is one conversation.'],
-    ['offline', 'No connection. Trying again.'],
+    ['offline', 'Offline. Trying again.'],
   ] as const)('%s', async (status, words) => {
     const { container } = await show([], status);
     expect(container.textContent).toContain(words);
@@ -184,6 +232,8 @@ describe('what the screen says', () => {
     vi.stubGlobal('scrollBy', moved);
     await fireEvent.click(button('Show older messages'));
     await vi.waitFor(() => expect(moved).toHaveBeenCalledWith(0, 600));
+    heights[0] = innerHeight; // leave the saved reading position at the end
+    window.dispatchEvent(new Event('scroll'));
   });
 
   it('stays with the older messages in a list shorter than the window, and at the end when none came', async () => {
@@ -214,6 +264,7 @@ describe('what the screen says', () => {
     });
     to.mockClear();
     expect(await older()).toBe(0);
+    height = innerHeight;
     window.dispatchEvent(new Event('scroll'));
   });
 
@@ -540,7 +591,7 @@ describe('the button', () => {
     chat.messages = [message()];
     chat.status = 'offline';
     await tick();
-    expect(container.querySelector('.line')?.textContent).toBe('No connection. Trying again.');
+    expect(container.querySelector('.line')?.textContent).toBe('Offline. Trying again.');
   });
 
   it('takes a key press after a press that ended without a click, and keeps the guard for a finger', async () => {
@@ -614,7 +665,7 @@ describe('a screen reader', () => {
     await show([message()]);
     chat.status = 'offline';
     await tick();
-    expect(said()).toBe('No connection. Trying again.');
+    expect(said()).toBe('Offline. Trying again.');
     chat.status = 'live';
     await tick();
     expect(said()).toBe('');
@@ -789,7 +840,7 @@ describe('the field in a browser without field-sizing', () => {
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../tests/fixtures/chat', name), 'utf8'));
 const replies: {
   steps: NonNullable<Message['steps']>; summary: string; failed?: string; lines: string[][]; time?: string; earlier?: string;
-}[] = fixture('steps.json');
+}[] = [...fixture('steps.json'), ...fixture('step-failures.json')];
 const tables: {
   name: string; markdown: string; streaming?: boolean; visible?: string; table: Omit<TableBlock, 'type'> | null;
 }[] = fixture('tables.json');
@@ -824,6 +875,19 @@ describe('Chat steps', () => {
       });
     });
   }
+
+  it('keeps the reason of a failed step in Details, and of no other finished step', async () => {
+    const step = { kind: 'page', label: 'Read a web page', state: 'done', seconds: 2, count: 1 } as const;
+    await show([message({ steps: { seconds: 9, items: [
+      { ...step, detail: 'To see the prices' },
+      { ...step, label: 'Used Lake Cabins Inc.', state: 'failed', detail: 'To check the opening times' },
+    ] } })]);
+    await fireEvent.click(button('Details'));
+    const rows = document.querySelectorAll('#reply-details li');
+    expect(rows[0].textContent).not.toContain('To see the prices');
+    expect(rows[1].firstElementChild?.textContent).toBe('Used Lake Cabins Inc. It did not work.');
+    expect(rows[1].querySelector('.detail')?.textContent).toBe('To check the opening times');
+  });
 
   it.each([
     ['the label', [{ detail: 'To check the opening times' }], '1 step did not work: Read a web page.'],
@@ -1454,6 +1518,11 @@ describe('outgoing chat files', () => {
         expect(screen.getByText('This audio cannot be played here.')).toBeTruthy();
         expect(container.querySelector('audio')).toBeNull();
         expect(screen.getByRole('link', { name: 'Save' }).getAttribute('download')).toBe(part.name);
+        await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        const retry = container.querySelector('audio')!;
+        expect(retry.getAttribute('src')).toBe(path + '?retry=1');
+        expect(retry.controls && !retry.autoplay).toBe(true);
+        expect(screen.queryByText('This audio cannot be played here.')).toBeNull();
       } else {
         expect(container.querySelector('.file .name')?.textContent).toBe(part.name);
         expect(screen.getByText(meta)).toBeTruthy();
@@ -1550,6 +1619,64 @@ describe('files in the message field', () => {
     expect(screen.queryByText('Ready')).toBeNull();
   });
 
+  it.each([true, false])('keeps an upload on a visit to Updates (finishes there: %s)', async (away) => {
+    let finish!: (file: FilePart) => void;
+    const upload = vi.spyOn(chat, 'upload').mockImplementation((_file, _signal, progress) => {
+      progress(45);
+      return new Promise((resolve) => finish = resolve);
+    });
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+    await show();
+    await type('Garden');
+    await fireEvent.paste(field(), { clipboardData: { files: [photo] } });
+    location.hash = '#/updates';
+    await screen.findByText(/Nothing yet. Reports/);
+    expect(upload.mock.calls[0][1].aborted).toBe(false);
+    if (away) finish(saved);
+    location.hash = '#/chat';
+    await screen.findByLabelText('Message');
+    if (!away) {
+      expect((screen.getByRole('progressbar') as HTMLProgressElement).value).toBe(45);
+      expect(button('Send').getAttribute('aria-disabled')).toBe('true');
+      finish(saved);
+    }
+    await screen.findByText('Ready');
+    expect(upload).toHaveBeenCalledTimes(1);
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith('Garden', [saved]);
+    expect(screen.queryByText('Ready')).toBeNull();
+  });
+
+  it('keeps a chosen file on a visit to Cards', async () => {
+    const upload = vi.spyOn(chat, 'upload').mockResolvedValue(saved);
+    const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+    await show();
+    await type('Garden');
+    await fireEvent.paste(field(), { clipboardData: { files: [photo] } });
+    await screen.findByText('Ready');
+    location.hash = '#/';
+    await vi.waitFor(() => expect(screen.queryByLabelText('Message')).toBeNull());
+    location.hash = '#/chat';
+    await screen.findByLabelText('Message');
+    expect(screen.getByText('Ready')).toBeTruthy();
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(upload.mock.calls[0][1].aborted).toBe(false);
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith('Garden', [saved]);
+  });
+
+  it('still cancels an upload when the page closes on Updates', async () => {
+    const upload = vi.spyOn(chat, 'upload').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    const view = await show();
+    await fireEvent.paste(field(), { clipboardData: { files: [photo] } });
+    location.hash = '#/updates';
+    await screen.findByText(/Nothing yet. Reports/);
+    view.unmount();
+    expect(upload.mock.calls[0][1].aborted).toBe(true);
+  });
+
   it('cancels a transfer on Remove and leaves a plain paste alone', async () => {
     const upload = vi.spyOn(chat, 'upload').mockImplementation((_file, _signal, progress) => {
       progress(33);
@@ -1628,6 +1755,34 @@ describe('updates', () => {
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
   });
 
+  it('reads the list once on a direct visit, then follows later changes', async () => {
+    location.hash = '#/updates';
+    chat.available = false;
+    chat.updatesRev = '';
+    let answer!: () => void;
+    const pending = new Promise<void>((resolve) => answer = resolve);
+    vi.mocked(chat.probe).mockReturnValue(pending);
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue(sample.page);
+    await show([], 'loading');
+    chat.updatesRev = 'initial';
+    chat.available = true;
+    answer();
+    await screen.findByText('Garden plan');
+    expect(list).toHaveBeenCalledTimes(1);
+    chat.updatesRev = 'new';
+    await tick();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('still reads the list when the first chat check gives no answer', async () => {
+    location.hash = '#/updates';
+    chat.available = false;
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue(sample.page);
+    await show([], 'loading');
+    await screen.findByText('Garden plan');
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it('marks up to the newest shown id and refreshes when another device reads', async () => {
     location.hash = '#/updates';
     const mark = vi.spyOn(chat, 'markRead').mockResolvedValue();
@@ -1655,6 +1810,41 @@ describe('updates', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox'));
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(chat.about).toBeNull();
+  });
+
+  it('shows the files of background work with the views of the chat', async () => {
+    location.hash = '#/updates/20';
+    const call = vi.spyOn(chat as any, 'call').mockImplementation(async (path) =>
+      String(path).startsWith('/updates/20') ? sample.files.own : { updates: [], more: false, unread: 0 });
+    vi.spyOn(chat, 'fileStatus').mockResolvedValue(200);
+    const { container } = await show();
+    expect(await screen.findByText('Sent to Telegram: plan.pdf, beds.png, walk.mp4')).toBeTruthy();
+    expect(call.mock.calls.some(([path]) => path === '/updates/20?files=1')).toBe(true);
+    const [plan, beds, walk] = sample.files.own.parts.slice(1).map((part: { id: string }) => '/conversation/files/' + part.id);
+    const saves = Array.from(container.querySelectorAll('.reader a[download]'), a => a.getAttribute('href'));
+    expect(saves).toContain(plan + '?download=1');
+    expect(container.querySelector('.reader .picture img')?.getAttribute('src')).toBe(beds);
+    expect(container.querySelector('.reader video')?.getAttribute('src')).toBe(walk);
+  });
+
+  it('shows a file that arrives while its report is open', async () => {
+    // jsdom sends this event late, and it loads the report again.
+    const moved = new Promise(done => addEventListener('hashchange', done, { once: true }));
+    location.hash = '#/updates/20';
+    await moved;
+    const now = new Date().toISOString();
+    const own = { ...sample.files.own, read_at: now };
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    vi.spyOn(chat, 'fileStatus').mockResolvedValue(200);
+    const mark = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    const report = vi.spyOn(chat, 'report').mockResolvedValue({ ...own, parts: own.parts.slice(0, 1) });
+    const { container } = await show();
+    await screen.findByText('Sent to Telegram: plan.pdf, beds.png, walk.mp4');
+    expect(container.querySelector('.reader a[download]')).toBeNull();
+    report.mockResolvedValue({ ...own, read_at: null });
+    chat.updatesRev = 'late-file';
+    await vi.waitFor(() => expect(container.querySelector('.reader a[download]')).toBeTruthy());
+    expect(mark).toHaveBeenCalledWith({ ids: [own.id] });
   });
 
   it('keeps the chosen filter for the page and offers Mark all only under All', async () => {
@@ -1781,6 +1971,96 @@ describe('updates', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Load older updates' }));
     expect(await screen.findByText('A second plan')).toBeTruthy();
     expect(list.mock.calls.at(-1)?.[0]).toBe(18);
+  });
+});
+
+describe('next steps under the newest reply', () => {
+  const { message: reply, press } = fixture('next-steps.json');
+  const { parts, next } = reply;
+  const offered = (over: Partial<Message> = {}) => message({ id: press.next.message, parts, next, ...over });
+  const steps = () => screen.queryByRole('group', { name: 'Next steps' });
+
+  it('are buttons with the words of the server, and a press keeps the draft', async () => {
+    const take = vi.spyOn(chat, 'takeStep').mockResolvedValue();
+    const send = vi.spyOn(chat, 'send');
+    const { container } = await show([message({ parts, next }), offered()]);
+    expect(screen.getAllByRole('group', { name: 'Next steps' })).toHaveLength(1);
+    expect(container.querySelectorAll('.reply')[1].contains(steps())).toBe(true);
+    expect([...steps()!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(next);
+    await type('My own words');
+    await fireEvent.click(button(next[0]));
+    expect(take).toHaveBeenCalledExactlyOnceWith(press.next.message, press.next.text);
+    expect(button(next[1]).hasAttribute('disabled')).toBe(true);
+    await fireEvent.click(button(next[0]));
+    expect(take).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(field().value).toBe('My own words');
+  });
+
+  it.each<[string, () => Message[]]>([
+    ['the reply still runs', () => [offered({ status: 'running', activity: { state: 'writing' } })]],
+    ['it was stopped', () => [offered({ status: 'stopped' })]],
+    ['the owner wrote again', () => [offered(), message({ role: 'user' })]],
+    ['a result came after it', () => [offered(), message({ role: 'result', parts: [{ type: 'text', text: 'Done', update: 3 }] })]],
+    ['a new chat began', () => [offered(), message({ role: 'new', parts: [] })]],
+    ['it asks a question', () => [offered({ parts: [...parts, fixture('cards.json')[0].part] })]],
+    ['it waits for a yes', () => [offered({ parts: [...parts, surface({ kind: 'approval_gate' })] })]],
+    ['it offers none', () => [offered({ next: [] })]],
+    ['the server is older', () => [offered({ next: undefined })]],
+  ])('are not there when %s', async (_why, messages) => {
+    await show(messages());
+    expect(steps()).toBeNull();
+  });
+
+  it('are there beside an app, and go while a message is on its way', async () => {
+    await show([offered({ parts: [...parts, surface()] })]);
+    expect(steps()).toBeTruthy();
+    chat.pending.push({ clientId: 'c', text: 'x', at: Date.now(), state: 'sending', final: false, error: '' });
+    await tick();
+    expect(steps()).toBeNull();
+  });
+
+  it('take no tap in the first half second', async () => {
+    const take = vi.spyOn(chat, 'takeStep').mockResolvedValue();
+    await show([offered({ status: 'running', activity: { state: 'writing' } })]);
+    chat.messages = [offered()];
+    await tick();
+    clock += 499;
+    await fireEvent.click(button(next[0]));
+    expect(take).not.toHaveBeenCalled();
+    clock += 1;
+    await fireEvent.click(button(next[0]));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['', next[0]], ['My own words', `My own words\n${next[0]}`]])(
+    'give the words of a step that is no longer open to the field, after the draft "%s"', async (draft, expected) => {
+      vi.spyOn(chat, 'takeStep').mockRejectedValue({ status: 409, body: { error: { code: 'STEP_GONE', message: 'No longer open.' } } });
+      const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+      await show([offered()]);
+      await type(draft);
+      await fireEvent.click(button(next[0]));
+      expect((await screen.findByRole('alert')).textContent).toBe('No longer open.');
+      expect(steps()!.querySelector('button')).toBeNull();
+      expect(field().value).toBe(expected);
+      expect(document.activeElement).toBe(field());
+      expect(send).not.toHaveBeenCalled();
+      await fireEvent.click(button('Send'));
+      expect(send).toHaveBeenCalledExactlyOnceWith(expected);
+    },
+  );
+
+  it('say why a press did not go through, and stay only when another can', async () => {
+    const take = vi.spyOn(chat, 'takeStep').mockRejectedValueOnce(new Error('gone'))
+      .mockRejectedValueOnce({ status: 409, body: { error: { code: 'STEP_TAKEN', message: 'Already chosen.' } } });
+    await show([offered()]);
+    await fireEvent.click(button(next[0]));
+    expect((await screen.findByRole('alert')).textContent).toBe('No answer. Try again.');
+    await fireEvent.click(button(next[0]));
+    expect(await screen.findByText('Already chosen.')).toBeTruthy();
+    expect(field().value).toBe('');
+    expect(steps()!.querySelector('button')).toBeNull();
+    expect(take).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -2030,7 +2310,7 @@ describe('Earlier', () => {
     expect(await screen.findByText('Not answered')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open in Cards' }).getAttribute('href')).toMatch(/^#\/s\//);
     expect(button('Copy reply')).toBeTruthy();
-    expect(container.querySelector('textarea, form, .composer')).toBeNull();
+    expect(container.querySelector('textarea, form:not([role=search]), .composer')).toBeNull();
     expect(screen.queryByText('Stop')).toBeNull();
     const details = button('Details');
     await fireEvent.click(details);
@@ -2138,4 +2418,151 @@ describe('Earlier', () => {
     await fireEvent.click(button('Show all'));
     expect(earlier.mock.calls.at(-1)![0].has('from')).toBe(false);
   });
+});
+
+describe('Search messages in Earlier', () => {
+  const [text, images, none, partial] = fixture('search.json');
+  const empty = { conversations: [], more: false };
+  const box = () => screen.getByRole('searchbox', { name: 'Search messages' }) as HTMLInputElement;
+  async function start(q: string) {
+    vi.spyOn(chat, 'earlier').mockResolvedValue(empty);
+    history.replaceState(null, '', '#/chat/earlier');
+    const view = await show();
+    await fireEvent.input(box(), { target: { value: q } });
+    await fireEvent.click(button('Search'));
+    return view;
+  }
+
+  it('opens a current message beyond page one, marks it until scroll and returns to the same result', async () => {
+    const search = vi.spyOn(chat, 'search').mockResolvedValue(text.response);
+    const read = vi.spyOn(chat, 'conversation')
+      .mockResolvedValueOnce({ messages: [message({ id: 19 })], more: true, rev: 'a', reset: false })
+      .mockResolvedValueOnce({ messages: [message(text.messages[2])], more: false, rev: 'a', reset: false });
+    chat.unread = 7;
+    const { container } = await start(text.request.q);
+    expect(box().autocomplete).toBe('off');
+    expect(box().getAttribute('enterkeyhint')).toBe('search');
+    expect(search).toHaveBeenCalledWith(text.request.q, undefined, 20, expect.any(AbortSignal));
+    const row = await screen.findByRole('link', { name: /You.*Current conversation.*peas/ });
+    expect(row.querySelector('strong')?.textContent).toBe('peas');
+    expect(row.getAttribute('href')).toBe('#/chat/earlier/kitchen/message/15');
+    const list = container.querySelector('.index')!;
+    list.scrollTop = 127;
+    await fireEvent.click(row);
+    await screen.findByRole('heading', { name: 'Current conversation' });
+    await vi.waitFor(() => expect(container.querySelector('[data-found]')).toBeTruthy());
+    expect(read.mock.calls.map(([s, , b]) => [s, b])).toEqual([['kitchen', undefined], ['kitchen', 19]]);
+    expect(document.activeElement).toBe(container.querySelector('li[data-found]'));
+    const reader = container.querySelector('.reader')!;
+    reader.scrollTop = 80;
+    await fireEvent.scroll(reader);
+    expect(container.querySelector('[data-found]')).toBeNull();
+    history.back();
+    await vi.waitFor(() => expect(document.activeElement).toBe(row));
+    expect(list.scrollTop).toBe(127);
+    expect(box().value).toBe(text.request.q);
+    expect(chat.unread).toBe(7);
+    expect(chat.messages).toEqual([]);
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify([sessionStorage, localStorage])).not.toContain(text.request.q);
+  });
+
+  it('keeps the opened hit and continues the submitted search while another phrase is being typed', async () => {
+    const search = vi.spyOn(chat, 'search');
+    for (let i = 0; i < 4; i++) {
+      search.mockResolvedValueOnce({ ...text.response, hits: i ? [] : text.response.hits, before: 10 - i });
+    }
+    search.mockResolvedValue(none.response);
+    vi.spyOn(chat, 'conversation').mockResolvedValue({
+      messages: [message(text.messages[2])], more: false, rev: 'a', reset: false,
+    });
+    const { container } = await start('peas');
+    await screen.findByText('2 messages found so far.');
+    const row = screen.getByRole('link', { name: /You.*peas/ });
+    await fireEvent.click(row);
+    await vi.waitFor(() => expect(container.querySelector('li[data-found]')).toBeTruthy());
+    const opened = container.querySelector('li[data-found]');
+    await fireEvent.input(box(), { target: { value: 'beans' } });
+    expect(row.isConnected).toBe(true);
+    expect(container.querySelector('li[data-found]')).toBe(opened);
+    await fireEvent.click(button('Show older'));
+    expect(search.mock.calls.at(-1)?.slice(0, 2)).toEqual(['peas', 7]);
+    await screen.findByText('2 messages found.');
+    expect(container.querySelector('li[data-found]')).toBe(opened);
+    await fireEvent.click(button('Search'));
+    await screen.findByText('No messages found.');
+    expect(search.mock.calls.at(-1)?.slice(0, 2)).toEqual(['beans', undefined]);
+    await vi.waitFor(() => expect(container.querySelector('.reader li')).toBeNull());
+  });
+
+  it('reports the displayed count as partial until the last page', async () => {
+    const hits = Array.from({ length: 20 }, (_, i) => ({ ...text.response.hits[0], id: 40 - i }));
+    vi.spyOn(chat, 'search').mockResolvedValueOnce({ ...text.response, hits, before: 21 })
+      .mockResolvedValueOnce(none.response);
+    await start('peas');
+    await screen.findByText('20 messages found so far.');
+    await fireEvent.click(button('Show older'));
+    await screen.findByText('20 messages found.');
+    expect(screen.queryByText('Show older')).toBeNull();
+  });
+
+  it('caps each press, follows the exclusive cursor, keeps earlier hits on failure and retries', async () => {
+    const search = vi.spyOn(chat, 'search');
+    for (let i = 0; i < 4; i++) search.mockResolvedValueOnce({ ...partial.response, before: 44 - i });
+    search.mockResolvedValueOnce({ ...images.response, before: 21 }).mockRejectedValueOnce(new Error('lost'))
+      .mockResolvedValueOnce(none.response);
+    await start('map');
+    await screen.findByText(/Nothing found back to/);
+    expect(search).toHaveBeenCalledTimes(4);
+    expect(screen.queryByText('No messages found.')).toBeNull();
+    button('Show older').focus();
+    await fireEvent.click(button('Show older'));
+    await screen.findByText('Could not search messages.');
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: /Caption:.*Straße/ })));
+    expect(search.mock.calls.slice(4).map(([, before, limit]) => [before, limit])).toEqual([[41, 20], [21, 18]]);
+    expect(screen.getByRole('link', { name: /Caption:.*Straße/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /File:.*Straße/ })).toBeTruthy();
+    await fireEvent.click(button('Try again'));
+    expect(await screen.findByText('2 messages found.')).toBeTruthy();
+    expect(screen.queryByText('Show older')).toBeNull();
+  });
+
+  it('ignores obsolete answers, reports a final miss and restores date browsing on Clear', async () => {
+    let release!: (value: typeof text.response) => void;
+    const search = vi.spyOn(chat, 'search').mockReturnValueOnce(new Promise(resolve => release = resolve))
+      .mockResolvedValueOnce(none.response);
+    await start('peas');
+    expect(screen.getByText('Searching…')).toBeTruthy();
+    await fireEvent.input(box(), { target: { value: 'hidden' } });
+    expect(search.mock.calls[0][3].aborted).toBe(false);
+    await fireEvent.submit(screen.getByRole('search'));
+    expect(search.mock.calls[0][3].aborted).toBe(true);
+    release(text.response);
+    await screen.findByText('No messages found.');
+    expect(screen.queryByText('peas')).toBeNull();
+    await fireEvent.click(button('Clear'));
+    expect(document.activeElement).toBe(box());
+    expect(box().value).toBe('');
+    expect(button('Choose dates')).toBeTruthy();
+  });
+
+  it('does not present a different message as a missing hit', async () => {
+    vi.spyOn(chat, 'search').mockResolvedValue(text.response);
+    vi.spyOn(chat, 'conversation').mockResolvedValue({ messages: [message({ id: 10 })], more: true, rev: 'a', reset: false });
+    await start('peas');
+    await fireEvent.click(await screen.findByRole('link', { name: /Nous.*Peas/ }));
+    expect(await screen.findByText('This message is no longer available.')).toBeTruthy();
+    expect(screen.queryByText('text 10')).toBeNull();
+  });
+});
+
+it.each([403, 404])('drops Earlier search on a %i refusal without waiting for the live poll', async status => {
+  vi.spyOn(chat, 'earlier').mockResolvedValue({ conversations: [], more: false });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'CHAT_OFF' } }, { status })));
+  history.replaceState(null, '', '#/chat/earlier');
+  await show();
+  await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'garden' } });
+  await fireEvent.click(button('Search'));
+  await vi.waitFor(() => expect(screen.queryByRole('searchbox')).toBeNull());
+  expect(chat.status).toBe(status === 403 ? 'signin' : 'off');
 });

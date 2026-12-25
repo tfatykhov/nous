@@ -19,6 +19,19 @@ from nous.storage.models import ChatMessage, Episode
 SCAN_ROWS = 5000
 OPEN_SESSIONS_MAX = 10  # each costs a reflection and a summary when it ends; the sleep recovers any beyond
 
+STOPPED_REPLY = "[This reply was stopped before its end.]"
+FAILED_REPLY = "I encountered an error processing your request."
+
+PRESSED_STEP = (
+    "[Pressed a step you suggested. Do it now, without asking back: your tools refuse what a press does not cover. "
+    "It approves no sending, purchase, deletion or card.]"
+)
+# The action gate reads this instead: "Do it now" would look like the owner's approval of the call it judges.
+PRESSED_STEP_GATE = (
+    "[The assistant suggested this step and the owner pressed it. It approves no sending, purchase, deletion or card. "
+    "A file attached to this reply is no sending.]"
+)
+
 _LABELS = {
     "image": "Picture",
     "video": "Video",
@@ -41,6 +54,11 @@ class ChatTurn:
     used_tools: bool
     parts: tuple[dict[str, Any], ...] = ()  # the message as it is stored
 
+    @property
+    def content(self) -> str:
+        """The owner's message as the conversation holds it."""
+        return pressed_step(self.user) if any(part.get("suggested") for part in self.parts) else self.user
+
 
 def _part_text(part: dict[str, Any]) -> str:
     """A text as it is, anything else as a short mention by its name or title."""
@@ -52,8 +70,24 @@ def _part_text(part: dict[str, Any]) -> str:
     return f"[{_LABELS[part['type']]}: {' '.join(name.split())}]"
 
 
+def pressed_step(words: str, note: str = PRESSED_STEP) -> str:
+    """The words of a pressed next step, as Nous reads them, or the action gate with ``PRESSED_STEP_GATE``."""
+    return f"{words}\n\n{note}"
+
+
 def said(parts: Iterable[dict[str, Any]]) -> str:
     return "\n\n".join(filter(None, map(_part_text, parts))).strip()
+
+
+def whole_reply(text: str, status: str) -> str:
+    """A reply as Nous reads it later: all the text the owner saw, and whether it broke off. The runner keeps it like
+    this in the running conversation, and it is read back like this after a restart."""
+    text = text.strip()
+    if status == "failed":
+        return f"{text}\n\n{FAILED_REPLY}" if text else FAILED_REPLY
+    if status == "done":
+        return text or "[no reply: done]"
+    return f"{text}\n\n{STOPPED_REPLY}" if text else "[no reply: stopped]"
 
 
 def transcript_lines(turns: Iterable[ChatTurn], max_chars: int) -> list[str]:
@@ -106,7 +140,7 @@ class ChatTranscript:
         return [
             ChatTurn(
                 user=said(asked[row.reply_to].parts) or "[empty message]",
-                assistant=said(row.parts) or f"[no reply: {row.status}]",
+                assistant=whole_reply(said(row.parts), row.status),
                 asked_at=asked[row.reply_to].created_at,
                 ended_at=row.updated_at,
                 used_tools=any(step["kind"] != "think" for step in (row.steps or {}).get("items", ())),
