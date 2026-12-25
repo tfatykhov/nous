@@ -404,6 +404,10 @@ _NO_PURPOSE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "not a model call: the body of an incoming request to the tool-loading route (F120), read from Starlette's "
         "stream and refused past 16384 bytes",
     ),
+    ("nous/api/owner_chat.py", "build_owner_chat_routes.search", "request.stream"): (
+        1,
+        "Starlette reads the incoming chat search body with a 4 KiB limit",
+    ),
     ("nous/api/chat_files.py", "read_upload", "request.stream"): (
         1,
         "Starlette streams the raw body of an owner chat upload up to the detected type's byte limit (F127)",

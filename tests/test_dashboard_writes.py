@@ -84,6 +84,7 @@ KNOWN_COMPANION_WRITES = {
     # F127: the chat with the owner
     ("POST", "/updates/read"),
     ("POST", "/conversation/files"),
+    ("POST", "/conversation/search"),
     ("POST", "/conversation/messages"),
     ("POST", "/conversation/messages/{}/stop"),
     ("POST", "/conversation/new"),

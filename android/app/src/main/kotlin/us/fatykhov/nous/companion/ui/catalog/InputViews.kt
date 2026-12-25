@@ -28,7 +28,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +72,7 @@ import us.fatykhov.nous.companion.ui.NousButton
 import us.fatykhov.nous.companion.ui.NousField
 import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.Render
+import us.fatykhov.nous.companion.ui.Themes
 import us.fatykhov.nous.companion.ui.str
 
 @Composable
@@ -117,7 +120,8 @@ fun TextFieldView(node: Node.Render) {
 internal fun Choice(label: String, on: Boolean, single: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, choose: (Boolean) -> Unit) {
     val press = if (single) Modifier.selectable(on, enabled, Role.RadioButton) { choose(true) } else Modifier.toggleable(on, enabled, Role.Checkbox, onValueChange = choose)
     Row(modifier.fillMaxWidth().then(press).heightIn(min = Dimens.touch).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (single) RadioButton(selected = on, onClick = null) else Checkbox(checked = on, onCheckedChange = null)
+        // Material lets the colours glide. A new look comes at once.
+        key(LocalNousTheme.current) { if (single) RadioButton(selected = on, onClick = null) else Checkbox(checked = on, onCheckedChange = null) }
         Text(label, style = NousType.body, color = LocalNousTheme.current.text)
     }
 }
@@ -246,12 +250,13 @@ fun ModalView(node: Node.Render) {
     Box(modifier = Modifier.testTag("modal-trigger:${node.componentId}").clickable { open = true }.heightIn(min = Dimens.touch).semantics { contentDescription = "Show details" }, contentAlignment = Alignment.CenterStart) {
         node.props.str("trigger")?.let { Render(it, node.scope, node.depth, node.ancestors) }
     }
-    if (open) Dialog(onDismissRequest = { open = false }) {
+    // A window of its own, with the ground of a card.
+    if (open) Dialog(onDismissRequest = { open = false }) { CompositionLocalProvider(LocalNousTheme provides if (t.light) Themes.day else Themes.night) {
         Column(Modifier.semantics { testTagsAsResourceId = true }.background(t.surface, RoundedCornerShape(Dimens.card)).border(1.dp, t.border, RoundedCornerShape(Dimens.card)).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { NousButton(onClick = { open = false }, kind = ButtonKind.Borderless) { Text("Close") } }
             node.props.str("content")?.let { Render(it, node.scope, node.depth, node.ancestors) }
         }
-    }
+    } }
 }
 
 // ------------------------------------------------------------------- Tabs

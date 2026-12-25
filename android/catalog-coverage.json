@@ -463,7 +463,7 @@
         "child": "handled",
         "provenance": "handled",
         "caption": "handled",
-        "layout": "handled:grid/rail/cards render as the child's own stack in the beta (enum acknowledged)",
+        "layout": "handled:grid-2 of MetricCards and grid-3 of ScoreCards stand side by side where they fit; any other grid/rail/cards renders as the child's own stack",
         "weight": "handled",
         "accessibility": "ignored:pr5-a11y"
       },

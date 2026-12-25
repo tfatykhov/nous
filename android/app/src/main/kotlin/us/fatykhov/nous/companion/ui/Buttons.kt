@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -102,7 +103,8 @@ fun NousButton(
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
         label = "press-scale",
     )
-    val container by animateColorAsState(
+    // A new look comes at once, like everything around it. Only a press glides.
+    val container by key(t) { animateColorAsState(
         when (kind) {
             ButtonKind.Primary -> if (active) t.accentDim else t.accent
             ButtonKind.Default -> if (active) t.surfaceHover else t.surface
@@ -111,7 +113,7 @@ fun NousButton(
             ButtonKind.Borderless -> if (active) t.surfaceHover else Color.Transparent
         },
         label = "press-fill",
-    )
+    ) }
     val ink = when (kind) {
         ButtonKind.Primary -> t.onAccent
         ButtonKind.Default, ButtonKind.Chosen -> t.text

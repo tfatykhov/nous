@@ -12,7 +12,7 @@ import { Transport, transport, type StreamHandlers } from './transport';
 // their look, so a short reconnect changes nothing on the card.
 
 const SENTENCE =
-  'Not sent: the page is not connected, so this card may be out of date. Press again when the connection is back.';
+  'Not sent: the page is offline, so this card may be out of date. Press again when the connection is back.';
 const SURFACE = 'nous:approval:hitl_checkpoint:aaa001';
 
 /** A button, a graph and the footer on one card: every control that sends. */
@@ -92,7 +92,7 @@ describe('a press while the stream is not open', () => {
 
     store.connection = 'error';
     await tick();
-    expect(container.querySelector('.conn')?.textContent).toBe('not connected');
+    expect(container.querySelector('.conn')?.textContent).toBe('offline');
     expect(closeAll.disabled).toBe(true);
 
     store.connection = 'live';

@@ -70,8 +70,23 @@ def _is_drift(finding: Finding) -> bool:
     return finding.source == "drift" and finding.raw_data.get("metric") in METRICS
 
 
+def failed_follow_up(name: str) -> str:
+    return f"The follow-up for {check_label(name)} failed twice. Please check it."
+
+
+def stuck_workflows(seconds: float) -> tuple[str, str]:
+    """Title and text when the job that moves all workflows on does not return. The log has the details."""
+    minutes = max(1, round(seconds / 60))
+    return "Workflows are stuck", (
+        f"Workflows are stuck: none has moved on for {minutes} {'minute' if minutes == 1 else 'minutes'}. "
+        "If they do not go on by themselves, restart Nous. The details are in its log."
+    )
+
+
 def sentence(finding: Finding) -> str:
     """What happened, the number now and the usual one. Other checks already write a sentence: their summary."""
+    if finding.source.startswith("dynamic-callback:"):
+        return failed_follow_up(finding.check_name or finding.source.removeprefix("dynamic-callback:"))
     if not _is_drift(finding):
         return finding.summary
     data = finding.raw_data
@@ -114,8 +129,8 @@ def _one_per_event(findings: list[Finding]) -> list[Finding]:
 
 
 def _with_original(text: str, header: str, findings: list[Finding], lines: list[str]) -> str:
-    """``text``, then the original lines of the findings it words differently. The rest would only repeat itself."""
-    reworded = [line for f, line in zip(findings, lines, strict=True) if sentence(f) != f.summary]
+    """Keep the original drift measurements below the explanation, without internal callback instructions."""
+    reworded = [line for f, line in zip(findings, lines, strict=True) if _is_drift(f)]
     return "\n".join([text, "", "Original message", header, *reworded]) if reworded else text
 
 

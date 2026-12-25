@@ -84,8 +84,8 @@ internal fun Modifier.staysInView(scroll: ScrollState): Modifier {
         val p = part.measure(constraints)
         layout(p.width, p.height) {
             val floats = keyboard.getBottom(this@layout) == 0 && p.height * 3 < scroll.viewportSize
-            // The page's end is 32 dp below the card's last part. 12 are enough while it floats.
-            p.place(0, if (floats) (scroll.value - scroll.maxValue + 20.dp.roundToPx()).coerceAtMost(0) else 0)
+            // The page's end is 16 dp below the card's last part. 12 are enough while it floats.
+            p.place(0, if (floats) (scroll.value - scroll.maxValue + 4.dp.roundToPx()).coerceAtMost(0) else 0)
         }
     }
 }

@@ -81,7 +81,7 @@ private const val TIP = "Cook twice and walk the old town."
 private const val CLOSE = "Close for good"
 private const val GONE = "This card is no longer live"
 
-/** An open card or app: the bar, the one card around the content, the footer, the states without a card, and what a screen reader is told. */
+/** An open card or app: the bar, the content on the page itself, the footer, the states without a card, and what a screen reader is told. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = TestApp::class, sdk = [34], qualifiers = "w390dp-h844dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -209,7 +209,7 @@ class OpenCardTest {
         move(1_500f); rule.waitForIdle()
         assertEquals("in the middle", 12f, (screen.bottom - bar().bottom).value, 1f)
         move(1_000_000f); rule.waitForIdle()
-        assertEquals("at the end, inside the card", 32f, (screen.bottom - bar().bottom).value, 1f)
+        assertEquals("at the end, in its own place", 16f, (screen.bottom - bar().bottom).value, 1f)
         assertTrue("below the last button", bar().top >= button(CLOSE).getUnclippedBoundsInRoot().bottom)
         button(CLOSE).performClick()
         rule.onNode(isDialog()).assertExists()
@@ -260,12 +260,12 @@ class OpenCardTest {
     /** 16 dp, the line, 12 dp; two more or less are the gap that the column around the parts keeps. */
     private fun assertLineBetween(above: DpRect, below: DpRect) = assertEquals("the line and its distances", 29f, (below.top - above.bottom).value, 2.1f)
 
-    @Test fun the_sections_share_one_card_with_a_line_between_them() {
+    @Test fun the_sections_stand_on_the_page_with_a_line_between_them() {
         openApp()
         val page = rule.onNode(hasScrollAction()).getUnclippedBoundsInRoot()
         val first = box("By category")
-        assertEquals("16 to the card, 16 inside it, no line", 32f, (first.top - page.top).value, 0.5f)
-        assertEquals(32f, first.left.value, 0.5f)
+        assertEquals("16 from the edge, no frame and no line", 16f, (first.top - page.top).value, 0.5f)
+        assertEquals(16f, first.left.value, 0.5f)
         assertLineBetween(box("€1,840"), box("What would help"))
     }
 
@@ -300,7 +300,7 @@ class OpenCardTest {
         openApp()
         showFigures("€1,000")
         assertEquals(box("€920").top, box("€1,000").top)
-        assertEquals("equal parts, 8 dp apart", (390f - 64f - 8f) / 2 + 8f, (box("€1,000").left - box("€920").left).value, 1f)
+        assertEquals("equal parts, 8 dp apart", (390f - 32f - 8f) / 2 + 8f, (box("€1,000").left - box("€920").left).value, 1f)
         // The sentence under a figure may break, the figure itself may not.
         change("/less", "\"18 less than Nov 1 to 20\"")
         assertEquals(box("€920").top, box("€1,000").top)
@@ -344,10 +344,10 @@ class OpenCardTest {
     @Test fun on_a_phone_an_action_has_a_line_of_its_own() {
         openApp()
         val (day, refresh, close) = listOf("Show by day", "Refresh", CLOSE).map { button(it).getUnclippedBoundsInRoot() }
-        assertEquals("from edge to edge of the content", 32f to 358f, day.left.value to day.right.value)
+        assertEquals("from edge to edge of the content", 16f to 374f, day.left.value to day.right.value)
         assertEquals("under it, 8 dp away", 8f, (refresh.top - day.bottom).value, 0.5f)
         assertEquals("beside each other", refresh.top, close.top)
-        assertEquals("the words of the quiet button end where the line ends", 358f + 12f, close.right.value, 0.5f)
+        assertEquals("the words of the quiet button end where the line ends", 374f + 12f, close.right.value, 0.5f)
         assertEquals("Refresh fills the rest", 8f, (close.left - refresh.right).value, 0.5f)
         assertLineBetween(box(TIP), day)
     }
@@ -376,7 +376,7 @@ class OpenCardTest {
     @Test fun footer_stacks_at_200() {
         openApp(look = DeviceConfigurationOverride.FontScale(2f))
         val all = listOf("Show by day", "Refresh", CLOSE).map { button(it).assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot() }
-        for ((above, below) in all.zipWithNext()) assertTrue("one under the other", above.bottom < below.top)
+        assertTrue("the action has a line of its own", all.drop(1).all { all[0].bottom < it.top })
         nothingIsCut()
     }
 
@@ -514,7 +514,7 @@ class OpenCardTest {
     @Test fun a_card_without_a_connection_says_so_and_waits() {
         openApp()
         connection(Connection.ERROR)
-        assertTrue(box("Not connected. This card may be out of date. Its buttons work again when the connection is back.").bottom < box("By category").top)
+        assertTrue(box("Offline. This card may be out of date. Its buttons work again when the connection is back.").bottom < box("By category").top)
         for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsNotEnabled()
         connection(Connection.RESYNCING)
         rule.onNodeWithText("Connecting…").assertExists()
@@ -543,7 +543,7 @@ class OpenCardTest {
         /** Left of the words, on the line they stand on. */
         fun ground(text: String) = rule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.let { rule.onRoot().captureToImage().toPixelMap()[it.left.toInt() - 2, it.center.y.toInt()] }
         assertEquals(Themes.night.bar, ground("Back"))
-        assertEquals(Themes.night.surface, ground("By category"))
+        assertEquals("no frame", Themes.night.bg, ground("By category"))
         gone()
         assertEquals(Themes.night.bg, ground(GONE))
         rule.runOnIdle { graph.store.keepAnswered(APP, Answered("Lisbon", "Yes", "2026-12-22T14:05:00+00:00")) }
@@ -607,9 +607,9 @@ class OpenCardTest {
         says("Update failed. Show by day: nothing changed")
         change("/meta/actionError", "null")
         connection(Connection.ERROR)
-        says("Not connected")
+        says("Offline")
         connection(Connection.RESYNCING)
-        says("Not connected")   // the same words while the app tries again: they are read out once
+        says("Offline")   // the same words while the app tries again: they are read out once
         connection(Connection.LIVE)
         assertEquals("", said())
         gone()

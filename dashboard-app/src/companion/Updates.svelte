@@ -2,10 +2,11 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import Text from './catalog/Text.svelte';
   import ChatChart from './ChatChart.svelte';
+  import ChatFile, { type FilePart } from './ChatFile.svelte';
   import { chat, type Report, type UpdateGroup, type UpdateItem } from './talk.svelte';
 
   type Row = UpdateItem & { attention: boolean };
-  let { id, wide }: { id?: number; wide: boolean } = $props();
+  let { id, wide, listReady }: { id?: number; wide: boolean; listReady: boolean } = $props();
   let items = $state<Row[]>([]);
   let report = $state<Report>();
   let more = $state(false);
@@ -58,11 +59,19 @@
       markedAll = false;
       return;
     }
-    if (!showList) return;
+    // On a direct visit, the first chat check supplies the starting revision.
+    if (!showList || !listReady) return;
     // A visible list follows arrivals and reads, including beside an open report.
     void chat.updatesRev;
     void group;
     untrack(() => void load());
+  });
+  $effect(() => {
+    // A file of background work can arrive while its report is open.
+    void chat.updatesRev;
+    const request = new AbortController();
+    untrack(() => void refresh(request.signal));
+    return () => request.abort();
   });
   onDestroy(() => controller?.abort());
 
@@ -146,6 +155,19 @@
       heading?.focus({ preventScroll: true });
     } catch {
       if (!signal.aborted) detailFailed = true;
+    }
+  }
+
+  async function refresh(signal: AbortSignal) {
+    const key = report?.id;
+    if (key == null) return;
+    try {
+      const detail = await chat.report(key, signal);
+      if (signal.aborted || report?.id !== key || detail.parts.length === report.parts.length) return;
+      report = detail;
+      if (!detail.read_at) void mark(key);
+    } catch {
+      // The open report stays as it is.
     }
   }
 
@@ -265,6 +287,8 @@
             {#each report.parts as part, i}
               {#if part.type === 'chart' && part.chart}
                 <ChatChart chart={part.chart} />
+              {:else if part.type === 'image' || part.type === 'video' || part.type === 'file'}
+                <div class="attached"><ChatFile file={part as FilePart} /></div>
               {:else}
                 <Text surfaceId="" tables comp={{ id: 'update-' + report.id + '-' + i, component: 'Text', text: part.text ?? '' }} />
               {/if}
@@ -441,7 +465,7 @@
   }
   article .details { margin: 0.5rem 0 1.25rem; }
   article :global(.md h2), article :global(.md h3) { margin-top: 1.25rem; }
-  article :global(.md) { margin-block: 1rem; }
+  article :global(.md), .attached { margin-block: 1rem; }
   article :global(:is(ul, ol)) { padding-left: 1.4rem; }
   article :global(ul) { list-style: disc; }
 </style>

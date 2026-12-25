@@ -78,6 +78,8 @@ beforeEach(() => {
 afterEach(() => {
   active?.stop();
   active = null;
+  vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('Transport — hydration-first connect', () => {
@@ -237,11 +239,6 @@ describe('Transport — live only once the stream opens (#660)', () => {
     );
     return { stream, transport: new Transport({ streamFactory: stream.factory, fetchImpl: impl, backoffMs }) };
   }
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
 
   it('is not live until the stream opens', async () => {
     const { stream, transport } = connected();
@@ -733,8 +730,6 @@ describe('Transport — a card that cannot be loaded does not stop the start', (
   });
 
   describe('and is asked for again', () => {
-    afterEach(() => void vi.useRealTimers());
-
     /** A bad card whose answers come from `next`, one by one; the last one stays. */
     async function again(...next: (() => FakeResponse)[]) {
       vi.useFakeTimers();
@@ -871,7 +866,6 @@ describe('Transport — a card that cannot be loaded does not stop the start', (
     stream.state.handlers!.onOpen();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(stream.opened.length).toBe(2);
-    vi.useRealTimers();
   });
 
   it('still repeats the whole round on a network error', async () => {

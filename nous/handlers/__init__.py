@@ -663,18 +663,9 @@ def parse_llm_json(text: str) -> Any:
 
     # Strip markdown fences: ```json ... ``` or ``` ... ```
     # Also handles unclosed fences (LLM stopped without closing ```)
-    fence_match = re.search(
-        r"```(?:json)?\s*\n?(.*?)\n?\s*```",
-        text, re.DOTALL,
-    )
-    if not fence_match:
-        # Fallback: unclosed fence — take everything after ```json
-        fence_match = re.search(
-            r"```(?:json)?\s*\n?(.*)",
-            text, re.DOTALL,
-        )
-    if fence_match:
-        extracted = fence_match.group(1).strip()
+    _, fence, rest = text.partition("```")
+    if fence:
+        extracted = rest.partition(fence)[0].removeprefix("json").strip()
         result = _try_parse_json(extracted, "fence-stripped")
         if result is not None:
             logger.info("JSON extraction succeeded via markdown fence stripping")

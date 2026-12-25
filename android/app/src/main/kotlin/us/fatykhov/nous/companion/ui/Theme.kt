@@ -141,6 +141,7 @@ object Dimens {
     val tile = 12.dp      // radius of a tile and of a field
     val touch = 48.dp     // the least height of anything one can press
     val line = 640.dp     // no text runs wider than this
+    val wide = 960.dp     // a page with groups side by side or a table
 }
 
 val LocalNousTheme = staticCompositionLocalOf { Themes.day }

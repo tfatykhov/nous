@@ -1,9 +1,6 @@
 package us.fatykhov.nous.companion.ui
 
 import android.graphics.drawable.Drawable
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,7 +50,6 @@ import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.FileSource
 import us.fatykhov.nous.companion.data.Room
-import us.fatykhov.nous.companion.data.Save
 import us.fatykhov.nous.companion.data.Saveable
 import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.VideoPlayer
@@ -169,59 +165,36 @@ private fun SoundRow(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: 
     if (player.playing) LaunchedEffect(player) { while (true) { player.tell(); delay(200) } }
 }
 
-/** While a sound plays, the screen stays on: with it off the app is left, and the sound ends. */
+/** While a sound plays or a reply is read, the screen stays on: with it off the app is left, and the sound ends. */
 @Composable
-internal fun AwakeForSound(graph: AppGraph) { if (graph.sounds.now?.player?.playing == true) Box(Modifier.keepScreenOn()) }
+internal fun AwakeForSound(graph: AppGraph) { if (graph.sounds.now?.player?.playing == true || graph.sounds.reading != null) Box(Modifier.keepScreenOn()) }
 
-/** The name with its end always in view, what it is, and the way to Downloads. */
+/** The name with its end always in view, what it is, and the ways to save it and to open the saved copy. Neither changes its height. */
 @Composable
 private fun FileRow(file: Saveable, info: String, graph: AppGraph, mine: Boolean, below: Boolean, lost: Boolean = false, under: @Composable () -> Unit = {}, first: @Composable () -> Unit = {}) {
     val t = LocalNousTheme.current
-    val save = graph.downloads[file.source]
-    val gone = lost || (save as? Save.Failed)?.trouble == Trouble.GONE
+    val gone = lost || graph.downloads.gone(file.source)
     Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
         if (!below) Hairline()
-        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        BoxWithConstraints { Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).heightIn(min = Dimens.touch), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!gone) first()
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
                 if (mine) Box(Modifier.size(1.dp).semantics { contentDescription = "You:" })
                 Text(file.name, style = NousType.rowValue, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                 Text(if (gone) "No longer kept" else info, style = NousType.small, color = t.muted)
             }
+            // With less room the name would be cut to nothing, and the line below it would take two. The message has "Open" too.
+            if (!gone && graph.downloads.opens(file.source) && this@BoxWithConstraints.maxWidth >= 140.dp + 172.dp * LocalDensity.current.fontScale) TextButton("Open", spoken = "Open ${file.name}") { graph.downloads.open(file) }
             if (!gone) SaveButton(file, graph)
-        }
+        } }
         if (!gone) under()
-        SaveWords(file, graph)
         Hairline()
     }
 }
 
-/** "Save", and "Open" once it is there. */
+/** Always the same word, whatever becomes of it: that is told by the [SaveMessage]. */
 @Composable
-internal fun SaveButton(file: Saveable, graph: AppGraph) {
-    val save = graph.downloads[file.source]
-    if (save is Save.Done && save.copy != null) { TextButton("Open", spoken = "Open ${file.name}") { graph.downloads.open(file) }; return }
-    val label = when { save == Save.Running -> "Saving"; save is Save.Failed -> "Try again"; else -> "Save" }
-    if (Build.VERSION.SDK_INT >= 29) TextButton(label, enabled = save != Save.Running, spoken = "$label ${file.name}") { graph.downloads.save(file) }
-    else {
-        // Android 8 and 9 let the person choose the place on a page of their own.
-        val place = rememberLauncherForActivityResult(remember(file.type) { ActivityResultContracts.CreateDocument(file.type) }) { if (it != null) graph.downloads.saveTo(file, it) }
-        TextButton(label, enabled = save != Save.Running, spoken = "$label ${file.name}") { try { place.launch(file.name) } catch (_: android.content.ActivityNotFoundException) {} }
-    }
-}
-
-/** What became of saving. Said when it changes. */
-@Composable
-internal fun SaveWords(file: Saveable, graph: AppGraph) {
-    val coming = graph.copies.coming[file.source.key]
-    val words = when (val save = graph.downloads[file.source]) {
-        null -> return
-        Save.Running -> if (coming == null) return else "${ChatFile.size(coming)} loaded"
-        is Save.Done -> if (save.noApp) "No app on this device opens this." else if (Build.VERSION.SDK_INT >= 29) "Saved to Downloads." else "Saved."
-        is Save.Failed -> when (save.trouble) { Trouble.GONE -> return; Trouble.NO_ROOM -> NO_ROOM; Trouble.NOT_HERE -> "This file cannot be saved here."; else -> "It could not be saved." }
-    }
-    Text(words, Modifier.padding(bottom = 10.dp).semantics { if (coming == null) liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = LocalNousTheme.current.muted)
-}
+internal fun SaveButton(file: Saveable, graph: AppGraph) = TextButton("Save", spoken = "Save ${file.name}") { graph.downloads.ask(file) }
 
 internal const val NO_ROOM = "No room on this device."
 

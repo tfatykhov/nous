@@ -190,8 +190,13 @@ class ExecutionContext:
     review: bool = False
     box_warn_at: float | None = None  # UTC timestamp of the sandbox run's ten-minute notice
     chat_delivery: ChatDelivery | None = None
+    # The owner pressed a next step that Nous had suggested. It has fewer rights than a message in the owner's own
+    # words (tool_policy.suggested_step_violation), and what it starts is internal_only.
+    suggested_step: bool = False
 
     def __post_init__(self) -> None:
+        if self.suggested_step and self.kind != "interactive":
+            raise ValueError("only a message of the owner can be a suggested step")
         if self.chat_delivery is not None and self.kind != "interactive":
             raise ValueError("only an interactive owner chat can attach a file")
         if self.kind not in CONTEXT_KINDS:

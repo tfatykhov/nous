@@ -169,6 +169,7 @@ def _telegram(tmp_path: Path, *, token="t", http=None) -> ToolDispatcher:
     settings = MagicMock()
     settings.telegram_bot_token = token
     settings.telegram_chat_id = "12345"
+    settings.workspace_dir, settings.attachments_dir = str(tmp_path), ""
     d = ToolDispatcher()
     register_telegram_tools(d, settings, http or AsyncMock())
     return d

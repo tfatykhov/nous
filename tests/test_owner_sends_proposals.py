@@ -296,9 +296,7 @@ def test_a_file_that_is_not_there_or_is_too_large_is_a_problem(world, monkeypatc
     assert validate("send_file", {"file_path": missing}, proven=True) == [f"File not found: {missing}"]
     assert validate("send_file", {"file_path": str(world.workspace)}, proven=True) != []
     assert validate("send_file", {"file_path": world.report}, proven=True) == []
-    assert validate("send_email", {**OTHER, "attachments": missing}, proven=True) == [
-        f"attachment not found or not a regular file: {missing}"
-    ]
+    assert validate("send_email", {**OTHER, "attachments": missing}, proven=True) == [f"attachment not found: {missing}"]
     monkeypatch.setattr(telegram_tools, "_MAX_FILE_SIZE", 0)
     [problem] = validate("send_file", {"file_path": world.report}, proven=True)
     assert problem.startswith("File too large")

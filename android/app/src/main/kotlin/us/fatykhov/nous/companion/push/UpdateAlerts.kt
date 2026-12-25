@@ -59,7 +59,7 @@ object UpdateAlerts {
         }
     }
 
-    private suspend fun ask(graph: AppGraph, path: String) = try { graph.http.get(path) } catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
+    internal suspend fun ask(graph: AppGraph, path: String) = try { graph.http.get(path) } catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
 
     /** Without [update] nothing is known but that there is one. */
     internal fun post(ctx: Context, id: Long, kind: String?, update: Update?) {
@@ -97,7 +97,7 @@ object UpdateAlerts {
 
     private fun manager(ctx: Context) = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-    private fun open(ctx: Context, address: String) = PendingIntent.getActivity(
+    internal fun open(ctx: Context, address: String) = PendingIntent.getActivity(
         ctx, address.hashCode(),
         Intent(ctx, MainActivity::class.java).setData(Uri.parse(address)).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

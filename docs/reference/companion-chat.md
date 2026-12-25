@@ -56,6 +56,7 @@ again. Nothing tells a client when that is: offer a button that reads again.
 | `parts` | The message itself, in reading order. |
 
 A restart of the server does not end a session: when it goes on, Nous still knows what was said in it.
+Nous remembers a streamed reply as the reader saw it: all its text, also what came before a tool, and one line at the end when it broke off.
 
 Every field is always there; one without a value is null, and `parts` may be empty. A reply that breaks off (`stopped`,
 `failed`, `interrupted`) keeps the parts it had, up to the last few seconds. A "new chat" marker, and a reply with a
@@ -112,6 +113,24 @@ Markdown: show it as it was typed.
 titles and addresses in order with blank lines. Separate table cells with tabs. Omit steps, times, files, charts
 and cards. Hide Copy when nothing remains.
 
+**Read aloud** sits beside Copy reply on a finished reply and says Stop while it reads. It starts only by a press.
+[Examples](../../tests/fixtures/chat/spoken.json) shared by clients give the exact texts, one per paragraph, heading or
+list item.
+
+- Read prose without its marks, numbered items with their number, and code inside a sentence. Put a space for each emoji (the
+  list is in `markdown.ts`) and join spaces to one. Say a link by its name, and “Link” for a bare address.
+- Announce what only the screen shows: “Table on screen.”, “Chart on screen.”, “Card on screen.”, “Code on screen.”, the
+  same one twice in a row only once. A code block named `text`, `txt`, `markdown`, `md`, `email` or `mail` is read as
+  words. One without a name is code here, whatever its look. Skip files, pictures, web media, steps and next steps.
+- Hide the button when only announcements would remain.
+- Use only an English voice that is installed on the device and needs no network. If there is none, a press says “This
+  device has no English voice installed.” Never fall back to a voice from the network, and start no download. A browser
+  on Android does not say for certain which voice it uses, so there a press says “Read aloud works in the Nous app on
+  this device.”
+- One sound at a time: reading pauses audio and video, and playing one, or pressing a video of another site, stops the
+  reading. It also stops at New chat, on leaving the chat or hiding the page, and when access ends, and never resumes by
+  itself. Send nothing about it to the server.
+
 **Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
 A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the
@@ -164,7 +183,8 @@ An unknown, expired or other agent's file returns 404. Show “No longer kept”
 Migration 163 adds `heart.chat_files`. The `nous` service stores immutable copies under their ids in
 `/var/lib/nous/chat-files` on the private `nous-chat-files` volume. Keep this volume with the database when
 moving the installation. The daily message sweep removes copies after 365 days and trims each agent's files
-oldest first to 2 GiB, skipping running replies. It also makes previews for older videos. The JPEG beside
+oldest first to 2 GiB, skipping running replies. [Copies from background work](#files-from-background-work)
+go before files of the chat. It also makes previews for older videos. The JPEG beside
 each video counts toward the limit and goes away with the video. The file size in chat still describes
 only the original. The sweep gives unmatched rows and files a day before removal.
 The separate `screens` directory holds [pictures of a computer](#pictures-of-what-nous-sees) and has its own retention.
@@ -229,6 +249,39 @@ status on the line below the title. At `open_until` (24 hours after creation) sh
 as for `closed`. For `answered`, show “Answered” followed by the button label in `answer`. An incremental read
 can contain only the owner's message. Match its reserved `client_id` of `card:<uuid>` to the held question and use
 the text part's `answer` as the label. This also supersedes local expiry.
+
+## Next steps
+
+A finished reply can offer up to two things to say next, in its own language: "Set a monitor for new updates". With
+`next=1` every message carries `next`, a list of up to two texts of at most 60 characters (let a button wrap); it is
+empty for most replies, for one that asks a quick question and for one that did not finish. Draw each text as it is,
+never as Markdown.
+
+Show the steps as buttons under the newest reply only: its `status` is `done`, no message, result link or New chat
+marker is newer, nothing is being sent, and the reply shows no open card that waits for a yes. Never show them in an
+earlier conversation. Leave the draft alone, and ignore a tap in the first half second after they appear.
+
+```json
+{"next":{"message":12,"text":"Set a monitor for new updates"}}
+```
+
+POST this body to `/conversation/messages`, with no other parameter. It writes an ordinary user message with exactly
+these words, whose `client_id` is `next:<reply id>` (reserved). A 202 returns the reply id, also when the same step is
+sent again. A reply takes one press, whichever device it comes from: 409 `STEP_TAKEN` for its other step, and 409
+`STEP_GONE` once the reply is not the last message of the current conversation, also when that conversation has ended by
+itself after a pause. Both are final: remove the buttons and show the `message`. On `STEP_GONE` also put the words into
+the message field, below a draft if there is one, and set the focus there: sent from there they are the owner's own
+message. Keep the buttons on 429, 5xx or a lost response.
+
+A pressed step has fewer rights than a message the owner writes: those of background work, plus what belongs to the
+reply itself (a chart, a quick question, media, an attached file, a card from plain data). It approves nothing. Tools
+that send, buy, delete or use a connected service are refused, and so are Python, scripts, Claude Code jobs and
+changes to identity, censors and skills. bash only reads, files go into one folder, and a task, schedule or check it
+starts may only work inside Nous. Nous then prepares what it can and tells the owner which part needs a message in
+their own words.
+
+A client that does not ask gets the reply without the steps, and so does Telegram.
+[Examples](../../tests/fixtures/chat/next-steps.json) are shared by clients.
 
 ## Pictures and videos from the web
 
@@ -327,8 +380,12 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   named it in Settings: “Using homeassistant”, “Used homeassistant, 3 times”. Calls to different services never share a
   line. A tool that no service has registered, and a reply saved before the names, say “a connected service”.
   The optional `detail` is the latest redacted reason, up to 120
-  characters. Never infer a reason from a tool name or show an argument.
-- Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
+  characters. A file path in it is cut to the file's name. Never infer a reason from a tool name or show an argument.
+- Every item carries all six fields. A failed item can also carry `failure`: why it failed, as one finished sentence of
+  the server, such as “It took too long.” Show it instead of “It did not work.” A failure of an unknown kind and older
+  replies have none. It is never the text of the error.
+  [Examples with every sentence](../../tests/fixtures/chat/step-failures.json) have the form of the ones below.
+- A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
   alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
   drops thinking under ten seconds when it ends. Writing is part of the total only. The list stops growing at 40 lines.
 - A finished summary counts lines. Subtract the displayed whole seconds from the whole total for thinking and writing.
@@ -367,8 +424,9 @@ the data, final summaries and panel rows. Ignore the old live summary and earlie
   If the chat was at its end on opening, show the new end on close. Leave a reader who had scrolled
   up in place. Use at least 44px web or 48dp Android touch targets.
 - Keep **Close** beside **What Nous is doing**. Show the live picture first, then every step in order.
-  Each row has its full label, a proportional duration bar and a time. Give the running item its reason.
-  Append “It did not work.” or “Stopped.” where applicable. Offer the saved pictures at their step.
+  Each row has its full label, a proportional duration bar and a time. Give the running item and each failed
+  item its reason (`detail`).
+  Append the step’s `failure`, or “It did not work.” without one, or “Stopped.” where applicable. Offer the saved pictures at their step.
   Follow new rows only while the reader is at the end of the list.
 - On completion leave the panel open, change its heading to **What Nous did** and append **Thinking
   and writing** with the remaining time. The panel stays closed if the reader never opened it.
@@ -527,7 +585,7 @@ the clocks change. A conversation that crosses midnight belongs to its first day
   month picker and allow a single date or both endpoints. Invalid dates, month, time zone, reversed
   ranges and invalid numeric parameters return 400 `BAD_REQUEST`.
 - `GET /conversation/messages?session=<id>` reads a snapshot of that session. Send the usual part options
-  (`tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1`) and use `before` and `limit` as above
+  (`tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&next=1`) and use `before` and `limit` as above
   for messages. Unknown sessions give an empty page. This read never waits, even with `after` and `seen`.
   Keep it separate from the live loop. Its `start` still describes the current chat, so do not trim this
   snapshot using it or change the live cursor, unread count or pending messages.
@@ -537,6 +595,58 @@ on phones. Back returns through the list to the previous place in chat. Render m
 Copy with no composer or Stop action. For an open quick question show its title and “Not answered”.
 For a live approval show its title and “Open in Cards” leading to the card. Reading sends no answer or
 read receipt and cannot resume a session. Clear history with chat when permission ends.
+
+### Search messages
+
+Send `POST /conversation/search` with the same proof as a chat message. Put the query only in the JSON
+body. Keep search terms and returned words out of addresses, logs, statistics and saved state.
+[Examples for both clients](../../tests/fixtures/chat/search.json) include a scan capped at three rows
+to demonstrate an empty page with a continuation.
+
+```json
+{"q":"map","limit":20}
+```
+
+```json
+{
+  "hits": [
+    {"id":40,"session":"plans","at":"2026-11-02T13:00:00+00:00","role":"user",
+     "current":true,"field":"text","left":"Find the ","match":"map","right":""}
+  ],
+  "before":null,
+  "scanned_to":"2026-11-02T13:00:00+00:00"
+}
+```
+
+Only `q` is required. Trim and collapse whitespace and normalize both sides to NFC before Unicode
+case folding. The query must have 1–120 characters after normalization. Matching is literal and
+accent-sensitive. Omit `before` initially. Pass a positive message ID to search strictly below it.
+The default `limit` is 20, valid from 1 to 20. Invalid JSON or fields return 400 `BAD_REQUEST`.
+Bodies over 4 KiB return 413 `TOO_LONG`. The usual chat refusals apply, including 503 `NOT_READ`.
+
+Search covers retained user and assistant messages with a session, including the current one, in
+states done, failed, interrupted and stopped. User text keeps its punctuation. For replies, keep
+link and image labels, bare addresses, code inside fences and table cells. Remove fence lines, table
+separators, leading headings, quotes and list markers, paired emphasis and strike marks and backticks.
+Single stars and underscores remain. Search file and picture names and captions, reply video names and
+captions and web media titles even after file expiry. Skip other fields, cards, charts, steps, updates
+and suggested actions. Each hit is the first match in one field of one message, newest message ID first.
+
+Show the local time and date, You or Nous, and the plain strings `left`, **`match`** and `right` together.
+The excerpt keeps the original case and up to 60 characters of context on each side with an ellipsis
+where clipped. For `field` values `name`, `caption` or `title`, prefix File, Caption or Title respectively.
+Use no prefix for `text`. Label a `current` result and its read-only view “Current conversation”.
+
+Each request examines up to 2,000 messages or about 2 MiB. A non-null `before` is the last examined
+ID. Request the remaining count until 20 hits, exhaustion or four requests per press. Offer “Show older”
+while a cursor remains. With no hits yet use “Nothing found back to 3 November.” using the local day of
+`scanned_to`, the last timestamp examined (null for no rows). Only exhaustion means “No messages found.”
+Keep results on failure and offer “Could not search messages. Try again.”
+
+Search replaces the dates until cleared. Open a result with the usual session snapshot, paging until the ID
+is present or passed. Focus and mark that message until scrolling or leaving. If gone, show “This message
+is no longer available.” Back restores the link, list position and cursor. Cancel obsolete requests and
+discard search state on leaving Earlier, sign-out, loss of permission or chat switch-off.
 
 ## Updates
 
@@ -565,6 +675,36 @@ neither the count nor the reports.
   as read use `{"up_to":18}` with the newest id shown, so a newer delivery stays unread. Use one form only.
   Both return `{"unread":0}` with the remaining count. Missing and foreign rows are ignored. Repeats
   preserve the first read time. Read state is shared by all the owner's devices.
+- The same notice of one check makes one row a day. Two checks whose names read alike have a row each.
+
+### Files from background work
+
+When a task, a check or a goal sends a file to Telegram with `send_file`, Nous keeps a copy in the chat file
+store. Add `files=1` to `GET /updates/{id}` to get the file parts after the text, in the same form as in the
+[chat](#files). Fetch them from `/conversation/files/{id}` with the chat proof and show them with the same views.
+Without the option each file is a line of text such as `Picture: beds.png`, so older apps need no change.
+`files` in the wire examples holds both forms.
+
+- The files of a background task, a scheduled task or a workflow stand under its result. Until then only
+  Telegram shows them.
+- A run that writes no result of its own gets one row, also for several files. This covers goals, checks inside
+  a workflow, tasks without a notification and tasks whose result goes back to Nous. The title is the first
+  file name (`plan.pdf and 2 more`) and the kind is `report`. Another file of the same run marks the row unread
+  again. The phone gets no alert, because Telegram has announced the file.
+- A task or workflow that ends without the result it should have written gets one row as well, about an hour after
+  its end. The title says what was running and the body names the files. The phone gets no alert.
+- Nous keeps a copy only when the work certainly comes from the owner: its first cause is a goal or a session of
+  the owner's chat. This needs `NOUS_INTENTIONS_ENABLED`.
+- A schedule from before the shared chat counts too when its first cause names the configured private Telegram
+  chat (`origin_channel` is `telegram:<NOUS_TELEGRAM_CHAT_ID>`) and the file went to that same chat, so the copy
+  shows only what the owner has there already. A group never counts. Files of a schedule without such a cause, of
+  a check that was not made inside such work, and of tasks and workflows from before the shared chat go only to
+  Telegram.
+- The copy is made after Telegram has accepted the file. A failed copy changes nothing about the send, and the
+  log gets the error class only.
+
+The copies of a run hang on one hidden row of `heart.chat_messages` (role `result`, origin `background`, status
+`deleted`, `client_key` `files:<run>`, for a workflow one per retry). The chat, its history and the model never read it.
 
 ### Reading updates on the web
 
@@ -592,7 +732,7 @@ omitted. Older servers may omit the new fields.
 A task started from the owner's chat can append one `result` with status `done` and null session,
 reply, activity, steps and client id. Its one text part says `Finished: Garden plan` or
 `Did not finish: Garden plan` and carries the numeric `update` to open. Keep showing any running
-assistant reply as running. This link starts no turn. The `result:` client id prefix is reserved.
+assistant reply as running. This link starts no turn. The `result:` and `files:` client id prefixes are reserved.
 
 For Ask about this, show the selected title above the field with a Remove action. Send the id in
 `update` with the owner's question and preserve it on retry. The model gets one labelled background
@@ -663,6 +803,24 @@ Otherwise two messages can change places, or one sent again lands in the new cha
   answer or 5xx: send it again with the same `client_id`; it counts once. Repeat it by yourself for a minute at most:
   if none of them had arrived, a later one would begin a new chat in the middle of what went on in Telegram.
 
+## Alert for a finished reply
+
+When a reply asked for by a paired phone has ended and is saved, the server sends that phone one FCM data message,
+for example `{"type":"reply","id":"42","status":"done"}`. The three values are strings: `id` is the id of the reply and
+`status` is `done` or `failed`. It has no `v`, so apps that do not know the type ignore it. It has high priority, is
+sent at once, also in quiet hours, and FCM holds it for up to an hour.
+
+- No other phone gets it. The phone must still be paired, allowed to chat and have notifications on, and the chat must
+  be on. A reply asked for on the web or in Telegram, a `result` link, and a reply that ends as `stopped` or
+  `interrupted` send none.
+- None is sent when a card for a decision (priority 2) made in the same reply has sent its own alert, or when the owner
+  has written again or started a new chat after the question, also while the reply was still being made. This is
+  checked again before the one second try, whose data is the same as the first.
+- The message carries no words. Read the reply with `GET /conversation/messages?after=<id - 1>&limit=1` (without
+  `seen`, so that it answers at once), with the same options and proof as any other read.
+- Whether the app is in front, and what the alert says, is decided on the phone. The reply never waits for the alert,
+  and a failed alert only leaves a line in the log.
+
 ## Errors
 
 | Status | Code | Meaning |
@@ -672,6 +830,7 @@ Otherwise two messages can change places, or one sent again lands in the new cha
 | 403 | `DEVICE_TOKEN_REJECTED` | The device token is held by no live device (revoked, unpaired, or not a token). Forget the pairing. |
 | 403 | `DEVICE_CHAT_NOT_ALLOWED` | A paired phone the owner has not allowed to use the chat, or no longer allows. Keep the pairing; show that this phone may not use the chat. Sent before the switch is looked at, so also while the chat is off. |
 | 404 | `CHAT_OFF` | The chat is switched off. |
+| 409 | `STEP_GONE`, `STEP_TAKEN` | A next step that is no longer offered, or whose reply already took the other one. |
 | 409 | `TELEGRAM_REPLY` | Stop: the reply is being written for Telegram. |
 | 413 | `TOO_LONG` | The text is over 32,000 characters (Unicode code points). |
 | 415 | none (`{"error": "Content-Type must be application/json"}`) | A call with only the proxy's secret that is not `application/json`. |

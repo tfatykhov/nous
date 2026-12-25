@@ -54,7 +54,11 @@ data class ChatMessage(
     val parts: List<ChatPart>,
     /** What the reply has done, with its times; null when the server sent none. */
     val steps: Steps? = null,
+    /** What the owner could say next, as plain text: a finished reply can offer up to two. */
+    val next: List<String> = emptyList(),
 ) {
+    /** A next step that was pressed: the words are Nous's, and it may do less than a message that the owner writes. */
+    val pressed: Boolean get() = role == "user" && clientId?.startsWith(NEXT) == true
     /** Only a running message can still change. */
     val running: Boolean get() = status == "running"
 
@@ -66,6 +70,22 @@ data class ChatMessage(
             else -> null
         }
     }.filter(String::isNotBlank).joinToString("\n\n")
+
+    /** What is read aloud, in order; empty when only names of what is on the screen would be left. The same name twice in a row is said once. */
+    fun spoken(): List<String> {
+        val all = parts.flatMap { part ->
+            when (part) {
+                is ChatPart.Text -> part.blocks.spoken()
+                is ChatPart.Chart -> listOf("Chart on screen.")
+                is ChatPart.Surface, is ChatPart.Card -> listOf("Card on screen.")
+                else -> emptyList()
+            }
+        }.filter(String::isNotBlank)
+        if (all.all { it in ON_SCREEN }) return emptyList()
+        return all.filterIndexed { i, it -> it !in ON_SCREEN || it != all.getOrNull(i - 1) }
+    }
+
+    private companion object { val ON_SCREEN = setOf("Table on screen.", "Chart on screen.", "Card on screen.", "Code on screen.") }
 }
 
 /** A part of a message. Its place in the message is its identity. */
@@ -95,6 +115,9 @@ sealed interface ChatPart {
     /** A part that this app cannot show: of a type it does not know, or a chart, file or card that it cannot read. */
     data class Unknown(val type: String) : ChatPart
 }
+
+/** A press on a next step of the reply [message]. It stays [sending] until the list shows the message that it became. */
+data class StepPress(val message: Long, val sending: Boolean, val note: String? = null, /** The reply takes no step any more. */ val over: Boolean = false)
 
 /** A message or a New chat that was tapped here and that the list does not show yet. */
 data class ChatEntry(
@@ -259,7 +282,10 @@ class Chat(
     private var answerJob: Job? = null
     /** Cards can be answered now. Not while a New chat is on its way: the answer could land on the wrong side of it. */
     val takesAnswers: Boolean get() = state == ChatState.LIVE && !answering && entries.none { it.text == null && it.waits }
-    /** When Nous last took the answer to a card from here. */
+    /** The last press on a next step. */
+    var step: StepPress? = null; private set
+    private var stepJob: Job? = null
+    /** When Nous last took the answer to a card or a next step from here. */
     var answeredAt = 0L; private set
     /** How cards have ended, by id: the state and the button. Kept apart, because an answer that was made earlier can come in later and call a card open. */
     private val ends = HashMap<String, Pair<String, String?>>()
@@ -464,6 +490,31 @@ class Chat(
         }
     }
 
+    /** The reply [id] offers its next steps: nothing is newer or on its way, and nothing in it waits for an answer. [answered] knows the cards that were answered here. */
+    fun offers(id: Long, answered: (String) -> Boolean): Boolean {
+        val m = messages.lastOrNull()?.takeIf { it.id == id && it.role == "assistant" && it.status == "done" && it.next.isNotEmpty() } ?: return false
+        return underWay() == null && m.parts.none { it is ChatPart.Card || it is ChatPart.Surface && it.kind != "micro_app" && it.state != "closed" && !answered(it.surfaceId) }
+    }
+
+    /**
+     * Says the next step [text] of the reply [message]. The server takes one press for each reply, so a repeat after a lost
+     * answer is safe. When the reply is no longer the last word, the text goes below the draft and [toField] is called.
+     */
+    fun takeStep(message: Long, text: String, toField: () -> Unit) {
+        val before = step?.takeIf { it.message == message }
+        if (state != ChatState.LIVE || stepJob?.isActive == true || before != null && (before.sending || before.over)) return
+        step = StepPress(message, sending = true)
+        changed()
+        val body = buildJsonObject { put("next", buildJsonObject { put("message", message); put("text", text) }) }.toString()
+        stepJob = scope.launch {
+            val answer = ask { http.postJson("/conversation/messages", body) }
+            if (answer?.status == 202) answeredAt = nowMs()
+            else step = StepPress(message, sending = false, answer?.refusal ?: "No answer from Nous. Try again.", over = answer?.status == 409)
+            if (answer?.code == "STEP_GONE") { draft = if (draft.isBlank()) text else "$draft\n$text"; toField() }
+            changed()
+        }
+    }
+
     private fun end(id: String, state: String, button: String?) {
         learn(id, state, button)
         messages = messages.map(::ended)
@@ -593,6 +644,7 @@ class Chat(
         clear()
         forms.clear()
         ends.clear()
+        step = null
         onCleared()
     }
 
@@ -601,6 +653,8 @@ class Chat(
         sender?.cancel()
         answerJob?.cancel()
         forms.replaceAll { _, form -> form.copy(sending = null) }
+        stepJob?.cancel()
+        step = step?.copy(sending = false)
         sending = false
         endStop()
     }
@@ -760,13 +814,15 @@ class Chat(
 }
 
 /** With these the server sends tables and charts as they are; without, it makes lists and tables of them. */
-internal const val ALL_PARTS = "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1"
+internal const val ALL_PARTS = "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1"
 private const val FIRST_PAUSE_MS = 1_000L
 private const val LAST_PAUSE_MS = 30_000L
 private const val BUSY_PAUSE_MS = 5_000L
 private const val SEND_FOR_MS = 60_000L
 private const val ROUND_MS = 300L
 private const val SECOND_TAP_MS = 500L
+/** Begins the `client_id` of a next step that was pressed. */
+private const val NEXT = "next:"
 /** Begins the `client_id` of the owner's answer to a card. */
 private const val CARD = "card:"
 const val MOST_FILES = 5
@@ -819,6 +875,15 @@ private fun about(of: JsonElement?): About? = (of as? JsonObject)?.let { o -> (o
 
 private fun files(of: JsonElement?): List<ChatFile> = (of as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { ChatFile.of(it["type"]?.stringOrNull.orEmpty(), it) }
 
+/** Asks for the reply [id] alone. */
+fun replyPath(id: Long) = "/conversation/messages?after=${id - 1}&limit=1&$ALL_PARTS"
+
+/** The reply [id] out of the answer to [replyPath], or null when it is gone or a new chat has begun after it. Throws when it cannot be read. */
+fun replyIn(body: String, id: Long): ChatMessage? {
+    val page = Page(Json.parseToJsonElement(body).jsonObject, emptyMap(), 0)
+    return page.messages.find { it.id == id && it.role == "assistant" && id >= (page.start ?: 0) }
+}
+
 /** One answer to a read. Throws when anything in it cannot be read: a page counts as a whole or not at all. */
 internal class Page(o: JsonObject, held: Map<Long, ChatMessage>, at: Long) {
     val rev = o.text("rev")
@@ -848,6 +913,7 @@ private fun message(o: JsonObject, held: Map<Long, ChatMessage>, at: Long): Chat
         activity = (o["activity"] as? JsonObject)?.get("state")?.stringOrNull,
         parts = parts.mapIndexed { i, part -> linked(o.text("role"), part.jsonObject) ?: part(part.jsonObject, old?.parts?.getOrNull(i), growing = running && i == parts.lastIndex) },
         steps = Steps.of(o["steps"], at)?.orHeld(old?.steps),
+        next = (o["next"] as? JsonArray).orEmpty().mapNotNull { it.stringOrNull }.filter(String::isNotBlank).take(2),
     ).orHeld(old)
 }
 

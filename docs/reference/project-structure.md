@@ -251,9 +251,11 @@ nous/
 │       ├── mcp_client_routes.py # F112 PR 2a: the owner's /integrations/mcp routes (list, probe, add, change, refresh, remove MCP servers; PR 2c: store, replace and remove a server's key, never returned; PR 2d: OAuth start, callback page, paste fallback, sign-in state, sign-out), behind the proxy's X-Nous-Proxy-Secret; mounted only with NOUS_MCP_CLIENT_ENABLED
 │       ├── intention_routes.py # F099 Phase 2d/2e: the owner-action routes (decide, answer, list, cancel), thin over ContinuationRunner; the POSTs require the owner's or the proxy's secret
 │       ├── chat_chart.py # F127 validates owner chat charts and makes text alternatives for Telegram and older clients
+│       ├── background_files.py # F127 keeps a copy of a file that background work sent to Telegram and shows it in Updates, only when the work certainly comes from the owner
 │       ├── chat_files.py # F127 accepts, stores, serves and expires owner chat attachments (heart.chat_files, migrations 163–164)
 │       ├── chat_screens.py # F127 keeps pictures of a computer Nous uses through an external MCP server, for the owner chat
-│       ├── chat_steps.py # F127: bounded reply timeline, fixed tool labels, the owner's name for a connected service and elapsed time (migration 162)
+│       ├── next_steps.py # F127: the next steps a reply offers, taken out of its text while it streams (`next=1`)
+│       ├── chat_steps.py # F127: bounded reply timeline, fixed tool labels, the owner's name for a connected service, why a step failed (a fixed sentence, never the error) and elapsed time (migration 162)
 │       ├── owner_chat.py # F127: the owner's one chat shared by Telegram and the companion app (heart.chat_messages, migration 160): OwnerChat (turns, session choice, paged and waiting reads) and the five /conversation routes; format in `docs/reference/companion-chat.md`
 │       ├── owner_guard.py # Owner routes require the owner's or the proxy's secret: the check and the route wrapper (OwnerGuard), and which proof grants which capability
 │       ├── entry_gate.py # The chat routes and the inbound MCP server require the owner's or the proxy's secret (on /mcp, the owner's secret or the MCP key) under NOUS_OWNER_ENTRY_MODE (off, warn, enforce): the route and mount wrappers, the count by session class and the daily notice

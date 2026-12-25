@@ -28,6 +28,7 @@ import us.fatykhov.nous.companion.core.SurfaceStore
 import us.fatykhov.nous.companion.core.SyncEngine
 import us.fatykhov.nous.companion.core.TokenPolicy
 import java.io.File
+import us.fatykhov.nous.companion.push.ReplyAlerts
 import us.fatykhov.nous.companion.push.UpdateAlerts
 
 /**
@@ -70,6 +71,11 @@ class AppGraph(
     var watching by mutableStateOf<Watching?>(null)
     /** The steps that stand beside the chat or over it. */
     var details by mutableStateOf<Details?>(null)
+    /** The reply whose alert was tapped, until the chat has gone to it. */
+    var answer by mutableStateOf<Long?>(null)
+    /** The same answer once more, until Nous has said that it is in the current conversation, or else until the earlier one named here has gone to it. */
+    var past by mutableStateOf<Pair<String?, Long>?>(null)
+    fun tapped(id: Long?) { answer = id; past = id?.let { null to it } }
     /** The card and the other address that the person let it show something from. Asked again when the app starts anew. */
     val allowed = mutableStateSetOf<Pair<String, String>>()
     /** The previews that did not come, by their keys. Asked for again once Nous is connected anew. */
@@ -98,7 +104,7 @@ class AppGraph(
         }
         // Another conversation: what plays has no button on the screen any more.
         var talk: Long? = null
-        chat.onChange { chat.start?.let { if (talk != null && talk != it) sounds.stop(); talk = it } }
+        chat.onChange { chat.start?.let { if (talk != null && talk != it) { sounds.stop(); ReplyAlerts.forget(appContext) }; talk = it } }
         // A refused token is dropped on a network thread, what goes with it belongs to the main one; whether a pairing is left is asked
         // here, so that one made before the main thread gets to it does not keep the old chat. On the main thread it is done at once,
         // because Unpair starts the card loop again right after.
@@ -122,6 +128,8 @@ class AppGraph(
         updates.clear()
         earlier.clear()
         UpdateAlerts.forget(appContext)
+        ReplyAlerts.forget(appContext)
+        answer = null
         uploads.clear()
         downloads.clear()
         sounds.clear()

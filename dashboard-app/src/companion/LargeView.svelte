@@ -79,8 +79,8 @@
   .full img { display: block; max-width: none; max-height: none; }
   .controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem; align-items: center; }
   .controls span { flex: 1; min-width: 0; max-height: 25dvh; overflow: auto; overflow-wrap: anywhere; font-size: 0.875rem; }
-  /* Also the Save of a file, inside the dialog and in the reply. */
-  :global(.chat .action) {
+  /* Also the Save of a file, inside the dialog, in the reply and in an update. */
+  :global(:is(.chat, .updates) .action) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -98,8 +98,8 @@
     text-decoration: none;
     cursor: pointer;
   }
-  :global(.chat .action:hover) { background: var(--nested-bg); }
-  :global(.chat .action:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
-  :global(.chat .action[aria-disabled='true']) { opacity: 0.5; cursor: not-allowed; }
-  :global(.chat dialog .action:focus-visible) { outline-color: light-dark(var(--on-accent), var(--text)); }
+  :global(:is(.chat, .updates) .action:hover) { background: var(--nested-bg); }
+  :global(:is(.chat, .updates) .action:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
+  :global(:is(.chat, .updates) .action[aria-disabled='true']) { opacity: 0.5; cursor: not-allowed; }
+  :global(:is(.chat, .updates) dialog .action:focus-visible) { outline-color: light-dark(var(--on-accent), var(--text)); }
 </style>

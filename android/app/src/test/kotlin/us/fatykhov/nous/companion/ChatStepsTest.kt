@@ -42,6 +42,7 @@ import us.fatykhov.nous.companion.core.Steps
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Details
 import us.fatykhov.nous.companion.ui.NousThemed
+import us.fatykhov.nous.companion.ui.ReplyWords
 import us.fatykhov.nous.companion.ui.StepsDone
 import us.fatykhov.nous.companion.ui.StepsPanel
 import us.fatykhov.nous.companion.ui.Themes
@@ -63,7 +64,7 @@ class ChatStepsTest {
     private fun of(seconds: Double, vararg items: Step) = Steps(seconds, items.toList(), SystemClock.elapsedRealtime())
     private fun line() {
         rule.setContent { NousThemed(Themes.day) { Box(Modifier.size(if (wide) 640.dp else 340.dp, 400.dp)) {
-            if (ended) StepsDone(steps!!, copy = "some words", open = open, details = { open = !open }) { shown++ } else Working("Nous is thinking", null, steps, writing = false, open = open) { open = !open }
+            if (ended) StepsDone(steps!!, copy = ReplyWords(2, "some words", listOf("some words"), graph.sounds), open = open, details = { open = !open }) { shown++ } else Working("Nous is thinking", null, steps, writing = false, open = open) { open = !open }
         } } }
         rule.waitForIdle()
     }
@@ -119,7 +120,7 @@ class ChatStepsTest {
         ended = true
         line()
         rule.onNodeWithText("2 steps, 20 sec.").assertExists()
-        rule.onAllNodes(hasClickAction()).assertCountEquals(3)   // "Copy", this and what did not work
+        rule.onAllNodes(hasClickAction()).assertCountEquals(4)   // "Copy", "Read aloud", this and what did not work
         rule.onNodeWithText("Details").assertHeightIsAtLeast(48.dp).assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)).performClick()
         assertTrue(open)
         rule.onNodeWithText("Details").assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse)).performClick()

@@ -55,6 +55,7 @@ def test_picture_headers(fmt):
 def world(db, tmp_path):
     w = World(db)
     w.chat = w.app.state.owner_chat
+    w.settings.workspace_dir = str(tmp_path)
     w.root = tmp_path / "kept"
     w.chat.files = chat_files.ChatFiles(db, w.settings.agent_id, w.root)
     w.source = tmp_path / "blue.png"

@@ -54,7 +54,8 @@ def _squeeze(value: str) -> str:
 def _missing(turns: list[ChatTurn], transcript: str, max_chars: int) -> list[ChatTurn]:
     """The turns that ``transcript`` lacks. Read backwards, each found before the one after it, so a short message
     said twice is not taken for another. A turn is found by the first paragraph of the message (the mention of a
-    file follows it), else by the start of its reply (a live transcript keeps only the text after the last tool)."""
+    file follows it), else by the start of its reply (which the turn log and older transcripts
+    have only from after the last tool)."""
     held, end = _squeeze(transcript), len(_squeeze(transcript))
     missing = []
     for turn in reversed(turns):

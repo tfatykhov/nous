@@ -296,7 +296,8 @@ def _blank(match: re.Match[str]) -> str:
 # The signal an argument must carry for a capable tool to count as evidence.
 # Every pattern is linear: this turn's evidence is untruncated and is scanned
 # on the event loop, so no unbounded class may be followed by a search.
-_PY_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")  # an address written out in code
+# Consume the local part once even if there is no complete domain after it.
+_PY_ADDRESS = re.compile(r"[\w.+-]+(?:@[\w-]+(?:\.[\w-]+)+)?")
 
 # Nous's own producers: a claim with no named path or recipient may be about
 # what they made ("I created the report" = a micro-app; "I sent you the
@@ -1023,7 +1024,7 @@ _HOME = re.compile(r"^\$\{?HOME\}?/")  # `$HOME/x` is `~/x`
 
 def _addresses(text: str) -> set[str]:
     """Every whole e-mail address written in ``text``, lowercased."""
-    return {a.lower() for a in _PY_ADDRESS.findall(text)}
+    return {m[0].lower() for m in _PY_ADDRESS.finditer(text) if "@" in m[0]}
 
 
 def _best(levels: list[str]) -> str:

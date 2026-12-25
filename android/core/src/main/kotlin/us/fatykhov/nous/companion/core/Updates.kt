@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -29,6 +30,10 @@ data class Update(
     val createdAt: String,
     /** Null while it is unread, on every device. */
     val readAt: String?,
+    /** One of [Updates.GROUPS], or null when the server does not say. */
+    val group: String? = null,
+    /** Something the owner should see: a warning, or a goal that waits for them. */
+    val needsLook: Boolean = kind == "warning",
 ) {
     val unread get() = readAt == null
 }
@@ -54,6 +59,10 @@ class Updates(
     var rows: List<Update> = emptyList(); private set
     /** The server has rows below the last one held. */
     var more = false; private set
+    /** Which of [GROUPS] is shown, null for all. Kept while the app runs. */
+    var group: String? = null; private set
+    /** The server tells the groups apart, so they can be chosen. */
+    var grouped = false; private set
     var loading = false; private set
     /** The list was not read, or not further. */
     var failed = false; private set
@@ -67,7 +76,8 @@ class Updates(
     var trouble: String? = null; private set
 
     private var visible = false
-    private var rev: String? = null
+    /** Changes with the updates, also when a file is added to one. */
+    var rev: String? = null; private set
     /** The [rev] that [rows] are of. */
     private var rowsRev: String? = null
     private var list: Job? = null
@@ -93,30 +103,42 @@ class Updates(
         if (visible && (rowsRev == null || rowsRev != rev || failed)) load()
     }
 
+    /** Shows one of [GROUPS], or all with null. What is held of it stays until the server has answered. */
+    fun choose(group: String?) {
+        if (group == this.group) return
+        this.group = group
+        if (group != null) rows = rows.filter { it.group == group }
+        rowsRev = null; more = false
+        load()
+    }
+
     /** Reads the list anew, as far down as it was held. */
-    fun load() = read { emptyList() }
+    fun load() = read(older = false)
 
     /** Below a list that is behind, the newest would stay missing: that one is read anew first. */
-    fun loadOlder() { if (more && !loading) if (rowsRev == rev) read { rows } else load() }
+    fun loadOlder() { if (more && !loading) if (rowsRev == rev) read(older = true) else load() }
 
-    private fun read(from: () -> List<Update>) {
+    private fun read(older: Boolean) {
         list?.cancel()
         loading = true
         failed = false
         changed()
         list = scope.launch {
             val of = rev
-            var held = from()
+            var held = if (older) rows else emptyList()
+            val last = rows.lastOrNull()?.id.takeIf { !older && rowsRev != null }   // what is held of another group says nothing about this one
             var left = true
             do {
-                val body = ask { http.get("/updates?limit=30" + (held.lastOrNull()?.let { "&before=${it.id}" } ?: "")) }
+                val body = ask { http.get("/updates?limit=30" + (held.lastOrNull()?.let { "&before=${it.id}" } ?: "") + (group?.let { "&group=$it" } ?: "")) }
                 val page = body?.let { withContext(parsing) { try { Page(it) } catch (_: Exception) { null } } }
                 if (page == null) { loading = false; failed = true; changed(); return@launch }
                 held = held + page.updates
                 left = page.more && page.updates.isNotEmpty()
                 unread = page.unread
-            } while (left && held.size < rows.size)
-            rows = held.distinctBy { it.id }
+            } while (left && last != null && held.last().id > last)
+            rows = held.distinctBy { it.id }.filter { last == null || it.id >= last }
+            left = left || last != null && held.any { it.id < last }
+            grouped = grouped || rows.any { it.group != null }
             more = left
             rowsRev = of
             loading = false
@@ -125,14 +147,14 @@ class Updates(
         }
     }
 
-    /** Reads one in full, and marks it as read once it is here. */
+    /** Reads one in full, also one that is open, and marks it as read once it is here. */
     fun open(id: Long) {
         opening?.cancel()
         if (report?.update?.id != id) report = null
         trouble = null
         changed()
         opening = scope.launch {
-            val answer = try { http.get("/updates/$id") } catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
+            val answer = try { http.get("/updates/$id?files=1") } catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
             val got = answer?.takeIf { it.ok }?.let { res -> withContext(parsing) { try { report(res.body) } catch (_: Exception) { null } } }
             if (got == null) {
                 val gone = answer?.status == 404 && answer.body.contains("\"NOT_FOUND\"")   // a proxy has a 404 too
@@ -147,23 +169,32 @@ class Updates(
         }
     }
 
-    /** All up to the newest one shown, so that one which has come since stays unread. */
-    fun readAll() { rows.firstOrNull()?.id?.let { upTo = it; mark() } }
+    /** All up to the newest one shown, so that one which has come since stays unread. In one group, or while all are on their way, the newest of all is not held, and is asked for. */
+    fun readAll() { if (group != null || rowsRev == null) { all = true; mark() } else rows.firstOrNull()?.id?.let { upTo = it; mark() } }
 
     /** After [readFailed]. */
-    fun markAgain() = mark()
+    fun markAgain() { if (allFailed) all = true; mark() }
 
     /** What the server has yet to hear, all of it: one that was opened stays among them when the next one is. */
     private val ids = linkedSetOf<Long>()
     private var upTo = 0L
+    private var all = false
+    /** Only the person asks for all again: the next one opened must not take those along that have come since. */
+    private var allFailed = false
 
     private fun mark() {
         if (saving) return
         saving = true
-        readFailed = false
+        readFailed = false; allFailed = false
         changed()
         marking = scope.launch {
-            while (upTo > 0 || ids.isNotEmpty()) {
+            while (all || upTo > 0 || ids.isNotEmpty()) {
+                if (all) {
+                    val newest = ask { http.get("/updates?limit=1") }?.let { try { Page(it).updates.firstOrNull()?.id ?: 0 } catch (_: Exception) { null } }
+                    if (newest == null) { all = false; allFailed = true; readFailed = true; break }
+                    upTo = maxOf(upTo, newest); all = false
+                    continue
+                }
                 val top = upTo; val some = ids.take(100).toSet()   // the server takes no more at once
                 val body = if (top > 0) """{"up_to":$top}""" else some.joinToString(",", """{"ids":[""", "]}")
                 val left = ask { http.postJson("/updates/read", body) }?.let { try { it.getValue("unread").jsonPrimitive.int } catch (_: Exception) { null } }
@@ -186,7 +217,8 @@ class Updates(
         unread = null; rev = null; rowsRev = null
         rows = emptyList(); more = false; loading = false; failed = false; saving = false; readFailed = false
         report = null; trouble = null
-        ids.clear(); upTo = 0
+        group = null; grouped = false
+        ids.clear(); upTo = 0; all = false; allFailed = false
         changed()
     }
 
@@ -199,6 +231,8 @@ class Updates(
     }
 
     companion object {
+        val GROUPS = listOf("checks", "tasks", "goals")
+
         /** An answer of `/updates/<id>`. Throws when it is none. */
         fun report(body: String): Report {
             val o = Json.parseToJsonElement(body).jsonObject
@@ -211,6 +245,7 @@ class Updates(
         private fun update(o: JsonObject) = Update(
             o.getValue("id").jsonPrimitive.long, o.text("kind"), o.text("source"), o.text("title"), o.text("preview"),
             o.text("created_at"), (o["read_at"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+            (o["group"] as? JsonPrimitive)?.content?.takeIf { it in GROUPS }, (o["needs_look"] as? JsonPrimitive)?.booleanOrNull ?: (o.text("kind") == "warning"),
         )
     }
 }

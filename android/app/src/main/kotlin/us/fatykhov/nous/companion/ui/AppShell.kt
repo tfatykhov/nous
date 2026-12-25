@@ -178,7 +178,7 @@ private fun AskForTheChat(graph: AppGraph, again: Boolean = true) {
 /**
  * What stands around the screens: on a phone the bar below them; in a wider window the rail at their side, and where there is room
  * for it the chat at the left with the rest beside it: the steps of a reply, the open card, Settings, what Nous sees now, else the cards. Without a [chat] there is one pane.
- * The list of earlier conversations takes the chat's place there, with the one that is read beside it.
+ * The list of earlier conversations and that of the updates take the chat's place there, with the one that is read beside it.
  * [screen] draws the screen of a route. [alone]: Connect and Pair lead nowhere else and stand as on a phone.
  *
  * All of it is one tree whose parts come and go, so that the chat and the card have a single place each in the code. They keep what was
@@ -200,8 +200,10 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     val lends = !alone && chat && !own && route == Route.Chat && bothFit
     val lent = if (!lends || typing && held == null) null else live?.takeIf { it.mayStandBeside } ?: held?.takeIf { typing }
     SideEffect { held = lent }
-    // The conversation of old takes the whole window: its list stands where the chat stood, also where the owner wants one column.
-    val reading = !alone && chat && route is Route.Earlier && bothFit
+    // A conversation of old and an update take the whole window: their list stands where the chat stood, also where the owner wants one column.
+    // An update that was opened from the chat stands beside the chat.
+    val list = if (alone || !chat || !bothFit) null else when { route is Route.Earlier -> Route.Earlier(); route == Route.Updates || (route as? Route.Report)?.from == Route.Updates -> Route.Updates; else -> null }
+    val reading = list != null
     // The steps of one reply, while it is there to be read, its screen is shown and the owner stays where they opened them: beside the chat where two columns fit, else over it.
     // It may have none for a moment: Nous takes a short "Thinking" away when it ends.
     val asked = graph.details
@@ -236,8 +238,10 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     val unread = rememberShown(graph, chat) { if (chat) graph.updates.unread ?: 0.takeIf { graph.chat.state != ChatState.LIVE } else null }
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-        val marked = if (own && (watching != null || stepsBeside)) null else if (own && route is Route.Report) Route.Updates else (opened?.from ?: route).let { if (it is Route.Earlier) Route.Chat else it }
-        if (wide) Rail(graph, marked, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { graph.details = null; if (own && it == Route.Inbox) live?.toChat(); navigate(it) }
+        val at = if (own && route is Route.Report) Route.Updates else (opened?.from ?: route).let { if (it is Route.Earlier) Route.Chat else it }
+        // All that is on the screen: beside the chat a second one, unless what stands there belongs to the chat.
+        val here = if (!own || reading) setOf(at) else if (watching != null || stepsBeside) setOf(Route.Chat) else setOf(Route.Chat, if (at == Route.Chat) Route.Inbox else at)
+        if (wide) Rail(graph, here, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { graph.details = null; if (own && it == Route.Inbox) live?.toChat(); navigate(it) }
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
             // Without a chat too, or "Check again" there would ask nothing; where two panes fit, the line above does it then.
@@ -258,10 +262,10 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
                     if (two || route == Route.Chat) Pane(
                         if (wide) Head.PANE else Head.BAR, if (two) chatPane else room, shownBeside = (opened as? Route.Surface)?.id,
                         modifier = (if (two) Modifier.width(chatPane).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier.weight(1f)).then(low).onFocusChanged { inTheChat = it.hasFocus },
-                    ) { CompositionLocalProvider(LocalCovered provides (steps != null && !stepsBeside), LocalLive provides live?.let { LiveInChat(it, beside = watching != null || steps?.id == it.now.reply) }) { screen(if (reading) Route.Earlier() else Route.Chat) } }
+                    ) { CompositionLocalProvider(LocalCovered provides (steps != null && !stepsBeside), LocalLive provides live?.let { LiveInChat(it, beside = watching != null || steps?.id == it.now.reply) }) { screen(list ?: Route.Chat) } }
                     if (two) VerticalDivider(thickness = 1.dp, color = t.border)
                     if (beside != Route.Chat) Pane(
-                        if (two && (opened != null || watching != null || stepsBeside)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
+                        if (two && (opened != null || reading || watching != null || stepsBeside)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
                         line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low).then(if (own && seen == null && !stepsBeside) busy.watch else Modifier),
                     ) { if (stepsBeside) { BackHandler { graph.details = null }; StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null } } else if (watching != null) LiveScreen(graph, watching) { held = null; watching.hide() } else kept.SaveableStateProvider(place) { screen(beside) } }
                 }
@@ -279,9 +283,13 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
             }
         }
     }
-    if (steps != null && !stepsBeside) StepsSheet({ graph.details = null }) {
+    // Not under a window that lies above this one: that has its own.
+    val message = @Composable { if (graph.viewing == null && graph.watching == null && graph.seeing == null) SaveMessage(graph) }
+    if (steps == null || stepsBeside) message()
+    else StepsSheet({ graph.details = null }) {
         StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null }
         if (!asked!!.past) Aloud { graph.chat }
+        CompositionLocalProvider(LocalLowerEdge provides remember { LowerEdge() }) { message() }
     }
 }
 
@@ -399,10 +407,10 @@ internal fun Count(count: Int, ground: Color, ink: Color) =
 
 /**
  * The items of the bar at the side of a wide window, and at the lower end the state of the connection. 112 wide, or what the longest row needs.
- * With [two] panes the chat is always there, so the items are what can stand beside it.
+ * The items keep their places. [here] is what is on the screen: with [two] panes the chat and what stands beside it.
  */
 @Composable
-private fun Rail(graph: AppGraph, current: Route?, two: Boolean, chatAlone: Boolean, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
+private fun Rail(graph: AppGraph, here: Set<Route>, two: Boolean, chatAlone: Boolean, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
     // Room for the longest word of any state. Else the rail, and every pane with it, would get wider and narrower with the connection.
     val word = rememberTextMeasurer().measure("Connecting", NousType.pill).size.width
@@ -416,9 +424,7 @@ private fun Rail(graph: AppGraph, current: Route?, two: Boolean, chatAlone: Bool
     ) {
         Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Nous", style = NousType.railTitle, color = t.barInk, modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 16.dp).semantics { heading() })
-            // As wide as the rail is without it, so that a second pane does not make the rail wider.
-            if (two) Text("Beside the chat", style = NousType.small, color = t.barSoft, modifier = Modifier.padding(horizontal = 10.dp).width(least - 40.dp))
-            for (place in places(needsYou, unread)) if (!two || place.route != Route.Chat) RailItem(place, place.route == current || two && place.route == Route.Inbox && current == Route.Chat) { navigate(place.route) }
+            for (place in places(needsYou, unread)) RailItem(place, place.route in here) { navigate(place.route) }
         }
         Box(Modifier.padding(start = 20.dp, top = Dimens.edge).width(least - 22.dp)) {
             // The chat has a connection of its own. Where both can be seen, the one that is not live speaks.

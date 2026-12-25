@@ -696,6 +696,16 @@ async def test_stream_progress_pairs_each_call_including_refusals(reasons):
         "lookup",
     ]
     assert [e.is_error for e in pairs[1::2]] == [True, True, True, False, True, True, True]
+    # Blocked by the gate, not offered, an error of an unknown kind, no error, a retired name, two unreadable inputs.
+    assert [e.failure for e in pairs[1::2]] == [
+        "not_allowed",
+        "not_allowed",
+        None,
+        None,
+        "mistake",
+        "mistake",
+        "mistake",
+    ]
     assert all(not e.tool_input for e in pairs if e.is_error or e.type == "tool_run")
     assert pairs[0].reason == ("Find the deploy date." if reasons else None)
     assert [rec.outcome for rec in spy.records] == [

@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +38,7 @@ import us.fatykhov.nous.companion.core.Chart
 import us.fatykhov.nous.companion.core.Figure
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Node
+import us.fatykhov.nous.companion.core.RangeStrip
 import us.fatykhov.nous.companion.core.Tone
 import us.fatykhov.nous.companion.ui.Dimens
 import us.fatykhov.nous.companion.ui.Hairline
@@ -68,9 +71,16 @@ private fun Tile(content: @Composable ColumnScope.() -> Unit) = Column(
     verticalArrangement = Arrangement.spacedBy(4.dp), content = content,
 )
 
-/** How wide a card is inside: 16 dp are kept free at the edge of the page and 16 dp at the edge of the card. */
+/** How wide a page is between its edges. */
 @Composable
-internal fun roomInCard(): Dp = minOf(LocalConfiguration.current.screenWidthDp.dp, LocalLine.current + Dimens.edge * 2) - Dimens.edge * 4
+internal fun pageRoom(): Dp = minOf(LocalConfiguration.current.screenWidthDp.dp - Dimens.edge * 2, LocalLine.current)
+
+/** How wide the place of a part is, where it is not the inside of a card on a page. */
+internal val LocalRoom = compositionLocalOf<Dp?> { null }
+
+/** How wide a card is inside: 16 dp are kept free at each of its edges. */
+@Composable
+internal fun roomInCard(): Dp = LocalRoom.current ?: (pageRoom() - Dimens.edge * 2)
 
 @Composable
 private fun rows(host: us.fatykhov.nous.companion.ui.SurfaceHost, node: Node.Render, key: String): Pair<List<JsonObject>, Int?> {
@@ -113,19 +123,20 @@ fun ScoreCardView(node: Node.Render) {
     val tone = Chart.normalizeTone(host.resolve(node.props["tone"], node.scope))
     val (items, omitted) = rows(host, node, "items")
     val cardFormat = node.props.str("format")
+    val line = Modifier.widthIn(max = Dimens.line)   // a card can be wider than a text may run
     val prose = when (cardFormat) { "figure" -> false; "prose" -> true; else -> items.any { r -> val f = r.str("format"); f == "prose" || (f != "figure" && !Figure.isFigureValue(Functions.toDisplayString(r["value"]))) } }
     Tile {
         Head(host.text(node.props["title"], node.scope), host.text(node.props["status"], node.scope), tone)
         host.text(node.props["value"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(Figure.withUnit(it, host.text(node.props["unit"], node.scope)), style = NousType.figure, color = t.text) }
-        host.text(node.props["caption"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted) }
+        host.text(node.props["caption"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted, modifier = line) }
         if (items.isNotEmpty()) Hairline()
         for (r in items) {
             val ink = t.toneInk(Chart.normalizeTone(r["tone"]))
-            if (prose) Column { Text(Functions.toDisplayString(r["label"]), style = NousType.small, color = t.muted); Text(Functions.toDisplayString(r["value"]), style = NousType.row, color = ink) }
+            if (prose) Column(line) { Text(Functions.toDisplayString(r["label"]), style = NousType.small, color = t.muted); Text(Functions.toDisplayString(r["value"]), style = NousType.row, color = ink) }
             else ValueRow(Functions.toDisplayString(r["label"]), least = 36.dp) { Text(Functions.toDisplayString(r["value"]), style = NousType.rowValue, color = ink) }
         }
         Omitted(omitted)
-        host.text(node.props["note"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted) }
+        host.text(node.props["note"], node.scope).takeIf { it.isNotEmpty() }?.let { Text(it, style = NousType.small, color = t.muted, modifier = line) }
     }
 }
 
@@ -141,7 +152,7 @@ fun DeltaListView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val (items, omitted) = rows(host, node, "rows")
     val empty = node.props.str("emptyText")?.trim()?.takeIf { it.isNotEmpty() } ?: "nothing to report"
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.widthIn(max = Dimens.line).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (items.isEmpty()) Text(empty, style = NousType.small, color = t.muted)   // an empty list is a STATE
         else Column(Modifier.fromTextToText(36.dp)) { for ((i, r) in items.withIndex()) {
             if (i > 0) Hairline()
@@ -165,9 +176,10 @@ fun DataTableView(node: Node.Render) {
     val (items, omitted) = rows(host, node, "rows")
     val empty = node.props.str("emptyText")?.trim()?.takeIf { it.isNotEmpty() } ?: "no rows"
     val header = remember(columns, t) { columns.map { Cell(AnnotatedString(it.str("label") ?: it.str("key")!!), single = true, t.muted) } }
+    val ranged = columns.firstOrNull { !it.str("range").isNullOrEmpty() && it.str("align") != "end" }
     val cells = remember(items, columns, t) { items.map { r -> columns.map { c ->
         val s = Functions.toDisplayString(r[c.str("key")!!])
-        Cell(AnnotatedString(s), single = c.str("align") == "end" || isToken(s), if ((c["secondary"] as? JsonPrimitive)?.content == "true") t.muted else t.text)
+        Cell(AnnotatedString(s), single = c.str("align") == "end" || isToken(s), if ((c["secondary"] as? JsonPrimitive)?.content == "true") t.muted else t.text, if (c === ranged) RangeStrip.of(r[c.str("range")!!]) else null)
     } } }
     TableLayout(header, columns.map { if (it.str("align") == "end") TextAlign.End else TextAlign.Start }, cells, roomInCard()) {
         if (items.isEmpty()) Text(empty, style = NousType.small, color = t.muted)

@@ -54,6 +54,8 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -168,7 +170,7 @@ fun LivePill(connection: Connection, refused: Refusal?) {
     val t = LocalNousTheme.current
     val lost = connection == Connection.ERROR
     val word = if (connection == Connection.ERROR && refused != null) "Not paired" else when (connection) {
-        Connection.LIVE -> "Live"; Connection.CONNECTING -> "Connecting"; Connection.RESYNCING -> "Resyncing"; Connection.ERROR -> "Not connected"
+        Connection.LIVE -> "Live"; Connection.CONNECTING -> "Connecting"; Connection.RESYNCING -> "Resyncing"; Connection.ERROR -> "Offline"
     }
     Text(word, style = NousType.pill, color = if (lost) t.warn else t.bar, modifier = Modifier.background(if (lost) t.warnTint else t.barSoft, CircleShape).padding(horizontal = 10.dp, vertical = 3.dp).semantics { contentDescription = "Connection: ${word.lowercase()}" })
 }
@@ -177,7 +179,7 @@ fun LivePill(connection: Connection, refused: Refusal?) {
 @Composable
 fun BottomBar(route: Route, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
-    Column(Modifier.fillMaxWidth().background(t.bg)) {
+    Column(Modifier.atLowerEdge().fillMaxWidth().background(t.bg)) {
         Hairline()
         EvenRow(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Dimens.edge, vertical = 8.dp)) {
             for (place in places(needsYou, unread)) BarItem(place, place.route == route) { navigate(place.route) }
@@ -249,6 +251,17 @@ fun Page(modifier: Modifier = Modifier, gap: Dp = 8.dp, scroll: ScrollState = re
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).widthIn(max = LocalLine.current + Dimens.edge * 2).fillMaxWidth().padding(Dimens.edge), verticalArrangement = Arrangement.spacedBy(gap), content = content)
     }
 }
+
+/** For a screen that [holds] tables or groups: where two of them have room beside each other, its page gets wider than a text may run. */
+@Composable
+internal fun WidePage(holds: Boolean = true, content: @Composable () -> Unit) {
+    val two = 848.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)   // a window of 960 without its rail
+    CompositionLocalProvider(LocalLine provides if (holds && LocalConfiguration.current.screenWidthDp.dp >= two) Dimens.wide else LocalLine.current, content = content)
+}
+
+/** Whether groups stand beside each other on this page. */
+@Composable
+internal fun twoGroups() = LocalLine.current >= Dimens.wide
 
 /** A card. [quiet] is one that needs nothing any more: an answered card, or the old place of an app that has moved. */
 @Composable

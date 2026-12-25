@@ -18,7 +18,10 @@ import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Shell
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.catalog.AppStamp
+import us.fatykhov.nous.companion.ui.catalog.LocalRoom
 import us.fatykhov.nous.companion.ui.catalog.appTitle
+import us.fatykhov.nous.companion.ui.catalog.holdsGroups
+import us.fatykhov.nous.companion.ui.catalog.pageRoom
 
 private const val GONE = "This card is no longer live"
 
@@ -36,11 +39,11 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
     val news = when {
         refused != null -> "Not paired"
         answered != null -> "You answered: ${answered.answer}"
-        connection == Connection.ERROR || connection == Connection.RESYNCING -> "Not connected"   // the same words while the app tries again and again: they are read out once
+        connection == Connection.ERROR || connection == Connection.RESYNCING -> "Offline"   // the same words while the app tries again and again: they are read out once
         s == null && connection == Connection.LIVE -> GONE
         else -> ""
     }
-    Column(Modifier.fillMaxSize()) {
+    WidePage(rememberShown(host) { holdsGroups(host) }) { Column(Modifier.fillMaxSize()) {
         // A card that is no app has its title inside.
         TopBar(appTitle(host).ifEmpty { "Card" }, connection, refused, leave) { AppStamp(host, news) }
         if (refused != null) {
@@ -63,14 +66,15 @@ fun SurfaceScreen(graph: AppGraph, id: String, onBack: () -> Unit) {
                 Page(Modifier.layoutBounds(list.view), gap = 12.dp, scroll = scroll) {
                     // ERROR keeps the last snapshot visible (the web does too) but says
                     // so, and ButtonView pauses actions until the stream is back.
-                    if (connection == Connection.ERROR) Text("Not connected. This card may be out of date. Its buttons work again when the connection is back.", style = NousType.small, color = t.warn)
+                    if (connection == Connection.ERROR) Text("Offline. This card may be out of date. Its buttons work again when the connection is back.", style = NousType.small, color = t.warn)
                     // A card that Nous replaces under its id starts afresh, as in the list. An app gets new data the same way and stays as it was left.
-                    NousCard {
+                    // It has the page to itself, so it needs no frame. Its tiles lie on the ground of the page and get the colour of a card.
+                    CompositionLocalProvider(LocalNousTheme provides t.copy(surfaceHover = t.surface), LocalRoom provides pageRoom()) {
                         key(if (Shell.kindOf(id) == "micro_app") "" else s.nonce) { Render("root", null, 0, emptyList()) }
-                        CardBar(graph, id, Modifier.staysInView(scroll))
                     }
+                    CardBar(graph, id, Modifier.staysInView(scroll))
                 }
             }
         }
-    }
+    } }
 }

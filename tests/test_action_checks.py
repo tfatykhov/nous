@@ -206,6 +206,46 @@ async def test_live_switch_privacy_and_report(db, tools, tmp_path, capsys):
 
 
 @pytest.mark.postgres_only
+async def test_report_counts_without_scripts(db, capsys):
+    agent = str(uuid4())
+    async with db.session() as session:
+        for kind, verdict, reason, tool in [
+            ("deletion", "stop", "outside", "bash"),
+            ("deletion", "stop", "outside", "run_python"),
+            ("deletion", "stop", "outside", None),  # no linked call
+            ("deletion", "cannot_tell", "script", "bash"),
+            ("email", "allow", "owner", None),
+        ]:
+            call = uuid4() if tool else None
+            if tool:
+                await session.execute(
+                    text("""
+                        INSERT INTO nous_system.tool_call_log
+                        (id, agent_id, call_index, work_kind, tool_name, tool_name_called, outcome)
+                        VALUES (:id, :a, 0, 'conversation', :tool, :tool, 'ok')
+                    """),
+                    {"id": call, "a": agent, "tool": tool},
+                )
+            await session.execute(
+                text("""
+                    INSERT INTO nous_system.action_checks
+                    (agent_id, checked_at, kind, verdict, reason, work_kind, outcome, duration_ms, tool_call_id)
+                    VALUES (:a, now(), :kind, :verdict, :reason, 'conversation', 'ran', 1, :call)
+                """),
+                {"a": agent, "kind": kind, "verdict": verdict, "reason": reason, "call": call},
+            )
+        await session.commit()
+    await report(db, agent, 14)
+    _, *lines, unknown = capsys.readouterr().out.splitlines()
+    assert [line.split("  ")[:6] for line in lines] == [
+        ["deletion", "cannot_tell", "script", "conversation", "1", "0"],
+        ["deletion", "stop", "outside", "conversation", "3", "2"],
+        ["email", "allow", "owner", "conversation", "1", "1"],
+    ]
+    assert unknown.endswith(": 1")
+
+
+@pytest.mark.postgres_only
 @pytest.mark.parametrize("failure", ["exception", "timeout"])
 async def test_observer_failure_preserves_the_call(db, tools, monkeypatch, failure):
     d, settings, sent = tools

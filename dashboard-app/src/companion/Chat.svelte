@@ -17,14 +17,22 @@
   import ChatChart from './ChatChart.svelte';
   import LargeView from './LargeView.svelte';
   import CopyButton from './CopyButton.svelte';
-  import { replyText } from './markdown';
+  import ReadAloud from './ReadAloud.svelte';
+  import { aloud } from './aloud.svelte';
+  import { replyText, spokenText } from './markdown';
   import Steps from './Steps.svelte';
+  import NextSteps from './NextSteps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
   import { store } from './store.svelte';
 
   /** `card` draws one live card in its own frame: the frame's style belongs to the shell. `roomy`: there is room beside
    * the chat for what Nous sees. */
-  let { card, roomy = false, earlier }: { card: Snippet<[string]>; roomy?: boolean; earlier?: string } = $props();
+  let { card, roomy = false, earlier, uploads = $bindable() }: {
+    card: Snippet<[string]>;
+    roomy?: boolean;
+    earlier?: string;
+    uploads: Upload[];
+  } = $props();
   const reading = $derived(earlier !== undefined);
 
   const MAX = 32000;
@@ -50,7 +58,6 @@
     value !== undefined && Object.hasOwn(words, value) ? words[value] : other;
 
   let picker = $state<ReturnType<typeof ChatUploads>>();
-  let uploads = $state<Upload[]>([]);
 
   let text = $state('');
   let note = $state(''); // what went wrong with Stop or New chat
@@ -167,6 +174,20 @@
     };
   }
 
+  // ---- one sound at a time ----
+  function quiet(but?: EventTarget | null) {
+    root?.querySelectorAll<HTMLMediaElement>('audio, video').forEach((other) => other !== but && other.pause());
+  }
+  // The reading ends when its reply leaves the screen, and with the right to read it.
+  $effect(() => {
+    void earlier;
+    void unavailable;
+    return () => aloud.stop();
+  });
+  $effect(() => {
+    if (!reading && aloud.id && !chat.messages.some((m) => m.id === aloud.id)) aloud.stop();
+  });
+
   let scroll = $state<HTMLElement>();
   $effect.pre(() => {
     const pane = scroll;
@@ -236,7 +257,7 @@
     const count = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'character' : 'characters'}`;
     if (length > MAX) return `${count(length - MAX)} too many.`;
     if (length >= NEAR) return `${count(MAX - length)} left`;
-    if (chat.status === 'offline') return 'No connection. Trying again.';
+    if (chat.status === 'offline') return 'Offline. Trying again.';
     if (full) return 'Four replies are waiting. Send when one has ended.';
     if (current?.origin === 'telegram') return TELEGRAM;
     return '';
@@ -247,6 +268,15 @@
     const at: Record<string, number> = {};
     for (const m of chat.messages) for (const p of m.parts) if (p.type === 'surface') at[String(p.surface_id)] = m.id;
     return at;
+  });
+
+  /** The reply whose next steps can be pressed: the newest of all, with nothing on its way and no question in it. */
+  const offering = $derived.by(() => {
+    const m = chat.messages.at(-1);
+    if (!m?.next?.length || m.role !== 'assistant' || m.status !== 'done' || chat.pending.length || chat.starting) return 0;
+    const asks = (p: Part) => p.type === 'card' ||
+      (p.type === 'surface' && p.kind !== 'micro_app' && p.state === 'open' && chat.openCards?.has(String(p.surface_id)) !== false);
+    return m.parts.some(asks) ? 0 : m.id;
   });
 
   // ---- the buttons ----
@@ -312,6 +342,12 @@
     void tick().then(toEnd); // once the message is in the list
   }
 
+  function toField(words: string) {
+    text = text.trim() ? `${text}\n${words}` : words;
+    keepDraft();
+    field?.focus({ preventScroll: true });
+  }
+
   const canStart = $derived(
     !chat.starting && !chat.pending.some((p, i) => p.state === 'sending' && (stuck < 0 || i < stuck)),
   );
@@ -320,6 +356,7 @@
     if (!canStart) return;
     note = '';
     selected = undefined;
+    aloud.stop();
     if (!(await chat.startNew())) note = 'Could not start a new chat. Try again.';
   }
 
@@ -500,7 +537,6 @@
     }
     return () => {
       place = atEnd ? null : lastTop; // not scrollY: the list is gone by now, and the page has moved up
-      for (const item of uploads) item.controller.abort();
     };
   });
 
@@ -517,7 +553,10 @@
   }
 </script>
 
-<svelte:document onvisibilitychange={() => visible = document.visibilityState !== 'hidden'} />
+<svelte:document onvisibilitychange={() => {
+  visible = document.visibilityState !== 'hidden';
+  if (!visible) aloud.stop();
+}} />
 <svelte:window onscroll={onScroll} onresize={() => atEnd && toEnd()} />
 
 {#snippet closed(part: Part, words: string)}
@@ -567,6 +606,7 @@
         <li><a class="result" href={'#/updates/' + m.parts[0]?.update}>{m.parts[0]?.text}</a></li>
       {:else}
         {@const words = m.role === 'assistant' && m.status !== 'running' ? replyText(m.parts) : ''}
+        {@const texts = words ? spokenText(m.parts) : []}
         {@const alone = m.id === signed && !m.steps?.items.length}
         <li class="reply" aria-busy={m.status === 'running'}>
           <span class="sr">Nous</span>
@@ -617,8 +657,10 @@
             />
           {/if}
           {#if m.status !== 'running' && !alone}{@render meta()}{/if}
+          {#if !reading && offering === m.id}<NextSteps message={m.id} words={m.next!} onpress={refocus} ongone={toField} />{/if}
           {#snippet copy()}
             {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
+            {#if texts.length}<ReadAloud id={m.id} {texts} onstart={quiet} announce={message => say(message, 'aloud')} />{/if}
           {/snippet}
           {#snippet meta()}
             <div class="meta">
@@ -656,8 +698,8 @@
 {/snippet}
 
 <!-- One sound at a time. The play event does not bubble, so it is caught on the way down. -->
-<div class="chat" bind:this={root} onplaycapture={(e) =>
-  root?.querySelectorAll<HTMLMediaElement>('audio, video').forEach((other) => other !== e.target && other.pause())} style:--composer-height={composerHeight + 'px'}>
+<div class="chat" bind:this={root} onplaycapture={(e) => (aloud.stop(), quiet(e.target))}
+  onclickcapture={(e) => (e.target as Element).closest('.gate.video') && aloud.stop()} style:--composer-height={composerHeight + 'px'}>
   {#if !reading}<h1 class="sr">Chat</h1>{/if}
   {#if chat.status === 'off'}
     <p class="state">The chat is switched off. <a href="#/">Back to the cards</a></p>
@@ -834,7 +876,7 @@
   dialog.panel::backdrop { background: var(--scrim); }
   .panel .row { justify-content: space-between; padding: 0.75rem 0; border-bottom: 1px solid var(--border); }
   .panel .btn, .panel .link { min-height: 44px; min-width: 44px; }
-  .panel .link { color: var(--text); }
+  .panel .link { color: var(--text); padding: 0; text-align: left; }
   .panel .btn:not(.quiet) { border-color: var(--muted); }
   .panel h2 { margin: 0; font-size: 1.125rem; font-weight: 600; }
   .panel h3 { margin: 0 0 0.625rem; font-size: 0.9375rem; font-weight: 600; }
@@ -861,6 +903,7 @@
     overflow-wrap: anywhere;
     font-size: 0.9rem;
   }
+  .about .link { flex: none; }
   :global([data-theme='nous-dark']) .result {
     color: color-mix(in srgb, var(--accent), var(--text) 25%);
   }

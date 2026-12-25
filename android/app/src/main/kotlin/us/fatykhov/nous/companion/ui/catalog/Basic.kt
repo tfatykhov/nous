@@ -51,10 +51,16 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -72,6 +78,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
+import java.time.Instant
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -103,15 +110,17 @@ import us.fatykhov.nous.companion.ui.LocalButtonInk
 import us.fatykhov.nous.companion.ui.LocalCardList
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NO_END
 import us.fatykhov.nous.companion.ui.NousButton
 import us.fatykhov.nous.companion.ui.NousTheme
 import us.fatykhov.nous.companion.ui.NousType
 import us.fatykhov.nous.companion.ui.Spoken
+import us.fatykhov.nous.companion.ui.Render
 import us.fatykhov.nous.companion.ui.SurfaceHost
 import us.fatykhov.nous.companion.ui.rememberShown
 import us.fatykhov.nous.companion.ui.scrollTo
 import us.fatykhov.nous.companion.ui.str
-import java.time.Instant
+import us.fatykhov.nous.companion.ui.twoGroups
 
 /** `weight` → flex-grow; the Compose analogue is a fill modifier when > 0. */
 private fun Modifier.weightOf(node: Node.Render): Modifier =
@@ -132,7 +141,7 @@ fun TextView(node: Node.Render) {
     val style = when { ink != null -> LocalTextStyle.current.copy(color = ink); caption -> NousType.small.copy(color = t.muted); else -> NousType.body.copy(color = t.text) }
     val read = remember(raw) { Markdown.parse(raw) }
     val blocks = if (Shell.kindOf(host.surfaceId) in FENCED_SENTENCES) read.map { if (it is Block.CodeBlock) Block.Paragraph(listOf(Inline.Text(it.value))) else it } else read
-    MarkdownBlocks(blocks, style.color, style, Modifier.weightOf(node)) { UrlOpener.open(host.graph.appContext, it) }
+    MarkdownBlocks(blocks, style.color, style, Modifier.weightOf(node).widthIn(max = Dimens.line)) { UrlOpener.open(host.graph.appContext, it) }
 }
 
 /** The text of a card or of a reply, block by block. [reply]: a fence can be copied, and one that holds a text looks like one; the last block of one that is [growing] is not whole yet. What is [quoted] is copied with the quote around it. */
@@ -208,8 +217,34 @@ private fun runs(host: SurfaceHost, children: JsonElement?): List<JsonArray>? {
 
 @Composable
 fun ColumnView(node: Node.Render) {
-    val align = when (node.props.str("align")) { "center" -> Alignment.CenterHorizontally; "end" -> Alignment.End; else -> Alignment.Start }
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = arrangement(node.props.str("justify")), horizontalAlignment = align) { ColumnParts(node) }
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = arrangement(node.props.str("justify")), horizontalAlignment = alignment(node)) { ColumnParts(node) }
+}
+
+private fun alignment(node: Node.Render) = when (node.props.str("align")) { "center" -> Alignment.CenterHorizontally; "end" -> Alignment.End; else -> Alignment.Start }
+
+private const val HALF = "half"
+private val PAIR_GAP = 24.dp
+
+/** One part under another, two that are [HALF] beside each other. One that shows nothing takes no room, as in a Column, where it is not there at all. */
+@Composable
+private fun InPairs(content: @Composable () -> Unit) = Layout(content) { parts, limits ->
+    val half = Constraints.fixedWidth(((limits.maxWidth - PAIR_GAP.roundToPx()) / 2).coerceAtLeast(0))
+    val rows = mutableListOf<List<Placeable>>()
+    var open: Placeable? = null
+    for (part in parts) {
+        if (part.layoutId != HALF) { rows += listOf(part.measure(Constraints.fixedWidth(limits.maxWidth))); continue }
+        val one = part.measure(half); val left = open
+        if (left == null) open = one else { rows += listOf(left, one); open = null }
+    }
+    val shown = rows.filter { row -> row.any { it.height > 0 } }
+    val gap = 8.dp.roundToPx()
+    layout(limits.maxWidth, shown.sumOf { row -> row.maxOf { it.height } } + gap * (shown.size - 1).coerceAtLeast(0)) {
+        var y = 0
+        for (row in shown) {
+            row.forEachIndexed { i, one -> one.placeRelative(if (i == 0) 0 else limits.maxWidth - one.width, y) }
+            y += row.maxOf { it.height } + gap
+        }
+    }
 }
 
 @Composable
@@ -217,7 +252,26 @@ private fun ColumnParts(node: Node.Render) {
     val host = LocalSurfaceHost.current
     val children = node.props["children"]
     val runs = rememberShown(host, children) { runs(host, children)?.map { it to isButton(host, it.first()) } }
+    // The groups of an app stand in pairs where its page has room for two.
+    val halves = if (node.componentId != "root") null else twoGroups().let { two -> rememberShown(host, children, two) { halves(host, children, two) } }
     if (runs == null) Children(children, node)
+    else if (halves != null) {
+        val room = roomInCard()
+        val second = halves.mapNotNull { it.getOrNull(1) }
+        val first = halves.filter { it.size == 2 }.map { it[0] }
+        InPairs {
+            // One loop, so that a group which comes to stand elsewhere keeps what was opened in it.
+            for (id in halves.flatten()) {
+                val pair = id in first || id in second
+                if (id in first && !startsCard(host, id)) key("line", id) { Hairline(Modifier.padding(top = 8.dp, bottom = 2.dp)) }
+                key(id) {
+                    CompositionLocalProvider(LocalRoom provides if (pair) (room - PAIR_GAP) / 2 else room, LocalPaired provides pair) {
+                        Column(Modifier.semantics { isTraversalGroup = pair }.then(if (pair) Modifier.layoutId(HALF) else Modifier), horizontalAlignment = alignment(node)) { Render(id, node.scope, node.depth, node.ancestors) }
+                    }
+                }
+            }
+        }
+    }
     else runs.forEachIndexed { i, (ids, buttons) ->
         // Buttons are counted, not named: one that is put before the others must not take their state from them.
         key(if (buttons) runs.take(i).count { it.second } else ids.first()) {
@@ -267,7 +321,7 @@ internal fun Tile(modifier: Modifier = Modifier, gap: Dp = 4.dp, content: @Compo
 )
 
 @Composable
-fun CardView(node: Node.Render) = Tile { ChildSlot(node.props["child"], node) }
+fun CardView(node: Node.Render) = Tile { CompositionLocalProvider(LocalRoom provides roomInCard() - 24.dp) { ChildSlot(node.props["child"], node) } }
 
 @Composable
 fun DividerView(node: Node.Render) {
@@ -288,12 +342,31 @@ internal fun EqualParts(most: Int, content: @Composable () -> Unit) = Layout(con
         val row = rows.lastOrNull()
         if (row != null && row.size < beside && (row + i).all { widths[it] <= column(row.size + 1) }) row += i else rows += mutableListOf(i)
     }
+    placeRows(parts, rows, whole, gap) { column(it) }
+}
+
+/** How wide a card of a goal has to be, at the least, to stand beside others. */
+private val GOAL = 160.dp
+
+/** Goals in columns, three at the most, or one below another. Never two and one: one that stands alone would seem to matter less. */
+@Composable
+internal fun BesideOrBelow(content: @Composable () -> Unit) = Layout(content) { parts, room ->
+    val gap = 8.dp.roundToPx()
+    val columns = parts.size.coerceIn(1, 3)
+    val whole = if (room.hasBoundedWidth) room.maxWidth else NO_END.roundToPx()   // inside a list that moves sideways
+    val width = (whole - gap * (columns - 1)) / columns
+    val fits = width >= (GOAL * fontScale.coerceAtLeast(1f)).roundToPx()
+    placeRows(parts, parts.indices.chunked(if (fits) columns else 1), whole, gap) { if (fits) width else whole }
+}
+
+/** [rows] of parts one below another. The parts of a row have the [width] for that many, and one height. */
+private fun MeasureScope.placeRows(parts: List<Measurable>, rows: List<List<Int>>, whole: Int, gap: Int, width: (parts: Int) -> Int): MeasureResult {
     val measured = rows.map { row ->
-        val width = column(row.size)
+        val width = width(row.size)
         val height = row.maxOf { i -> runCatching { parts[i].maxIntrinsicHeight(width) }.getOrDefault(0) }
         row.map { parts[it].measure(Constraints.fitPrioritizingWidth(minWidth = width, maxWidth = width, minHeight = height, maxHeight = Constraints.Infinity)) }   // a very long text is higher than a layout can say
     }
-    layout(whole, measured.sumOf { row -> row.maxOf { it.height } } + gap * (rows.size - 1).coerceAtLeast(0)) {
+    return layout(whole, measured.sumOf { row -> row.maxOf { it.height } } + gap * (rows.size - 1).coerceAtLeast(0)) {
         var y = 0
         for (row in measured) {
             row.forEachIndexed { i, part -> part.placeRelative(i * (part.width + gap), y) }
