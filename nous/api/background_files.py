@@ -104,11 +104,16 @@ class BackgroundFiles:
                 )
             )
             for key, parts in left.all():
-                _, kind, run_id, *retry = key.split(":")
-                if kind not in ("dag", "subtask"):
+                try:
+                    _, kind, run_id, *retry = key.split(":")
+                    if kind not in ("dag", "subtask"):
+                        continue
+                    run_id = UUID(run_id)
+                except ValueError:
+                    logger.warning("Skipped the files of a run whose key cannot be read")
                     continue
                 model = ExecutionDAG if kind == "dag" else Subtask
-                work = await s.scalar(select(model).where(model.agent_id == self._agent, model.id == UUID(run_id)))
+                work = await s.scalar(select(model).where(model.agent_id == self._agent, model.id == run_id))
                 if work is None:
                     continue
                 if kind == "dag":

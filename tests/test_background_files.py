@@ -256,6 +256,26 @@ async def test_a_run_that_ended_without_its_result_gets_one_quiet_row(world):
     assert (row.title, row.source) == ("Week", "Workflow")
 
 
+async def test_a_key_that_cannot_be_read_does_not_stop_the_other_lines(world, caplog):
+    w = world
+
+    def held(key):
+        return ChatMessage(
+            agent_id=w.agent, role="result", origin="background", status="deleted", client_key=key, parts=[]
+        )
+
+    await add(w, held("files:dag:private-words"), held("files:private-words"), held("files:session:check-1"))
+    ctx = await task(w)
+    await send(w, ctx)
+    async with w.db.session() as s:
+        row = await s.get(Subtask, ctx.subtask_id)
+        row.status, row.completed_at = "failed", datetime.now(UTC) - timedelta(hours=2)
+        await s.commit()
+    await w.background.show_left_over()
+    assert [r.source_key for r in await table(w, OwnerUpdate)] == [f"files:subtask:{ctx.subtask_id}"]
+    assert caplog.text.count("cannot be read") == 2 and "private-words" not in caplog.text
+
+
 async def test_a_copy_that_waits_stays_with_the_run_that_sent_it(world):
     w = world
     dag = uuid.uuid4()
