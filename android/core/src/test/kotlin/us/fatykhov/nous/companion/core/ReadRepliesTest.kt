@@ -45,8 +45,8 @@ class ReadRepliesTest {
         val sent = mutableListOf<JsonObject>()
         /** How long the answer to a next step takes. */
         var slow = 0L
-        /** Nothing gets through. */
-        var lost = false
+        /** Each read is lost. */
+        var noList = false
         var onSent = {}
         var start = 0L
 
@@ -61,11 +61,11 @@ class ReadRepliesTest {
         val writes get() = rows.lastOrNull { it.status == "running" }
 
         private suspend fun way() {
-            if (lost) throw IOException("lost")
-            chance?.let { delay(it.nextLong(400)); if (it.nextInt(12) == 0) throw IOException("lost") } }
+ chance?.let { delay(it.nextLong(400)); if (it.nextInt(12) == 0) throw IOException("lost") } }
         private fun res(status: Int, body: String) = Http.Response(status, body, emptyMap())
 
         override suspend fun get(path: String): Http.Response {
+            if (noList) throw IOException("lost")
             way()
             fun of(name: String) = Regex("[?&]$name=([^&]*)").find(path)?.groupValues?.get(1)
             val seen = of("seen")?.toInt()
@@ -276,9 +276,9 @@ class ReadRepliesTest {
     }
 
     @Test fun what_is_sent_after_coming_back_is_read_also_when_the_first_list_brings_its_reply() = on {
-        send(); end(); voice.hush(); leave(); nous.lost = true; open()
-        nous.press++; chat.draft = "And now?"; chat.send(); settle(0)
-        nous.onSent = { nous.end(nous.writes!!) }; nous.lost = false; settle(60_000)
+        send(); end(); voice.hush(); leave(); nous.noList = true; open()
+        nous.onSent = { nous.end(nous.writes!!) }; send("And now?"); assertEquals(1, begun.size)
+        nous.noList = false; settle(60_000)
         assertEquals(2, begun.size)
     }
 

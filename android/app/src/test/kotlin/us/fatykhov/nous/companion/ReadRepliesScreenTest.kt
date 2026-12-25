@@ -157,6 +157,14 @@ class ReadRepliesScreenTest {
         assertTrue("Attach stands beside the field", attach.bottom > field.top)
     }
 
+    @Test fun attach_goes_on_when_the_switch_comes() {
+        open(); rule.runOnIdle { graph.sounds.closed() }; rule.waitForIdle()
+        switch.assertDoesNotExist(); rule.onNodeWithText("Attach").performClick()
+        val before = attach; rule.runOnIdle { graph.sounds.look() }; wait("the switch") { graph.sounds.chosen != null }
+        switch.assertExists(); assertTrue("it has moved", attach.top < before.top)
+        rule.onNodeWithText("Files").assertExists()
+    }
+
     private val attach get() = rule.onNodeWithText("Attach").getUnclippedBoundsInRoot()
     private val field get() = rule.onNodeWithContentDescription("Message to Nous").getUnclippedBoundsInRoot()
 

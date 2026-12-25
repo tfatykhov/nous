@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -116,12 +117,14 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
         // Sideways, over the keyboard, there is no room for another line.
         val low = WindowInsets.isImeVisible && LocalWindowInfo.current.containerDpSize.height < 480.dp
         val switch = graph.sounds.canRead && !low
+        // It may change its place while a page to pick from is open, and what is picked there has to find it.
+        val attach = remember(uploads) { movableContentOf<Boolean> { AttachButton(uploads, it) } }
         if (above || switch) FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
-            AttachButton(uploads, room)
+            attach(room)
             if (switch) ReadRepliesSwitch(graph, narrow = above)
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!above && !switch) AttachButton(uploads, room)
+            if (!above && !switch) attach(room)
             BasicTextField(
                 value = shown,
                 onValueChange = {
