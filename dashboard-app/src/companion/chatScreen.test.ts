@@ -827,6 +827,8 @@ describe('Chat steps', () => {
 
   it.each([
     ['the label', [{ detail: 'To check the opening times' }], '1 step did not work: Read a web page.'],
+    ['a label with its own full stop', [{ label: 'Looked up opening years..' }], '1 step did not work: Looked up opening years..'],
+    ['a label with an ellipsis', [{ label: 'Read a long page…' }], '1 step did not work: Read a long page…'],
     ['nothing without a label', [{ label: ' ' }], '1 step did not work.'],
     ['their number', [{}, {}], '2 steps did not work.'],
   ])('names failed steps by %s and opens Details at the first', async (_, failures, words) => {
