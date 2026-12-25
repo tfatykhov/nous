@@ -214,7 +214,7 @@ class ChatStartTest {
             "client_id":null,"session":"s","at":"2026-01-05T09:00:00+00:00","activity":"writing","voice_ready":$ready,"parts":[{"type":"text","text":"The market is open. It"}]}]}""")
         val read = hasContentDescription("Read aloud"); val chosen = json(200, """{"provider":"deepgram","usable":true}""")
         voice = chosen; chat = running(false); graph(); show(); waitForChat(ChatState.LIVE)
-        rule.waitUntil(5_000) { graph.sounds.chosen != null }
+        rule.waitUntil(5_000) { rule.waitForIdle(); graph.sounds.chosen != null }
         rule.onNode(read).assertDoesNotExist()
         chat = running(true); rule.runOnIdle { graph.chat.retry() }
         rule.waitUntil(5_000) { rule.onAllNodes(read).fetchSemanticsNodes().size == 1 }

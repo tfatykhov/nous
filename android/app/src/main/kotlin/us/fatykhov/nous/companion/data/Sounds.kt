@@ -156,8 +156,9 @@ class Sounds(
             val said = why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped."
             if (running) unread = reply to "$said The device voice reads on when the reply is finished.".trim()
             val all = withTimeoutOrNull(5_000) { written?.await() }?.words ?: if (begunEarly) finished(reply) else null
-            unread = if (said.isEmpty()) null else reply to "$said Using the device voice."
-            all?.drop(at)?.takeIf { begunEarly || it.isNotEmpty() } ?: if (begunEarly) spoken(reply) else texts
+            val rest = all?.drop(at)?.takeIf { at > 0 || begunEarly || it.isNotEmpty() } ?: if (begunEarly) spoken(reply) else texts
+            unread = if (said.isEmpty() || rest?.isEmpty() == true) null else reply to "$said Using the device voice."   // all was heard, only the look for one more failed
+            rest
         } finally { coroutineContext.cancelChildren() }
     }
 
