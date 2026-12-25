@@ -38,6 +38,7 @@ from nous.heartbeat.dynamic import (
     render_findings,
 )
 from nous.heartbeat.finding_store import FindingStore
+from nous.heartbeat.plain_words import open_findings_message, urgent_message
 from nous.heartbeat.quiet_hours import in_quiet_hours
 from nous.heartbeat.registry import BaseCheck, CheckRegistry
 from nous.heartbeat.schemas import CheckResult, Finding, FindingAction, HeartbeatResult, SuppressionReport
@@ -1095,10 +1096,8 @@ class HeartbeatRunner:
                         if t.finding.check_name == check_name and t.finding.chat_delivery
                     ]
                     if ack_items:
-                        lines = [f"[Heartbeat] Accumulation alert: {check_name} ({len(ack_items)} findings)"]
-                        for item in ack_items[:10]:  # cap at 10 in message
-                            lines.append(f"- {item.finding.summary[:80]}")
-                        await self._send_telegram("\n".join(lines), title=f"Too many open findings: {check_name}")
+                        title, text = open_findings_message(check_name, [t.finding for t in ack_items])
+                        await self._send_telegram(text, title=title)
 
             findings = routed_findings
 
@@ -1114,10 +1113,8 @@ class HeartbeatRunner:
 
         # High urgency: immediate Telegram notification
         if high_findings:
-            lines = ["[Heartbeat] Urgent findings:"]
-            for f in high_findings:
-                lines.append(f"- [{f.source}] {f.summary}")
-            await self._send_telegram("\n".join(lines), title="Urgent findings")
+            title, text = urgent_message(high_findings)
+            await self._send_telegram(text, title=title)
 
         # Normal+ findings: cognitive triage if budget allows
         actionable = [f for f in findings if f.needs_action]
