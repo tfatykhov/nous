@@ -377,6 +377,27 @@ class TestLearnSkillTool:
         text = result["content"][0]["text"]
         assert "not found" in text.lower()
 
+    @pytest.mark.asyncio
+    async def test_learn_skill_reads_a_file_of_the_workspace_only(
+        self, mock_brain, mock_heart, mock_settings, tmp_path
+    ):
+        from nous.api.tools import create_nous_tools
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        mock_settings.workspace_dir = str(workspace)
+        (workspace / "SKILL.md").write_text(FULL_SKILL_MD, encoding="utf-8")
+        (tmp_path / "SKILL.md").write_text(FULL_SKILL_MD, encoding="utf-8")
+        (workspace / "large.md").write_text(FULL_SKILL_MD + "x" * 1_048_576, encoding="utf-8")
+        learn = create_nous_tools(mock_brain, mock_heart, settings=mock_settings)["learn_skill"]
+        for source, said in (
+            (str(tmp_path / "SKILL.md"), "the workspace"),
+            ("large.md", "over 1,048,576 bytes"),
+            ("SKILL.md", "registered successfully"),
+        ):
+            assert said in (await learn(source=source))["content"][0]["text"]
+        mock_heart.store_procedure.assert_called_once()
+
 
 # ---------------------------------------------------------------------------
 # ProcedureSummary description field

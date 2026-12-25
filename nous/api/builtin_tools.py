@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from nous import undo_journal, worker_options
 from nous.api import tool_policy
@@ -35,7 +35,7 @@ from nous.cancel_provenance import describe_job_cancellation, parse_runner_call,
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
 from nous.observability.model_calls import CallContext, context_kwargs
-from nous.team_task import PathRefused, WriteFolder, check_room, file_in_folders
+from nous.team_task import PathRefused, WriteFolder, _opened_file, check_room, file_in_folders
 from nous.utils import agent_command_env, kill_process_group
 
 logger = logging.getLogger(__name__)
@@ -316,20 +316,36 @@ async def bash_tool(
         return _tool_error(f"Error executing command: {e}")
 
 
-def _image_result(target: Path, media_type: str) -> dict[str, Any]:
+def _read_media(target: Path, workspace: Path) -> tuple[str | None, int, bytes]:
+    """(what the first bytes say it is, size, content) of one open file, reached without following a link; the content
+    is empty when it is over the limit of its kind. Runs in a thread."""
+    with _opened_file(workspace, target) as f:
+        kind = sniff_media(f.read(12))
+        limit = _MAX_FILE_SIZE
+        if kind in _READ_FILE_IMAGE_TYPES:
+            limit = _READ_FILE_IMAGE_MAX_BYTES
+        elif kind == "application/pdf":
+            limit = _READ_FILE_PDF_MAX_BYTES
+        size = os.fstat(f.fileno()).st_size
+        f.seek(0)
+        data = f.read(limit + 1) if size <= limit else b""
+    return kind, max(size, len(data)), data
+
+
+def _image_result(data: bytes, media_type: str) -> dict[str, Any]:
     """The image as F112 sends one: its line as the text (all that logs and records keep) and the block after it.
     Runs in a thread: the decode is bounded by prepare_image, at most two at a time."""
     # Imported here: importing nous.mcp_client at boot is what NOUS_MCP_CLIENT_ENABLED off rules out (F112).
     from nous.mcp_client.images import prepare_image
 
     with _IMAGE_DECODES:
-        prepared = prepare_image(base64.b64encode(target.read_bytes()).decode("ascii"), media_type)
+        prepared = prepare_image(base64.b64encode(data).decode("ascii"), media_type)
     if isinstance(prepared, str):
         return _tool_error(f"The image was not shown: {prepared}.")
     return {"content": [{"type": "text", "text": prepared.line()}, prepared.block()]}
 
 
-def _pdf_text(target: Path) -> tuple[str, bool, int, int]:
+def _pdf_text(data: bytes) -> tuple[str, bool, int, int]:
     """The text of a PDF's first pages after one line saying what was read, whether it has too little text to be
     anything but scanned, its number of pages and how many were read. Raises ValueError (the tool's error) when the
     file cannot be read as a PDF. Runs in a thread, at most two at a time."""
@@ -340,7 +356,7 @@ def _pdf_text(target: Path) -> tuple[str, bool, int, int]:
     texts: list[str] = []
     try:
         with _PDF_READS:
-            reader = PdfReader(target)
+            reader = PdfReader(io.BytesIO(data))
             total = len(reader.pages)
             chars = 0
             for page in reader.pages[:_READ_FILE_PDF_MAX_PAGES]:
@@ -479,10 +495,11 @@ async def read_file_tool(
         if not target.is_file():
             return _tool_error(f"Not a file: {path}")
 
-        file_size = target.stat().st_size
         pages = read = 0  # a PDF's pages and how many were read
-        with target.open("rb") as f:
-            kind = sniff_media(f.read(12))
+        try:
+            kind, file_size, data = await asyncio.to_thread(_read_media, target, Path(_workspace_dir).resolve())
+        except PathRefused as e:
+            return _tool_error(f"File not read, {e}: {path}")
         if kind in ("image/gif", "image/webp"):
             kind = "GIF" if kind == "image/gif" else "WebP"
             return _tool_error(
@@ -497,14 +514,14 @@ async def read_file_tool(
                     f"Image too large: {file_size:,} bytes (limit: {_READ_FILE_IMAGE_MAX_BYTES:,} bytes). "
                     "Scale it down (Pillow is installed) and read that."
                 )
-            shown = await asyncio.to_thread(_image_result, target, kind)
+            shown = await asyncio.to_thread(_image_result, data, kind)
             if asked and not shown.get("is_error"):
                 return await ask(shown["content"][1:])
             return shown
         if kind == "application/pdf":
             if file_size > _READ_FILE_PDF_MAX_BYTES:
                 return _tool_error(f"PDF too large: {file_size:,} bytes (limit: {_READ_FILE_PDF_MAX_BYTES:,} bytes).")
-            content, scanned, pages, read = await asyncio.to_thread(_pdf_text, target)
+            content, scanned, pages, read = await asyncio.to_thread(_pdf_text, data)
             if asked and scanned and pages > _READ_FILE_PDF_MAX_PAGES:
                 return _tool_error(
                     f"{path} is a scanned PDF of {pages} pages: a question is sent with at most "
@@ -512,8 +529,8 @@ async def read_file_tool(
                 )
             if asked and scanned:
                 # No text to send: the model reads the pages themselves (all of them: under the page cap above).
-                data = base64.b64encode(await asyncio.to_thread(target.read_bytes)).decode("ascii")
-                document = {"type": "document", "source": {"type": "base64", "media_type": kind, "data": data}}
+                source = {"type": "base64", "media_type": kind, "data": base64.b64encode(data).decode("ascii")}
+                document = {"type": "document", "source": source}
                 return await ask([document])
         else:
             # Check size
@@ -523,8 +540,8 @@ async def read_file_tool(
                     f"Use offset/limit to read portions."
                 )
 
-            # Read file in thread
-            content = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
+            # A text read of the bytes: "\r\n" and "\r" become "\n", as in a file opened as text.
+            content = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
         if asked:
             sent = content[:_ANALYSIS_MAX_CHARS]
             cuts = [f"the model read pages 1–{read} of {pages}"] if read < pages else []
@@ -948,6 +965,49 @@ def remove_if_matches(target: Path, expected: str, *, limit: int, root: Path) ->
         return False
 
 
+def _in_workspace(path: Path, workspace_dir: str, attachments_dir: str) -> tuple[Path, Path]:
+    """(root, ``path`` with its links followed): the root is the workspace, or a set ``attachments_dir`` outside it. A
+    relative path starts at the workspace. Raises PathRefused."""
+    workspace = Path(workspace_dir).resolve()
+    try:
+        target = (workspace / path).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):  # missing, a link loop, a NUL
+        raise PathRefused("not found") from None
+    if target.is_relative_to(workspace):
+        return workspace, target
+    if attachments_dir and not Path(attachments_dir).is_relative_to(workspace_dir):
+        attachments = Path(attachments_dir).resolve()
+        if target.is_relative_to(attachments):
+            return attachments, target
+    raise PathRefused(f"must be inside the workspace ({workspace}), copy or write it there first")
+
+
+@contextlib.contextmanager
+def open_workspace_file(path: str, workspace_dir: str, attachments_dir: str = "") -> Iterator[BinaryIO]:
+    """The regular file ``path`` names in the workspace, or in ``attachments_dir`` (NOUS_ATTACHMENTS_DIR), open for
+    reading: what is checked is the open file. Raises PathRefused, whose text goes between "file" and the path."""
+    root, target = _in_workspace(Path(path), workspace_dir, attachments_dir)
+    try:
+        if os.path.basename(path) != Path(path).name:  # "report.pdf/": Path drops the end
+            raise PathRefused
+        with _opened_file(root, target) as f:
+            yield f
+    except PathRefused:
+        raise PathRefused("is not a regular file, or cannot be read") from None
+
+
+def remove_workspace_file(path: str, workspace_dir: str, attachments_dir: str = "") -> None:
+    """Delete the name ``path`` where ``open_workspace_file`` finds it; a link is deleted, not what it names.
+    Raises PathRefused or OSError."""
+    given = Path(path)
+    root, folder = _in_workspace(given.parent, workspace_dir, attachments_dir)
+    try:
+        with _parent_dir(folder / given.name, root) as (dfd, name):
+            os.unlink(name, dir_fd=dfd)
+    except (PreconditionFailed, _ParentMissing) as e:
+        raise PathRefused("its folder changed") from e
+
+
 def _write_text_in_place(target: Path, content: str, root: Path) -> None:
     """Write ``content`` to ``target`` itself, as text: a file that is there
     keeps its inode, owner, group, mode and hard links; a new one, and every
@@ -980,10 +1040,17 @@ def _write_text_in_place(target: Path, content: str, root: Path) -> None:
         with _parent_dir(target, root, create=True) as (dfd, name):
 
             def opener(_path: str, flags: int) -> int:
+                # open()'s own flags for "w" without the truncation: that
+                # waits for the type check below.
+                flags = (flags & ~os.O_TRUNC) | _NOFOLLOW | _NONBLOCK
                 try:
-                    # open()'s own flags for "w" without the truncation: that
-                    # waits for the type check below.
-                    return os.open(name, (flags & ~os.O_TRUNC) | _NOFOLLOW | _NONBLOCK, 0o666, dir_fd=dfd)
+                    # A file that is there is opened without O_CREAT: in a sticky
+                    # folder Linux refuses that flag for another user's file
+                    # (fs.protected_regular), also to root.
+                    try:
+                        return os.open(name, flags & ~os.O_CREAT, dir_fd=dfd)
+                    except FileNotFoundError:
+                        return os.open(name, flags, 0o666, dir_fd=dfd)
                 except OSError as exc:
                     if exc.errno == errno.ELOOP:
                         raise PreconditionFailed(f"{name!r} is a symlink") from exc

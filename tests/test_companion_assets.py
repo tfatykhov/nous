@@ -12,6 +12,7 @@ static directory — the only served directory it had.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -191,3 +192,34 @@ async def test_overlay_video_range_request_returns_206_with_content_range(dirs) 
     assert tail.status_code == 206
     assert tail.headers["content-range"] == "bytes 90-99/100"
     assert beyond.status_code == 416
+
+
+@pytest.mark.skipif(os.name != "posix", reason="links")
+async def test_an_overlay_folder_that_is_a_link_serves_nothing(dirs, tmp_path: Path) -> None:
+    dist, overlay = dirs
+    overlay.rmdir()
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "photo.png").write_bytes(PNG)
+    overlay.symlink_to(tmp_path / "elsewhere")
+    async with _client(dist, overlay) as client:
+        assert (await client.get("/dashboard/v2/photo.png")).status_code == 404
+
+
+@pytest.mark.skipif(os.name != "posix", reason="links")
+@pytest.mark.parametrize("step", ["lookup_path", "file_response"])
+async def test_a_file_replaced_after_a_step_is_not_served(dirs, tmp_path: Path, monkeypatch, step: str) -> None:
+    dist, overlay = dirs
+    (tmp_path / "other").write_bytes(b"other")
+    photo = overlay / "photo.png"
+    photo.write_bytes(PNG)
+    real = getattr(OverlayStaticFiles, step)
+
+    def replaced(*args, **kwargs):
+        found = real(*args, **kwargs)
+        photo.unlink()
+        photo.symlink_to(tmp_path / "other")
+        return found
+
+    monkeypatch.setattr(OverlayStaticFiles, step, replaced)
+    async with _client(dist, overlay) as client:
+        assert (await client.get("/dashboard/v2/photo.png")).status_code == 404

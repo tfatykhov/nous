@@ -96,8 +96,17 @@ RUN export CLAUDE_CODE_PLUGIN_CACHE_DIR=/opt/claude-plugins-seed CLAUDE_CONFIG_D
     && rm -rf /tmp/claude-seed-build \
     && chmod -R a+rX /opt/claude-plugins-seed
 
-RUN useradd --create-home --shell /bin/bash claude-runner \
-    && chown -R claude-runner:claude-runner /tmp/nous-workspace \
+# The workspace is shared by group: nous-shell has claude-runner's group as its first one, and a folder passes the
+# group on to what is made in it. The ids are fixed because the files live on a volume.
+# scripts/ops/share_workspace.sh gives a volume from before this the same rights.
+RUN groupadd --gid 1000 claude-runner \
+    && useradd --uid 1000 --gid claude-runner --create-home --shell /bin/bash claude-runner \
+    && useradd --uid 1010 --gid claude-runner --create-home --shell /bin/bash nous-shell \
+    && chmod 0700 /home/claude-runner /home/nous-shell \
+    && chown root:claude-runner /tmp/nous-workspace \
+    && chmod 3775 /tmp/nous-workspace \
+    && install -d -m 0755 -o root -g root /tmp/nous-workspace/attachments /tmp/nous-workspace/goals \
+        /tmp/nous-workspace/browser-task \
     && chmod -R a+rX "$(npm root -g)" \
     && echo "claude-runner ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
 
@@ -120,4 +129,5 @@ HEALTHCHECK --interval=30s --timeout=10s \
 
 EXPOSE 8000
 
-CMD ["python", "-m", "nous.main"]
+# umask: what the application writes in the workspace can be edited by its group.
+CMD ["sh", "-c", "umask 002 && exec python -m nous.main"]

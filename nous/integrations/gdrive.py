@@ -18,8 +18,8 @@ Usage:
     drive = GDrive(auth="service")       # force service account
 
     files = drive.list_files(folder_id="...")
-    drive.download_file(file_id="...", destination="/tmp/report.pdf")
-    drive.upload_file("/tmp/chart.png", folder_id="...", name="chart.png")
+    drive.download_file(file_id="...", destination="/tmp/nous-workspace/report.pdf")
+    drive.upload_file("/tmp/nous-workspace/chart.png", folder_id="...", name="chart.png")
 """
 
 from __future__ import annotations
