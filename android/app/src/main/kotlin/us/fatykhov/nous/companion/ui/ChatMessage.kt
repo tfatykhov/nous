@@ -184,7 +184,7 @@ internal fun ChatRowView(row: ChatRow, graph: AppGraph, chat: () -> Chat, place:
     Column(Modifier.widthIn(max = Dimens.line).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(messageGap)) {
         row.dayAbove?.let { Day(it) }
         if (row.entry != null) EntryRow(graph, chat, row.entry)
-        if (row.message != null) Box(if (row.found) Modifier.marked(LocalNousTheme.current) else Modifier) {   // the box is there without the mark too: what stands in it does not begin anew when that goes
+        if (row.message != null) Column(if (row.found) Modifier.marked(LocalNousTheme.current) else Modifier, Arrangement.spacedBy(messageGap)) {   // the column is there without the mark too: what stands in it does not begin anew when that goes
             when (row.message.role) {
                 "user" -> Question(row, row.message, graph, chat)
                 "new" -> NewChatLine(row.at) { row.status?.let { Quiet(it, align = TextAlign.Center) } }

@@ -105,13 +105,13 @@ class Earlier(
     fun clear() {
         counting?.cancel()
         counts = null; countsFailed = false; days = null; session = null
-        list.clear(); reader.clear(); search.reset("")
+        list.clear(); reader.clear(); search.reset(); search.words = ""
         changed()
     }
 
     /** What Nous refuses to show again is not shown from before either. */
     private suspend fun <R : Any> ask(path: String, parse: (JsonObject) -> R): R? =
-        askJson(parsing, { list.drop(); reader.drop(); counts = null; refused() }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
+        askJson(parsing, { if (it == 401 || it == 403) search.reset(); list.drop(); reader.drop(); counts = null; refused() }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
 
     private fun conversation(o: JsonObject) = Conversation(
         o.text("session"), o.getValue("first").jsonPrimitive.long, o.text("at"), o.getValue("messages").jsonPrimitive.int, o.text("title"), o.getValue("telegram").jsonPrimitive.boolean,
@@ -119,13 +119,19 @@ class Earlier(
 
     /**
      * A search in the messages that Nous keeps, the newest first. The words go nowhere but into the request,
-     * and with what was found they are held in memory only, until other words are typed or "Earlier" is left.
+     * and with what was found they are held in memory only, until other words are searched for or "Earlier" is left.
      */
     inner class Search {
-        /** As typed. */
-        var words = ""; private set
-        /** They were searched for. Before that the conversations stand there. */
-        var on = false; private set
+        /** In the field, as typed. */
+        var words = ""; internal set
+        /** What was searched for. It stays while other words are typed. */
+        private var asked = ""
+        /** Before a search the conversations stand there. */
+        val on get() = asked.isNotEmpty()
+        /** The field holds no other words than those searched for. */
+        val same get() = on && (words.isBlank() || term == asked)
+        /** The words were not searched for, because they are more than Nous takes. */
+        var tooLong = false; private set
         var hits: List<Hit> = emptyList(); private set
         /** Older messages than this one were not searched yet; null when all were. */
         var before: Long? = null; private set
@@ -138,21 +144,23 @@ class Earlier(
         private var job: Job? = null
 
         private val term get() = Normalizer.normalize(words.trim().replace(SPACES, " "), Normalizer.Form.NFC)
-        val tooLong get() = term.run { codePointCount(0, length) } > 120
 
-        /** Other words end the search for these. */
         fun type(words: String) {
             if (words == this.words) return
-            reset(words)
+            this.words = words; tooLong = false
             changed()
         }
 
-        fun clear() = type("")
+        fun clear() {
+            if (words.isEmpty() && !on) return
+            words = ""
+            reset()
+            changed()
+        }
 
-        internal fun reset(words: String) {
+        internal fun reset() {
             job?.cancel()
-            this.words = words
-            on = false; loading = false; failed = false
+            asked = ""; tooLong = false; loading = false; failed = false
             drop()
         }
 
@@ -160,24 +168,34 @@ class Earlier(
 
         fun open(hit: Hit) { opened = hit; changed() }
 
-        /** Up to 20 more, with at most four requests: one of them may search many messages and find nothing. Also after [failed]. */
+        /** Begins with the words in the field, also when it held the same ones before. */
         fun find() {
-            if (term.isEmpty() || loading) return
-            on = true; failed = false; loading = !tooLong
+            val words = term
+            if (words.isEmpty()) return clear()
+            if (words.codePointCount(0, words.length) > 120) { tooLong = true; changed(); return }
+            reset()
+            asked = words
+            more()
+        }
+
+        /** Up to 20 more, with at most four requests: one of them may search many messages and find nothing. Also after [failed]. */
+        fun more() {
+            if (!on || loading) return
+            failed = false; loading = true
             changed()
-            if (loading) job = scope.launch {
+            job = scope.launch {
                 val most = hits.size + 20
-                var asked = 0
+                var requests = 0
                 do {
-                    val body = buildJsonObject { put("q", term); before?.let { put("before", it) }; put("limit", most - hits.size) }.toString()
-                    val page = askJson(parsing, { drop(); refused() }) { http.postJson("/conversation/search", body) }
+                    val body = buildJsonObject { put("q", asked); before?.let { put("before", it) }; put("limit", most - hits.size) }.toString()
+                    val page = askJson(parsing, { if (it == 401 || it == 403) drop(); refused() }) { http.postJson("/conversation/search", body) }
                         ?.let { withContext(parsing) { try { found(it) } catch (_: Exception) { null } } }
                     if (page == null) { failed = true; break }
                     hits = (hits + page.first).distinctBy { it.id }
                     before = page.second
                     back = page.third ?: back
                     changed()
-                } while (before != null && hits.size < most && ++asked < 4)
+                } while (before != null && hits.size < most && ++requests < 4)
                 loading = false
                 changed()
             }
@@ -248,4 +266,4 @@ class Earlier(
     }
 }
 
-private val SPACES = Regex("\\s+")
+private val SPACES = JsRegex.compile("""\s+""")

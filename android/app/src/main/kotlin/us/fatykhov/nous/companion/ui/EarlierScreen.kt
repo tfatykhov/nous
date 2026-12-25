@@ -46,9 +46,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -61,6 +59,7 @@ import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.Conversation
 import us.fatykhov.nous.companion.core.Days
+import us.fatykhov.nous.companion.core.Earlier
 import us.fatykhov.nous.companion.core.Hit
 import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.data.AppGraph
@@ -102,32 +101,31 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
     var choosing by rememberSaveable { mutableStateOf(false) }
     val earlier = graph.earlier; val list = earlier.list; val rows = list.rows
     val search = earlier.search; val hits = search.hits
-    /** Other words, or none: the conversations stand there again, and the message that was found goes with its row. */
-    fun type(words: String) {
-        if (words == search.words) return
+    /** Another search, or none: the message that was found goes with its row. */
+    fun anew(what: Earlier.Search.() -> Unit) {
         val opened = search.opened
-        graph.earlier.search.type(words)
+        choosing = false
+        graph.earlier.search.what()
         place.list.requestScrollToItem(0)
-        if (opened != null && opened.session == shown) open(null)
+        if (opened != null && opened.session == shown && search.opened == null) open(null)
     }
-    fun find() { choosing = false; graph.earlier.search.find() }
     fun open(hit: Hit) { graph.earlier.search.open(hit); graph.past = hit.session to hit.id; open(hit.session) }
     fun show(days: Days?) { choosing = false; place.list.requestScrollToItem(0); graph.earlier.load(zone, days) }
     Column(Modifier.fillMaxSize()) {
         TopBar("Earlier", onBack = onBack)
         if (!chatOpen) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
-        if (search.failed) Trouble("Could not search messages.") { find() }
+        if (search.failed) Trouble("Could not search messages.") { graph.earlier.search.more() }
         else if (list.failed && !search.on) Trouble("Could not load earlier conversations.") { graph.earlier.list.again() }
         val names = (if (search.on) hits.map { it.at } else rows.map { it.at }).map { blockOf(dayOf(it), today) }
         LazyColumn(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), place.list,
             PaddingValues(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            item(key = "search") { SearchField(graph, today, ::type, ::find) }
+            item(key = "search") { SearchField(graph, today, { anew { find() } }) { anew { clear() } } }
             if (search.on) {
-                inBlocks(hits, names, { it.id }) { hit -> HitRow(hit, hit.id == search.opened?.id) { open(hit) } }
+                inBlocks(hits, names, { it.id }) { hit -> HitRow(hit, hit.inCurrent(start), hit.id == search.opened?.id) { open(hit) } }
                 if (hits.isNotEmpty() && search.before != null || search.before != null && !search.loading) item(key = "older") {
-                    TextButton(if (search.loading) "Searching…" else "Show older", enabled = !search.loading && !search.failed) { find() }
+                    TextButton(if (search.loading) "Searching…" else "Show older", enabled = !search.loading && !search.failed) { graph.earlier.search.more() }
                 }
                 return@LazyColumn
             }
@@ -156,27 +154,29 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
     }
 }
 
-/** The words to search for, and what came of it. The one button searches for them, and afterwards takes them away. */
+/** The current conversation can have changed since the message was found. */
+private fun Hit.inCurrent(start: Long?) = current && (start == null || id >= start)
+
+/** The words to search for, and what came of it. The one button searches for them, and afterwards, until there are others, takes them away. */
 @Composable
-private fun SearchField(graph: AppGraph, today: LocalDate, type: (String) -> Unit, find: () -> Unit) {
+private fun SearchField(graph: AppGraph, today: LocalDate, find: () -> Unit, clear: () -> Unit) {
     val t = LocalNousTheme.current; val keyboard = LocalSoftwareKeyboardController.current
     val search = graph.earlier.search   // asked for here: handed over, it is the same one each time, and a change would not be seen
     val go = { keyboard?.hide(); find() }   // it makes room for what is found; the focus stays, or a keyboard of the tablet would go on at Back
     Column(Modifier.widthIn(max = LocalLine.current).fillMaxWidth().padding(bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             NousField(
-                search.words, type, Modifier.weight(1f).semantics { if (search.words.isEmpty()) contentDescription = "Search messages" }, placeholder = "Search messages",
+                search.words, { graph.earlier.search.type(it) }, Modifier.weight(1f).semantics { if (search.words.isEmpty()) contentDescription = "Search messages" }, placeholder = "Search messages",
                 keyboard = KeyboardOptions(imeAction = ImeAction.Search), actions = KeyboardActions(onSearch = { go() }),
             )
-            if (search.on) NousButton({ type("") }) { Text("Clear") }
+            if (search.same) NousButton(clear) { Text("Clear") }
             else NousButton(go, enabled = search.words.isNotBlank(), kind = ButtonKind.Primary) { Text("Search") }
         }
         val words = when {
-            !search.on || search.failed -> ""
             search.tooLong -> "Use up to 120 characters."
+            !search.on || search.failed -> ""
             search.loading -> "Searching…"
-            search.hits.size == 1 -> "1 message found."
-            search.hits.isNotEmpty() -> "${search.hits.size} messages found."
+            search.hits.isNotEmpty() -> (if (search.hits.size == 1) "1 message" else "${search.hits.size} messages") + if (search.before != null) " found so far." else " found."
             search.before != null -> search.back?.let { dayOf(it) }?.let { "Nothing found back to ${dateWords(it, today)}." }.orEmpty()
             else -> "No messages found."
         }
@@ -186,7 +186,7 @@ private fun SearchField(graph: AppGraph, today: LocalDate, type: (String) -> Uni
 
 /** A message with the words, and what stands around them. */
 @Composable
-private fun HitRow(hit: Hit, shown: Boolean, open: () -> Unit) {
+private fun HitRow(hit: Hit, current: Boolean, shown: Boolean, open: () -> Unit) {
     val t = LocalNousTheme.current
     Column(
         Modifier.fillMaxWidth().then(if (shown) Modifier.background(t.mine) else Modifier).clickable(onClickLabel = "read", role = Role.Button, onClick = open)
@@ -195,13 +195,13 @@ private fun HitRow(hit: Hit, shown: Boolean, open: () -> Unit) {
     ) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val time = ActivityRules.parseIsoMs(hit.at)?.let { Words.clock(it, LocalZone.current) }
-            for (word in listOfNotNull(time, if (hit.mine) "You" else "Nous", "Current conversation".takeIf { hit.current })) Text(word, style = NousType.small, color = t.muted)
+            for (word in listOfNotNull(time, if (hit.mine) "You" else "Nous", "Current conversation".takeIf { current })) Text(word, style = NousType.small, color = t.muted)
         }
         Text(
             buildAnnotatedString {
                 append(when (hit.field) { "name" -> "File: "; "caption" -> "Caption: "; "title" -> "Title: "; else -> "" })
                 append(hit.left)
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(hit.match) }
+                withStyle(NousType.strong.copy(textDecoration = TextDecoration.Underline)) { append(hit.match) }
                 append(hit.right)
             },
             style = NousType.body, color = t.text,
@@ -311,6 +311,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
         return
     }
     if (session == null) return
+    val start = rememberShown(graph) { graph.chat.start }
     val answering = rememberShown(graph, session) { graph.chat.previous.any { it.session == session } }   // its end is read once it is there
     LifecycleResumeEffect(graph, session, answering, chatOpen) {
         if (chatOpen) graph.earlier.open(session)
@@ -338,7 +339,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
         place.found = null
     }
     Column(Modifier.fillMaxSize()) {
-        TopBar(if (hit?.current == true) "Current conversation" else earlier.list.rows.firstOrNull { it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
+        TopBar(if (hit?.inCurrent(start) == true) "Current conversation" else earlier.list.rows.firstOrNull { it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
         if (!chatOpen) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
         if (here && reader.failed) Trouble("Could not load this conversation.") { graph.earlier.reader.again() }
         // Not from its beginning meanwhile: the reader would see that, and then something else.

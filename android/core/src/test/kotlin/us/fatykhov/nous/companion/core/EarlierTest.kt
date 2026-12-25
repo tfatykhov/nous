@@ -139,32 +139,44 @@ class EarlierTest {
         s.find(); runCurrent()
         assertEquals(20 to 56L, s.hits.size to s.before)
         assertEquals(listOf("""{"q":"the map","limit":20}""", """{"q":"the map","before":86,"limit":5}""", """{"q":"the map","before":70,"limit":5}"""), http.bodies)
-        s.find(); runCurrent()
+        s.type("another"); s.more(); runCurrent()
+        assertTrue(http.bodies.all { "the map" in it }, "it goes on with the words it began with"); s.type("  the \t map ")
         assertEquals(7, http.bodies.size, "four without a hit, then the reader decides")
         assertEquals("2026-11-02T14:00:00+00:00" to 20L, s.back to s.before)
-        s.find(); runCurrent()
+        s.more(); runCurrent()
         assertEquals(21 to null, s.hits.size to s.before)
         assertEquals("  the \t map ", s.words)
     }
 
-    @Test fun a_lost_search_keeps_what_was_found_and_other_words_end_it() = runTest {
+    @Test fun a_lost_search_keeps_what_was_found_and_a_search_for_other_words_ends_it() = runTest {
         answers[search] = { hits(40 downTo 21, 21) }
         val e = earlier(); val s = e.search
         s.find(); assertFalse(s.on, "nothing to search for")
         s.type("map"); s.find(); runCurrent()
         s.open(s.hits.first())
-        answers[search] = { throw IOException("connection lost") }
-        s.find(); runCurrent()
-        assertEquals(listOf(true, false, 20, 21L), listOf(s.failed, s.loading, s.hits.size, s.before))
-        answers[search] = { hits(20 downTo 1, null) }
-        s.find(); s.type("maps"); runCurrent()
-        assertEquals(listOf(false, false, false, 0, null), listOf(s.on, s.failed, s.loading, s.hits.size, s.opened), "an answer to the words of before does not come in")
+        for (answer in listOf({ throw IOException("connection lost") }, { res(404, "<html>") })) {
+            answers[search] = answer
+            s.more(); runCurrent()
+            assertEquals(listOf(true, false, 20, 21L), listOf(s.failed, s.loading, s.hits.size, s.before))
+        }
+        assertTrue(s.same); s.type("maps"); assertTrue(s.on && !s.same)
         s.type("a".repeat(121)); val asked = http.bodies.size
         s.find(); runCurrent()
-        assertTrue(s.on && s.tooLong && !s.loading)
+        assertTrue(s.on && s.tooLong && !s.loading && s.hits.size == 20, "what is there stays")
         assertEquals(asked, http.bodies.size)
-        s.type("a".repeat(119) + "e\u0301")
+        answers[search] = { hits(20 downTo 1, null) }
+        s.type("maps"); assertFalse(s.tooLong)
+        s.more(); s.find()
+        assertEquals(listOf(true, false, true, 0, null), listOf(s.on, s.failed, s.loading, s.hits.size, s.opened))
+        runCurrent()
+        assertEquals((20 downTo 1).map { it.toLong() }, s.hits.map { it.id }); assertTrue("maps" in http.bodies.last())
+        answers[search] = { hits(22 downTo 3, null) }
+        s.find(); runCurrent()
+        assertEquals((22 downTo 3).map { it.toLong() }, s.hits.map { it.id }, "the same words once more begin at the newest message")
+        s.type("a".repeat(119) + "e\u0301"); s.find()
         assertFalse(s.tooLong, "counted as Nous counts them")
+        s.clear(); runCurrent()
+        assertEquals(listOf("", false, 0), listOf(s.words, s.on, s.hits.size), "an answer on its way does not come in")
     }
 
     @Test fun what_was_found_goes_with_the_permission() = runTest {
@@ -172,8 +184,13 @@ class EarlierTest {
         val e = earlier(); val s = e.search
         s.type("map"); s.find(); runCurrent()
         answers[search] = { res(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}""") }
-        s.find(); runCurrent()
+        s.more(); runCurrent()
         assertEquals(listOf(emptyList<Hit>(), true, 1), listOf(s.hits, s.failed, refused))
+        answers[search] = { hits(listOf(9), 9) }
+        s.find(); runCurrent(); assertEquals(1, s.hits.size)
+        answers[reader("s", 0)] = { res(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}""") }
+        e.open("s"); runCurrent()
+        assertEquals(listOf(emptyList<Hit>(), false), listOf(s.hits, s.on), "also when a conversation says so")
         e.clear()
         assertEquals("" to false, s.words to s.on)
     }
