@@ -310,7 +310,7 @@ export class Chat {
   }
 
   report(id: number, signal: AbortSignal) {
-    return this.call<Report>(`/updates/${id}`, 'GET', undefined, signal);
+    return this.call<Report>(`/updates/${id}?files=1`, 'GET', undefined, signal);
   }
 
   async markRead(change: { ids: number[] } | { up_to: number }) {

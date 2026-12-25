@@ -2881,6 +2881,9 @@ def build_app(settings: Settings) -> Starlette:
         components.update(await create_components(settings))
         if updates := components.get("owner_updates"):
             updates.chat = app.state.owner_chat
+        background_files = BackgroundFiles(app.state.owner_chat)
+        if dispatcher := components.get("dispatcher"):
+            dispatcher.background_files = background_files.keep
 
         # Store on app.state for access in tests
         app.state.components = components
@@ -2910,6 +2913,7 @@ def build_app(settings: Settings) -> Starlette:
 
         # Shutdown (reverse order)
         await app.state.owner_chat.close()  # F127: its turns use every component below
+        await background_files.close()
         # MCP session manager cleanup (F25)
         mcp_manager = getattr(app.state, "mcp_manager", None)
         if mcp_manager:
@@ -2921,6 +2925,7 @@ def build_app(settings: Settings) -> Starlette:
         await shutdown_components(components)
 
     # Import here to avoid circular imports at module level
+    from nous.api.background_files import BackgroundFiles
     from nous.api.rest import create_app
 
     app = create_app(

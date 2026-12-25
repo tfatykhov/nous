@@ -1640,13 +1640,15 @@ class CognitiveLayer:
                 except Exception:
                     logger.debug("Failed to reinforce procedure %s", proc_id_str)
 
+        full_reply = turn_result.response_text if turn_result.full_reply is None else turn_result.full_reply
+
         # Post-turn censor check on model output (#160 follow-up).
         # Catches credential leaks, blocked content in model responses.
         # F078: READ-ONLY — uses search() (no side effects): no activation_count
         # increment, no escalation. Log-only (response already sent in streaming).
         try:
             output_matches = await self._heart.censors.search(
-                turn_result.response_text, session=session,
+                full_reply, session=session,
             )
             for match in output_matches:
                 logger.info(
@@ -1677,13 +1679,13 @@ class CognitiveLayer:
         # 5. Update session metadata for significance tracking (005.5)
         meta = self._session_metadata.setdefault(session_id, SessionMetadata())
         meta.turn_count += 1
-        meta.total_assistant_chars += len(turn_result.response_text)
+        meta.total_assistant_chars += len(full_reply)
         # Track tool usage (set — O(1) add)
         for tr in turn_result.tool_results:
             meta.tools_used.add(tr.tool_name)
 
         # 006: Transcript capture
-        meta.transcript.append(f"Assistant: {turn_result.response_text[:self._settings.transcript_message_max_chars]}")
+        meta.transcript.append(f"Assistant: {full_reply[:self._settings.transcript_message_max_chars]}")
 
         # 6b. WORKING MEMORY — manage open threads based on tool results
         try:

@@ -126,10 +126,11 @@ def test_every_field_of_the_two_tools_is_judged_or_known_to_name_nobody():
     assert set(inspect.signature(create_send_email_tool(MagicMock())).parameters) == mail
     file = set(_SEND_FILE_SCHEMA["properties"])
     assert file == {"file_path", "caption", "chat_id", "cleanup", "send_label", "step_id"}
-    # Only the dispatcher can supply the admitted reply. The model cannot choose it as a recipient.
+    # Only the dispatcher can supply the admitted reply and the copy for Updates. The model can choose neither.
     params = inspect.signature(create_send_file_tool(MagicMock(), MagicMock())).parameters
-    assert set(params) == file | {"_chat_delivery"}
+    assert set(params) == file | {"_chat_delivery", "_keep"}
     assert params["_chat_delivery"].default is None
+    assert params["_keep"].default is None
 
 
 # ---- the files -----------------------------------------------------------------------------------------------
