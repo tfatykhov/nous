@@ -312,3 +312,94 @@ describe('Read aloud under a reply', () => {
     expect(aloud.id).toBe(0);
   });
 });
+
+describe('Deepgram playback', () => {
+  const audio = { src: '', play: vi.fn(async () => {}), pause: vi.fn(), removeAttribute: vi.fn(), load: vi.fn(),
+    onended: null as null | (() => void), onerror: null as null | (() => void) };
+  let get: ReturnType<typeof vi.fn>;
+  let requests: number[];
+  const mp3 = () => new Response('mp3', {
+    headers: { 'content-type': 'audio/mpeg', 'content-length': '3', 'X-Voice-Pieces': '3' },
+  });
+
+  beforeEach(async () => {
+    requests = [];
+    vi.stubGlobal('Audio', vi.fn(function () { return audio; }));
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:sample'; }
+      static revokeObjectURL() {}
+    });
+    get = vi.fn(async (path: string, options: RequestInit) => {
+      if (path.endsWith('/pieces')) return Response.json({ pieces: ['One.', 'Two.', 'Three.'] });
+      if (options.method === 'GET') return Response.json({ provider: 'deepgram', usable: true });
+      requests.push(JSON.parse(String(options.body)).piece);
+      return mp3();
+    });
+    vi.stubGlobal('fetch', get);
+    aloud.open();
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+    await settle();
+  });
+  afterEach(() => aloud.close());
+
+  it('unlocks once during the press and never fetches more than one ahead', async () => {
+    agent = 'Android';
+    const playing = aloud.start(10, ['Hello']);
+    expect(audio.play).toHaveBeenCalled();
+    expect(requests).toEqual([0]);
+    await vi.waitFor(() => expect(requests).toEqual([0, 1]));
+    expect(aloud.id).toBe(10);
+    audio.onended!();
+    await vi.waitFor(() => expect(requests).toEqual([0, 1, 2]));
+    audio.onended!();
+    await vi.waitFor(() => expect(aloud.id).toBe(10));
+    await settle();
+    audio.onended!();
+    await playing;
+    expect(aloud.id).toBe(0);
+    expect(Audio).toHaveBeenCalledOnce();
+    expect(words()).toEqual([]);
+  });
+
+  it('finishes the playing piece then uses the local voice from a failed lookahead', async () => {
+    const long = 'Long sentence. '.repeat(22).trim();
+    get.mockResolvedValueOnce(mp3()).mockRejectedValueOnce(new Error())
+      .mockResolvedValueOnce(Response.json({ pieces: ['Already read.', long, 'Last.'] }));
+    const playing = aloud.start(4, ['All the words.']);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    expect(words()).toEqual([]);
+    audio.onended!();
+    await playing;
+    expect(words()[0].length).toBeLessThanOrEqual(160);
+    expect(aloud.note.text).toContain('device voice');
+    for (let i = 0; i < said.length; ++i) said[i].onend!();
+    expect(words().join(' ')).toBe(long + ' Last.');
+  });
+
+  it('treats a device choice as normal and a truncated answer as a failure', async () => {
+    get.mockResolvedValueOnce(Response.json({ error: { code: 'DEVICE_VOICE', message: 'Local' } }, { status: 409 }));
+    await aloud.start(4, ['Hello']);
+    expect(words()).toEqual(['Hello']);
+    expect(aloud.note.text).toBe('');
+    get.mockResolvedValueOnce(new Response('x', {
+      headers: { 'content-type': 'audio/mpeg', 'content-length': '5', 'X-Voice-Pieces': '1' },
+    }));
+    await aloud.start(5, ['Hi']);
+    expect(words()).toEqual(['Hello', 'Hi']);
+    expect(aloud.note.text).toContain('device voice');
+  });
+
+  it('aborts pending audio on leaving without falling back', async () => {
+    let signal: AbortSignal | undefined;
+    get.mockImplementationOnce((_path, options) => new Promise((_ok, fail) => {
+      signal = options.signal;
+      signal!.addEventListener('abort', () => fail(new Error()));
+    }));
+    const playing = aloud.start(6, ['Hello']);
+    aloud.close();
+    expect(signal?.aborted).toBe(true);
+    await playing;
+    expect(words()).toEqual([]);
+    expect(aloud.id).toBe(0);
+  });
+});

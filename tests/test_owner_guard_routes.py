@@ -182,6 +182,8 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
     ("POST", "/undo/snapshots/abc/restore"): (b"{}", 503, {"error": "Undo journal not enabled"}),
     # F127: the owner's chat, switched off (the default)
     ("POST", "/updates/read"): (b'{"ids":[1]}', 404, None),
+    ("PATCH", "/settings/read-aloud"): (b"{}", 404, None),
+    ("POST", "/conversation/voice"): (b"{}", 404, None),
     ("POST", "/conversation/files"): (b'{"text": "hi"}', 404, None),
     ("POST", "/conversation/search"): (b'{"q": "hi"}', 404, None),
     ("POST", "/conversation/messages"): (b'{"text": "hi"}', 404, None),
@@ -355,6 +357,9 @@ GOAL_ROUTE_SET = {
     },
 }
 CHAT_ROUTE_SET = {
+    ("GET", "/conversation/voice"),
+    ("POST", "/conversation/voice"),
+    ("GET", "/conversation/voice/{reply_id:int}/pieces"),
     ("GET", "/updates"),
     ("GET", "/updates/{id}"),
     ("POST", "/updates/read"),
@@ -377,6 +382,7 @@ INTENTION_ROUTE_SET = {
     ("POST", "/intentions/{root_id}/cancel"),
 }
 REST_ROUTE_SET = {
+    ("PATCH", "/settings/read-aloud"),
     ("PUT", "/heartbeat/config"),
     ("PUT", "/heartbeat/escalation-policy"),
     ("POST", "/admin/search-weights"),

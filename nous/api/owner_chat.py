@@ -49,6 +49,7 @@ from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
 from nous.api.chat_steps import Steps, activity_name, interrupted, with_failures
+from nous.api.chat_voice import Voice
 from nous.api.execution_context import ChatDelivery
 from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
@@ -187,6 +188,7 @@ class OwnerChat:
         self.previews = MediaPreviews(self.files)
         self._runner = runner
         self._guard = guard
+        self.voice = Voice(database, settings, self.spoken_parts)
         self._surfaces = surfaces
         self._push = push
         self._listening = False
@@ -800,10 +802,29 @@ class OwnerChat:
         turn.stopped = self._cut(turn) or turn.stopped
         return True
 
+    async def spoken_parts(self, reply_id: int) -> list[dict]:
+        """The full companion's display rules, without activity, step details or hidden messages."""
+        async with self._db.session() as s:
+            row = await s.scalar(
+                select(ChatMessage).where(
+                    self._mine,
+                    ChatMessage.id == reply_id,
+                    ChatMessage.role == "assistant",
+                    ChatMessage.status.in_(("done", "stopped", "interrupted", "failed")),
+                )
+            )
+            if row is None:
+                return []
+            return [
+                _shown_part(row.role, part, {}, tables=True, charts=True, files=True, answers={}, media=True)
+                for part in _visible(row.parts)
+            ]
+
     async def device_denied(self, device: Any) -> None:
         """A phone's chat permission was taken back, or it was revoked: its waiting reads end now (each checks again
         and is refused) and the replies it started, running or waiting, end as ``interrupted``: ``stopped`` is only for
         the owner's Stop. What a reply did before it ended stays done."""
+        self.voice.denied(device.id)
         for turn in list(self._turns.values()):
             if turn.device_id == device.id:
                 self._cut(turn)
@@ -1074,6 +1095,10 @@ def _surface(part: dict[str, Any], status: str | None) -> dict[str, Any]:
     return {**part, "state": "closed", "message": message}
 
 
+def _visible(parts: list[dict]) -> list[dict]:
+    return [part for part in parts if not part.get("hidden")]
+
+
 def _shown_part(
     role: str,
     part: dict[str, Any],
@@ -1137,7 +1162,7 @@ def _message(
         steps = with_failures(steps)
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
-    shown = [_shown_part(row.role, part, states, tables, charts, files, answers, media) for part in parts]
+    shown = [_shown_part(row.role, part, states, tables, charts, files, answers, media) for part in _visible(parts)]
     if not updates:
         shown = [part for part in shown if part["type"] != "about"]
     if row.role == "user" and not files and len(shown) > 1 and not any(p["type"] == "about" for p in shown):
@@ -1238,7 +1263,7 @@ def _phone(request: Request) -> Any:
     return caller.device.id if caller is not None and caller.proof == "device" and caller.device is not None else None
 
 
-def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
+def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = None) -> list[Route]:
     def origin(request: Request) -> str:
         return "phone" if _phone(request) is not None else "companion"
 
@@ -1556,6 +1581,15 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             )
         return JSONResponse({"ok": True})
 
+    async def voice_settings(request: Request) -> Response:
+        settings = chat._settings
+        if (
+            not (settings.autonomy_settings_enabled and autonomy and autonomy.loaded)
+            or settings.settings_overrides_ignored
+        ):
+            return _refuse(503, "VOICE_SETTINGS", "Nous could not load the voice settings.")
+        return await chat.voice.settings(request)
+
     async def new(request: Request) -> JSONResponse:
         """POST /conversation/new"""
         body = await _body(request)
@@ -1573,6 +1607,10 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         guard.chat_route("/updates", while_on(updates), methods=["GET"]),
         guard.chat_route("/updates/read", while_on(mark_read), methods=["POST"]),
         guard.chat_route("/updates/{id}", while_on(detail), methods=["GET"]),
+        guard.chat_route("/conversation/voice", while_on(chat.voice.settings), methods=["GET"]),
+        guard.chat_route("/conversation/voice", while_on(chat.voice.speak), methods=["POST"]),
+        guard.chat_route("/conversation/voice/{reply_id:int}/pieces", while_on(chat.voice.words), methods=["GET"]),
+        guard.route("/settings/read-aloud", while_on(voice_settings), methods=["PATCH"]),
         guard.chat_route("/conversation/earlier", reading(earlier), methods=["GET"]),
         guard.chat_route("/conversation/search", reading(search), methods=["POST"]),
         guard.chat_route("/conversation/days", reading(days), methods=["GET"]),

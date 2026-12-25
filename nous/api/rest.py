@@ -4781,7 +4781,7 @@ def create_app(
         build_tool_loading_routes(database=database, settings=settings, dispatcher=dispatcher, guard=owner_guard)
     )
     # F127: the owner's one chat. Always mounted: with companion_chat_enabled off the routes answer 404.
-    routes.extend(build_owner_chat_routes(owner_chat, owner_guard))
+    routes.extend(build_owner_chat_routes(owner_chat, owner_guard, autonomy))
     # Picture keys match the stricter chat route first. The card route accepts only video keys.
     routes.append(Route("/companion/previews/{key}", video_preview))
     # F111: the owner's /drop and /done of a commitment.

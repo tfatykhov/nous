@@ -1,5 +1,5 @@
-// Read aloud: the one voice of the companion. It reads a finished reply with an English voice that is installed on this
-// device, never with one from the network, and starts only by a press. What it says is `spokenText` in markdown.ts.
+// The companion reads only on a press. Its saved account choice defaults to the installed voice.
+import { remaining, VoiceError, VoicePlayer, voiceSettings, type VoiceSettings } from '../lib/readAloud';
 
 const LONGEST = 160; // characters in one go, 14 seconds at most with a voice of Windows: some voices stop after about 15
 const VOICES_MS = 2000; // the list of voices is empty until the browser has read it
@@ -55,14 +55,71 @@ class Aloud {
   private dead = 0;
   private saying: SpeechSynthesisUtterance | undefined; // held, or the browser can drop it before its end
 
+  private choice?: VoiceSettings;
+  private preferences?: AbortController;
+  private player?: VoicePlayer;
+  private resume?: AbortController;
+
+  // Load on entering chat so a press can start the audio element inside the user gesture.
+  open() {
+    this.preferences?.abort();
+    const controller = this.preferences = new AbortController();
+    this.choice = undefined;
+    void voiceSettings(controller.signal).then((settings) => {
+      if (!controller.signal.aborted) this.choice = settings;
+    }).catch(() => {});
+  }
+
+  close() {
+    this.preferences?.abort();
+    this.choice = undefined;
+    this.stop();
+  }
+
   async start(id: number, texts: string[]): Promise<void> {
     this.stop();
     this.clear();
     const run = this.run;
+    this.id = id;
+    if (this.choice?.provider === 'deepgram') {
+      if (this.choice.usable) {
+        try {
+          this.player = new VoicePlayer();
+          await this.player.play({ reply_id: id });
+          if (run === this.run) this.stop();
+          return;
+        } catch (error) {
+          if (run !== this.run) return;
+          const from = this.player?.piece ?? 0;
+          this.player?.stop();
+          this.player = undefined;
+          if (error instanceof VoiceError && ['DENIED', 'CHAT_OFF', 'REPLY_UNAVAILABLE'].includes(error.code)) {
+            return this.end(id, error.message);
+          }
+          if (from > 0) {
+            this.resume = new AbortController();
+            try {
+              const rest = await remaining(id, from, this.resume.signal);
+              if (rest.length) texts = rest;
+            } catch (problem) {
+              if (run !== this.run) return;
+              if (problem instanceof VoiceError && ['DENIED', 'CHAT_OFF', 'REPLY_UNAVAILABLE'].includes(problem.code)) {
+                return this.end(id, problem.message);
+              }
+            }
+            if (run !== this.run) return;
+          }
+          if (!(error instanceof VoiceError && error.code === 'DEVICE_VOICE')) {
+            this.note = { of: id, text: 'Deepgram stopped. Using the device voice.' };
+          }
+        }
+      } else {
+        this.note = { of: id, text: 'Deepgram is unavailable. Using the device voice.' };
+      }
+    }
     const speech = globalThis.speechSynthesis as SpeechSynthesis | undefined;
     if (onAndroid()) return this.end(id, ANDROID);
     if (!speech) return this.end(id, NO_VOICE);
-    this.id = id;
     const voice = await englishVoice(speech);
     if (run !== this.run) return;
     if (!voice) return this.end(id, NO_VOICE);
@@ -93,8 +150,12 @@ class Aloud {
     clearTimeout(this.dead);
     if (!this.id) return;
     this.id = 0;
+    this.player?.stop();
+    this.player = undefined;
+    this.resume?.abort();
+    this.resume = undefined;
+    if (this.saying) speechSynthesis.cancel();
     this.saying = undefined;
-    speechSynthesis.cancel();
   }
 
   clear(): void {

@@ -533,6 +533,7 @@
   }
 
   onMount(() => {
+    aloud.open();
     try {
       text = sessionStorage.getItem(DRAFT) ?? '';
     } catch {
@@ -544,6 +545,7 @@
       void tick().then(() => scrollTo?.(0, place ?? 0));
     }
     return () => {
+      aloud.close();
       place = atEnd ? null : lastTop; // not scrollY: the list is gone by now, and the page has moved up
     };
   });
@@ -564,6 +566,7 @@
 <svelte:document onvisibilitychange={() => {
   visible = document.visibilityState !== 'hidden';
   if (!visible) aloud.stop();
+  else aloud.open();
 }} />
 <svelte:window onscroll={onScroll} onresize={() => atEnd && toEnd()} />
 
