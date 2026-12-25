@@ -19,8 +19,8 @@ class Seeing(val reply: Long, val kept: List<Sight>? = null) {
     var at by mutableStateOf(if (kept == null) null else 0)
 }
 
-/** The [reply] whose steps stand open, one at a time. [past]: it is read in an earlier conversation. */
-data class Details(val reply: Long, val past: Boolean = false)
+/** The [reply] whose steps stand open, one at a time. [past]: it is read in an earlier conversation. [step]: the one to be brought into view, until it is. */
+data class Details(val reply: Long, val past: Boolean = false, val step: Int? = null)
 
 /** What covers the screen. [player] is null for a picture. [still] stands in its place until the video does. */
 class Viewing(val file: Saveable, val description: String, val player: VideoPlayer? = null, val still: FileSource? = null)
