@@ -180,7 +180,7 @@ class ReplyAlertsTest {
         writing = true
         push(42)
         assertEquals("nouscompanion://c/42", shadowOf(shown()!!.contentIntent).savedIntent.dataString)
-        graph.answer = 42   // as MainActivity does it
+        graph.tapped(42)   // as MainActivity does it
         rule.setContent { CompanionApp(graph, route) { route = it } }
         rule.waitUntil(10_000) { shadowOf(Looper.getMainLooper()).idle(); rule.onAllNodesWithText("The answer begins").fetchSemanticsNodes().isNotEmpty() }
         assertEquals("only its first words are here", 42L, graph.answer)

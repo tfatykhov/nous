@@ -198,8 +198,8 @@ internal fun ReportScreen(graph: AppGraph, id: Long, byList: Boolean, onBack: ()
     val openSettings = LocalOpenSettings.current
     val open = rememberShown(graph) { graph.chat.state.open }
     BackHandler(onBack = onBack)
-    LaunchedEffect(id, open) { if (open) graph.updates.open(id) }
     val updates = graph.updates
+    LaunchedEffect(id, open, updates.rev) { if (open) graph.updates.open(id) }   // a file can come while it is being read
     val report = updates.report?.takeIf { it.update.id == id }
     Column(Modifier.fillMaxSize()) {
         TopBar("Update", onBack = onBack.takeUnless { byList }, action = report?.let { { BarButton("Ask about this") { ask(About(id, it.update.title)) } } })
@@ -218,11 +218,12 @@ internal fun ReportScreen(graph: AppGraph, id: Long, byList: Boolean, onBack: ()
                 val time = ActivityRules.parseIsoMs(update.createdAt)?.let { Words.clock(it, LocalZone.current) }
                 About(update, null, listOfNotNull(dayOf(update.createdAt)?.let { dayWords(it, today()) }, time).joinToString(", "))
             }
-            for (part in report.parts) when (part) {
+            report.parts.forEachIndexed { i, part -> when (part) {
                 is ChatPart.Text -> ReplyText(part, graph, speaker = false, status = null, sign = null, copy = null, growing = false)
                 is ChatPart.Chart -> ReplyChart(part.chart)
+                is ChatPart.File -> ReplyFile(part.file, graph, below = report.parts.rowAt(i - 1))
                 else -> Quiet(NEWER_APP)
-            }
+            } }
         }
     }
 }

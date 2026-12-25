@@ -26,6 +26,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -71,6 +74,8 @@ class UpdatesScreenTest {
     @Volatile private var updates = true
     /** Answers in place of the list, by the group that is asked for. */
     @Volatile private var list: ((String?) -> String)? = null
+    /** Whether the files have come that belong to update 20. */
+    @Volatile private var files = false
     /** Answers in place of an update. */
     @Volatile private var other: MockResponse? = null
     private fun json(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
@@ -82,10 +87,11 @@ class UpdatesScreenTest {
                 if (request.method == "POST") asked += path + " " + request.body?.utf8()
                 return when {
                     path == "/updates/read" -> { read = true; json(200, shared["after_read"].toString()) }
-                    path.startsWith("/updates/") -> other ?: json(200, now(shared["detail"]).replace("\"id\":18", "\"id\":${path.substringAfterLast('/')}"))
+                    path == "/updates/20?files=1" -> json(200, shared["files"]!!.jsonObject["own"]!!.jsonObject.let { own -> if (files) own else JsonObject(own + ("parts" to JsonArray(own["parts"]!!.jsonArray.take(1)))) }.toString())
+                    path.startsWith("/updates/") -> other ?: json(200, now(shared["detail"]).replace("\"id\":18", "\"id\":${path.substringAfterLast('/').substringBefore('?')}"))
                     path.startsWith("/updates?") -> json(200, list?.invoke(path.substringAfter("&group=", "").ifEmpty { null }) ?: now(shared["page"]))
                     request.method == "POST" -> json(202, """{"id":73}""")
-                    path.startsWith("/conversation/messages") -> json(200, if (updates) now(shared["chat"]) else """{"rev":"r","reset":false,"more":false,"messages":[]}""")
+                    path.startsWith("/conversation/messages") -> json(200, if (updates) now(shared["chat"]).let { if (files) it.replace("example-", "later-") else it } else """{"rev":"r","reset":false,"more":false,"messages":[]}""")
                         .newBuilder().apply { if ("seen=" in path) headersDelay(300, TimeUnit.MILLISECONDS) }.build()
                     else -> json(404, "")
                 }
@@ -134,6 +140,21 @@ class UpdatesScreenTest {
         val sent = Json.parseToJsonElement(asked.first { it.startsWith("/conversation/messages") }.substringAfter(" ")).jsonObject
         assertEquals(shared["ask"]!!.jsonObject["update"], sent["update"])
         assertFalse(named("Remove About: Garden plan"))
+    }
+
+    @Test fun a_file_that_comes_while_its_report_is_open_appears_there() {
+        start(Route.Report(20, Route.Updates))
+        wait("the report") { there("Sent to Telegram: plan.pdf, beds.png, walk.mp4") && read }
+        assertFalse(there("plan.pdf"))
+        read = false; files = true
+        wait("the files") { there("plan.pdf") && there("The new beds") && named("Play video: walk.mp4") }
+        wait("read, with what has come") { read }
+        // Once the report is left, what comes to it stays unread.
+        rule.runOnUiThread { route = Route.Chat }; rule.waitForIdle()
+        read = false; files = false
+        rule.waitUntil(10_000) { shadowOf(Looper.getMainLooper()).idle(); graph.updates.rev!!.startsWith("example-") }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)); rule.waitForIdle()
+        assertFalse(read)
     }
 
     @Test fun a_finished_task_opens_its_result_and_back_leads_to_the_chat() {
@@ -200,7 +221,7 @@ class UpdatesScreenTest {
         inOrder("Needs a look", "Disk is full", "Today")
         assertFalse(there("Back") || there("Hide"))
         rule.onNodeWithText("Fine again").performClick()
-        wait("the other one") { route == Route.Report(9) }
+        wait("the other one") { route == Route.Report(9) && there("Ask about this") }
         rule.onNode(hasText("Fine again") and hasClickAction()).assertIsSelected()
         list = { some(it).replace("[{", "[" + one(10, "Just in", "tasks", false, 0) + ",{") }
         rule.runOnIdle { graph.updates.news(2, "newer") }

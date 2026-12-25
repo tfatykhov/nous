@@ -73,6 +73,9 @@ class AppGraph(
     var details by mutableStateOf<Details?>(null)
     /** The reply whose alert was tapped, until the chat has gone to it. */
     var answer by mutableStateOf<Long?>(null)
+    /** The same answer once more, until Nous has said that it is in the current conversation, or else until the earlier one named here has gone to it. */
+    var past by mutableStateOf<Pair<String?, Long>?>(null)
+    fun tapped(id: Long?) { answer = id; past = id?.let { null to it } }
     /** The card and the other address that the person let it show something from. Asked again when the app starts anew. */
     val allowed = mutableStateSetOf<Pair<String, String>>()
     /** The previews that did not come, by their keys. Asked for again once Nous is connected anew. */

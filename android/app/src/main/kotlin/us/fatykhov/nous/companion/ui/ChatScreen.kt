@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -47,6 +48,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import us.fatykhov.nous.companion.core.Block
 import us.fatykhov.nous.companion.core.Chat
@@ -99,7 +103,16 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
         if (!removing) { chat().onScreen(true); ReplyAlerts.forget(graph.appContext) }
         onPauseOrDispose { chat().onScreen(false) }
     }
+    // The tapped alert can stand for an answer that another conversation has followed since, on any device.
+    val lead by rememberUpdatedState(openEarlier)
     val state = rememberShown(chat) { chat().state }
+    LaunchedEffect(graph, state) {
+        if (state == ChatState.LIVE) snapshotFlow { graph.past }.filterNotNull().filter { it.first == null }.collectLatest { (_, id) ->
+            val session = graph.earlier.holding(id) ?: return@collectLatest
+            if (session.isEmpty()) graph.past = null
+            else { graph.answer = null; graph.past = session to id; lead(session) }
+        }
+    }
     val empty = rememberShown(chat) { chat().shown.isEmpty() && chat().entries.isEmpty() }
     // The chat takes no New chat where one has just begun, and a tap that does nothing would look broken.
     val fresh = rememberShown(chat) {
