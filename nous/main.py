@@ -2884,6 +2884,7 @@ def build_app(settings: Settings) -> Starlette:
         background_files = BackgroundFiles(app.state.owner_chat)
         if dispatcher := components.get("dispatcher"):
             dispatcher.background_files = background_files.keep
+        background_files.start()
 
         # Store on app.state for access in tests
         app.state.components = components
