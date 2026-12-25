@@ -317,6 +317,13 @@ async def test_memory_errors_keep_private_details_in_the_parent(monkeypatch, str
     assert "synthetic-private" not in message and "hidden-input" not in message
 
 
+async def test_a_refused_fact_names_its_fields_but_not_the_values():
+    answer = await _tools()["run_python"]("learn_fact('made up', category=['hidden-input'], confidence=7)")
+    message = _text(answer)
+    assert "category: " in message and "confidence: " in message
+    assert "hidden-input" not in message
+
+
 async def test_script_diagnostics_do_not_go_to_the_application_log(capfd):
     answer = await _tools()["run_python"]("import sys\nprint('ok')\nsys.stderr.write('script-only')")
     assert _text(answer) == "ok\n"

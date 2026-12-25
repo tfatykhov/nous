@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError
+
 from nous import cancel_provenance, worker_options
 from nous import judge as outside_judge  # F118: the running judge's accessor only (nous/judge/__init__.py)
 from nous.api.call_outcome import CallOutcome, ReceivedCall
@@ -5882,12 +5884,16 @@ def create_programmatic_tools(
                     value = await function(*message["args"], **message["kwargs"])
                 answer = pickle.dumps((call, True, pickle.dumps(value)))
             except Exception as e:
-                # The script gets a diagnostic, without the connection details or SQL parameters.
-                detail = str(e)
+                # The script gets a diagnostic, without the connection details, SQL parameters or rejected values.
+                if isinstance(e, ValidationError):
+                    problems = e.errors(include_url=False, include_context=False, include_input=False)
+                    detail = "; ".join(f"{'.'.join(map(str, p['loc']))}: {p['msg']}" for p in problems)
+                else:
+                    detail = str(e)
                 password = settings.db_password
                 if isinstance(password, str) and password:
                     detail = detail.replace(password, "[REDACTED]")
-                detail = redact_error_text(detail.partition("\n")[0])[:200]
+                detail = redact_error_text(detail.partition("\n")[0])[:400]
                 answer = pickle.dumps((call, False, (type(e).__name__, detail)))
             with contextlib.suppress(ConnectionError):  # the script has ended
                 proc.stdin.write(HEADER.pack(len(answer)) + answer)
@@ -6226,8 +6232,6 @@ def register_dag_tools(
 ) -> None:
     """F038: Register DAG orchestration tools."""
     from typing import get_args
-
-    from pydantic import ValidationError
 
     from nous.dag.approval import approval_line, card_link
     from nous.dag.schemas import (
