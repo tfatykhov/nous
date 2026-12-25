@@ -65,6 +65,8 @@ _SCRIPT_MISTAKE = re.compile(
     r"Error: (?:Syntax|Indentation|Name|Type|Attribute|Key|Index|Value|Import|ModuleNotFound)Error: "
 )
 _SQLSTATE = re.compile(r"Error: ([0-9A-Z]{5}) ")
+# mcp_client.bridge.WRAPPER_PREFIX, repeated: F112 lets only a few modules import the client. The test pins it.
+_SERVICE_WROTE = "[Result from the external MCP server"
 _SERVICE_SLOW = re.compile(r'Tool error: the call to the MCP server "[^"]*" timed out after ')
 _SERVICE_ERROR = re.compile(r'Tool error: the MCP server "[^"]*" answered the call with an error ')
 _KINDS = {name: kind for kind, (_, _, names) in _WORDS.items() for name in names}
@@ -92,9 +94,7 @@ def failure_code(name: str, text: str, uncertain: bool) -> str | None:
     if ran_out:
         return "slow"
     if name.startswith("mcp__"):
-        from nous.mcp_client.bridge import WRAPPER_PREFIX  # here: F112 imports nothing of the MCP client at boot
-
-        if text.startswith(WRAPPER_PREFIX) or _SERVICE_ERROR.match(text):
+        if text.startswith(_SERVICE_WROTE) or _SERVICE_ERROR.match(text):
             return "service"
         return "slow" if _SERVICE_SLOW.match(text) else None
     if name == "db_query" and (found := _SQLSTATE.match(text)):
