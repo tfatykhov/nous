@@ -332,9 +332,9 @@ Announce a new step politely once. A clock tick or a late reason must stay silen
 
 When the reply ends, keep the still sign and a summary such as “4 steps, 1 min 44 sec.” If steps failed, say so
 in the error colour on a line of its own below it, so that a long label leaves Copy and Details in place.
-One failed step is named by its `label`: “1 step did not work: Searched the web.” Its `detail` says why Nous took
-the step, not why it failed. Several are counted: “2 steps did not work.” Pressing the line opens Details with the
-first failed step in view.
+One failed step is named by its `label`: “1 step did not work: Searched the web.” Add no full stop to a label that
+ends with one, or with ! ? or an ellipsis. Its `detail` says why Nous took the step, not why it failed. Several
+are counted: “2 steps did not work.” Pressing the line opens Details with the first failed step in view.
 Put Copy reply before Details. A reply without steps has no Details. The shared examples above supply
 the data, final summaries and panel rows. Ignore the old live summary and earlier-items prompt.
 
