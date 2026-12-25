@@ -5343,11 +5343,15 @@ _LEGACY_FACT_KEYS: dict[str, Any] = {
 _active_runs = 0
 
 _SCRIPT_PROCESS = Path(__file__).with_name("script_process.py")
+# The parts of a script's last message, each a text or missing.
+_OUTCOME = ("error", "output", "text", "json")
 # The most a script may send in one message.
 _MAX_SCRIPT_MESSAGE = 64 * 1024 * 1024
 # How long a timed-out call waits for the memory calls it cancelled: one that finishes a write first takes as long as
 # that write. With the kill it stays inside the slack Settings keeps between the script's time limit and tool_timeout.
 _CANCEL_SETTLE_SECONDS = 0.5
+# Memory calls of one script that run at the same time; the others wait.
+_MAX_SCRIPT_CALLS = 8
 # What a script may look for that only the program has.
 _PROGRAM_ONLY = re.compile(r"\b(environ|getenv|nous|asyncpg|psycopg2?|sqlalchemy)\b")
 
@@ -5358,15 +5362,19 @@ def run_python_active_runs() -> int:
 
 
 async def _script_message(proc: asyncio.subprocess.Process) -> dict[str, Any] | None:
-    """The next message of a script's process, or None when it has ended or sends something else."""
+    """The next message of a script's process, or None when it has ended."""
     try:
         (size,) = HEADER.unpack(await proc.stdout.readexactly(HEADER.size))
         if size > _MAX_SCRIPT_MESSAGE:
             raise RuntimeError(f"the script sent {size} bytes at once, max {_MAX_SCRIPT_MESSAGE}")
         message = await asyncio.to_thread(json.loads, await proc.stdout.readexactly(size))
-    except (asyncio.IncompleteReadError, ConnectionError, ValueError):
+    except (asyncio.IncompleteReadError, ConnectionError):
         return None
-    return message if isinstance(message, dict) else None
+    if not isinstance(message, dict) or (
+        "call" not in message and not all(message.get(k) is None or isinstance(message[k], str) for k in _OUTCOME)
+    ):
+        return {"error": "the script's process sent an answer that is not one"}
+    return message
 
 
 def create_programmatic_tools(
@@ -5852,12 +5860,15 @@ def create_programmatic_tools(
             "learn_fact": _learn_fact if _allow_writes else _writes_disabled,
         }
 
+        room = asyncio.Semaphore(_MAX_SCRIPT_CALLS)
+
         async def _answer(proc: asyncio.subprocess.Process, message: dict[str, Any]) -> None:
             """Run one memory call of the script and send its result, or its error, back."""
             call = message.get("call")
             try:
                 function = functions[message["name"]]
-                value = await function(*message["args"], **message["kwargs"])
+                async with room:
+                    value = await function(*message["args"], **message["kwargs"])
                 answer = pickle.dumps((call, True, pickle.dumps(value)))
             except Exception as e:
                 answer = pickle.dumps((call, False, (type(e).__name__, str(e))))
@@ -5886,13 +5897,15 @@ def create_programmatic_tools(
         _active_runs += 1
         proc: asyncio.subprocess.Process | None = None
         calls: set[asyncio.Task[None]] = set()
-        done: dict[str, Any] | None = None
         try:
+            workspace = Path(settings.workspace_dir)
+            workspace.mkdir(parents=True, exist_ok=True)
             async with asyncio.timeout(timeout):
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable,
-                    "-P",  # not this file's folder: its modules would stand in for others
+                    "-I",  # only what the image has installed: no module of a folder the agent writes stands in for it
                     str(_SCRIPT_PROCESS),
+                    cwd=str(workspace),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     # Own process group, so that the time limit stops what the script started too.
@@ -5906,24 +5919,24 @@ def create_programmatic_tools(
                     calls.add(task)
                     task.add_done_callback(calls.discard)
                 done = message or {"error": f"the script's process ended (exit code {await proc.wait()})"}
-                with contextlib.suppress(TimeoutError):  # a copy of itself that it left may hold the pipes
-                    await asyncio.wait_for(proc.wait(), 1)
         except TimeoutError:
             logger.warning("run_python: a script timed out after %ss and was stopped", timeout)
             return _fail(f"Error: execution timed out ({timeout}s)")
         except Exception as e:
             return _fail(f"Error: {type(e).__name__}: {e}")
         finally:
-            _active_runs -= 1
             # What it had asked of memory does not land after the answer. A cancel is a request: a write under way
             # can still finish.
             for task in (running := list(calls)):
                 task.cancel()
-            if proc is not None and (done is None or proc.returncode is None):
-                with contextlib.suppress(TimeoutError):  # killed at once; what left its group may hold the pipes
-                    await asyncio.wait_for(kill_process_group(proc, even_if_exited=True), 1)
-            if running:
-                await asyncio.wait(running, timeout=_CANCEL_SETTLE_SECONDS)
+            try:
+                if proc is not None:
+                    with contextlib.suppress(TimeoutError):  # killed at once; what left its group may hold the pipes
+                        await asyncio.wait_for(kill_process_group(proc, even_if_exited=True), 1)
+                if running:
+                    await asyncio.wait(running, timeout=_CANCEL_SETTLE_SECONDS)
+            finally:
+                _active_runs -= 1
 
         if error := done.get("error"):
             if _PROGRAM_ONLY.search(code):
@@ -5931,6 +5944,8 @@ def create_programmatic_tools(
                     ". A script has no settings, login or services of Nous: read the database with db_query, "
                     "or in bash with psql, which has the read-only login"
                 )
+            elif error.startswith("ModuleNotFoundError"):
+                error += ". A package you installed with pip works in bash (python3), not here"
             return _fail(f"Error: {error}")
         output = done.get("output") or ""
         if _structured:

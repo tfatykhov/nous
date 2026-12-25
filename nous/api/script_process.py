@@ -7,6 +7,7 @@ functions keep their Python types (UUID, date). A script that prints past its ``
 
 import builtins
 import collections
+import ctypes
 import datetime
 import decimal
 import functools
@@ -45,7 +46,7 @@ class _Memory:
         self._ids = itertools.count()
 
     def send(self, message: dict[str, Any]) -> None:
-        data = json.dumps(message, default=str).encode()
+        data = json.dumps(message, default=str, allow_nan=False).encode()
         with self._lock:
             self._sink.write(HEADER.pack(len(data)) + data)
             self._sink.flush()
@@ -118,6 +119,8 @@ def _run(job: dict[str, Any], memory: _Memory) -> dict[str, Any]:
 
 
 def main() -> None:
+    if sys.platform == "linux":
+        ctypes.CDLL(None).prctl(4, 0)  # PR_SET_DUMPABLE: another process of this user cannot open its pipes
     source, sink = os.fdopen(os.dup(0), "rb"), os.fdopen(os.dup(1), "wb")
     os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     os.dup2(2, 1)

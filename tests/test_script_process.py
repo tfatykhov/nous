@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import os
 import sys
 import time
@@ -36,14 +37,14 @@ def _alive(pid: int) -> bool:
         return False
 
 
-async def test_a_script_gets_the_environment_of_the_agents_commands(monkeypatch):
+async def test_a_script_gets_the_environment_of_the_agents_commands(monkeypatch, tmp_path):
     monkeypatch.setenv("DB_PASSWORD", "app-db-password")
-    monkeypatch.setenv("NOUS_WORKSPACE_DIR", "/ws")
+    monkeypatch.setenv("NOUS_WORKSPACE_DIR", str(tmp_path))
     answer = await _tools()["run_python"](
         "import os\nprint(os.environ.get('DB_PASSWORD'), os.environ['NOUS_WORKSPACE_DIR'], os.getpid())"
     )
     password, workspace, pid = _text(answer).split()
-    assert (password, workspace) == ("None", "/ws") and int(pid) != os.getpid()
+    assert (password, workspace) == ("None", str(tmp_path)) and int(pid) != os.getpid()
 
 
 @pytest.mark.parametrize("code", ["import os\nos.environ['DB_PASSWORD']", "import asyncpg_not_here, nous"])
@@ -158,13 +159,129 @@ async def test_the_script_and_what_it_started_are_stopped(tmp_path, stop):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
-async def test_a_process_left_behind_after_a_normal_end_lives_on():
+@pytest.mark.parametrize("own_session", [True, False])
+async def test_after_a_normal_end_only_a_process_with_a_session_of_its_own_lives_on(own_session):
     answer = await _tools()["run_python"](
-        "import subprocess\nresult = subprocess.Popen(['sleep', '30'], start_new_session=True).pid"
+        f"import subprocess\nresult = subprocess.Popen(['sleep', '30'], start_new_session={own_session}).pid"
     )
     pid = int(_text(answer))
-    assert _alive(pid)
-    os.kill(pid, 9)
+    assert _alive(pid) is own_session
+    if own_session:
+        os.kill(pid, 9)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
+async def test_another_process_of_the_user_cannot_open_the_pipes_of_a_script(tmp_path):
+    started = tmp_path / "pid"
+    code = f"import os, time\nopen({str(started)!r}, 'w').write(f'{{os.getpid()}}.')\ntime.sleep(20)"
+    call = asyncio.create_task(_tools()["run_python"](code))
+    until = time.monotonic() + 10
+    while not (started.exists() and started.read_text().endswith(".")) and time.monotonic() < until:
+        await asyncio.sleep(0.05)
+    pid = started.read_text().rstrip(".")
+    look = await asyncio.create_subprocess_exec(
+        "sh", "-c", f"readlink /proc/$$/fd/0; for n in 0 1 2 3 4 5 6 7 8 9; do readlink /proc/{pid}/fd/$n; done",
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+    )
+    seen = (await look.communicate())[0].split()
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert seen == [b"/dev/null"]
+
+
+async def test_a_script_works_in_the_workspace_and_sees_only_installed_modules(tmp_path):
+    settings = Settings(_env_file=None, programmatic_tools_enabled=True, workspace_dir=str(tmp_path))
+    (tmp_path / "beside.py").write_text("")
+    run = T.create_programmatic_tools(AsyncMock(), AsyncMock(), settings)["run_python"]
+    assert _text(await run("import os, sys\nprint(os.getcwd(), sys.flags.isolated)")).split() == [str(tmp_path), "1"]
+    assert "works in bash" in _text(await run("import beside"))
+
+
+def _installed() -> bool:
+    try:
+        return bool(importlib.metadata.version("nous"))
+    except importlib.metadata.PackageNotFoundError:
+        return False
+
+
+@pytest.mark.skipif(not _installed(), reason="nous is not installed here")
+async def test_a_script_can_use_the_helpers_of_the_app_sources():
+    answer = await _tools()["run_python"]("from nous.a2ui.sources import to_series\nresult = callable(to_series)")
+    assert _text(answer) == "True"
+
+
+async def test_eight_memory_calls_of_a_script_run_at_the_same_time():
+    running, most = 0, 0
+
+    async def episodes(**_kwargs: object) -> list:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.1)
+        running -= 1
+        return []
+
+    heart = AsyncMock()
+    heart.list_episodes = episodes
+    answer = await _tools(heart)["run_python"](
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "with ThreadPoolExecutor(20) as pool:\n"
+        "    result = len(list(pool.map(lambda n: recall_recent(), range(20))))"
+    )
+    assert _text(answer) == "20" and most == 8
+
+
+async def test_a_script_that_ends_while_many_memory_calls_run_is_answered_at_once():
+    async def episodes(**_kwargs: object) -> list:
+        await asyncio.sleep(60)
+        return []
+
+    heart = AsyncMock()
+    heart.list_episodes = episodes
+    answer = await _tools(heart, timeout=10)["run_python"](
+        "import threading\nfor _ in range(20):\n    threading.Thread(target=recall_recent).start()\nresult = 'done'"
+    )
+    assert _text(answer) == "done"
+
+
+@pytest.mark.parametrize("sent", ["{'error': 5}", "{'json': [1]}", "{'output': {}}", "[1]"])
+async def test_an_answer_of_another_shape_is_an_error_of_the_script(sent):
+    code = f"recall_recent.func.__self__.send({sent})\nimport time\ntime.sleep(20)"
+    answer = await _tools()["run_script_structured"](code)
+    assert not answer["ok"] and "not one" in answer["error"]
+
+
+async def test_a_number_that_is_not_json_reaches_no_memory_function():
+    heart = AsyncMock()
+    answer = await _tools(heart)["run_python"]("recall_recent(hours=float('nan'))")
+    assert answer["is_error"] and "ValueError" in _text(answer)
+    heart.list_episodes.assert_not_called()
+
+
+async def test_every_slot_is_free_after_scripts_that_timed_out():
+    run = _tools(timeout=2)["run_python"]
+    most = Settings.model_fields["programmatic_tools_max_concurrent"].default
+    answers = await asyncio.gather(*(run("while True: pass") for _ in range(most)))
+    assert all("timed out" in _text(a) for a in answers) and T.run_python_active_runs() == 0
+    assert [_text(a) for a in await asyncio.gather(*(run("result = 1") for _ in range(most)))] == ["1"] * most
+
+
+async def test_a_cancelled_memory_call_finishes_its_write_before_the_answer():
+    written: list[str] = []
+
+    async def learn(fact: object) -> object:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.1)
+            written.append(fact.content)
+            raise
+
+    heart = AsyncMock()
+    heart.learn = learn
+    answer = await _tools(heart, timeout=2)["run_python"]("learn_fact('a made-up fact')")
+    assert "timed out" in _text(answer) and written == ["a made-up fact"]
 
 
 @pytest.mark.parametrize(
