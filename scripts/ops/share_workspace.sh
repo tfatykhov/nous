@@ -6,9 +6,16 @@
 #   docker exec -i -u 0 nous-agent bash -s < scripts/ops/share_workspace.sh
 #
 # Arguments, all optional: the folder, the group, and the user the agent's commands run as (NOUS_COMMAND_USER). With
-# that user, the entries at the top belong to it, so that its commands can rename and remove them, and nobody else
-# writes the top. Not handed over: the folders the application reads instructions, results or assets from, hidden
-# entries, the repositories of the jobs, links, and what is open to its owner only.
+# that user it runs only while the application is stopped (which ends the Claude Code jobs too), in a container of
+# its own on the same volume:
+#
+#   docker compose stop nous && docker compose run --rm --no-deps -T -u 0 --entrypoint bash nous \
+#     -s -- /tmp/nous-workspace claude-runner nous-shell < scripts/ops/share_workspace.sh
+#
+# Then the entries at the top belong to it, so that its commands can rename and remove them, and nobody else writes
+# the top. Not handed over: the folders the application reads instructions, results or assets from, hidden entries,
+# the repositories of the jobs, links, and what is open to its owner only. The old job folders, the archive and the
+# clean-up's log and lock go to the jobs' user (the owner of .claude-home), who cleans them up.
 #
 # A file or folder that is open to its owner only stays so. The application's own folders (attachments, goals,
 # browser-task) stay readable and are written by the application only; the job folder is written by its group only; an
@@ -26,7 +33,13 @@ kept=(intentions dag-status skills plugins companion-assets heartbeat)
 hidden=(.nous-undo .nous-reviews)
 
 [ -d "$workspace" ] && [ ! -L "$workspace" ] || { echo "not a folder: $workspace" >&2; exit 1; }
-[ -z "$user" ] || id -u "$user" > /dev/null
+if [ -n "$user" ]; then
+  id -u "$user" > /dev/null
+  if grep -qs 'nous\.main' /proc/[0-9]*/cmdline; then
+    echo "the application is running here: stop it first and run this in a container of its own (see the top of this script)" >&2
+    exit 1
+  fi
+fi
 fixed=("$jobs" "${own[@]}")
 [ -z "$user" ] || fixed+=("${kept[@]/#/$workspace/}" "${hidden[@]/#/$workspace/}")
 for folder in "${fixed[@]}"; do
@@ -60,6 +73,11 @@ find "$workspace" -xdev \( "${private[@]}" \) -prune -o -path "$jobs/runner.sh" 
 
 if [ -n "$user" ]; then
   chown "$(id -u)" "${kept[@]/#/$workspace/}" "${hidden[@]/#/$workspace/}"
+  if [ -d "$jobs/.claude-home" ]; then
+    find "$jobs" -xdev -mindepth 1 \( -path "$jobs/job-*" -o -path "$jobs/archive" -o -path "$jobs/archive/*" \
+      -o -path "$jobs/gc.log" -o -path "$jobs/.gc.lock" \) -user "$(id -u)" ! \( -type f -links +1 \) \
+      -exec chown -h "$(stat -c %u "$jobs/.claude-home")" {} +
+  fi
   [ ! -d "$jobs" ] || chown "$(id -u)" "$jobs"
   keep=(! -name '.*')
   for folder in "${fixed[@]}"; do keep+=(! -path "$folder"); done

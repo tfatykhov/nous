@@ -134,12 +134,19 @@ def test_the_script_hands_the_top_entries_to_the_command_user(tmp_path: Path) ->
     outside = tmp_path / "outside"
     outside.write_text("x")
     (workspace / "link").symlink_to(outside)
+    (workspace / "claude-jobs" / "link").symlink_to(outside)
+    (workspace / "claude-jobs" / ".claude-home").mkdir()
+    (workspace / "claude-jobs" / "gc.log").write_text("x")
+    (workspace / "claude-jobs" / "job-1").mkdir()
+    (workspace / "claude-jobs" / "job-1" / "status").write_text("completed")
+    (workspace / "claude-jobs" / "job-1" / "link").symlink_to(outside)
     (workspace / "claude-jobs" / "repos.json").write_text(
         f'{{"repos": {{"r": {{"path": "{workspace}/repo/inner"}}}}}}', encoding="utf-8"
     )
     workspace.chmod(0o777)
     if root:
         os.chown(workspace / "skills", user.pw_uid, -1)
+        os.chown(workspace / "claude-jobs" / ".claude-home", 4321, -1)
 
     for _ in range(2):  # a second run changes nothing
         done = subprocess.run(
@@ -155,6 +162,28 @@ def test_the_script_hands_the_top_entries_to_the_command_user(tmp_path: Path) ->
         if root:
             assert handed == {"notes", "loose.txt"}
             assert (workspace / "notes" / "deep").stat().st_uid == outside.stat().st_uid == 0
+            jobs = workspace / "claude-jobs"
+            handed = {str(path.relative_to(jobs)) for path in jobs.rglob("*") if path.lstat().st_uid == 4321}
+            assert handed == {".claude-home", "gc.log", "job-1", "job-1/status", "job-1/link"}
+
+
+@posix
+def test_the_script_waits_for_the_application_to_stop(tmp_path: Path) -> None:
+    import pwd
+
+    running = subprocess.Popen(["bash", "-c", "read; : python -m nous.main"], stdin=subprocess.PIPE)
+    try:
+        for user, code in ((pwd.getpwall()[0].pw_name, 1), ("", 0)):  # without the user it may run beside it
+            done = subprocess.run(
+                ["bash", "-s", str(tmp_path), str(os.getgid()), user],
+                input=SCRIPT.read_text(),
+                text=True,
+                capture_output=True,
+            )
+            assert done.returncode == code and ("stop it first" in done.stderr) == bool(code)
+            assert code == 0 or not list(tmp_path.iterdir())
+    finally:
+        running.communicate()
 
 
 @posix

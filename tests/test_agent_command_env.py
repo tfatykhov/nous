@@ -94,6 +94,10 @@ def test_a_command_user_gets_its_own_ids_and_home(monkeypatch):
 
     user = pwd.getpwall()[-1]
     monkeypatch.setenv("NOUS_COMMAND_USER", user.pw_name)
+    monkeypatch.setattr("os.geteuid", lambda: 1234)
+    with pytest.raises(PermissionError, match=f"NOUS_COMMAND_USER is {user.pw_name}"):
+        command_start({})
+    monkeypatch.setattr("os.geteuid", lambda: 0)
     assert command_start({"HOME": "/root", "HF_HOME": "/root/cache", "GITHUB_TOKEN": "t"}) == {
         "env": {"HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name, "GITHUB_TOKEN": "t"},
         "user": user.pw_uid,
@@ -113,6 +117,16 @@ async def test_an_unknown_command_user_starts_nothing(monkeypatch, tmp_path):
 
 
 _START = re.compile(r"await asyncio\.create_subprocess_|^ +(?:\w+ = )?subprocess\.(?:run|Popen|call|check_\w+)\(", re.M)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the file is opened through /proc")
+def test_an_unknown_command_user_refuses_a_video(monkeypatch, tmp_path):
+    from nous.api.video_inspection import VideoRefused, video_preview
+
+    monkeypatch.setenv("NOUS_COMMAND_USER", "no-such-user")
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    with (tmp_path / "a.mp4").open("rb") as snapshot, pytest.raises(VideoRefused):
+        video_preview(snapshot, webm=False)
 
 
 def test_every_program_start_uses_the_command_user():

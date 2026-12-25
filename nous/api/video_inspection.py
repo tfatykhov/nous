@@ -66,7 +66,7 @@ def _reader(snapshot: BinaryIO, *, webm: bool, timeout: float):
                 )
                 output.seek(0)
                 return output.read(limit)
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:  # KeyError: no such user
             raise VideoRefused("The video could not be verified within the media inspection limits.") from exc
 
     decoder = ["-nostdin", "-xerror", "-threads", "1", "-filter_threads", "1"]

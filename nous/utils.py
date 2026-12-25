@@ -98,6 +98,8 @@ def command_start(env: dict[str, str]) -> dict[str, Any]:
     user = command_user()
     if user is None:
         return {"env": env}
+    if os.geteuid() != 0:
+        raise PermissionError(f"NOUS_COMMAND_USER is {user.pw_name}, and only root may start a command as that user")
     env = {k: v for k, v in env.items() if k != "HF_HOME"}  # this process's own cache folder
     return {
         "env": {**env, "HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name},
