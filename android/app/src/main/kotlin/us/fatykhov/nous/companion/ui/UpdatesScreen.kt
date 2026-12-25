@@ -120,7 +120,7 @@ internal fun UpdatesScreen(graph: AppGraph, place: UpdatesPlace, shown: Long?, o
     Column(Modifier.fillMaxSize()) {
         TopBar(
             "Updates", connectionOf(state), Refusal.NOT_PAIRED.takeIf { state == ChatState.NOT_PAIRED },
-            action = if ((updates.unread ?: 0) > 0 && (rows.isNotEmpty() || updates.group != null)) { { BarButton("Mark all as read", enabled = !updates.saving) { graph.updates.readAll() } } } else null,
+            action = if ((updates.unread ?: 0) > 0 && rows.isNotEmpty() && updates.group == null) { { BarButton("Mark all as read", enabled = !updates.saving) { graph.updates.readAll() } } } else null,
         )
         if (!state.open) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
         if (updates.failed) Trouble("Could not load updates.") { graph.updates.load() }
@@ -145,7 +145,7 @@ internal fun UpdatesScreen(graph: AppGraph, place: UpdatesPlace, shown: Long?, o
             }
             if (rows.isEmpty() && !updates.failed) item(key = "none") {
                 Text(
-                    if (updates.loading || updates.unread == null) "Loading updates." else if (updates.group != null) "No updates of this kind." else "Nothing yet. Reports from background work appear here.",
+                    if (updates.loading || updates.unread == null) "Loading updates." else if (updates.group != null) "No updates in this group." else "Nothing yet. Reports from background work appear here.",
                     Modifier.widthIn(max = LocalLine.current).fillMaxWidth(), style = NousType.body, color = t.muted,
                 )
             }

@@ -99,7 +99,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
             // Beside the chat a card covers nothing but this list, so Back leads to the chat when the tablet is held upright.
             Route.Inbox -> InboxScreen(graph) { navigate(if (route == Route.Chat && it is Route.Surface) it.copy(from = Route.Chat) else it) }
             Route.Updates -> if (LocalHead.current != Head.BESIDE) UpdatesScreen(graph, updatesPlace, (route as? Route.Report)?.id, openCards = { navigate(Route.Inbox) }) { navigate(Route.Report(it)) }
-                else NothingChosen("Choose an update to read.".takeIf { chatState.open })
+                else NothingChosen("Choose an update to read it here.".takeIf { chatState.open })
             is Route.Report -> key(shown.id) {
                 val byList = atUpdates && listBeside && chat
                 ReportScreen(graph, shown.id, byList, { navigate(if (byList) Route.Chat else shown.from) }, openCards = { navigate(Route.Inbox) }) { about -> graph.chat.about = about; place.write = true; if (!bothFit || byList) navigate(Route.Chat) }
