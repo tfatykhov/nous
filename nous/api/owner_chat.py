@@ -48,7 +48,7 @@ from starlette.routing import Route
 from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media, chat_screens
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
-from nous.api.chat_steps import Steps, activity_name, interrupted
+from nous.api.chat_steps import Steps, activity_name, interrupted, with_failures
 from nous.api.execution_context import ChatDelivery
 from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
@@ -1133,6 +1133,8 @@ def _message(
         steps = interrupted(steps)
     elif status == "running":
         activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
+    if steps:
+        steps = with_failures(steps)
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
     shown = [_shown_part(row.role, part, states, tables, charts, files, answers, media) for part in parts]

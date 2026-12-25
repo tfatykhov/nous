@@ -381,7 +381,11 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   line. A tool that no service has registered, and a reply saved before the names, say “a connected service”.
   The optional `detail` is the latest redacted reason, up to 120
   characters. A file path in it is cut to the file's name. Never infer a reason from a tool name or show an argument.
-- Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
+- Every item carries all six fields. A failed item can also carry `failure`: why it failed, as one finished sentence of
+  the server, such as “It took too long.” Show it instead of “It did not work.” A failure of an unknown kind and older
+  replies have none. It is never the text of the error.
+  [Examples with every sentence](../../tests/fixtures/chat/step-failures.json) have the form of the ones below.
+- A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
   alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
   drops thinking under ten seconds when it ends. Writing is part of the total only. The list stops growing at 40 lines.
 - A finished summary counts lines. Subtract the displayed whole seconds from the whole total for thinking and writing.
@@ -422,7 +426,7 @@ the data, final summaries and panel rows. Ignore the old live summary and earlie
 - Keep **Close** beside **What Nous is doing**. Show the live picture first, then every step in order.
   Each row has its full label, a proportional duration bar and a time. Give the running item and each failed
   item its reason (`detail`).
-  Append “It did not work.” or “Stopped.” where applicable. Offer the saved pictures at their step.
+  Append the step’s `failure`, or “It did not work.” without one, or “Stopped.” where applicable. Offer the saved pictures at their step.
   Follow new rows only while the reader is at the end of the list.
 - On completion leave the panel open, change its heading to **What Nous did** and append **Thinking
   and writing** with the remaining time. The panel stays closed if the reader never opened it.
