@@ -178,7 +178,7 @@ list whose length depends on data availability.
 | one metric's full story — value, delta pill, caption, embedded trend | `MetricCard` (tone on the pill and trend, never the value; grid them with `layout: cards` + a repeat template) |
 | a verdict on an objective with its evidence | `ScoreCard` (status pill + tone, evidence rows each with their own tone; no value needed) |
 | what moved, ranked | `DeltaList` (`label · delta · from → to`; set `emptyText` — empty is a state) |
-| a real table (numbers right-aligned, a de-emphasised column) | `DataTable` (≤6 literal `columns`, `align: end`, `secondary`) |
+| a real table (numbers right-aligned, a de-emphasised column) | `DataTable` (≤6 literal `columns`, `align: end`, `secondary`; one column may name a `range` field, `{value, low?, high?, tone?}` as numbers or null, for a small usual-range strip beside its text) |
 | lane health / data freshness at a glance | `ChipRow` |
 | what happened, in order | `Timeline` |
 | the flat facts | `KeyValueTable` |
