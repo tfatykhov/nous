@@ -46,8 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -167,16 +169,18 @@ internal fun StepsPanel(graph: AppGraph, reply: ChatMessage, live: LiveView?, cl
 
 /** Brings the step into view that was asked for. Then it is done, so that the same one can be asked for again. */
 @Composable
-private fun rememberAskedStep(reply: ChatMessage, graph: AppGraph): Pair<Int?, BringIntoViewRequester> {
+private fun rememberAskedStep(reply: ChatMessage, graph: AppGraph): Pair<Int?, Modifier> {
     val view = remember { BringIntoViewRequester() }
+    val height = remember { IntArray(1) }
+    val below = with(LocalDensity.current) { 48.dp.toPx() }
     val asked = rememberShown(graph, reply.id) { graph.details?.takeIf { it.reply == reply.id }?.step }
     LaunchedEffect(asked) {
         if (asked == null) return@LaunchedEffect
         withFrameNanos { }   // its place is known after the first drawing
-        view.bringIntoView()
+        view.bringIntoView(Rect(0f, 0f, 1f, height[0] + below))   // not at the very edge, where the line for gestures lies
         graph.details?.let { if (it.reply == reply.id) graph.details = it.copy(step = null) }
     }
-    return asked to view
+    return asked to Modifier.bringIntoViewRequester(view).onSizeChanged { height[0] = it.height }
 }
 
 /** The [StepsPanel] over the chat: the whole screen of a phone, at the right of a wider window. */
@@ -205,7 +209,7 @@ private fun StepsList(reply: ChatMessage, graph: AppGraph) {
     fun spent(step: Step) = step.seconds + if (step.running && since != null) since() else 0.0
     val longest = { maxOf(if (reply.running) 0.0 else steps.rest, steps.items.maxOf(::spent)) }
     val (asked, view) = rememberAskedStep(reply, graph)
-    steps.items.forEachIndexed { i, step -> Column(if (i == asked) Modifier.bringIntoViewRequester(view) else Modifier) {
+    steps.items.forEachIndexed { i, step -> Column(if (i == asked) view else Modifier) {
         when {
             step.running -> Timed(step.words, NousType.rowValue, t.text, t.accent, longest, step.detail?.takeIf { it.isNotBlank() }) { spent(step) }
             step.state == "failed" -> Timed(step.words, NousType.row, t.crit, t.crit, longest) { step.seconds }

@@ -500,7 +500,7 @@ class ConnectScreensTest {
         graph(base, paired = true); route = Route.Settings; show()
         rule.runOnIdle { graph.engine.connect() }
         waitFor { graph.engine.lastError != null }
-        button("Connection details").performClick()
+        button("Connection details").performScrollTo().performClick()
         heading("Connection details").assertExists()
         rule.onNode(hasText("Last problem") and hasText("stream ended")).assertExists()
         rule.onNode(hasText("Installation") and hasText(graph.settings.installationId.take(8))).assertExists()
@@ -522,13 +522,13 @@ class ConnectScreensTest {
 
     @Test fun connection_details_send_the_last_crash() {
         graph(base, paired = true); route = Route.Settings; show()
-        button("Connection details").performClick()
+        button("Connection details").performScrollTo().performClick()
         rule.onNodeWithText("Last crash").assertDoesNotExist()   // there was none
         button("Back").performClick()
 
         val report = "0.1.57-beta Android 34 Pixel 8 2026-12-22 14:05 UTC\njava.lang.IllegalStateException: boom\n" + "\tat somewhere\n".repeat(200)
         lastCrash(ctx).writeText(report)
-        button("Connection details").performClick()
+        button("Connection details").performScrollTo().performClick()
         heading("Last crash").assertExists()
         rule.onNodeWithText(report).assertExists()   // all that is sent can be read before
         rule.onNodeWithText("The report can quote text from a card or the chat. You choose who gets it.").assertExists()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
@@ -44,11 +45,13 @@ import us.fatykhov.nous.companion.core.PairingWords
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Appearance
 import us.fatykhov.nous.companion.data.PairingActions
 import us.fatykhov.nous.companion.data.UrlOpener
 import us.fatykhov.nous.companion.lastCrash
 import us.fatykhov.nous.companion.push.NoAlerts
 import us.fatykhov.nous.companion.push.TokenState
+import us.fatykhov.nous.companion.ui.catalog.Choice
 
 /** This phone, what it may do, and its notifications. What only helps to find a fault is behind "Connection details". */
 @Composable
@@ -63,6 +66,7 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
                 ThisPhone(graph)
                 MayDo(graph)
                 Notifications(graph)
+                Look(graph)
                 if (roomFor() == WindowLayout.TWO_PANES) SideBySide(graph)
                 val large = largeText()
                 val padding = PaddingValues(horizontal = 8.dp, vertical = 14.dp)
@@ -187,6 +191,14 @@ private fun Notifications(graph: AppGraph) {
             NousButton(onClick = openAndroids, kind = ButtonKind.Borderless, contentPadding = PaddingValues(0.dp)) { Text("Open notification settings") }
         }
         Outcome(if (why == null && result == STILL_OFF) "" else result, t.muted, PaddingValues(top = 12.dp))
+    }
+}
+
+@Composable
+private fun Look(graph: AppGraph) {
+    GroupHeading("Appearance", Modifier.padding(top = 12.dp))
+    NousCard(Modifier.selectableGroup(), padding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), gap = 0.dp) {
+        for (look in Appearance.entries) Choice(look.label, graph.settings.appearance == look, single = true) { graph.settings.appearance = look }
     }
 }
 

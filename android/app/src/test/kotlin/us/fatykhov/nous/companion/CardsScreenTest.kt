@@ -858,6 +858,20 @@ class CardsScreenTest {
         assertTrue("what does not fit beside goes below", bounds("5").top >= bounds("€1,840").bottom)
     }
 
+    @Test fun four_figures_stand_as_four_or_as_two_and_two() {
+        fun figure(id: String, value: String) = """{"id":"$id","component":"StatTile","value":"$value","label":"$id"}"""
+        fun rows(vararg values: String): List<Int> {
+            card("s", "Trip", 0, "{}", """{"id":"root","component":"StatRow","children":["a","b","c","d"]}""", *values.mapIndexed { i, v -> figure("abcd"[i].toString(), v) }.toTypedArray())
+            rule.waitForIdle()
+            return values.groupBy { bounds(it).top }.toSortedMap().values.map { it.size }
+        }
+        route = Route.Surface("s")
+        card("s", "Trip", 0, "{}", """{"id":"root","component":"StatRow","children":[]}""")
+        show()
+        assertEquals(listOf(4), rows("1", "2", "3", "4"))
+        assertEquals(listOf(2, 2), rows("€1,840", "€760", "€520", "5"))
+    }
+
     /** A colour alone does not reach everyone, so without a change the judgement stands there as a word. */
     @Test fun a_judgement_colours_the_change_or_a_word_and_not_the_figure() {
         fun figure(id: String, value: String, more: String) = """{"id":"$id","component":"StatTile","value":"$value","label":"used"$more}"""

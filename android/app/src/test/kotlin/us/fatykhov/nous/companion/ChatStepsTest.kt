@@ -151,6 +151,7 @@ class ChatStepsTest {
         graph.details = Details(2, step = steps!!.firstFailed)
         panel(400)
         assertTrue("it opens there", seen("Step 15. It did not work.")); assertEquals(Details(2), graph.details)
+        assertTrue("not at the very edge", bounds("Step 15. It did not work.").bottom <= 352.dp)
         repeat(4) { rule.onNode(hasScrollAction()).performTouchInput { swipeDown() } }; rule.waitForIdle()
         assertTrue("the reader may go on", seen("Step 0"))
         rule.runOnIdle { graph.details = Details(2, step = 15) }; rule.waitForIdle()

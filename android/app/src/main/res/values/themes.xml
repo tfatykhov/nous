@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- For what Android draws itself: the start screen and the date and time dialogs. The colours are `bg` and `accent` of Theme.kt; the dark ones are in values-night. -->
 <resources>
+    <!-- Android takes the ground of the start screen only from a colour with a name. -->
+    <color name="ground">#eef2f3</color>
     <style name="Theme.NousCompanion" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#eef2f3</item>
+        <item name="android:windowBackground">@color/ground</item>
         <item name="android:colorAccent">#12304f</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

@@ -42,7 +42,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-enum class ButtonKind { Default, Primary, Borderless, Danger }
+/** [Chosen] is the one of several that holds: a tab, a filter, a chip. It is quiet, so that only the main action is filled. */
+enum class ButtonKind { Default, Primary, Borderless, Danger, Chosen }
 
 /**
  * The ink a button asks its label to use. The catalog `Text` renderer paints
@@ -106,17 +107,22 @@ fun NousButton(
             ButtonKind.Primary -> if (active) t.accentDim else t.accent
             ButtonKind.Default -> if (active) t.surfaceHover else t.surface
             ButtonKind.Danger -> if (active) t.critTint.copy(alpha = 0.7f) else t.critTint
+            ButtonKind.Chosen -> t.mine
             ButtonKind.Borderless -> if (active) t.surfaceHover else Color.Transparent
         },
         label = "press-fill",
     )
     val ink = when (kind) {
         ButtonKind.Primary -> t.onAccent
-        ButtonKind.Default -> t.text
+        ButtonKind.Default, ButtonKind.Chosen -> t.text
         ButtonKind.Danger -> t.crit
         ButtonKind.Borderless -> if (active) t.text else t.soft
     }
-    val border = if (kind == ButtonKind.Default) BorderStroke(1.dp, if (active) t.accent else t.ctl) else null
+    val border = when (kind) {
+        ButtonKind.Default -> BorderStroke(1.dp, if (active) t.accent else t.ctl)
+        ButtonKind.Chosen -> BorderStroke(1.dp, t.accent)   // the ground alone is too close to that of the others
+        else -> null
+    }
     CompositionLocalProvider(LocalRippleConfiguration provides pressLook(pressed = on)) {
         Button(
             onClick = press::end,

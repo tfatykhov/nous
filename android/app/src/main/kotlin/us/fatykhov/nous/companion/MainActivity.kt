@@ -1,12 +1,14 @@
 package us.fatykhov.nous.companion
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,13 +21,25 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // The navy bar lies under the status bar by day and in the dark, so its icons are always light. Below, they follow the page.
-        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
+        drawToTheEdges()
         // A rebuilt screen shows what was open. The intent is still the one that started the app and may name another card.
         // A video of another site is asked for only after a press, so neither a new screen nor a rebuilt one goes on with it.
         (application as NousApp).graph.run { watching = null; if (savedInstanceState == null) takeShared(this, intent) }
         route = if (savedInstanceState == null) routeFor(intent, Route.Inbox) else routeOf(savedInstanceState.getString("route"), savedInstanceState.getString("from"))
-        setContent { CompanionApp((application as NousApp).graph, route) { route = it } }
+        val graph = (application as NousApp).graph
+        setContent {
+            LaunchedEffect(graph.settings.appearance) { drawToTheEdges() }
+            CompanionApp(graph, route) { route = it }
+        }
     }
+
+    /** Asked again by itself when the device turns dark or light, and by us after a choice in Settings. The two colours, the library's own, show only before Android 10. */
+    private fun drawToTheEdges() = enableEdgeToEdge(
+        statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        navigationBarStyle = SystemBarStyle.auto(Color.argb(0xe6, 0xff, 0xff, 0xff), Color.argb(0x80, 0x1b, 0x1b, 0x1b)) { device ->
+            (application as NousApp).graph.settings.appearance.dark ?: (device.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+        },
+    )
 
     /** Registers for push on every return. The permission dialog is an activity of its own, so its answer reaches Nous here. */
     override fun onResume() {
