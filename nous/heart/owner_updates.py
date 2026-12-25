@@ -144,9 +144,10 @@ class OwnerUpdates:
         return update_id, from_chat
 
     async def record(
-        self, key: str, source: str, title: str, body: str, *, kind: str = "report", session_id: str | None = None
-    ) -> bool:
-        """True on either a durable insert or an existing row. A storage outage leaves Telegram untouched."""
+        self, key: str, source: str, title: str, body: str, *, kind: str = "report", session_id: str | None = None,
+        distinguish_existing: bool = False,
+    ) -> bool | None:
+        """True for durable storage. With distinguish_existing, return None for a row already present."""
         if not self.settings.companion_chat_enabled:
             return False
         try:
@@ -158,6 +159,8 @@ class OwnerUpdates:
             return False
         if update_id is not None:
             self._committed(update_id, from_chat)
+        elif distinguish_existing:
+            return None  # already durable, do not repeat a notification
         return True
 
     async def report(self, s, agent_id, row_id, channel, intention_id, title, body):

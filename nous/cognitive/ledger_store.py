@@ -753,6 +753,10 @@ class LedgerStore:
         if status not in _TERMINAL:
             raise ValueError(f"cannot close a ledger row as {status!r}")
         # Harness notes (output_of None) are not tool output: never in output_text.
+        if output_of == "read_email":
+            from nous.api.tool_record import mail_preview
+
+            result_summary = mail_preview(result_summary)
         result_summary = diagnostic_copy(result_summary)
         store_output = self._detail and output_of is not None and bool(result_summary)
         values: dict[str, Any] = {
@@ -945,7 +949,8 @@ class LedgerStore:
             side_effect = classify_side_effect(tool_name, tool_input)
             if side_effect == "none":
                 return None
-            tool_input = diagnostic_copy(tool_input)
+            private = tool_name == "read_email" or context.mail.opened or context.mail.allowed is not None
+            tool_input = {} if private else diagnostic_copy(tool_input)
             result_summary = diagnostic_copy(result_summary)
             row = ExecutionLedgerEntry(
                 id=entry_id,

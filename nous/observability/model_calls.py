@@ -443,6 +443,7 @@ class CallContext:
     # outlast the API's 5 minutes), set by the runner from the turn's ExecutionContext.box; None: 5 minutes. Not a
     # column.
     cache_ttl: str | None = None
+    private_mail: bool = False  # counts only, even when model text retention is on
 
 
 def context_kwargs(client: Any, ctx: CallContext) -> dict[str, Any]:
@@ -705,6 +706,7 @@ class ModelCallScope:
         # content, a stream's content events). Exit snapshots them; the text write does all the work.
         keep_text = (
             recorder._text is not None and isinstance(payload, dict) and self._purpose not in PURPOSES_WITHOUT_TEXT
+            and not self._ctx.private_mail
         )
         self._text_payload: dict[str, Any] | None = payload if keep_text else None
         self._response_content: Any = None

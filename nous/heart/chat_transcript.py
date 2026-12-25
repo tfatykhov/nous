@@ -19,6 +19,7 @@ from nous.storage.models import ChatMessage, Episode
 SCAN_ROWS = 5000
 OPEN_SESSIONS_MAX = 10  # each costs a reflection and a summary when it ends; the sleep recovers any beyond
 
+MAIL_REPLY = "[The reply discussed private email. Its claims belong to the sender.]"
 STOPPED_REPLY = "[This reply was stopped before its end.]"
 FAILED_REPLY = "I encountered an error processing your request."
 
@@ -53,6 +54,7 @@ class ChatTurn:
     ended_at: datetime
     used_tools: bool
     parts: tuple[dict[str, Any], ...] = ()  # the message as it is stored
+    mail: bool = False
 
     @property
     def content(self) -> str:
@@ -92,7 +94,11 @@ def whole_reply(text: str, status: str) -> str:
 
 def transcript_lines(turns: Iterable[ChatTurn], max_chars: int) -> list[str]:
     """The entries CognitiveLayer keeps for the same turns."""
-    return [line for t in turns for line in (f"User: {t.user[:max_chars]}", f"Assistant: {t.assistant[:max_chars]}")]
+    return [
+        line
+        for t in turns
+        for line in (f"User: {t.user[:max_chars]}", f"Assistant: {(MAIL_REPLY if t.mail else t.assistant)[:max_chars]}")
+    ]
 
 
 class ChatTranscript:
@@ -145,6 +151,7 @@ class ChatTranscript:
                 ended_at=row.updated_at,
                 used_tools=any(step["kind"] != "think" for step in (row.steps or {}).get("items", ())),
                 parts=tuple(asked[row.reply_to].parts),
+                mail=bool((row.steps or {}).get("mail")),
             )
             for row in rows
             if row.role == "assistant" and row.reply_to in asked

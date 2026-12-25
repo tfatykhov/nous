@@ -9,7 +9,6 @@ DriveCheck — Google Drive monitoring with significance scoring + cross-referen
 from __future__ import annotations
 
 import asyncio
-import imaplib
 import logging
 import re
 from collections.abc import Callable
@@ -23,6 +22,7 @@ from nous.heart import Heart
 from nous.heart.result_memory import CHUNK_MARKER
 from nous.heart.result_memory import HEADER as SUBTASK_RESULT_HEADER
 from nous.heart.schemas import EpisodeOutcome
+from nous.heartbeat.mail import MailReview, mark_seen, unseen
 from nous.heartbeat.pending_filter import Ledger, PendingFilter, PendingFilterConfig
 from nous.heartbeat.registry import BaseCheck
 from nous.heartbeat.schemas import CheckResult, Finding, TunableParam
@@ -704,10 +704,15 @@ class EmailCheck(BaseCheck):
         settings: Settings,
         llm_callable: Callable[..., Any] | None = None,
         budget_check: Callable[[], bool] | None = None,
+        review: MailReview | None = None,
     ) -> None:
         super().__init__()
         self.interval = settings.heartbeat_email_interval
-        self._host = settings.heartbeat_email_imap_host
+        self._settings = settings
+        self._review = review
+        self._running = asyncio.Lock()
+        if review:
+            self.timeout = 180
         self._user = settings.email_user
         self._password = settings.email_password
         self._seen_ids: dict[str, datetime] = {}
@@ -728,44 +733,48 @@ class EmailCheck(BaseCheck):
         if not self._user or not self._password:
             return CheckResult()
 
-        self._prune_seen()
+        if self._running.locked():
+            return CheckResult(skipped=True)
+        async with self._running:
+            self._prune_seen()
+            waiting = await self._review.waiting() if self._review else set()
+            try:
+                messages = await asyncio.to_thread(self._fetch_unseen, waiting)
+            except Exception:
+                raise RuntimeError("Mailbox header check failed.") from None
+            if self._review:
+                await self._review.process([m for m in messages if m.known])
+            findings = []
+            for m in messages:
+                if m.known or m.id in self._seen_ids:
+                    continue
+                urgency = await self._classify_email(m.subject, m.sender)
+                findings.append(Finding(
+                    source="email", summary=f"New email from {m.sender}: {m.subject[:80]}",
+                    urgency=urgency, needs_action=True,
+                    raw_data={"message_id": m.id, "subject": m.subject, "sender": m.sender},
+                ))
+            if not self._review:
+                self._seen_ids.update({m.id: datetime.now(UTC) for m in messages})
+            return CheckResult(has_updates=bool(findings), findings=findings)
 
-        try:
-            messages = await asyncio.to_thread(self._fetch_unseen)
-        except Exception:
-            logger.warning("EmailCheck: IMAP fetch failed", exc_info=True)
-            raise
+    async def acknowledged(self, findings):
+        """Ordinary messages are acknowledged only after the tick handed their findings to triage."""
+        from nous.heartbeat.mail import Envelope
 
-        new_count = sum(1 for mid, _, _ in messages if mid not in self._seen_ids)
-        logger.info(
-            "EmailCheck: fetched %d unseen, %d new (seen cache: %d)",
-            len(messages),
-            new_count,
-            len(self._seen_ids),
-        )
-
-        findings: list[Finding] = []
-        for msg_id, subject, sender in messages:
-            if msg_id in self._seen_ids:
-                continue
-            self._seen_ids[msg_id] = datetime.now(UTC)
-
-            urgency = await self._classify_email(subject, sender)
-            logger.info("EmailCheck: new email [%s] from %s — %s", urgency, sender, subject[:60])
-            findings.append(
-                Finding(
-                    source="email",
-                    summary=f"New email from {sender}: {subject[:80]}",
-                    urgency=urgency,
-                    needs_action=True,
-                    raw_data={"message_id": msg_id, "subject": subject, "sender": sender},
-                )
-            )
-
-        return CheckResult(
-            has_updates=bool(findings),
-            findings=findings,
-        )
+        messages = []
+        for f in findings:
+            if f.check_name == self.name and f.source == "email":
+                mid = f.raw_data["message_id"]
+                messages.append(Envelope(str(int(mid[:10])), mid[10:], "", ""))
+        if messages:
+            try:
+                async with asyncio.timeout(20):
+                    await asyncio.to_thread(mark_seen, self._settings, messages)
+            except Exception:
+                logger.warning("Could not acknowledge mailbox findings")
+                return
+            self._seen_ids.update({m.id: datetime.now(UTC) for m in messages})
 
     async def _classify_email(self, subject: str, sender: str, body_preview: str = "") -> str:
         """Tiered email classification: reputation -> LLM -> keywords.
@@ -866,41 +875,8 @@ class EmailCheck(BaseCheck):
             return "low"
         return "normal"
 
-    def _fetch_unseen(self) -> list[tuple[str, str, str]]:
-        """Synchronous IMAP fetch — runs in thread."""
-        messages: list[tuple[str, str, str]] = []
-        mail = imaplib.IMAP4_SSL(self._host)
-        try:
-            mail.login(self._user, self._password)
-            mail.select("INBOX")
-            _status, data = mail.search(None, "UNSEEN")
-            if not data or not data[0]:
-                return messages
-
-            msg_ids = data[0].split()[-5:]  # Last 5 unseen
-            for mid in msg_ids:
-                _status, msg_data = mail.fetch(mid, "(BODY[HEADER.FIELDS (SUBJECT FROM MESSAGE-ID)])")
-                if msg_data and msg_data[0] and isinstance(msg_data[0], tuple):
-                    raw = msg_data[0][1]
-                    if isinstance(raw, bytes):
-                        raw = raw.decode("utf-8", errors="replace")
-                    subject = ""
-                    sender = ""
-                    msg_uid = mid.decode() if isinstance(mid, bytes) else str(mid)
-                    for line in raw.split("\r\n"):
-                        if line.lower().startswith("subject:"):
-                            subject = line[8:].strip()
-                        elif line.lower().startswith("from:"):
-                            sender = line[5:].strip()
-                        elif line.lower().startswith("message-id:"):
-                            msg_uid = line[11:].strip()
-                    messages.append((msg_uid, subject, sender))
-        finally:
-            try:
-                mail.logout()
-            except Exception:
-                pass
-        return messages
+    def _fetch_unseen(self, waiting=()):
+        return unseen(self._settings, waiting)
 
     def _prune_seen(self) -> None:
         """Remove seen IDs older than 24 hours."""

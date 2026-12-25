@@ -106,6 +106,7 @@ async def test_all_tables_exist(db):
         # F118 the owner's settings of the second judge, its key sealed (migration 122)
         ("nous_system", "judge_second_settings"),
         ("nous_system", "read_aloud"),
+        ("nous_system", "mail_receipts"),
         # F119 per-entity profiles, one row per agent and entity key (migration 123)
         ("nous_system", "entity_profile"),
         # F120 tool loading, watch only: what a watched model call would have left out (migration 124)

@@ -117,6 +117,18 @@ class ChatDelivery:
     picture: Callable[[str], Awaitable[bool]] | None = field(default=None, repr=False, compare=False)
 
 
+@dataclass
+class MailTurn:
+    """Per-turn. A heartbeat can open only the messages the check selected."""
+
+    allowed: frozenset[str] | None = None
+    opened: bool = False
+    sources: dict[str, tuple[str, str, str]] = field(default_factory=dict, repr=False)
+    notes: dict[str, str] = field(default_factory=dict)
+    unknown: bool = False
+    offsets: dict[str, int | None] = field(default_factory=dict)
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionContext:
     """Immutable description of the harness path running a turn."""
@@ -182,6 +194,7 @@ class ExecutionContext:
     # A coordinator's turn whose goal has given a member that can go online a task: what it reads can come from outside,
     # and so can what it stores (tools.py marks its memory writes). A mark (OutsideMark) can be set during the turn.
     outside: bool | OutsideMark = False
+    mail: MailTurn = field(default_factory=MailTurn, compare=False, repr=False)
     # The first task of a team's session (team_task.PLANNING_KEY on the row): it runs no model and has no task stamp.
     team_planning: bool = False
     # An online team task's run given out while the owner let online members share a folder (team_task.SHARED_OUT_KEY).
@@ -226,7 +239,8 @@ class ExecutionContext:
     def writes_no_memory(self) -> bool:
         """A turn of a team: nothing is stored from it by itself (facts, episodes, chunks, procedures, decisions,
         censors). A coordinator's own memory tools still write."""
-        return self.coordinator or self.team_task is not None or self.team_planning or self.solo_box is not None
+        return (self.coordinator or self.team_task is not None or self.team_planning or self.solo_box is not None
+                or self.mail.allowed is not None)
 
     @property
     def one_folder(self) -> bool:

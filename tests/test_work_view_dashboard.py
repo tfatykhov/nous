@@ -393,6 +393,7 @@ def test_lanes_are_the_mockup_map():
         "resolve_decisions": "memory",
         "get_procedure": "memory",
         "db_query": "live",
+        "read_email": "live",
         "list_decisions": "live",
         "list_tasks": "live",
         "dag_manage": "live",

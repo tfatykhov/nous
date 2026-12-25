@@ -99,6 +99,7 @@ PROMPT_TOOLS: frozenset[str] = frozenset(
         "get_procedure",
         "learn_fact",
         "list_tasks",
+        "read_email",
         "read_file",
         "read_goal_file",
         "recall_deep",

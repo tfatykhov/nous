@@ -33,6 +33,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from nous.heartbeat.checks import EmailCheck, HealthCheck, SelfInitiatedCheck
+from nous.heartbeat.mail import Envelope
 from nous.heartbeat.registry import BaseCheck, CheckRegistry
 from nous.heartbeat.schemas import CheckResult, Finding, HeartbeatResult
 
@@ -881,7 +882,7 @@ class TestEmailCheck:
     async def test_deduplicates_seen_ids(self):
         """57. EmailCheck deduplicates messages by message ID."""
         check = self._make_check()
-        messages = [("msg-1", "Hello", "alice@co.com")]
+        messages = [Envelope("1", "1", "Hello", "alice@co.com")]
 
         with patch.object(check, "_fetch_unseen", return_value=messages):
             result1 = await asyncio.to_thread(check._fetch_unseen)
@@ -912,8 +913,8 @@ class TestEmailCheck:
         """59. EmailCheck processes IMAP results into findings."""
         check = self._make_check()
         fake_messages = [
-            ("msg-100", "Urgent: deploy broken", "ops@co.com"),
-            ("msg-101", "Weekly sync notes", "team@co.com"),
+            Envelope("1", "100", "Urgent: deploy broken", "ops@co.com"),
+            Envelope("1", "101", "Weekly sync notes", "team@co.com"),
         ]
 
         async def _fake_to_thread(fn, *args, **kwargs):

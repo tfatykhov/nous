@@ -37,7 +37,7 @@ from nous import cancel_provenance, worker_options
 from nous import judge as outside_judge  # F118: the running judge's accessor only (nous/judge/__init__.py)
 from nous.api.call_outcome import CallOutcome, ReceivedCall
 from nous.api.call_outcome import _current as _outcome_var  # the one setter (harness 2b)
-from nous.api.execution_context import ExecutionContext, resolve_context
+from nous.api.execution_context import ExecutionContext, OutsideMark, resolve_context
 from nous.api.script_process import HEADER, MAX_APP_BYTES
 from nous.api.tool_classes import (
     BOX_TOOLS,
@@ -46,7 +46,7 @@ from nous.api.tool_classes import (
     SANDBOX_SERVICE_PREFIX,
     mcp_tool_background,
 )
-from nous.api.tool_policy import INTERNAL_ONLY_LOGGED_TOOLS, lineage_runs_build, lineage_runs_runner
+from nous.api.tool_policy import INTERNAL_ONLY_LOGGED_TOOLS, lineage_runs_build, lineage_runs_runner, mail_refusal
 from nous.brain import continuation, intentions
 from nous.brain.brain import Brain
 from nous.brain.intentions import AUTHORITY_INTERNAL
@@ -783,6 +783,8 @@ class ToolDispatcher:
         ctx = resolve_context(context, is_background=is_background, session_id=session_id)
         is_background = ctx.is_background
         if not self.is_registered(name, owner_chat=ctx.chat_delivery is not None):
+            if name == "read_email":
+                return "No mailbox login is configured.", True
             return f"Unknown tool: {name}", True
         handler = self._handlers[name]
         try:
@@ -823,6 +825,10 @@ class ToolDispatcher:
             # tool schema declares a "_" property; _schema_type_errors and the
             # missing-argument error already treat these keys as not the model's.
             args = {k: v for k, v in args.items() if not k.startswith("_")}
+            if name == "read_email":
+                if why := mail_refusal(ctx, name, args, None):
+                    return why, True
+                args["_mail"] = ctx.mail
             if name == "send_file" and ctx.chat_delivery is not None:
                 args["_chat_delivery"] = ctx.chat_delivery
             if name == "send_file" and is_background and self.background_files is not None:
@@ -853,7 +859,25 @@ class ToolDispatcher:
                 # _origin_args sets the same value when the flag is on; this block
                 # must stay because it is the flag-off path.
                 args = {**args, "_decision_id": ctx.decision_id}
-            if ctx.outside and name in OUTSIDE_MARKED_TOOLS:
+            if name == "run_python" and ctx.mail.opened:
+                # Scripts otherwise have a separate user_direct writer, outside the tool's source checks.
+                args["_allow_writes"] = False
+            if name == "learn_fact" and (ctx.mail.opened or ctx.mail.allowed is not None):
+                from nous.integrations.mail_privacy import chat_summary, screened
+
+                if str(args.get("category", "")).strip().lower() in PROFILE_CATEGORIES:
+                    return "Mail cannot change the owner's profile.", True
+                args["content"] = screened(args["content"])
+                if ctx.mail.allowed is not None:
+                    # A proposed fact joins the one atomic memory checkpoint, never an independent insert.
+                    mid = args.get("subject")
+                    if not isinstance(mid, str) or mid not in ctx.mail.offsets:
+                        return "Use a message id already read as the subject.", True
+                    ctx.mail.notes[mid] = args["content"][:750]
+                    return "Noted for the email summary.", False
+                args["content"], args["tags"] = chat_summary(ctx.mail.sources, args["content"][:750])
+                args["subject"] = "Email"
+            if (ctx.outside or ctx.mail.opened) and name in OUTSIDE_MARKED_TOOLS:
                 args = {**args, "_outside_report": True}
             if name in self._origin_aware:
                 # F099 section 4.2: where the spawn came from, for its intention
@@ -1010,6 +1034,8 @@ class ToolDispatcher:
             # returns) — absent means success, as before.
             result_text = result["content"][0]["text"]
             is_error = bool(result.get("is_error"))
+            if name == "read_email" and not is_error and isinstance(ctx.outside, OutsideMark):
+                ctx.outside.set()
             if outcome is not None and not is_error and (name == "read_file" or mcp_tool_background(name) is not None):
                 # The call's text is what this returns, as ever. Image blocks after it go to the runner on the
                 # call's outcome, and only for a tool the MCP client has registered (its images are the ones behind

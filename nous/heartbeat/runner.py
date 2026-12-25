@@ -929,7 +929,15 @@ class HeartbeatRunner:
             )
             try:
                 logger.info("Heartbeat triage starting for %d findings", len(all_findings))
-                await self._triage(all_findings)
+                # Acknowledge the check's input even when routing suppresses every finding.
+                # A failed triage skips the acknowledgement, including a failed cognitive turn.
+                await self._triage(list(all_findings))
+                if "email" in successful_checks:
+                    from nous.heartbeat.checks import EmailCheck
+
+                    check = self._registry.get_check("email")
+                    if isinstance(check, EmailCheck):
+                        await check.acknowledged(all_findings)
                 logger.info("Heartbeat triage completed")
             except Exception:
                 logger.exception("Heartbeat triage crashed")
@@ -1219,14 +1227,11 @@ class HeartbeatRunner:
                         caused_by=_parent.event_id if _parent else None,
                     )
                 )
-        except Exception:
-            logger.exception("Heartbeat cognitive triage failed")
-
-        # End the session
-        try:
-            await triage_runner.end_conversation(session_id)
-        except Exception:
-            pass
+        finally:
+            try:
+                await triage_runner.end_conversation(session_id)
+            except Exception:
+                pass
 
         return result
 
@@ -1444,11 +1449,17 @@ class HeartbeatRunner:
         """Send Telegram notification if configured (direct httpx POST). Returns what is known about the send
         (F111 PR B1, ``SendResult``): the overdue watcher needs it; other callers ignore it."""
         stored = False
+        mail = bool(source_key and source_key.startswith("mail:"))
         if getattr(self, "_updates", None):
             source = "Promise" if source_key and source_key.startswith("promise:") else "Check"
             if source == "Promise":
                 title = "Overdue promises"
-            stored = await self._updates.record(source_key or check_key(text), source, title, text, kind=kind)
+            stored = await self._updates.record(
+                source_key or check_key(text), source, title, text, kind=kind,
+                **({"distinguish_existing": True} if mail else {}),
+            )
+            if mail and stored is None:
+                return SendResult.SENT
             if stored and mute_telegram(self._settings, kind):
                 return SendResult.SENT
         token = self._settings.telegram_bot_token
@@ -1477,8 +1488,10 @@ class HeartbeatRunner:
             result = result_for_status(status)
             if result is SendResult.NOT_SENT:
                 logger.warning("Heartbeat Telegram notification rejected: HTTP %s", status)
-            return result
+            return SendResult.SENT if stored and mail else result
         except Exception as exc:
+            if stored and mail:
+                return SendResult.SENT
             logger.warning("Heartbeat Telegram notification failed")
             return result_for_exception(exc)
 

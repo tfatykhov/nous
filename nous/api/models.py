@@ -32,6 +32,7 @@ class Message:
     content: str | list[dict[str, Any]]  # str for text-only, list for multimodal
     attachments: list[Attachment] | None = None  # metadata only (no base64 post-compaction)
     text_content: str = ""  # plain-text portion (episodes/search/cognitive layer)
+    mail: bool = False
 
 
 @dataclass
