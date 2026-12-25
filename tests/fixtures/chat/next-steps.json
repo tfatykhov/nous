@@ -13,7 +13,9 @@
     {"text": "Done.\n[[ne", "shown": "Done.", "steps": []},
     {"text": "Done.\n[[next: Whole]]\n[[next: Cut", "shown": "Done.", "steps": ["Whole"]},
     {"text": "Done.\n[[next: One [[next: Two]] ]]", "shown": "Done.", "steps": []},
-    {"text": "Done.\n[[next: This step has more than forty characters in it]]", "shown": "Done.", "steps": []},
+    {"text": "Done.\n[[next: Search for this year's PostgreSQL releases]]", "shown": "Done.", "steps": ["Search for this year's PostgreSQL releases"]},
+    {"text": "Done.\n[[next: Compare every plan of the garden in one table and keep it on]]", "shown": "Done.", "steps": ["Compare every plan of the garden in one table and keep it on"]},
+    {"text": "Done.\n[[next: Compare every plan of the garden in one table and keep it one]]", "shown": "Done.", "steps": []},
     {"text": "Done.\n[[next: Open example.com]]\n[[next: /new]]\n[[next: 42]]\n[[next: ]]", "shown": "Done.", "steps": []},
     {"text": "Done.\n[[next: Write to a@example.com]]\n[[next: Open https://example.com]]", "shown": "Done.", "steps": []},
 

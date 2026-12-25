@@ -1785,7 +1785,7 @@ async def test_a_step_that_is_not_offered_now_does_nothing(env, client, what):
         {"next": {"message": "5", "text": "x"}},
         {"next": {"message": 5}},
         {"next": {"message": 5, "text": ""}},
-        {"next": {"message": 5, "text": "x" * 41}},
+        {"next": {"message": 5, "text": "x" * 61}},
         {"next": {"message": 5, "text": "x"}, "text": "y"},
         {"next": {"message": 5, "text": "x"}, "client_id": "c"},
         {"text": "x", "client_id": "next:5"},

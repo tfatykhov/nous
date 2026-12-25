@@ -11,7 +11,7 @@ import re
 import unicodedata
 
 STEPS_MAX = 2
-STEP_MAX_CHARS = 40
+STEP_MAX_CHARS = 60  # Nous is asked for 40 (runner.py), and sometimes writes a few more
 
 _MARK = re.compile(r" {0,3}\[\[next:(.*)\]\][ \t\r]*", re.IGNORECASE)
 _CUT_MARK = re.compile(r" {0,3}\[\[(?:n(?:e(?:x(?:t(?::(?:(?!\]\]).)*)?)?)?)?)?", re.IGNORECASE)

@@ -235,8 +235,9 @@ the text part's `answer` as the label. This also supersedes local expiry.
 ## Next steps
 
 A finished reply can offer up to two things to say next, in its own language: "Set a monitor for new updates". With
-`next=1` every message carries `next`, a list of up to two texts of at most 40 characters; it is empty for most replies,
-for one that asks a quick question and for one that did not finish. Draw each text as it is, never as Markdown.
+`next=1` every message carries `next`, a list of up to two texts of at most 60 characters (let a button wrap); it is
+empty for most replies, for one that asks a quick question and for one that did not finish. Draw each text as it is,
+never as Markdown.
 
 Show the steps as buttons under the newest reply only: its `status` is `done`, no message, result link or New chat
 marker is newer, nothing is being sent, and the reply shows no open card that waits for a yes. Never show them in an
