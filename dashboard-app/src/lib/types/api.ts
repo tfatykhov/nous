@@ -1050,6 +1050,7 @@ export interface DailyDecisionPoint {
 }
 
 export interface CalibrationData {
+  model_stats?: Record<string, { count: number; accuracy: number | null; brier_score: number | null }>;
   calibration_curve: CalibrationCurvePoint[];
   confidence_histogram: ConfidenceHistogramBucket[];
   /** category → { outcome → count } */

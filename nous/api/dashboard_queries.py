@@ -582,6 +582,8 @@ async def get_calibration_data(session: AsyncSession, agent_id: str, decisions_m
     """Return calibration curve, histograms, and history for dashboard. With the owner's switch
     ``outside_judge_decisions_mode`` on (``decisions_mode``), every outcome here is the one ``brain.get_calibration``
     reads (``nous.brain.calibration.outside_outcome_sql``), so the two agree."""
+    from nous.brain.calibration import model_stats
+
     decisions = "brain.decisions"
     if decisions_mode == "on":
         from nous.brain.calibration import outside_outcome_sql
@@ -756,6 +758,7 @@ async def get_calibration_data(session: AsyncSession, agent_id: str, decisions_m
         "calibration_curve": calibration_curve,
         "confidence_histogram": confidence_histogram,
         "outcome_by_category": outcome_by_category,
+        "model_stats": await model_stats(session, agent_id, decisions_mode),
         "outcome_by_stakes": outcome_by_stakes,
         "reason_type_stats": reason_stats,
         "brier_history": brier_history,

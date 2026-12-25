@@ -51,6 +51,70 @@ def outside_outcome() -> Any:
     return literal_column(outside_outcome_sql(Decision.__table__.fullname))
 
 
+def _scoring(agent_id: str, decisions_mode: str):
+    """Use the same outcomes and denominator in every calibration breakdown."""
+    outcome = Decision.outcome
+    if decisions_mode == "on":
+        outcome = outside_outcome()
+    # Outcome binary mapping for SQL
+    outcome_binary = case(
+        (outcome == "success", 1.0),
+        (outcome == "partial", 0.5),
+        else_=0.0,
+    )
+
+    # Directional accuracy: correct if confidence direction matches outcome
+    is_correct = case(
+        (
+            (Decision.confidence >= 0.5) & (outcome.in_(["success", "partial"])),
+            1.0,
+        ),
+        (
+            (Decision.confidence < 0.5) & (outcome == "failure"),
+            1.0,
+        ),
+        else_=0.0,
+    )
+
+    # Base filter: scorable decisions for this agent. Only the three
+    # prediction outcomes count toward calibration — 'noise' and
+    # 'superseded' are non-predictions (sweep artifact / replaced) and
+    # 'pending'/NULL are unresolved, so all are excluded from the
+    # Brier/ECE denominator (in_() drops NULL too).
+    # Exclude abandoned decisions (outcome='failure', confidence=0.0) which
+    # contribute (0.0 - 0.0)^2 = 0.0 to Brier score, artificially improving it
+    reviewed_filter = (
+        (Decision.agent_id == agent_id)
+        & (outcome.in_(GRADED_OUTCOMES))
+        & ~((Decision.outcome == "failure") & (Decision.confidence == 0.0))
+    )
+
+    return outcome, outcome_binary, is_correct, reviewed_filter
+
+
+async def model_stats(session: AsyncSession, agent_id: str, decisions_mode: str) -> dict:
+    _, outcome_binary, correct, reviewed = _scoring(agent_id, decisions_mode)
+    rows = await session.execute(
+        select(
+            Decision.model,
+            func.count().label("count"),
+            func.avg(correct).label("accuracy"),
+            func.avg(func.power(Decision.confidence - outcome_binary, 2)).label("brier_score"),
+        )
+        .where(reviewed)
+        .group_by(Decision.model)
+        .order_by(func.count().desc(), Decision.model)
+    )
+    return {
+        row.model or "Not recorded": {
+            "count": row.count,
+            "accuracy": float(row.accuracy) if row.count >= 20 else None,
+            "brier_score": float(row.brier_score) if row.count >= 20 else None,
+        }
+        for row in rows
+    }
+
+
 class CalibrationEngine:
     """Compute calibration metrics from Postgres data. ``settings`` (optional) is read at each compute, so the owner's
     switch ``outside_judge_decisions_mode`` applies at once."""
@@ -70,41 +134,8 @@ class CalibrationEngine:
         4. Per-category breakdown = {category: {count, accuracy, brier_score}}
         5. Per-reason-type breakdown = {type: {count, brier_score}}
         """
-        outcome = Decision.outcome
-        if getattr(self._settings, "outside_judge_decisions_mode", "off") == "on":
-            outcome = outside_outcome()
-        # Outcome binary mapping for SQL
-        outcome_binary = case(
-            (outcome == "success", 1.0),
-            (outcome == "partial", 0.5),
-            else_=0.0,
-        )
-
-        # Directional accuracy: correct if confidence direction matches outcome
-        is_correct = case(
-            (
-                (Decision.confidence >= 0.5) & (outcome.in_(["success", "partial"])),
-                1.0,
-            ),
-            (
-                (Decision.confidence < 0.5) & (outcome == "failure"),
-                1.0,
-            ),
-            else_=0.0,
-        )
-
-        # Base filter: scorable decisions for this agent. Only the three
-        # prediction outcomes count toward calibration — 'noise' and
-        # 'superseded' are non-predictions (sweep artifact / replaced) and
-        # 'pending'/NULL are unresolved, so all are excluded from the
-        # Brier/ECE denominator (in_() drops NULL too).
-        # Exclude abandoned decisions (outcome='failure', confidence=0.0) which
-        # contribute (0.0 - 0.0)^2 = 0.0 to Brier score, artificially improving it
-        reviewed_filter = (
-            (Decision.agent_id == agent_id)
-            & (outcome.in_(GRADED_OUTCOMES))
-            & ~((Decision.outcome == "failure") & (Decision.confidence == 0.0))
-        )
+        mode = getattr(self._settings, "outside_judge_decisions_mode", "off")
+        outcome, outcome_binary, is_correct, reviewed_filter = _scoring(agent_id, mode)
 
         # --- Total and reviewed counts ---
         # Exclude abandoned decisions (outcome='failure', confidence=0.0) from
@@ -202,5 +233,6 @@ class CalibrationEngine:
             confidence_mean=(float(stats.confidence_mean) if stats.confidence_mean is not None else None),
             confidence_stddev=(float(stats.confidence_stddev) if stats.confidence_stddev is not None else None),
             category_stats=category_stats,
+            model_stats=await model_stats(session, agent_id, mode),
             reason_type_stats=reason_type_stats,
         )

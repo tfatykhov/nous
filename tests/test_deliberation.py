@@ -61,8 +61,11 @@ async def test_start_creates_decision(delib, brain, session):
         session=session,
     )
 
+    from nous.storage.models import Decision
+
     assert decision_id is not None
     assert isinstance(decision_id, str)
+    assert (await session.get(Decision, uuid.UUID(decision_id))).model is None
 
     # Verify the decision was created in Brain
     detail = await brain.get(uuid.UUID(decision_id), session=session)
@@ -127,7 +130,11 @@ async def test_finalize_updates_decision(delib, brain, session):
         confidence=0.8,
         context="After evaluating all options",
         session=session,
+        model="selected-model",
     )
+    from nous.storage.models import Decision
+
+    assert (await session.get(Decision, uuid.UUID(decision_id))).model == "selected-model"
 
     detail = await brain.get(uuid.UUID(decision_id), session=session)
     assert "Final:" in detail.description or "PostgreSQL" in detail.description

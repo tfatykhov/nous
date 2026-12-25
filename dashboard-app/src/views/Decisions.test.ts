@@ -106,6 +106,18 @@ describe('Decisions: the view', () => {
     expect(document.querySelector('.indicator-word')?.textContent).toBe(word);
   });
 
+  it('shows model scores and keeps small groups unscored', async () => {
+    body = { ...DATA, model_stats: {
+      'Example model': { count: 20, accuracy: 0.85, brier_score: 0.128 },
+      'Not recorded': { count: 19, accuracy: null, brier_score: null },
+    } };
+    render(Decisions);
+    const table = await screen.findByRole('table', { name: 'Calibration by model' });
+    const rows = table.querySelectorAll<HTMLTableRowElement>('tbody tr');
+    expect(Array.from(rows[0].cells, c => c.textContent)).toEqual(['Example model', '20', '85.0%', '0.128']);
+    expect(Array.from(rows[1].cells, c => c.textContent)).toEqual(['Not recorded', '19', 'Too few to judge']);
+  });
+
   it('with no Brier history the indicator is neutral and says nothing', async () => {
     body = { ...DATA, brier_history: [] };
     render(Decisions);

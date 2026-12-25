@@ -54,6 +54,7 @@ from nous.api.execution_context import (
     ExecutionContext,
     MailTurn,
     OutsideMark,
+    TurnModel,
     is_background_session,
     resolve_context,
 )
@@ -2359,6 +2360,7 @@ class AgentRunner:
             dag_id=ctx.dag_id,
             trace_id=trace_id,
             cache_ttl="1h" if ctx.box is not None else None,
+            turn_model=ctx.turn_model if purpose != "compaction" else None,
             private_mail=ctx.mail.allowed is not None,
         )
 
@@ -2368,7 +2370,7 @@ class AgentRunner:
         ActionGate takes no context, so it rides in the ``model_call_context`` fallback, which the gate's call reads
         in the same context. Wrap only the awaited check, never a ``yield``."""
         fields = {f.name: getattr(call_context, f.name) for f in dataclasses.fields(call_context)}
-        return model_call_context(**{**fields, "purpose": "action_gate"})
+        return model_call_context(**{**fields, "purpose": "action_gate", "turn_model": None})
 
     def _get_session_lock(self, session_id: str) -> asyncio.Lock:
         """Per-session lock for serializing run_turn / stream_chat against
@@ -2560,6 +2562,7 @@ class AgentRunner:
         """
         _agent_id = agent_id or self._settings.agent_id
         _ctx = resolve_context(context, is_background=is_background, session_id=session_id)
+        turn_model = TurnModel()
         if _ctx.kind == "interactive":
             _ctx = dataclasses.replace(_ctx, outside=OutsideMark(bool(_ctx.outside)), mail=MailTurn())
         is_background = _ctx.is_background
@@ -2886,6 +2889,7 @@ class AgentRunner:
                             dag_node_id=dag_node_id,
                             refuse_active=getattr(turn_context, "refuse_active", False),  # F078 R6
                             context=_ctx,  # harness Phase 1a
+                            turn_model=turn_model,
                             usage_out=usage_out,
                             **({"images_sent": len(first_images)} if first_images else {}),
                             # Passed only for a team's run, so every other call is as before.
@@ -2991,6 +2995,7 @@ class AgentRunner:
                 tool_results=tool_results,
                 error=error,
                 thinking_blocks=thinking_blocks,
+                model=turn_model.name,
             )
             if _ctx.mail.opened:
                 await self._mail_memory(_ctx, turn_result)
@@ -3704,6 +3709,8 @@ class AgentRunner:
                 "falling back to non-streaming call() — idle-connection drops may recur"
             )
 
+        if isinstance(call_context, CallContext) and call_context.turn_model is not None:
+            call_context.turn_model.name = payload["model"]
         failed: ApiResponse | None = None
         while True:
             if is_background and self._settings.api_background_streaming_enabled:
@@ -3740,6 +3747,8 @@ class AgentRunner:
         payload, call_context = self._build_api_payload_and_context(
             system_prompt, messages, tools, stream=True, call_context=call_context
         )
+        if isinstance(call_context, CallContext) and call_context.turn_model is not None:
+            call_context.turn_model.name = payload["model"]
         stream = self._api.stream(payload, **context_kwargs(self._api, call_context))
         try:
             async for event in stream:
@@ -4026,7 +4035,9 @@ class AgentRunner:
                                     # F108: the summary call is recorded with this turn, as compaction
                                     call_api=functools.partial(
                                         self._call_api,
-                                        call_context=dataclasses.replace(_stream_call_context, purpose="compaction"),
+                                        call_context=dataclasses.replace(
+                                            _stream_call_context, purpose="compaction", turn_model=None
+                                        ),
                                     ),
                                     cut_point=cut_point,
                                 )
@@ -5011,6 +5022,7 @@ class AgentRunner:
                     tool_results=all_tool_results,
                     error=error,
                     thinking_blocks=all_thinking_blocks,
+                    model=_ctx.turn_model.name,
                 )
                 if _ctx.mail.opened:
                     await self._mail_memory(_ctx, turn_result)
@@ -5601,6 +5613,7 @@ class AgentRunner:
         cap_evidence: team_task.CapEvidence | None = None,
         max_rounds: int | None = None,
         images_sent: int = 0,  # the images the turn's first message carries (run_turn's first_images)
+        turn_model: TurnModel | None = None,
     ) -> tuple[str, list[ToolResult], dict[str, int], list[str]]:
         """Run the tool use loop until completion or max_turns.
 
@@ -5624,6 +5637,8 @@ class AgentRunner:
             raise RuntimeError("No tool dispatcher set -- call set_dispatcher() first")
 
         ctx = resolve_context(context, is_background=is_background, session_id=session_id)
+        # A scheduled context may be reused. Each loop owns its model selection.
+        ctx = dataclasses.replace(ctx, turn_model=turn_model or TurnModel())
         is_background = ctx.is_background
 
         # F099: one helper builds the offered set for both loops (frame tools, the 012.2

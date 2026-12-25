@@ -58,6 +58,7 @@ class RecordInput(BaseModel):
     tags: list[str] = []
     reasons: list[ReasonInput] = []
     session_id: str | None = None
+    model: str | None = None
 
 
 class ReviewInput(BaseModel):
@@ -168,6 +169,7 @@ class CalibrationReport(BaseModel):
     accuracy: float | None = None
     confidence_mean: float | None = None
     confidence_stddev: float | None = None
+    model_stats: dict = {}
     category_stats: dict = {}  # {category: {count, accuracy, brier}}
     reason_type_stats: dict = {}  # {type: {count, brier}}
 

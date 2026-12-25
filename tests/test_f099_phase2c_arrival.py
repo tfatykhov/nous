@@ -486,6 +486,7 @@ async def test_the_arrival_records_one_brain_decision(runner_env):  # noqa: F811
     assert arrival.decision_record_id is not None
     async with env.db.session() as s:
         decision = await s.get(Decision, arrival.decision_record_id)
+    assert decision.model == env.settings.background_model
     assert decision.session_id == f"intent-{root.id}" and (decision.category, decision.stakes) == ("process", "low")
 
 

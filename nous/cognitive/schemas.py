@@ -281,6 +281,7 @@ class TurnResult(BaseModel):
     error: str | None = None
     duration_ms: int | None = None
     thinking_blocks: list[str] = Field(default_factory=list)
+    model: str | None = None
 
 
 class Assessment(BaseModel):

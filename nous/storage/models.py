@@ -200,6 +200,7 @@ class Decision(Base):
     context: Mapped[str | None] = mapped_column(Text)
     pattern: Mapped[str | None] = mapped_column(Text)
     confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    model: Mapped[str | None] = mapped_column(Text)
     # F058: pre-calibration confidence as recorded by the agent.
     # `confidence` (above) holds the calibrated value used by all gates;
     # `confidence_raw` preserves the original for calibration eval.
