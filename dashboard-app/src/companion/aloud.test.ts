@@ -132,6 +132,19 @@ describe('the voice', () => {
     expect(aloud.note).toEqual({ of: 5, text: 'Reading aloud did not work. Try again.' });
   });
 
+  it('does not leave Stop standing when the voice dies without a word, and gives each piece its own time', async () => {
+    vi.useFakeTimers();
+    void aloud.start(4, ['One.', 'Two.']);
+    await vi.advanceTimersByTimeAsync(50_000);
+    said[0].onend!();
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(aloud.id).toBe(4);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(aloud.id).toBe(0);
+    expect(speech.cancel).toHaveBeenCalledOnce();
+    expect(aloud.note).toEqual({ of: 4, text: 'Reading aloud did not work. Try again.' });
+  });
+
   it('cuts long texts at the ends of sentences, and a long sentence between words', () => {
     expect(pieces('It was 21.5 degrees. Fine.')).toEqual(['It was 21.5 degrees. Fine.']);
     const sentence = `The ${'word '.repeat(23)}end.`;

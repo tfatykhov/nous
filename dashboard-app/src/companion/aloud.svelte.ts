@@ -3,6 +3,7 @@
 
 const LONGEST = 160; // characters in one go, 14 seconds at most with a voice of Windows: some voices stop after about 15
 const VOICES_MS = 2000; // the list of voices is empty until the browser has read it
+const DEAD_MS = 60_000; // a voice that has died tells neither an end nor an error; one piece never takes this long
 
 const NO_VOICE = 'This device has no English voice installed.';
 const ANDROID = 'Read aloud works in the Nous app on this device.';
@@ -51,6 +52,7 @@ class Aloud {
   note = $state({ of: 0, text: '' });
 
   private run = 0; // a callback of an older reading changes nothing
+  private dead = 0;
   private saying: SpeechSynthesisUtterance | undefined; // held, or the browser can drop it before its end
 
   async start(id: number, texts: string[]): Promise<void> {
@@ -67,15 +69,18 @@ class Aloud {
     const queue = texts.flatMap(pieces);
     const next = () => {
       if (run !== this.run) return;
+      clearTimeout(this.dead);
       const words = queue.shift();
       if (words === undefined) return this.stop();
       const saying = new SpeechSynthesisUtterance(words);
       saying.voice = voice;
       saying.lang = voice.lang;
       saying.onend = next;
-      saying.onerror = () => {
+      const failed = () => {
         if (run === this.run) this.end(id, FAILED);
       };
+      saying.onerror = failed;
+      this.dead = window.setTimeout(failed, DEAD_MS);
       this.saying = saying;
       speech.speak(saying);
     };
@@ -84,6 +89,7 @@ class Aloud {
 
   stop(): void {
     this.run += 1;
+    clearTimeout(this.dead);
     this.note = { of: 0, text: '' };
     if (!this.id) return;
     this.id = 0;
