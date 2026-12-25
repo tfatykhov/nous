@@ -143,7 +143,7 @@ The web companion keeps its public path (Traefik + oauth2-proxy with Google sign
   - Debug builds allow cleartext through a debug-only network security config, for `http://10.0.2.2:8000` (emulator → local Nous).
   - The manifest declares `ACCESS_LOCAL_NETWORK` (enforced on Android 17+ at targetSdk 37). The Connect screen requests it before the first request when the base-URL host resolves to a private, link-local, CGNAT (`100.64/10`) or `.local` address. When Nous does not answer while it is denied, the screen adds: "Android also does not let the app use your local network yet: allow it in Android's settings for Nous." Whether Android classifies Tailscale's `100.x` addresses as local is on the device checklist (§10.6).
 - **Push is independent of the tunnel.** Nous calls FCM outbound; the phone receives through Google Play services.
-- **Limitation:** the app works only while the phone is on the tailnet. Pushes still arrive; tapping one shows "not connected" until Tailscale is up.
+- **Limitation:** the app works only while the phone is on the tailnet. Pushes still arrive; tapping one shows "offline" until Tailscale is up.
 - **Exposure note:** the `ts.net` address exposes the whole Nous API to tailnet devices. That is the same exposure the LAN port `:8383` already has.
 
 ## 6. Push notifications
@@ -477,7 +477,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 2. **Closed:** the server's sentence, without buttons. Only the server says that a card is closed, and one that was read as closed does not open again.
 3. **In a newer message too:** "Shown again further down"; a tap goes there. So a card has its buttons in one place only.
 4. **Open:** a card whole, with its buttons. A micro-app short: its title, the time of its last update, its first two parts, "Open" for the rest, and "Close for good", which asks first.
-5. **Not there:** "Loading". The app reads the message again, then asks for this one card, and at last says "This card couldn't load". Nothing says "Loading" for good. Without a connection it says "Not connected", and on a phone that Nous refuses "Open cards are not shown on this device".
+5. **Not there:** "Loading". The app reads the message again, then asks for this one card, and at last says "This card couldn't load". Nothing says "Loading" for good. Without a connection it says "Offline", and on a phone that Nous refuses "Open cards are not shown on this device".
 
 **Without a connection, without a chat**
 
@@ -581,7 +581,7 @@ No production behaviour change.
    - cold start from cached options;
    - tap → surface;
    - a web-side resolve dismisses the phone notification;
-   - Tailscale down → "not connected";
+   - Tailscale down → "offline";
    - on Android 17, whether the `ts.net` address needs the local-network permission;
    - Intl-backed formatting.
 

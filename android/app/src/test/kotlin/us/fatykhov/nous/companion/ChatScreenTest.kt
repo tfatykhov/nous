@@ -515,7 +515,7 @@ class ChatScreenTest {
         hold(talk(1L..2L))
         rule.onNodeWithText("Live").assertIsDisplayed()
         rule.onNodeWithText("New chat").assertIsEnabled()
-        for ((state, words) in listOf(ChatState.NOT_CONNECTED to "Not connected", ChatState.LOADING to "Connecting")) {
+        for ((state, words) in listOf(ChatState.NOT_CONNECTED to "Offline", ChatState.LOADING to "Connecting")) {
             hold(talk(1L..2L), state)
             rule.onNodeWithText(words).assertIsDisplayed()
             rule.onNodeWithText("New chat").assertIsNotEnabled()

@@ -142,7 +142,7 @@ private fun MissingCard(graph: AppGraph, id: String, messageId: Long, title: Str
             refused -> "Open cards are not shown on this device"
             connection == Connection.LIVE -> if (triedAt > 0) "This card couldn't load" else "Loading"
             connection == Connection.CONNECTING -> null
-            else -> "Not connected"
+            else -> "Offline"
         }
         if (why != null) Text(why, style = NousType.small, color = t.muted)
     }

@@ -514,7 +514,7 @@ class OpenCardTest {
     @Test fun a_card_without_a_connection_says_so_and_waits() {
         openApp()
         connection(Connection.ERROR)
-        assertTrue(box("Not connected. This card may be out of date. Its buttons work again when the connection is back.").bottom < box("By category").top)
+        assertTrue(box("Offline. This card may be out of date. Its buttons work again when the connection is back.").bottom < box("By category").top)
         for (label in listOf("Show by day", "Refresh", CLOSE)) button(label).assertIsNotEnabled()
         connection(Connection.RESYNCING)
         rule.onNodeWithText("Connecting…").assertExists()
@@ -607,9 +607,9 @@ class OpenCardTest {
         says("Update failed. Show by day: nothing changed")
         change("/meta/actionError", "null")
         connection(Connection.ERROR)
-        says("Not connected")
+        says("Offline")
         connection(Connection.RESYNCING)
-        says("Not connected")   // the same words while the app tries again: they are read out once
+        says("Offline")   // the same words while the app tries again: they are read out once
         connection(Connection.LIVE)
         assertEquals("", said())
         gone()

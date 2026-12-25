@@ -437,7 +437,7 @@ class ChatComposerTest {
         server.news(null)
         rule.onNodeWithText("No connection to Nous").assertIsDisplayed()
         rule.onNodeWithText("Check that Tailscale is on, then try again. What you typed stays in the field below.").assertIsDisplayed()
-        rule.onNodeWithText("Still not connected", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Still offline", substring = true).assertDoesNotExist()
         field().performTextInput("Add the tickets")
         button("Send").assertIsNotEnabled()
 
@@ -446,7 +446,7 @@ class ChatComposerTest {
             button("Try again").assertHeightIsAtLeast(48.dp).performClick()
             rule.onNodeWithText("Checking").assertIsDisplayed()
             pass(600)
-            rule.onNodeWithText("Still not connected. Checked 14:05.").assertIsDisplayed()
+            rule.onNodeWithText("Still offline. Checked 14:05.").assertIsDisplayed()
         }
 
         server.read = { awaitCancellation() }
@@ -471,9 +471,9 @@ class ChatComposerTest {
         button("Try again").performClick()
         assertEquals("it says what changes in a part it knows", quiet.id, polite().single().id)
         pass(600)
-        assertEquals("Still not connected. Checked 14:05.", polite().single().config[SemanticsProperties.Text].single().text)
+        assertEquals("Still offline. Checked 14:05.", polite().single().config[SemanticsProperties.Text].single().text)
         repeat(9) { pass(30_000); server.news(null); rule.waitForIdle() }   // the checks the app makes on its own
-        rule.onNodeWithText("Still not connected. Checked 14:09.").assertIsDisplayed()
+        rule.onNodeWithText("Still offline. Checked 14:09.").assertIsDisplayed()
         assertEquals(0, polite().size)
     }
 

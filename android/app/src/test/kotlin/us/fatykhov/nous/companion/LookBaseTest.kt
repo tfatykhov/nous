@@ -321,21 +321,21 @@ class LookBaseTest {
 
     // ------------------------------------------------------------------- bars
 
-    /** At normal size everything stands as drawn. At 200% "Not connected" goes under the title; on an open card Back and the state come first, then the title, then the time. */
+    /** At normal size everything stands as drawn. At 200% "Offline" goes under the title; on an open card Back and the state come first, then the title, then the time. */
     @Test fun top_bar_wraps_at_200() {
         val time = "Updated Dec 20 18:30, 2 days ago"
         var open by mutableStateOf(false)
         show {
             Column {
-                if (open) TopBar("Lisbon trip budget", Connection.LIVE, onBack = {}) { Text(time) } else TopBar("Settings", Connection.ERROR)
+                if (open) TopBar("Lisbon trip budget", Connection.LIVE, onBack = {}) { Text(time) } else TopBar("Earlier conversation", Connection.ERROR)
                 Text("page")
             }
         }
         assertEquals("56 high under the status bar", 56f, bounds("page").top.value, 0.5f)
-        assertEquals("16 from the edge", 16f, bounds("Settings").left.value, 0.5f)
-        assertTrue("the state stands beside it", bounds("Not connected").left > bounds("Settings").right && bounds("Not connected").top < bounds("Settings").bottom)
+        assertEquals("16 from the edge", 16f, bounds("Earlier conversation").left.value, 0.5f)
+        assertTrue("the state stands beside it", bounds("Offline").left > bounds("Earlier conversation").right && bounds("Offline").top < bounds("Earlier conversation").bottom)
         resize(2f, 320.dp)
-        assertTrue("the state goes under the title when both do not fit", bounds("Not connected").top >= bounds("Settings").bottom)
+        assertTrue("the state goes under the title when both do not fit", bounds("Offline").top >= bounds("Earlier conversation").bottom)
         assertAllTextIsWhole("list at 200%")
 
         rule.runOnIdle { open = true }
@@ -379,10 +379,10 @@ class LookBaseTest {
         lateinit var input: InputModeManager
         show { input = LocalInputModeManager.current; Column { TopBar("Chat", Connection.ERROR, action = { BarButton("New chat", enabled = on) { presses++ } }); Text("page") } }
         assertEquals("one height for every screen", 56f, bounds("page").top.value, 0.5f)
-        assertTrue("title, state, button", bounds("Chat").right < bounds("Not connected").left && bounds("Not connected").right < bounds("New chat").left)
+        assertTrue("title, state, button", bounds("Chat").right < bounds("Offline").left && bounds("Offline").right < bounds("New chat").left)
         for (narrow in listOf(390.dp, 320.dp)) {
             resize(2f, narrow)
-            val parts = listOf("Chat", "Not connected", "New chat", "page").map(::bounds)
+            val parts = listOf("Chat", "Offline", "New chat", "page").map(::bounds)
             for ((i, a) in parts.withIndex()) for (b in parts.drop(i + 1)) assertTrue("$narrow: $a lies over $b", a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
             assertAllTextIsWhole("the bar with a button at 200%, $narrow")
         }
@@ -412,7 +412,7 @@ class LookBaseTest {
         fun ground(word: String): Int { val b = bounds(word); return rule.onRoot().captureToImage().asAndroidBitmap().getPixel(((b.left.value - 5) * 2).toInt(), (b.top.value + b.bottom.value).toInt()) }
         assertEquals(Themes.day.barSoft.toArgb(), ground("Live"))
         rule.runOnIdle { state = Connection.ERROR }
-        assertEquals(Themes.day.warnTint.toArgb(), ground("Not connected"))
+        assertEquals(Themes.day.warnTint.toArgb(), ground("Offline"))
         rule.runOnIdle { refused = Refusal.NOT_PAIRED }
         assertEquals(Themes.day.warnTint.toArgb(), ground("Not paired"))
     }
