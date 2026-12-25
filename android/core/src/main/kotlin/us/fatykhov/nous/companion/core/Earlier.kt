@@ -192,7 +192,7 @@ class Earlier(
                 var requests = 0
                 do {
                     val body = buildJsonObject { put("q", asked); before?.let { put("before", it) }; put("limit", most - hits.size) }.toString()
-                    val page = askJson(parsing, { if (ends(it)) drop(); refused(it) }) { http.postJson("/conversation/search", body) }
+                    val page = askJson(parsing, { if (it.status == 401 || it.status == 403) drop(); refused(it) }) { http.postJson("/conversation/search", body) }
                         ?.let { withContext(parsing) { try { found(it) } catch (_: Exception) { null } } }
                     if (page == null) { failed = true; break }
                     hits = (hits + page.first).distinctBy { it.id }
