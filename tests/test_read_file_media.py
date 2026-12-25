@@ -683,3 +683,26 @@ async def test_the_analysis_call_is_logged_with_its_tokens_and_no_file_data(db, 
     finally:
         await client.close()
         await _delete(db, agent)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="links and folder handles")
+@pytest.mark.parametrize("swapped", ["file", "folder"])
+async def test_a_path_that_becomes_a_link_after_the_check_is_not_read(tmp_path, monkeypatch, swapped):
+    workspace, folder = tmp_path / "ws", tmp_path / "ws" / "notes"
+    folder.mkdir(parents=True)
+    (folder / "a.txt").write_text("mine")
+    (tmp_path / "a.txt").write_text("elsewhere")
+    read = builtin_tools._read_media
+
+    def swap_first(*args: Any) -> Any:
+        if swapped == "file":
+            (folder / "a.txt").unlink()
+            (folder / "a.txt").symlink_to(tmp_path / "a.txt")
+        else:
+            folder.rename(workspace / "away")
+            folder.symlink_to(tmp_path)
+        return read(*args)
+
+    monkeypatch.setattr(builtin_tools, "_read_media", swap_first)
+    result = await read_file_tool("notes/a.txt", _workspace_dir=str(workspace))
+    assert result["is_error"] and result["content"][0]["text"].startswith("File not read")

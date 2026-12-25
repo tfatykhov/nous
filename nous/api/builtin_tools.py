@@ -316,20 +316,36 @@ async def bash_tool(
         return _tool_error(f"Error executing command: {e}")
 
 
-def _image_result(target: Path, media_type: str) -> dict[str, Any]:
+def _read_media(target: Path, workspace: Path) -> tuple[str | None, int, bytes]:
+    """(what the first bytes say it is, size, content) of one open file, reached without following a link; the content
+    is empty when it is over the limit of its kind. Runs in a thread."""
+    with _opened_file(workspace, target) as f:
+        kind = sniff_media(f.read(12))
+        limit = _MAX_FILE_SIZE
+        if kind in _READ_FILE_IMAGE_TYPES:
+            limit = _READ_FILE_IMAGE_MAX_BYTES
+        elif kind == "application/pdf":
+            limit = _READ_FILE_PDF_MAX_BYTES
+        size = os.fstat(f.fileno()).st_size
+        f.seek(0)
+        data = f.read(limit + 1) if size <= limit else b""
+    return kind, max(size, len(data)), data
+
+
+def _image_result(data: bytes, media_type: str) -> dict[str, Any]:
     """The image as F112 sends one: its line as the text (all that logs and records keep) and the block after it.
     Runs in a thread: the decode is bounded by prepare_image, at most two at a time."""
     # Imported here: importing nous.mcp_client at boot is what NOUS_MCP_CLIENT_ENABLED off rules out (F112).
     from nous.mcp_client.images import prepare_image
 
     with _IMAGE_DECODES:
-        prepared = prepare_image(base64.b64encode(target.read_bytes()).decode("ascii"), media_type)
+        prepared = prepare_image(base64.b64encode(data).decode("ascii"), media_type)
     if isinstance(prepared, str):
         return _tool_error(f"The image was not shown: {prepared}.")
     return {"content": [{"type": "text", "text": prepared.line()}, prepared.block()]}
 
 
-def _pdf_text(target: Path) -> tuple[str, bool, int, int]:
+def _pdf_text(data: bytes) -> tuple[str, bool, int, int]:
     """The text of a PDF's first pages after one line saying what was read, whether it has too little text to be
     anything but scanned, its number of pages and how many were read. Raises ValueError (the tool's error) when the
     file cannot be read as a PDF. Runs in a thread, at most two at a time."""
@@ -340,7 +356,7 @@ def _pdf_text(target: Path) -> tuple[str, bool, int, int]:
     texts: list[str] = []
     try:
         with _PDF_READS:
-            reader = PdfReader(target)
+            reader = PdfReader(io.BytesIO(data))
             total = len(reader.pages)
             chars = 0
             for page in reader.pages[:_READ_FILE_PDF_MAX_PAGES]:
@@ -479,10 +495,11 @@ async def read_file_tool(
         if not target.is_file():
             return _tool_error(f"Not a file: {path}")
 
-        file_size = target.stat().st_size
         pages = read = 0  # a PDF's pages and how many were read
-        with target.open("rb") as f:
-            kind = sniff_media(f.read(12))
+        try:
+            kind, file_size, data = await asyncio.to_thread(_read_media, target, Path(_workspace_dir).resolve())
+        except PathRefused as e:
+            return _tool_error(f"File not read, {e}: {path}")
         if kind in ("image/gif", "image/webp"):
             kind = "GIF" if kind == "image/gif" else "WebP"
             return _tool_error(
@@ -497,14 +514,14 @@ async def read_file_tool(
                     f"Image too large: {file_size:,} bytes (limit: {_READ_FILE_IMAGE_MAX_BYTES:,} bytes). "
                     "Scale it down (Pillow is installed) and read that."
                 )
-            shown = await asyncio.to_thread(_image_result, target, kind)
+            shown = await asyncio.to_thread(_image_result, data, kind)
             if asked and not shown.get("is_error"):
                 return await ask(shown["content"][1:])
             return shown
         if kind == "application/pdf":
             if file_size > _READ_FILE_PDF_MAX_BYTES:
                 return _tool_error(f"PDF too large: {file_size:,} bytes (limit: {_READ_FILE_PDF_MAX_BYTES:,} bytes).")
-            content, scanned, pages, read = await asyncio.to_thread(_pdf_text, target)
+            content, scanned, pages, read = await asyncio.to_thread(_pdf_text, data)
             if asked and scanned and pages > _READ_FILE_PDF_MAX_PAGES:
                 return _tool_error(
                     f"{path} is a scanned PDF of {pages} pages: a question is sent with at most "
@@ -512,8 +529,8 @@ async def read_file_tool(
                 )
             if asked and scanned:
                 # No text to send: the model reads the pages themselves (all of them: under the page cap above).
-                data = base64.b64encode(await asyncio.to_thread(target.read_bytes)).decode("ascii")
-                document = {"type": "document", "source": {"type": "base64", "media_type": kind, "data": data}}
+                source = {"type": "base64", "media_type": kind, "data": base64.b64encode(data).decode("ascii")}
+                document = {"type": "document", "source": source}
                 return await ask([document])
         else:
             # Check size
@@ -523,8 +540,8 @@ async def read_file_tool(
                     f"Use offset/limit to read portions."
                 )
 
-            # Read file in thread
-            content = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
+            # A text read of the bytes: "\r\n" and "\r" become "\n", as in a file opened as text.
+            content = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
         if asked:
             sent = content[:_ANALYSIS_MAX_CHARS]
             cuts = [f"the model read pages 1–{read} of {pages}"] if read < pages else []
