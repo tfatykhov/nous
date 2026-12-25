@@ -7,8 +7,8 @@
     "I will search for a quieter hotel",
     "Now I read the second page.",
     "Okay, let me take a quick look at the logs...",
-    "Let me check whether the shop is open.",
-    "Let me check the list. Then I'll look at the prices."
+    "Let me check both hotels.",
+    "Let me check."
   ],
   "stay": [
     "",
@@ -26,6 +26,14 @@
     "I'll look forward.",
     "I'll read the file plus fix the bug.",
     "Let me check this by calling the shop.",
+    "I'll check the price while ordering it.",
+    "I'll check in the guests.",
+    "I'll check in guests.",
+    "I'll check off the task.",
+    "I'll check it with a mail for the shop.",
+    "I'll open a ticket.",
+    "Let me check whether the shop is open.",
+    "Let me check the list. Then I'll look at the prices.",
     "Let me check the 3 hotels.",
     "Let me check this for you?",
     "Let me check whether it is open, then I'll book it.",

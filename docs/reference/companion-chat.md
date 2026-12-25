@@ -386,8 +386,8 @@ While a reply runs, its text shows everything Nous writes, also “Let me check 
 introduced: that step carries `"notes": ["Let me check your calendar."]`, in the order written. Without `notes=1` the
 text stays whole and no step has the field.
 
-- The server decides, once, when the reply ends. A note is one or two short English sentences that only say Nous will
-  look at something now, right before a tool that saves, sends and starts nothing. When several tools start together,
+- The server decides, once, when the reply ends. A note is one short English sentence that only says Nous will look
+  at one thing now, right before a tool that saves, sends and starts nothing. When several tools start together,
   that must hold for all of them. The text after the last tool must be longer than all notes of the reply together.
   Everything else stays in the text, and so does every note of a reply that was stopped or failed, or of a call that
   failed.

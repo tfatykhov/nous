@@ -10,45 +10,34 @@ from __future__ import annotations
 import re
 from typing import Any
 
-NOTE_MAX_CHARS = 200
 _WORD = r"[^\W\d_]+(?:['’-][^\W\d_]+)*"
-_VERB = r"(?:check|look|search|read|find|fetch|review|compare|(?:take|have) a (?:quick |closer )?look)"
+_VERB = (
+    r"(?:check(?: for)?|look(?: (?:at|for|into|through|up))?|search(?: (?:for|through))?|read(?: through)?|find"
+    r"|(?:take|have) a (?:quick |closer )?look(?: (?:at|into|through))?)"
+)
+_THE = r"(?:the|a|an|my|your|our|their|its|this|that|these|those|both)"
 _SOON = r"(?: (?:first|now|just|also|quickly|next|then))?"
-_SENTENCE = re.compile(
+# One look at one thing. The thing has at most two words, so a second action ("... and book it") does not fit in.
+_NOTE = re.compile(
     rf"(?:(?:(?:okay|ok|sure|alright|first|next|now|then),? )?(?:i['’]ll|i will|let me){_SOON} {_VERB}"
-    rf"|(?:first|next|now|then),? i{_SOON} (?:check|look|search|read))\b(?P<rest>(?: {_WORD})*)",
+    rf"|(?:first|next|now|then),? i{_SOON} (?:check|look(?: at)?|search|read))"
+    rf"(?: {_THE})?(?P<thing>(?: {_WORD}){{0,2}}?)(?: (?:first|now|quickly))?(?:\.{{1,3}}|…|:)?",
     re.IGNORECASE,
 )
-# These begin a second thing Nous will do: "check the price and order it".
-_ALSO = {"and", "or", "plus", "to", "by", "off"}
-# Any of these can carry a fact, a condition or a promise for later, which must not leave the reply.
-_SAYS_MORE = _ALSO | frozenset(
-    "i i'll you we it's that's but because since although though however as so then not never no nothing without don't "
-    "is are was were has have had can cannot can't will won't should must may might need needs means says "
-    "after before until once when while later soon again tomorrow tonight today every daily weekly monthly "
-    "minute minutes hour hours day days week weeks month months morning afternoon evening night "
-    "monday tuesday wednesday thursday friday saturday sunday forward please tell let send write ask call".split()
+# In so few words, any of these still says more than what is looked at: an action, a condition or a time.
+_SAYS_MORE = frozenset(
+    "and or plus to by off in out on up over with from via using while for after before until once when if whether "
+    "because since although though as so then not never no nothing without but i you we "
+    "soon later again tomorrow tonight today every daily weekly monthly minute minutes hour hours day days week weeks "
+    "month months morning afternoon evening night monday tuesday wednesday thursday friday saturday sunday "
+    "forward please".split()
 )
-_ASKS = {"if", "whether"}  # after these comes a question, which states nothing
 
 
 def is_note(text: str) -> bool:
-    """Whether ``text`` only says that Nous will look at something now: one or two short sentences."""
-    text = text.strip()
-    if len(text) > NOTE_MAX_CHARS:
-        return False
-    sentences = re.split(r"(?<=[.…]) ", re.sub(r"(?:\.{1,3}|…|:)$", "", text))
-    if len(sentences) > 2:
-        return False
-    for sentence in sentences:
-        found = _SENTENCE.fullmatch(re.sub(r"(?:\.{1,3}|…)$", "", sentence))
-        if not found:
-            return False
-        words = found["rest"].lower().replace("’", "'").split()
-        asks = next((i for i, word in enumerate(words) if word in _ASKS), len(words))
-        if _SAYS_MORE.intersection(words[:asks]) or ({"i", "i'll", "then", "but"} | _ALSO).intersection(words[asks:]):
-            return False
-    return True
+    """Whether ``text`` only says that Nous will look at one thing now, in one short sentence."""
+    found = _NOTE.fullmatch(text.strip())
+    return bool(found) and not _SAYS_MORE.intersection(found["thing"].lower().split())
 
 
 def moved(parts: list[dict[str, Any]], steps: dict[str, Any] | None) -> tuple[list[dict[str, Any]], Any]:
