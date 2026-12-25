@@ -112,3 +112,57 @@ def test_the_script_refuses_a_link_in_the_applications_own_folders(tmp_path: Pat
     )
     assert done.returncode == 1 and str(workspace / "goals" / "linked") in done.stderr
     assert _mode(shared) == 0o644 and _mode(workspace) == 0o755
+
+
+@posix
+def test_the_script_hands_the_top_entries_to_the_command_user(tmp_path: Path) -> None:
+    import pwd
+
+    root = os.getuid() == 0
+    try:
+        user = pwd.getpwnam("daemon") if root else pwd.getpwuid(os.getuid())
+    except KeyError:
+        pytest.skip("this process's user has no name")
+    workspace = tmp_path / "workspace"
+    for name in ["notes/deep", "skills/one", "repo/.git", "claude-jobs", ".hidden", "closed"]:
+        (workspace / name).mkdir(parents=True)
+    for name in ["loose.txt", "own.txt", "twice.txt"]:
+        (workspace / name).write_text("x")
+    (workspace / "own.txt").chmod(0o600)
+    (workspace / "closed").chmod(0o700)
+    os.link(workspace / "twice.txt", workspace / "skills" / "twice.txt")
+    outside = tmp_path / "outside"
+    outside.write_text("x")
+    (workspace / "link").symlink_to(outside)
+    (workspace / "claude-jobs" / "repos.json").write_text(
+        f'{{"repos": {{"r": {{"path": "{workspace}/repo/inner"}}}}}}', encoding="utf-8"
+    )
+    workspace.chmod(0o777)
+    if root:
+        os.chown(workspace / "skills", user.pw_uid, -1)
+
+    for _ in range(2):  # a second run changes nothing
+        done = subprocess.run(
+            ["bash", "-s", str(workspace), str(os.getgid()), user.pw_name],
+            input=SCRIPT.read_text(),
+            text=True,
+            capture_output=True,
+        )
+        assert done.returncode == 0, done.stderr
+        assert _mode(workspace) == 0o3775
+        assert _mode(workspace / ".nous-undo") == _mode(workspace / ".nous-reviews") == 0o700
+        handed = {path.name for path in workspace.iterdir() if path.lstat().st_uid == user.pw_uid}
+        if root:
+            assert handed == {"notes", "loose.txt"}
+            assert (workspace / "notes" / "deep").stat().st_uid == outside.stat().st_uid == 0
+
+
+@posix
+def test_the_script_refuses_an_unknown_command_user(tmp_path: Path) -> None:
+    done = subprocess.run(
+        ["bash", "-s", str(tmp_path), str(os.getgid()), "no-such-user"],
+        input=SCRIPT.read_text(),
+        text=True,
+        capture_output=True,
+    )
+    assert done.returncode == 1 and not list(tmp_path.iterdir())

@@ -80,20 +80,27 @@ def agent_command_env() -> dict[str, str]:
     return env
 
 
+def command_user() -> Any:
+    """The password entry of the user NOUS_COMMAND_USER names, None when it is empty. An unknown user is an error."""
+    name = os.environ.get("NOUS_COMMAND_USER", "").strip()
+    if not name:
+        return None
+    import pwd  # POSIX only
+
+    return pwd.getpwnam(name)
+
+
 def command_start(env: dict[str, str]) -> dict[str, Any]:
     """The arguments that start a command the agent runs, with ``env``, as the user NOUS_COMMAND_USER names: that
     user's ids and home, no other groups, and files its group may write (the workspace is shared by group). Empty:
     this process's own user. An unknown user, or a process that may not change its user, is an error at the start
     of the command, never a start as another user."""
-    name = os.environ.get("NOUS_COMMAND_USER", "").strip()
-    if not name:
+    user = command_user()
+    if user is None:
         return {"env": env}
-    import pwd  # POSIX only
-
-    user = pwd.getpwnam(name)
     env = {k: v for k, v in env.items() if k != "HF_HOME"}  # this process's own cache folder
     return {
-        "env": {**env, "HOME": user.pw_dir, "USER": name, "LOGNAME": name},
+        "env": {**env, "HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name},
         "user": user.pw_uid,
         "group": user.pw_gid,
         "extra_groups": [],

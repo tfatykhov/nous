@@ -3,6 +3,7 @@ API key (nous.utils.agent_command_env)."""
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -111,11 +112,17 @@ async def test_an_unknown_command_user_starts_nothing(monkeypatch, tmp_path):
     assert "no-such-user" in out["content"][0]["text"] and not (tmp_path / "made").exists()
 
 
-def test_every_async_command_start_uses_the_command_user():
+_START = re.compile(r"await asyncio\.create_subprocess_|^ +(?:\w+ = )?subprocess\.(?:run|Popen|call|check_\w+)\(", re.M)
+
+
+def test_every_program_start_uses_the_command_user():
+    """The browser's network filter alone does not: it sets rules only root may set, with fixed arguments."""
     root = Path(__file__).resolve().parents[1] / "nous"
-    starts, users = 0, 0
+    starts, users = {}, {}
     for path in root.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
-        starts += text.count("await asyncio.create_subprocess_")
-        users += text.count("**command_start(")
-    assert starts == users > 0
+        name = path.relative_to(root).as_posix()
+        starts[name] = len(_START.findall(text))
+        users[name] = text.count("**command_start(")
+    assert starts.pop("browser/firewall.py") == 1
+    assert starts == {name: users[name] for name in starts} and sum(users.values()) > 3

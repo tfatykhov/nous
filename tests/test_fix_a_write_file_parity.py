@@ -539,3 +539,35 @@ async def test_a_file_that_is_there_is_opened_without_the_create_flag(tmp_path, 
     assert not result.get("is_error")
     assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "v2"
     assert len(opened) == 1 and not opened[0] & os.O_CREAT
+
+
+@_POSIX
+@pytest.mark.asyncio
+@pytest.mark.parametrize("atomic", [False, True])
+async def test_only_a_new_entry_at_the_top_goes_to_the_command_user(tmp_path, monkeypatch, atomic):
+    from types import SimpleNamespace
+
+    from nous.api import builtin_tools
+
+    given = []
+    monkeypatch.setattr(builtin_tools, "command_user", lambda: SimpleNamespace(pw_uid=4321))
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: given.append((os.fstat(fd).st_ino, uid, gid)))
+    (tmp_path / "there").mkdir()
+    (tmp_path / "old.txt").write_text("v1", encoding="utf-8")
+
+    for name in ("new.txt", "made/deep/new.txt", "there/new.txt", "old.txt"):
+        if atomic:
+            builtin_tools.atomic_replace_bytes(tmp_path / name, b"x", root=tmp_path)
+        else:
+            assert not (await write_file_tool(name, "x", _workspace_dir=str(tmp_path))).get("is_error")
+
+    assert [entry[0] for entry in given if entry[1] == 4321] == [
+        (tmp_path / name).stat().st_ino for name in ("new.txt", "made")
+    ]
+
+
+@_POSIX
+@pytest.mark.asyncio
+async def test_a_command_user_that_does_not_exist_does_not_stop_a_write(tmp_path, monkeypatch):
+    monkeypatch.setenv("NOUS_COMMAND_USER", "no-such-user")
+    assert not (await write_file_tool("new.txt", "x", _workspace_dir=str(tmp_path))).get("is_error")

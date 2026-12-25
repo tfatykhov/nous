@@ -11,6 +11,8 @@ from typing import BinaryIO
 
 from PIL import Image, ImageStat
 
+from nous.utils import command_start
+
 
 class VideoRefused(ValueError):
     pass
@@ -22,14 +24,14 @@ def _reader(snapshot: BinaryIO, *, webm: bool, timeout: float):
     demuxer = "matroska,webm" if webm else "mov"
     source = [
         "-protocol_whitelist",
-        "file",
+        "fd",
         "-format_whitelist",
         demuxer,
         "-f",
         "matroska" if webm else "mov",
         *([] if webm else ["-enable_drefs", "0", "-use_absolute_path", "0"]),
         "-i",
-        f"/proc/self/fd/{fd}",
+        "fd:",
     ]
     deadline = time.monotonic() + timeout
 
@@ -50,15 +52,16 @@ def _reader(snapshot: BinaryIO, *, webm: bool, timeout: float):
             *args,
         ]
         try:
-            with tempfile.TemporaryFile() as output:
+            # Its standard input is the file, opened for reading only and with a position of its own: the user it
+            # runs as needs no right to the file.
+            with open(f"/proc/self/fd/{fd}", "rb") as private, tempfile.TemporaryFile() as output:
                 subprocess.run(
                     command,
                     check=True,
-                    stdin=subprocess.DEVNULL,
+                    stdin=private,
                     stdout=output,
                     stderr=subprocess.DEVNULL,
-                    env={"LANG": "C", "OPENBLAS_NUM_THREADS": "1"},
-                    pass_fds=(fd,),
+                    **command_start({"LANG": "C", "OPENBLAS_NUM_THREADS": "1"}),
                     timeout=max(0.01, deadline - time.monotonic()),
                 )
                 output.seek(0)
