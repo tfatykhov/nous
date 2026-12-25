@@ -104,12 +104,12 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     }
     // The tapped alert can stand for an answer that another conversation has followed since, on any device.
     val lead by rememberUpdatedState(openEarlier)
-    LaunchedEffect(graph) {
-        snapshotFlow { graph.answer }.filterNotNull().collectLatest { id ->
+    val state = rememberShown(chat) { chat().state }
+    LaunchedEffect(graph, state) {
+        if (state == ChatState.LIVE) snapshotFlow { graph.answer }.filterNotNull().collectLatest { id ->
             graph.earlier.holding(id)?.let { graph.answer = null; graph.past = it to id; lead(it) }
         }
     }
-    val state = rememberShown(chat) { chat().state }
     val empty = rememberShown(chat) { chat().shown.isEmpty() && chat().entries.isEmpty() }
     // The chat takes no New chat where one has just begun, and a tap that does nothing would look broken.
     val fresh = rememberShown(chat) {

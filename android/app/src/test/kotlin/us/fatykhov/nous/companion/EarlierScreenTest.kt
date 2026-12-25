@@ -86,6 +86,7 @@ class EarlierScreenTest {
     @Volatile private var origin = "phone"
     @Volatile private var fresh = false
     @Volatile private var denied = false
+    @Volatile private var away = false
     /** The reply whose alert is tapped, and its conversation. */
     @Volatile private var tapped = 4 to "now"
     private fun now() = if (fresh) listOf(message(5, "new", null)) else
@@ -97,6 +98,7 @@ class EarlierScreenTest {
                 val path = request.target
                 asked += request.method + " " + path
                 return when {
+                    away -> MockResponse.Builder().code(503).build()
                     denied && path.startsWith("/conversation") -> MockResponse.Builder().code(403).body("""{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"This device may not chat."}}""").build()
                     "limit=1&" in path -> tapped.let { (id, session) -> json("""{"rev":"r","start":${if (session == "now") 3 else id + 1},"reset":false,"more":true,"messages":[${message(id, "assistant", session, text("answer $id"))}]}""") }
                     path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
@@ -193,6 +195,14 @@ class EarlierScreenTest {
         rule.waitForIdle(); assertEquals(Route.Chat, route)
         tapped = 4 to "old"; rule.runOnIdle { graph.answer = 4 }
         wait("one that the chat still holds, but whose conversation is over") { route == Route.Earlier("old") }
+    }
+
+    @Test fun a_tapped_answer_is_looked_for_again_once_there_is_a_connection() {
+        away = true; tapped = 2 to "old"; graph.answer = 2
+        start()
+        wait("no connection") { graph.chat.state == ChatState.NOT_CONNECTED && asked.any { "/conversation" in it } }
+        away = false; shadowOf(Looper.getMainLooper()).idleFor(5, TimeUnit.SECONDS)   // the pause before the next read
+        wait("its conversation") { route == Route.Earlier("old") && there("Here is a plan.") }
     }
 
     @Test fun a_day_is_chosen_in_the_calendar() {
