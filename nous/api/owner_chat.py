@@ -54,7 +54,7 @@ from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
 from nous.api.next_steps import STEP_MAX_CHARS
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
-from nous.heart.owner_updates import FILES_KEY, plain
+from nous.heart.owner_updates import FILES_KEY, file_keys, plain
 from nous.heart.result_inbox import derive_channel
 from nous.storage.models import A2uiSurface, ChatFile, ChatMessage, OwnerUpdate
 from nous.tables_to_lists import tables_to_lists
@@ -1180,16 +1180,6 @@ def _update_parts(body: str) -> list[dict[str, Any]]:
     return parts + _text(body[start:]) if start < len(body) else parts
 
 
-def _files_keys(source_key: str) -> list[str]:
-    """The ``client_key`` of each message that holds the files of the run behind an update (background_files.py)."""
-    kind, _, rest = source_key.partition(":")
-    if kind == "subtask":  # subtask:<id>:<status>
-        return [f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
-    if kind == "dag":  # dag:<id>:g<generation>; the first files kept, on 2026-12-25, have no generation
-        return [FILES_KEY + source_key, f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
-    return [source_key] if source_key.startswith(FILES_KEY) else []
-
-
 _UPDATE_GROUPS = {"Check": "checks", "Goal": "goals"}
 
 
@@ -1315,7 +1305,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 if row is not None:
                     kept = await s.scalars(
                         select(ChatMessage.parts)
-                        .where(chat._mine, ChatMessage.client_key.in_(_files_keys(row.source_key)))
+                        .where(chat._mine, ChatMessage.client_key.in_(file_keys(row.source_key)))
                         .order_by(ChatMessage.id)
                     )
                     files = request.query_params.get("files") == "1"

@@ -20,6 +20,16 @@ WRITE_TIMEOUT = 3.0
 FILES_KEY = "files:"  # nous/api/background_files.py: the files of one run
 
 
+def file_keys(source_key: str) -> list[str]:
+    """The ``client_key`` of each message that holds the files of the run behind an update (background_files.py)."""
+    kind, _, rest = source_key.partition(":")
+    if kind == "subtask":  # subtask:<id>:<status>
+        return [f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
+    if kind == "dag":  # dag:<id>:g<generation>; the first files kept, on 2026-12-25, have no generation
+        return [FILES_KEY + source_key, f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
+    return [source_key] if source_key.startswith(FILES_KEY) else []
+
+
 def plain(text: str) -> str:
     text = re.sub(r"!?\[([^\]]*)\]\([^)]+\)", r"\1", text)
     return " ".join(re.sub(r"(?m)^\s*#{1,6}\s+|\*\*|__|`+", "", text).split())
@@ -104,16 +114,32 @@ class OwnerUpdates:
         )
         if from_chat and kind == "report":
             kind = "result"
+        title = title_of(title or body, source)
+        if key.startswith(("subtask:", "dag:")):
+            # Serialize with the sweep on the run's hidden message. Keep the same update ID and read time
+            # so even a mark-read already on its way still addresses the right row.
+            keys = file_keys(key)
+            held = await s.scalar(
+                select(ChatMessage.id)
+                .where(ChatMessage.agent_id == agent, ChatMessage.client_key.in_(keys))
+                .order_by(ChatMessage.id)
+                .with_for_update()
+            )
+            if held is not None:
+                row = await s.scalar(
+                    select(OwnerUpdate)
+                    .where(OwnerUpdate.agent_id == agent, OwnerUpdate.source_key.in_([key, *keys]))
+                    .order_by((OwnerUpdate.source_key == key).desc(), OwnerUpdate.id)
+                )
+                if row is not None:
+                    if row.source_key == key:
+                        return None, from_chat
+                    row.source_key, row.kind, row.source = key, kind, source
+                    row.title, row.body = title, body
+                    return row.id, from_chat
         update_id = await s.scalar(
             insert(OwnerUpdate)
-            .values(
-                agent_id=agent,
-                source_key=key,
-                kind=kind,
-                source=source,
-                title=title_of(title or body, source),
-                body=body,
-            )
+            .values(agent_id=agent, source_key=key, kind=kind, source=source, title=title, body=body)
             .on_conflict_do_nothing(index_elements=["agent_id", "source_key"])
             .returning(OwnerUpdate.id)
         )
