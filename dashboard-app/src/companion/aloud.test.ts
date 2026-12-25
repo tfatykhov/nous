@@ -221,6 +221,41 @@ describe('Read aloud under a reply', () => {
     expect(container.querySelector('.chat > [role=status]')?.textContent).toBe(why);
   });
 
+  it('keeps that sentence until the next press or until the reply has left the screen', async () => {
+    voices = [{ lang: 'en-US', localService: false }];
+    const first = reply();
+    const { container } = await show(first, reply());
+    const notes = () => [...container.querySelectorAll('.reply')].map((row) => !!row.querySelector('.note'));
+    await read(0);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await fireEvent(document, new Event('visibilitychange'));
+    const audio = container.querySelector('.reply')!.appendChild(document.createElement('audio'));
+    await fireEvent(audio, new Event('play'));
+    expect(notes()).toEqual([true, false]);
+    await read(1);
+    expect(notes()).toEqual([false, true]);
+    // The button is drawn in another place now: the sentence stays, and is not said again.
+    const said = container.querySelector('.chat > [role=status]')!;
+    const changes = vi.fn();
+    new MutationObserver(changes).observe(said, { childList: true, characterData: true, subtree: true });
+    chat.messages = [...chat.messages, reply({ role: 'user' })];
+    await settle();
+    expect(notes()).toEqual([false, true]);
+    expect(changes).not.toHaveBeenCalled();
+    location.hash = '#/chat/earlier';
+    await new Promise((r) => setTimeout(r, 0));
+    location.hash = '#/chat';
+    await new Promise((r) => setTimeout(r, 0));
+    await tick();
+    expect(notes()).toEqual([false, false]);
+    await read(0);
+    expect(notes()).toEqual([true, false]);
+    chat.messages = [];
+    await tick();
+    expect(aloud.note.text).toBe('');
+    expect(container.querySelector('.chat > [role=status]')?.textContent).toBe('');
+  });
+
   it('goes on when the owner writes, although the button is drawn in another place', async () => {
     const first = reply();
     await show(first);
