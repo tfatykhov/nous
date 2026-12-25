@@ -28,7 +28,7 @@ import os
 import re
 import stat
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -169,7 +169,14 @@ def _text(text: str) -> list[dict[str, Any]]:
 
 class OwnerChat:
     def __init__(
-        self, *, database: Any, settings: Any, runner: Any, guard: OwnerGuard, surfaces: Any | None = None
+        self,
+        *,
+        database: Any,
+        settings: Any,
+        runner: Any,
+        guard: OwnerGuard,
+        surfaces: Any | None = None,
+        push: Any | None = None,
     ) -> None:
         self._db = database
         self._settings = settings
@@ -178,6 +185,7 @@ class OwnerChat:
         self._runner = runner
         self._guard = guard
         self._surfaces = surfaces
+        self._push = push
         self._listening = False
         self._no_secret_logged = False
         # Held while a message is stored and while a page is read: the session is picked once, a page never holds a
@@ -684,14 +692,29 @@ class OwnerChat:
             status = "stopped"
         try:
             for pause in SAVE_AGAIN_SECONDS:
-                if await self._save(turn, status):
+                if saved := await self._save(turn, status):
                     break
                 await asyncio.sleep(pause)  # it still reads as running, with all its text
             else:
-                await self._save(turn, status)
+                saved = await self._save(turn, status)
+            # Only a phone's reply has a device. One that was cut was stopped, or its phone or the server went away.
+            if saved and self._push and turn.device_id is not None and status in ("done", "failed") and not turn.cut:
+                self._track(self._alert(turn, status), "owner-chat-alert")
         finally:  # also when the caller is cancelled here: no reply may stay open
             self._turns.pop(turn.id, None)
             self._note_change()
+
+    async def _alert(self, turn: Turn, status: str) -> None:
+        try:
+            await self._push.notify_reply(turn.id, status, turn.device_id)
+        except Exception as exc:
+            logger.warning("the alert for a reply could not be sent (%s)", type(exc).__name__)
+
+    def _track(self, work: Coroutine[Any, Any, None], name: str) -> None:
+        """Run ``work`` beside the chat, until ``close`` at the latest."""
+        task = asyncio.create_task(work, name=name)
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
 
     async def _save(self, turn: Turn, status: str, *, file: ChatFile | None = None, seconds: int | None = None) -> bool:
         parts = [{**p, "text": _clean(p["text"])} if p["type"] == "text" else p for p in turn.parts]
@@ -783,9 +806,7 @@ class OwnerChat:
                 raise NotSaved from None
         self._note_change()
         if session_id is not None:
-            task = asyncio.create_task(self._end(session_id), name="owner-chat-end")
-            self._closing.add(task)
-            task.add_done_callback(self._closing.discard)
+            self._track(self._end(session_id), "owner-chat-end")
 
     async def close(self) -> None:
         """End the app's turns and wait until every reply is saved, while the database is still there."""

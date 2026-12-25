@@ -663,6 +663,24 @@ Otherwise two messages can change places, or one sent again lands in the new cha
   answer or 5xx: send it again with the same `client_id`; it counts once. Repeat it by yourself for a minute at most:
   if none of them had arrived, a later one would begin a new chat in the middle of what went on in Telegram.
 
+## Alert for a finished reply
+
+When a reply asked for by a paired phone has ended and is saved, the server sends that phone one FCM data message,
+for example `{"type":"reply","id":"42","status":"done"}`. The three values are strings: `id` is the id of the reply and
+`status` is `done` or `failed`. It has no `v`, so apps that do not know the type ignore it. It has high priority, is
+sent at once, also in quiet hours, and FCM holds it for up to an hour.
+
+- No other phone gets it. The phone must still be paired, allowed to chat and have notifications on, and the chat must
+  be on. A reply asked for on the web or in Telegram, a `result` link, and a reply that ends as `stopped` or
+  `interrupted` send none.
+- None is sent when a card for a decision (priority 2) made in the same reply has sent its own alert, or when the owner
+  has written again or started a new chat after the question, also while the reply was still being made. This is
+  checked again before the one second try, whose data is the same as the first.
+- The message carries no words. Read the reply with `GET /conversation/messages?after=<id - 1>&limit=1` (without
+  `seen`, so that it answers at once), with the same options and proof as any other read.
+- Whether the app is in front, and what the alert says, is decided on the phone. The reply never waits for the alert,
+  and a failed alert only leaves a line in the log.
+
 ## Errors
 
 | Status | Code | Meaning |
