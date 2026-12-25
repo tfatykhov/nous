@@ -142,13 +142,16 @@ class Sounds(
     /** Plays what Nous sends, piece by piece. While one is heard, the next three are asked for: a long one can take longer to make than a short one before it lasts. Returns what is left for the voice of this device: nothing after the last piece, null when that cannot be known. */
     private suspend fun fromNous(reply: Long, texts: List<String>, begunEarly: Boolean): List<String>? = coroutineScope {
         var running = begunEarly
+        var short = false   // a piece did not come, so what follows it is not needed
         fun piece(n: Int) = async {
             suspend fun ask() = withTimeoutOrNull(if (running || n > 0) 45_000 else 15_000) { try { http.speech(reply, n) } catch (_: IOException) { null } }
             var came = ask()
             while (came != null && came.sound == null && came.running) { delay(1_000); came = ask() }   // Nous has not written it yet
+            if (came?.sound == null) short = true
             came
         }
         var at = 0
+        var count = -1   // the first one told is right: a piece that was made before the reply ended does not know it
         var why: String? = null   // empty: nothing to say
         var written: Deferred<SpokenPieces?>? = null
         try {
@@ -162,14 +165,15 @@ class Sounds(
                     why = NoSpeech(came.refusal).let { if (it.device) "" else it.why }
                     break
                 }
-                running = came.running
+                if (count < 0) count = came.pieces
+                running = count < 0
                 val played = play(came.sound ?: return@coroutineScope emptyList()) {
-                    while (ahead.size < 3 && (running || at + 1 + ahead.size < came.pieces)) ahead += piece(at + 1 + ahead.size)
+                    while (ahead.size < 3 && !short && (running || at + 1 + ahead.size < count)) ahead += piece(at + 1 + ahead.size)
                     if (ahead.isNotEmpty() && !running && written == null) written = async { words(reply) }   // now, because a lost connection is the likeliest reason to need them
                 }
                 if (!played) break
                 at++
-                if (!running && at >= came.pieces) return@coroutineScope emptyList()
+                if (!running && at >= count) return@coroutineScope emptyList()
             }
             ahead.forEach { it.cancel() }   // they cost money and would not be heard
             val said = why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped."

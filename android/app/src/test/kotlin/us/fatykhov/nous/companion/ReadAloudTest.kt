@@ -228,13 +228,21 @@ class ReadAloudTest {
     @Test fun pieces_are_heard_in_order_and_a_refusal_counts_only_at_its_turn() {
         chosen()
         written = answer(200, """{"pieces":["One.","Two.","Three.","Four."]}""")
-        val second = held(1) { if (it == 2) refusal(429, "VOICE_LIMIT") else some(4) }
+        val second = held(1) { if (it == 2) refusal(429, "VOICE_LIMIT") else some(9) }
         begin(); until("three more are asked for") { posts.size == 4 }
         Thread.sleep(200); main.idleFor(java.time.Duration.ofSeconds(3))
         assertEquals("the fourth is there, and waits for the second", 1, players); assertNull(sounds.unread); assertEquals(1L, sounds.reading)
         second.countDown(); until("the second plays") { players == 2 }; assertNull(sounds.unread)
         until("the device goes on", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
         speaks(); assertEquals(listOf("Three.", "Four."), byDevice); assertEquals(2, players)
+        assertEquals("nothing more is paid for", listOf(0, 1, 2, 3), posts.sorted())
+    }
+
+    @Test fun a_piece_made_before_the_reply_ended_does_not_make_it_go_on() {
+        chosen()
+        piece = { if (it == 1) some(3) else if (it < 3) some(-1) else answer(202, "") }
+        beginEarly(); until("it was read", 100) { sounds.reading == null }
+        assertEquals(3, players); assertNull(sounds.unread); assertEquals(listOf(0, 1, 2, 3), posts.distinct().sorted())
     }
 
     @Test fun what_does_not_come_is_read_by_the_device_from_there_with_one_sentence() {
@@ -326,7 +334,7 @@ class ReadAloudTest {
         val third = ArrayDeque(listOf(answer(202, ""), answer(202, ""), some(-1)))
         piece = { if (it < 2) some(-1) else if (it == 2) third.removeFirst() else if (it == 3) answer(204, "") else refusal(400, "BAD_VOICE_REQUEST") }
         beginEarly(); until("it was read", 100) { sounds.reading == null }
-        assertEquals("what is not written yet is asked for again", listOf(0, 1, 2, 2, 2, 3, 4, 5), posts.sorted())
+        assertEquals("what is not written yet is asked for again", listOf(0, 1, 2, 2, 2, 3), posts.filter { it < 4 }.sorted())
         assertEquals(3, players); assertNull(sounds.unread); assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
     }
 
@@ -343,7 +351,7 @@ class ReadAloudTest {
         piece = { if (it < 3) some(-1) else answer(502, "") }
         written = written.newBuilder().headersDelay(200, java.util.concurrent.TimeUnit.MILLISECONDS).build()
         beginEarly(); until("it is finished", 100) { assertNull("not for a moment", sounds.unread); sounds.reading == null }
-        assertEquals(listOf(0, 1, 2, 3, 4, 5), posts.sorted()); assertEquals(3, players)
+        assertEquals(listOf(0, 1, 2, 3), posts.filter { it < 4 }.sorted()); assertEquals(3, players)
         assertNull(sounds.unread); assertNull("not read again", ShadowTextToSpeech.getLastTextToSpeechInstance())
     }
 
