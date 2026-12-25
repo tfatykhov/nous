@@ -70,10 +70,9 @@ class Earlier(
         reader.load("/conversation/messages?session=${encodeURIComponent(session)}&limit=100&$ALL_PARTS")
     }
 
-    /** The conversation of the reply [id] when another one has begun since, else null. */
+    /** The conversation of the reply [id] when another one has begun since, else "". Null when Nous did not say. */
     suspend fun holding(id: Long): String? = ask(replyPath(id)) { o ->
-        val page = Page(o, emptyMap(), 0)
-        page.messages.first { it.id == id && id < (page.start ?: 0) }.session!!   // null like all that cannot be read
+        Page(o, emptyMap(), 0).run { messages.find { it.id == id && id < (start ?: 0) }?.session.orEmpty() }
     }
 
     fun count(month: YearMonth, zone: ZoneId) {

@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
         }
         if (data.scheme == "nouscompanion" && data.host == "c") {
             // Nothing that covers the chat stays over it.
-            (application as NousApp).graph.run { answer = data.pathSegments.firstOrNull()?.toLongOrNull(); details = null; seeing = null; view(null) }
+            (application as NousApp).graph.run { tapped(data.pathSegments.firstOrNull()?.toLongOrNull()); details = null; seeing = null; view(null) }
             return Route.Chat
         }
         return route

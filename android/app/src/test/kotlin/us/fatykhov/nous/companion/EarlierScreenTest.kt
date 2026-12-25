@@ -184,21 +184,29 @@ class EarlierScreenTest {
     }
 
     @Test fun a_tapped_answer_is_shown_in_its_own_conversation_when_another_has_begun_since() {
-        tapped = 161 to "older"; graph.answer = 161   // as MainActivity does it
+        tapped = 161 to "older"; graph.tapped(161)   // as MainActivity does it
         start()
         wait("the answer, on the second page") { route == Route.Earlier("older") && there("The last line") }
         wait("it is led to") { graph.past == null }
         rule.waitForIdle(); systemBack(); rule.waitForIdle(); systemBack()
         wait("the chat, which leads nowhere again") { route == Route.Chat && there("Hi, how can I help?") && graph.answer == null }
-        tapped = 4 to "now"; rule.runOnIdle { graph.answer = 4 }
+        tapped = 4 to "now"; rule.runOnIdle { graph.tapped(4) }
         wait("one of the current conversation") { graph.answer == null && asked.any { "after=3&limit=1&" in it } }
         rule.waitForIdle(); assertEquals(Route.Chat, route)
-        tapped = 4 to "old"; rule.runOnIdle { graph.answer = 4 }
+        tapped = 4 to "old"; rule.runOnIdle { graph.tapped(4) }
         wait("one that the chat still holds, but whose conversation is over") { route == Route.Earlier("old") }
     }
 
+    @Test fun a_tapped_answer_that_the_chat_still_holds_is_shown_in_its_own_conversation_too() {
+        start(); wait("the chat") { there("Hi, how can I help?") }
+        rule.runOnIdle { route = Route.Settings }; wait("the settings") { !there("Hi, how can I help?") }
+        tapped = 4 to "old"
+        rule.runOnIdle { graph.tapped(4); route = Route.Chat }
+        wait("its conversation") { route == Route.Earlier("old") }
+    }
+
     @Test fun a_tapped_answer_is_looked_for_again_once_there_is_a_connection() {
-        away = true; tapped = 2 to "old"; graph.answer = 2
+        away = true; tapped = 2 to "old"; graph.tapped(2)
         start()
         wait("no connection") { graph.chat.state == ChatState.NOT_CONNECTED && asked.any { "/conversation" in it } }
         away = false; shadowOf(Looper.getMainLooper()).idleFor(5, TimeUnit.SECONDS)   // the pause before the next read

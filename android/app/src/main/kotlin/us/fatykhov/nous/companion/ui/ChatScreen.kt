@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import us.fatykhov.nous.companion.core.Block
@@ -106,8 +107,10 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     val lead by rememberUpdatedState(openEarlier)
     val state = rememberShown(chat) { chat().state }
     LaunchedEffect(graph, state) {
-        if (state == ChatState.LIVE) snapshotFlow { graph.answer }.filterNotNull().collectLatest { id ->
-            graph.earlier.holding(id)?.let { graph.answer = null; graph.past = it to id; lead(it) }
+        if (state == ChatState.LIVE) snapshotFlow { graph.past }.filterNotNull().filter { it.first == null }.collectLatest { (_, id) ->
+            val session = graph.earlier.holding(id) ?: return@collectLatest
+            if (session.isEmpty()) graph.past = null
+            else { graph.answer = null; graph.past = session to id; lead(session) }
         }
     }
     val empty = rememberShown(chat) { chat().shown.isEmpty() && chat().entries.isEmpty() }
