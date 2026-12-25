@@ -1,16 +1,21 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import Text from './catalog/Text.svelte';
   import ChatChart from './ChatChart.svelte';
-  import { chat, type Report, type UpdateItem } from './talk.svelte';
+  import { chat, type Report, type UpdateGroup, type UpdateItem } from './talk.svelte';
 
-  let { id }: { id?: number } = $props();
-  let items = $state<UpdateItem[]>([]);
+  type Row = UpdateItem & { attention: boolean };
+  let { id, wide }: { id?: number; wide: boolean } = $props();
+  let items = $state<Row[]>([]);
   let report = $state<Report>();
   let more = $state(false);
   let loading = $state(true);
   let failed = $state(false);
-  let readFailed = $state(false);
+  let detailFailed = $state(false);
+  let totalUnread = $state(0);
+  let readFailed = $state<number | 'all'>();
+  let index = $state<HTMLElement>();
+  let reader = $state<HTMLElement>();
   let saving = $state(false);
   let retry = $state(0);
   let heading = $state<HTMLElement>();
@@ -26,53 +31,72 @@
     return then.toDateString() === now.toDateString() ? 'Yesterday' : date.format(then);
   }
 
-  const selected = $derived(id);
+  const groups = [[undefined, 'All'], ['checks', 'Checks'], ['tasks', 'Tasks'], ['goals', 'Goals']] as const;
+  const group = $derived(chat.updateGroup);
   const denied = $derived(chat.status === 'signin' || chat.status === 'off');
-
-  // A new chat revision for Updates refreshes only the list. Streaming text never triggers a feed request.
-  $effect(() => {
-    const key = selected;
-    void retry;
-    if (key == null) void chat.updatesRev;
-    const request = new AbortController();
-    controller = request;
-    const signal = request.signal;
-    if (denied) {
-      items = [];
-      report = undefined;
-      return;
+  const showList = $derived(wide || id == null);
+  const sections = $derived.by(() => {
+    const result = new Map<string, Row[]>([['Needs a look', []]]);
+    for (const row of items) {
+      const name = row.attention ? 'Needs a look' : day(row.created_at);
+      if (!result.has(name)) result.set(name, []);
+      result.get(name)!.push(row);
     }
-    untrack(() => void load(key, signal));
-    return () => request.abort();
+    if (!result.get('Needs a look')!.length) result.delete('Needs a look');
+    return result;
   });
 
-  async function load(key: number | undefined, signal: AbortSignal, older = false) {
+  // While reading, keep the list and its grouping stable even when marking read changes the revision.
+  const revision = $derived(id == null ? chat.updatesRev : null);
+  let listed: UpdateGroup | undefined;
+  let loaded = false;
+  $effect(() => {
+    const filter = group;
+    const refresh = revision;
+    if (denied) {
+      controller?.abort();
+      items = [];
+      totalUnread = 0;
+      loaded = false;
+      return;
+    }
+    if (!showList || (refresh === null && loaded && listed === filter)) return;
+    untrack(() => void load());
+  });
+  onDestroy(() => controller?.abort());
+
+  async function load(older = false) {
+    controller?.abort();
+    controller = new AbortController();
+    const { signal } = controller;
+    if (listed !== group) {
+      items = [];
+      more = loaded = false;
+      listed = group;
+      index?.scrollTo?.(0, 0);
+    }
     loading = true;
     failed = false;
-    readFailed = false;
-    if (report?.id !== key) report = undefined;
     try {
-      if (key != null) {
-        const detail = await chat.report(key, signal);
+      const rows = older ? [...items] : [];
+      // Refresh the pages already on screen, also after another device read an update.
+      do {
+        const page = await chat.updates(rows.at(-1)?.id, signal, group);
         if (signal.aborted) return;
-        report = detail;
-        if (!detail.read_at) void mark(key, true);
-        await tick();
-        if (signal.aborted) return;
-        heading?.focus({ preventScroll: true });
-        heading?.scrollIntoView?.({ block: 'start' });
-      } else {
-        const loaded = older ? [...items] : [];
-        // Refresh as many rows as the owner loaded, including changes made on another device.
-        do {
-          const page = await chat.updates(loaded.at(-1)?.id, signal);
-          if (signal.aborted) return;
-          loaded.push(...page.updates);
-          more = page.more;
-          if (!more || !page.updates.length) break;
-        } while (loaded.length < items.length);
-        items = loaded;
-      }
+        // Older servers ignore the filter and omit the group.
+        const incoming = group ? page.updates.filter(row => row.group === group) : page.updates;
+        more = page.more && incoming.length > 0;
+        totalUnread = page.unread;
+        for (const row of incoming) {
+          const attention = (row.needs_look ?? row.kind === 'warning') && (!row.read_at || day(row.created_at) === 'Today');
+          rows.push({ ...row, attention });
+        }
+      } while (more && rows.length < items.length);
+      // A deep link may finish marking the report before the first list request returns.
+      const opened = rows.find(row => row.id === report?.id);
+      if (opened && report?.read_at) opened.read_at = report.read_at;
+      items = rows;
+      loaded = true;
     } catch {
       if (!signal.aborted) failed = true;
     } finally {
@@ -80,19 +104,69 @@
     }
   }
 
-  async function mark(key: number, single = false) {
-    saving = true;
-    readFailed = false;
+  let previous: number | undefined;
+  $effect(() => {
+    const key = id;
+    void retry;
+    report = undefined;
+    detailFailed = false;
+    readFailed = undefined;
+    if (denied) return;
+    const request = new AbortController();
+    const last = previous;
+    previous = key;
+    if (key != null) {
+      untrack(() => void open(key, request.signal));
+    } else if (last != null) {
+      void tick().then(() => {
+        if (!request.signal.aborted) {
+          const row = index?.querySelector<HTMLElement>('[href="#/updates/' + last + '"]');
+          (row ?? index?.querySelector<HTMLElement>('[aria-pressed=true]'))?.focus({ preventScroll: true });
+        }
+      });
+    }
+    return () => request.abort();
+  });
+
+  async function open(key: number, signal: AbortSignal) {
     try {
+      const detail = await chat.report(key, signal);
+      if (signal.aborted) return;
+      report = detail;
+      if (!detail.read_at) void mark(key);
+      await tick();
+      if (signal.aborted) return;
+      reader?.scrollTo?.(0, 0);
+      heading?.focus({ preventScroll: true });
+    } catch {
+      if (!signal.aborted) detailFailed = true;
+    }
+  }
+
+  async function mark(single?: number) {
+    saving = true;
+    readFailed = undefined;
+    try {
+      // A filtered page can miss the newest update, or contain no rows at all.
+      const key = single ?? (group ? (await chat.updates()).updates[0]?.id : items[0]?.id);
+      if (key == null) return;
       await chat.markRead(single ? { ids: [key] } : { up_to: key });
+      totalUnread = chat.unread;
+      if (report && (single ? report.id === key : report.id <= key)) report.read_at ??= new Date().toISOString();
       for (const item of items) {
         if (single ? item.id === key : item.id <= key) item.read_at ??= new Date().toISOString();
       }
     } catch {
-      readFailed = true;
+      readFailed = single ?? 'all';
     } finally {
       saving = false;
     }
+  }
+
+  function choose(value?: UpdateGroup) {
+    if (value === group) return;
+    chat.updateGroup = value;
+    if (id != null) location.hash = '#/updates';
   }
 
   function ask(item: Report) {
@@ -116,54 +190,75 @@
     <p role="status">Sign in again to read updates.</p>
   {:else if chat.status === 'off'}
     <p role="status">Turn on chat to read updates.</p>
-  {:else if id != null}
-    <div class="actions">
-      <a href="#/updates">All updates</a>
-      {#if report}<button class="ask" onclick={() => ask(report!)}>Ask about this</button>{/if}
-    </div>
-    {#if report}
-      <article>
-        <h1 tabindex="-1" bind:this={heading} dir="auto">{report.title}</h1>
-        {@render metadata(report, true)}
-        {#each report.parts as part, i}
-          {#if part.type === 'chart' && part.chart}
-            <ChatChart chart={part.chart} />
-          {:else}
-            <Text surfaceId="" tables comp={{ id: 'update-' + report.id + '-' + i, component: 'Text', text: part.text ?? '' }} />
-          {/if}
-        {/each}
-      </article>
-    {/if}
   {:else}
-    <div class="actions">
-      <h1>Updates</h1>
-      {#if items.some((item) => !item.read_at) || (items.length && chat.unread)}
-        <button disabled={saving} onclick={() => mark(items[0].id)}>Mark all as read</button>
+    <div class="index" bind:this={index} hidden={!showList}>
+      <div class="actions">
+        <h1>Updates</h1>
+        {#if items.some(item => !item.read_at) || totalUnread || chat.unread}
+          <button disabled={saving} onclick={() => mark()}>Mark all as read</button>
+        {/if}
+      </div>
+      <div class="filters" role="group" aria-label="Show updates">
+        {#each groups as [value, label]}
+          <button aria-pressed={group === value} onclick={() => choose(value)}>{label}</button>
+        {/each}
+      </div>
+      {#if readFailed === 'all'}
+        <p role="alert">Could not mark as read. <button onclick={() => mark()}>Try again.</button></p>
+      {/if}
+      {#if !loading && !failed && items.length === 0}
+        <p role="status">{group ? 'No updates in this group.' : 'Nothing yet. Reports from background work appear here.'}</p>
+      {/if}
+      {#each sections as [label, rows] (label)}
+        <h2>{label}</h2>
+        <div class="rows">
+          {#each rows as item (item.id)}
+            <a class="entry" href={'#/updates/' + item.id} class:new={!item.read_at} aria-current={id === item.id ? 'page' : undefined}>
+              <span class="title" dir="auto">{item.title}</span>
+              {@render metadata(item)}
+              <span class="preview" dir="auto">{item.preview}</span>
+            </a>
+          {/each}
+        </div>
+      {/each}
+      {#if failed}
+        <p role="alert">Could not load updates. <button onclick={() => load()}>Try again.</button></p>
+      {:else if loading}
+        <p role="status">Loading updates.</p>
+      {:else if more}
+        <button class="older" onclick={() => load(true)}>Load older updates</button>
       {/if}
     </div>
-    {#if !loading && !failed && items.length === 0}
-      <p role="status">Nothing yet. Reports from background work appear here.</p>
+    {#if id != null}
+      <div class="reader" bind:this={reader}>
+        <div class="actions">
+          {#if !wide}<a href="#/updates">Back to updates</a>{/if}
+          {#if report}<button class="ask" onclick={() => ask(report!)}>Ask about this</button>{/if}
+        </div>
+        {#if readFailed === id}
+          <p role="alert">Could not mark as read. <button onclick={() => mark(id)}>Try again.</button></p>
+        {/if}
+        {#if detailFailed}
+          <p role="alert">Could not load this update. <button onclick={() => retry++}>Try again.</button></p>
+        {:else if report}
+          <article>
+            <h1 tabindex="-1" bind:this={heading} dir="auto">{report.title}</h1>
+            {@render metadata(report, true)}
+            {#each report.parts as part, i}
+              {#if part.type === 'chart' && part.chart}
+                <ChatChart chart={part.chart} />
+              {:else}
+                <Text surfaceId="" tables comp={{ id: 'update-' + report.id + '-' + i, component: 'Text', text: part.text ?? '' }} />
+              {/if}
+            {/each}
+          </article>
+        {:else}
+          <p role="status">Loading update.</p>
+        {/if}
+      </div>
+    {:else if wide}
+      <p class="prompt">Choose an update to read it here.</p>
     {/if}
-    {#each items as item, i (item.id)}
-      {#if !i || day(items[i - 1].created_at) !== day(item.created_at)}
-        <h2>{day(item.created_at)}</h2>
-      {/if}
-      <a class="entry" href={'#/updates/' + item.id} class:new={!item.read_at}>
-        <span class="title" dir="auto">{item.title}</span>
-        {@render metadata(item)}
-        <span class="preview" dir="auto">{item.preview}</span>
-      </a>
-    {/each}
-    {#if more && !failed}
-      <button class="older" disabled={loading} onclick={() => load(undefined, controller.signal, true)}>Load older updates</button>
-    {/if}
-  {/if}
-  {#if failed}
-    <p role="alert">Could not load updates. <button onclick={() => retry++}>Try again.</button></p>
-  {:else if readFailed}
-    <p role="alert">Could not mark as read. <button onclick={() => mark(id ?? items[0].id, id != null)}>Try again.</button></p>
-  {:else if loading && !report && (id != null || !items.length)}
-    <p role="status">Loading updates.</p>
   {/if}
 </section>
 
@@ -176,10 +271,54 @@
   }
   .updates {
     color: var(--text);
-    max-width: 68ch;
-    margin: 0 auto;
     overflow-wrap: anywhere;
-    padding-bottom: env(safe-area-inset-bottom);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1;
+    min-height: 15rem;
+  }
+  .index, .reader {
+    min-width: 0;
+    overflow: auto;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+    padding: 0 0.375rem calc(2rem + env(safe-area-inset-bottom));
+  }
+  .reader { overflow-anchor: none; }
+  .prompt {
+    margin: 3rem 1rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin-block: 0.5rem 1rem;
+  }
+  .filters button {
+    padding-inline: 0.75rem;
+    border-radius: var(--ctl-radius);
+    color: var(--text);
+  }
+  .filters button[aria-pressed=true], .entry[aria-current] {
+    background: var(--mine, var(--accent-glow));
+    color: var(--text);
+  }
+  .entry[aria-current] .details { color: var(--text); }
+  .rows {
+    background: var(--surface);
+    border-radius: var(--radius);
+    box-shadow: var(--card-shadow);
+    overflow: hidden;
+  }
+  .entry + .entry { border-top: 1px solid var(--border); }
+  .entry:not([aria-current]):hover, .filters button[aria-pressed=false]:hover { background: var(--surface-hover); }
+  @media (min-width: 900px) {
+    .updates { grid-template-columns: minmax(0, 36%) minmax(0, 1fr); }
+    .index { border-right: 1px solid var(--border); padding-right: 1rem; }
+    .reader { padding-inline: 1.5rem; }
+    .reader .actions { justify-content: flex-end; }
   }
   .actions, .details {
     display: flex;
@@ -210,9 +349,8 @@
   h2:first-of-type { margin-top: 0.875rem; }
   .entry {
     display: grid;
-    gap: 0.375rem;
-    padding: 1rem 0;
-    border-bottom: 1px solid var(--border);
+    gap: 0.25rem;
+    padding: 0.75rem 1rem;
     color: inherit;
     text-decoration: none;
   }
@@ -272,8 +410,10 @@
     outline: 2px solid var(--accent);
     outline-offset: 3px;
   }
+  .entry:focus-visible { outline-offset: -3px; }
   article {
-    margin-top: 1rem;
+    max-width: 68ch;
+    margin: 1rem auto 0;
     line-height: 1.55;
   }
   article .details { margin: 0.5rem 0 1.25rem; }

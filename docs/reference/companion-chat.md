@@ -535,6 +535,18 @@ neither the count nor the reports.
   Both return `{"unread":0}` with the remaining count. Missing and foreign rows are ignored. Repeats
   preserve the first read time. Read state is shared by all the owner's devices.
 
+### Reading updates on the web
+
+The web companion keeps the selected group for the life of the page. All shows every update.
+Needs a look collects unread items marked for attention and those marked for attention from today,
+including read ones. Other items appear once under their local day. Opening an update preserves the
+position of its row. On a new list read the groups reflect the latest read state.
+
+From 900 px wide the reader opens beside the list. On smaller screens, Back to updates returns to the
+list. A link can open an update outside the chosen group. The live chat continues in the background.
+With a group selected, Mark all as read takes the newest id from an unfiltered page before sending
+`up_to`, so the action covers all groups even when the current group is empty.
+
 ### Updates in the conversation
 
 Add `updates=1` to **every** read of `/conversation/messages`. This includes `unread` and `updates_rev`

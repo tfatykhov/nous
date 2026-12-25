@@ -19,7 +19,11 @@ export interface Step {
   views?: { run: string; count: number; source?: 'computer'; width?: number; height?: number }[];
 }
 
+export type UpdateGroup = 'checks' | 'tasks' | 'goals';
+
 export interface UpdateItem {
+  group?: UpdateGroup;
+  needs_look?: boolean;
   id: number;
   kind: 'report' | 'warning' | 'result';
   title: string;
@@ -134,6 +138,7 @@ const KEEP_MS = 3 * 24 * 3600 * 1000;
 export class Chat {
   unread = $state(0);
   updatesRev = $state('');
+  updateGroup = $state<UpdateGroup>();
   about = $state<About | null>(null);
   messages = $state<Message[]>([]);
   /** Follow pre-boundary replies without keeping their contents in the live chat. */
@@ -298,9 +303,9 @@ export class Chat {
     return this.call<Page>(`${messagesPath}&${query}`, 'GET', undefined, signal);
   }
 
-  updates(before?: number, signal?: AbortSignal) {
+  updates(before?: number, signal?: AbortSignal, group?: UpdateGroup) {
     return this.call<{ updates: UpdateItem[]; more: boolean; unread: number }>(
-      `/updates?limit=30${before ? '&before=' + before : ''}`, 'GET', undefined, signal,
+      `/updates?limit=30${group ? '&group=' + group : ''}${before ? '&before=' + before : ''}`, 'GET', undefined, signal,
     );
   }
 

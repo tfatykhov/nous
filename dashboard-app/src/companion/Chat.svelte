@@ -24,7 +24,7 @@
 
   /** `card` draws one live card in its own frame: the frame's style belongs to the shell. `roomy`: there is room beside
    * the chat for what Nous sees. */
-  let { card, roomy = false, earlier, showingUpdates = false }: { card: Snippet<[string]>; roomy?: boolean; earlier?: string; showingUpdates?: boolean } = $props();
+  let { card, roomy = false, earlier }: { card: Snippet<[string]>; roomy?: boolean; earlier?: string } = $props();
   const reading = $derived(earlier !== undefined);
 
   const MAX = 32000;
@@ -125,7 +125,6 @@
 
   $effect.pre(() => {
     void earlier;
-    void showingUpdates;
     void unavailable;
     selected = undefined;
   });

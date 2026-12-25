@@ -401,7 +401,7 @@
   {/if}
 {/snippet}
 <div class="status-fill" aria-hidden="true"></div>
-<div class="app" class:wide class:with-list={wide && hasList} class:split={wide && showingUpdates}>
+<div class="app" class:wide class:reading-updates={showingUpdates} class:with-list={wide && hasList}>
   <header class="rail" inert={drawerUp ? true : undefined}>
     <div class="rail-inner">
       {#if hasList && !wide}
@@ -490,10 +490,7 @@
     </nav>
   {/if}
 
-  {#if wide && route.view === 'updates' && store.connection !== 'refused'}
-    <aside class="reports" aria-label="Background work"><Updates id={route.id} /></aside>
-  {/if}
-  <div class="shell" class:chatting={route.view === 'chat' || (wide && showingUpdates)} class:roomy class:history={earlier !== undefined} inert={drawerUp ? true : undefined}>
+  <div class="shell" class:chatting={route.view === 'chat' || showingUpdates} class:roomy class:history={earlier !== undefined || showingUpdates} inert={drawerUp ? true : undefined}>
     <InstallPrompt />
 
     <main>
@@ -505,10 +502,10 @@
           Nous refused this page. Open the companion through your login page.
         </p>
         <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
-      {:else if route.view === 'chat' || (wide && showingUpdates)}
-        <Chat {card} {roomy} {earlier} {showingUpdates} />
+      {:else if route.view === 'chat'}
+        <Chat {card} {roomy} {earlier} />
       {:else if route.view === 'updates'}
-        <Updates id={route.id} />
+        <Updates id={route.id} {wide} />
       {:else if route.view === 'surface'}
         {#if focused}
           <section class="surface" data-theme={focused.theme || null} aria-label={focused.surfaceId}>
@@ -564,6 +561,7 @@
      Left/right insets cover landscape notches. */
   .app {
     /* Resolve the fixed working bar palette here, outside per-card themes. */
+    --mine: var(--rail-ink);
     --work-bg: var(--rail);
     --work-text: var(--rail-focus);
     --work-step: var(--rail-ink);
@@ -608,7 +606,6 @@
     gap: 0.75rem;
   }
   /* Beside a list the brand sits over the list, not over the cards. */
-  .app.split .rail-inner,
   .app.with-list .rail-inner {
     max-width: none;
   }
@@ -622,6 +619,10 @@
     gap: 1rem;
   }
   .shell.history { max-width: 1120px; }
+  /* The two update panes share what remains below the bar, even when the links wrap. */
+  .reading-updates { display: flex; flex-direction: column; height: 100dvh; }
+  .reading-updates .rail { flex: none; }
+  .reading-updates .shell, .reading-updates main { width: 100%; flex: 1; min-height: 0; }
   .shell.chatting {
     padding-bottom: 0; /* the field stands at the very end and keeps the safe area itself */
   }
@@ -635,26 +636,9 @@
     grid-template-columns: 240px minmax(0, 1fr);
     align-items: start;
   }
-  .app.split {
-    display: grid;
-    grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
-    align-items: start;
-  }
-  .app.split .reports {
-    position: sticky;
-    top: var(--bar-h);
-    box-sizing: border-box;
-    height: calc(100dvh - var(--bar-h));
-    overflow: auto;
-    overscroll-behavior: contain;
-    padding: 1rem clamp(1rem, 2.4vw, 3rem) 2rem;
-    border-right: 1px solid var(--border);
-  }
-  .app.split .rail,
   .app.with-list .rail {
     grid-column: 1 / -1;
   }
-  .app.split .shell,
   .app.with-list .shell {
     width: 100%;
     box-sizing: border-box;
@@ -683,7 +667,8 @@
   /* Cards or Chat: the white raised pill marks where you are, as in the list. */
   .places {
     display: flex;
-    flex: none;
+    min-width: 0;
+    flex-wrap: wrap;
     gap: 2px;
   }
   .places a {

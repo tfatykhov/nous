@@ -55,7 +55,7 @@ beforeEach(async () => {
   localStorage.clear();
   store.reset();
   store.connection = 'live';
-  Object.assign(chat, { messages: [], previous: [], pending: [], unread: 0, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
+  Object.assign(chat, { messages: [], previous: [], pending: [], unread: 0, updateGroup: undefined, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
   location.hash = '#/chat';
   await new Promise((r) => setTimeout(r, 0));
   clock = 10_000;
@@ -1597,6 +1597,79 @@ describe('updates', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox'));
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(chat.about).toBeNull();
+  });
+
+  it('keeps the chosen filter for the page and marks every group through the newest update', async () => {
+    location.hash = '#/updates';
+    const newest = { ...sample.detail, id: 30, group: 'tasks' as const, title: 'Newest task' };
+    const check = { ...sample.detail, id: 12, group: 'checks' as const, title: 'Wind' };
+    const list = vi.spyOn(chat, 'updates').mockImplementation(async (before, _, group) => ({
+      updates: group === 'checks' ? [before ? { ...check, id: 4, title: 'Rain' } : check] : [newest, check],
+      more: group === 'checks' && !before, unread: 3,
+    }));
+    const read = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    await show();
+    expect(await screen.findByText('Newest task')).toBeTruthy();
+    await fireEvent.click(button('Checks'));
+    expect(screen.queryByText('Newest task')).toBeNull();
+    await fireEvent.click(await screen.findByText('Load older updates'));
+    expect(await screen.findByText('Rain')).toBeTruthy();
+    expect(list.mock.calls.at(-1)?.[0]).toBe(12);
+    expect(list.mock.calls.at(-1)?.[2]).toBe('checks');
+    await fireEvent.click(button('Mark all as read'));
+    expect(read).toHaveBeenCalledWith({ up_to: 30 });
+    location.hash = '#/chat';
+    expect(await screen.findByLabelText('Message')).toBeTruthy();
+    location.hash = '#/updates';
+    expect((await screen.findByText('Checks')).getAttribute('aria-pressed')).toBe('true');
+    expect(await screen.findByText('Wind')).toBeTruthy();
+  });
+
+  it('keeps legacy rows under All and uses warning only for a missing attention flag', async () => {
+    location.hash = '#/updates';
+    const row = { ...sample.detail, group: undefined, needs_look: undefined, kind: 'warning' as const };
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [row], more: false, unread: 1 });
+    const read = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    await show();
+    expect(await screen.findByText('Needs a look')).toBeTruthy();
+    expect(screen.getAllByText('Garden plan')).toHaveLength(1);
+    await fireEvent.click(button('Goals'));
+    expect(screen.queryByText('Garden plan')).toBeNull();
+    expect(screen.queryByText('Needs a look')).toBeNull();
+    await fireEvent.click(button('Mark all as read'));
+    expect(read).toHaveBeenCalledWith(sample.read_all);
+    list.mockResolvedValue({ updates: [{ ...row, needs_look: false }], more: false, unread: 1 });
+    await fireEvent.click(button('All'));
+    expect(await screen.findByText('Garden plan')).toBeTruthy();
+    expect(screen.queryByText('Needs a look')).toBeNull();
+  });
+
+  it('puts unread or current attention items first and keeps an open row in place', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    location.hash = '#/updates';
+    const old = { ...sample.detail, id: 9, title: 'Older warning', created_at: '2020-02-09T12:00:00Z', needs_look: true };
+    const today = new Date().toISOString();
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue({
+      updates: [
+        { ...sample.detail, title: 'Normal', id: 26, created_at: today, needs_look: false },
+        { ...old, title: 'Today warning', id: 25, created_at: today, read_at: today },
+        old, { ...old, title: 'Read warning', id: 8, read_at: today },
+      ], more: false, unread: 2,
+    });
+    vi.spyOn(chat, 'report').mockResolvedValue(old);
+    vi.spyOn(chat, 'markRead').mockResolvedValue();
+    const { container } = await show();
+    await screen.findByText('Older warning');
+    const order = () => Array.from(container.querySelectorAll('.updates .entry .title'), e => e.textContent);
+    expect(order()).toEqual(['Today warning', 'Older warning', 'Normal', 'Read warning']);
+    location.hash = '#/updates/9';
+    await screen.findByText('Plant mint in a pot.');
+    chat.updatesRev = 'read';
+    await tick();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(order()).toEqual(['Today warning', 'Older warning', 'Normal', 'Read warning']);
+    expect(container.querySelector('.entry[aria-current]')?.textContent).toContain('Older warning');
+    expect(document.activeElement?.textContent).toBe('Older warning');
   });
 
   it('can recover a failed page and load older updates', async () => {
