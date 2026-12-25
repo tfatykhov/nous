@@ -103,6 +103,24 @@ export interface Conversation {
   telegram: boolean;
 }
 
+export interface SearchHit {
+  id: number;
+  session: string;
+  at: string;
+  role: 'user' | 'assistant';
+  current: boolean;
+  field: 'text' | 'name' | 'caption' | 'title';
+  left: string;
+  match: string;
+  right: string;
+}
+
+export interface SearchPage {
+  hits: SearchHit[];
+  before: number | null;
+  scanned_to: string | null;
+}
+
 const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&next=1';
 
 interface Page {
@@ -271,14 +289,7 @@ export class Chat {
         fails = 0;
       } catch (err) {
         if (run !== this.run) return;
-        if (err instanceof Ended) {
-          this.status = err.status;
-          if (err.status === 'off') this.available = false;
-          this.unread = 0;
-          this.about = null;
-          this.halt();
-          return;
-        }
+        if (this.ended(err)) return;
         this.status = 'offline'; // a lost connection, a timeout, any 5xx, whatever its body
         await sleep(Math.min(this.backoffMs * 2 ** fails++, 30000), ctl.signal);
       }
@@ -298,6 +309,21 @@ export class Chat {
     if (page.unread != null) this.unread = page.unread;
     if (page.updates_rev != null) this.updatesRev = page.updates_rev;
     return page;
+  }
+
+  // A refusal while reading a snapshot or searching ends access just like a refused live read.
+  ended(err: unknown): boolean {
+    if (!(err instanceof Ended)) return false;
+    this.status = err.status;
+    if (err.status === 'off') this.available = false;
+    this.unread = 0;
+    this.about = null;
+    this.halt();
+    return true;
+  }
+
+  search(q: string, before: number | undefined, limit: number, signal: AbortSignal) {
+    return this.call<SearchPage>('/conversation/search', 'POST', { q, before, limit }, signal);
   }
 
   earlier(params: URLSearchParams, signal: AbortSignal) {

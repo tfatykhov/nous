@@ -183,6 +183,7 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
     # F127: the owner's chat, switched off (the default)
     ("POST", "/updates/read"): (b'{"ids":[1]}', 404, None),
     ("POST", "/conversation/files"): (b'{"text": "hi"}', 404, None),
+    ("POST", "/conversation/search"): (b'{"q": "hi"}', 404, None),
     ("POST", "/conversation/messages"): (b'{"text": "hi"}', 404, None),
     ("POST", "/conversation/messages/1/stop"): (b"{}", 404, None),
     ("POST", "/conversation/new"): (b"{}", 404, None),
@@ -364,6 +365,7 @@ CHAT_ROUTE_SET = {
     ("GET", "/conversation/days"),
     ("GET", "/conversation/messages"),
     ("POST", "/conversation/files"),
+    ("POST", "/conversation/search"),
     ("POST", "/conversation/messages"),
     ("POST", "/conversation/messages/{id}/stop"),
     ("POST", "/conversation/new"),
