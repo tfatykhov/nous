@@ -275,17 +275,18 @@ fun DividerView(node: Node.Render) {
     else Hairline(Modifier.padding(vertical = 4.dp))
 }
 
-/** Rows of up to [most] equal parts. One that would have to break its words there gets a row of its own. */
+/** Rows of up to [most] equal parts, and four of them as four or two and two, so that none is left alone. One that would have to break its words there gets a row of its own. */
 @Composable
 internal fun EqualParts(most: Int, content: @Composable () -> Unit) = Layout(content) { parts, room ->
     val gap = 8.dp.roundToPx()
     val widths = parts.map { runCatching { it.maxIntrinsicWidth(Constraints.Infinity) }.getOrDefault(0) }   // not every layout can say
     val whole = if (room.hasBoundedWidth) room.maxWidth else widths.maxOrNull() ?: 0
     fun column(parts: Int) = ((whole - gap * (parts - 1)) / parts).coerceAtLeast(0)
+    val beside = if (most < 3 || parts.size != 4) most else if (widths.all { it <= column(4) }) 4 else 2
     val rows = mutableListOf<MutableList<Int>>()
     for (i in parts.indices) {
         val row = rows.lastOrNull()
-        if (row != null && row.size < most && (row + i).all { widths[it] <= column(row.size + 1) }) row += i else rows += mutableListOf(i)
+        if (row != null && row.size < beside && (row + i).all { widths[it] <= column(row.size + 1) }) row += i else rows += mutableListOf(i)
     }
     val measured = rows.map { row ->
         val width = column(row.size)

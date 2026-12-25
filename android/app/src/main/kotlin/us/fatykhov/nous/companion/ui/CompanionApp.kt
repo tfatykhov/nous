@@ -52,7 +52,7 @@ sealed interface Route {
 
 @Composable
 fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
-    val t = if (isSystemInDarkTheme()) Themes.night else Themes.day
+    val t = if (graph.settings.appearance.dark ?: isSystemInDarkTheme()) Themes.night else Themes.day
     // `settings.configured` is a plain file-backed property, invisible to Compose: after a
     // successful Connect the base URL was saved but nothing recomposed, so the Connect screen
     // stayed (on-device report). This state is what flips the shell. True once the first

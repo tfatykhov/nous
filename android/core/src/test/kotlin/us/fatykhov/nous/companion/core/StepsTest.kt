@@ -28,6 +28,8 @@ class StepsTest {
     @Test fun a_step_that_did_not_work_is_named_by_its_label_and_several_are_counted() {
         fun failed(vararg labels: String) = Steps(9.0, listOf(Step("k", "Thought", "To begin", "done", 1.0, 1)) + labels.map { Step("k", it, "To find a cabin", "failed", 1.0, 1) }, 0)
         assertEquals("1 step did not work: Searched the web.", failed("Searched the web").failed); assertEquals(1, failed("x").firstFailed)
+        assertEquals("1 step did not work: Read the last ten years.", failed("Read the last ten years.").failed, "one full stop, also for a label that has its own")
+        assertEquals("Read a page. It did not work.", Step("k", "Read a page.", null, "failed", 1.0, 1).words)
         for (none in listOf("", "  ")) assertEquals("1 step did not work.", failed(none).failed)
         assertEquals("2 steps did not work.", failed("a", "b").failed); assertEquals(1, failed("a", "b").firstFailed)
         assertEquals(null, failed().failed); assertEquals(-1, failed().firstFailed)

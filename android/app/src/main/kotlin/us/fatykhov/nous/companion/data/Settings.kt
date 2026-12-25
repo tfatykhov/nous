@@ -1,6 +1,8 @@
 package us.fatykhov.nous.companion.data
 
+import android.app.UiModeManager
 import android.content.Context
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -8,12 +10,15 @@ import java.io.File
 import java.util.Properties
 import java.util.UUID
 
+/** What the person chose in Settings. [dark] is null where the device decides. */
+enum class Appearance(val label: String, val dark: Boolean?) { DEVICE("Same as device", null), LIGHT("Light", false), DARK("Dark", true) }
+
 /**
  * App state that must survive process death but NEVER a backup or device
  * transfer (spec §7.4): a small properties file in `noBackupFilesDir`,
  * read synchronously (it is needed in Application.onCreate).
  */
-class Settings(context: Context) {
+class Settings(private val context: Context) {
     private val file = File(context.noBackupFilesDir, "companion.properties")
     private val props = Properties().apply { if (file.isFile) file.inputStream().use { load(it) } }
 
@@ -43,6 +48,7 @@ class Settings(context: Context) {
     // What a screen reads while it stands there is state too, so that a change shows at once.
     private var beside by mutableStateOf(props.getProperty("sideBySide") != "false")
     private var share by mutableStateOf(props.getProperty("chatShare")?.toFloatOrNull())
+    private var look by mutableStateOf(Appearance.entries.find { it.name == props.getProperty("appearance") } ?: Appearance.DEVICE)
 
     /** Whether the chat and what is open stand side by side where the window has room for both. */
     var sideBySide: Boolean
@@ -54,9 +60,20 @@ class Settings(context: Context) {
         get() = share
         set(v) { share = v; if (v == null) props.remove("chatShare") else props.setProperty("chatShare", "$v"); save() }
 
+    var appearance: Appearance
+        get() = look
+        set(v) {
+            look = v; props.setProperty("appearance", v.name); save()
+            // Android keeps this too, and draws the start screen by it. Before Android 12 that follows the device.
+            if (Build.VERSION.SDK_INT >= 31) context.getSystemService(UiModeManager::class.java).setApplicationNightMode(
+                when (v) { Appearance.DEVICE -> UiModeManager.MODE_NIGHT_AUTO; Appearance.LIGHT -> UiModeManager.MODE_NIGHT_NO; Appearance.DARK -> UiModeManager.MODE_NIGHT_YES },
+            )
+        }
+
     val configured: Boolean get() = baseUrl.isNotEmpty()
 
-    fun clear() { props.clear(); beside = true; share = null; save() }
+    /** All that belongs to the pairing. The look is the person's own and stays. */
+    fun clear() { props.clear(); beside = true; share = null; props.setProperty("appearance", look.name); save() }
 
     @Synchronized private fun save() { file.outputStream().use { props.store(it, null) } }
 

@@ -1,6 +1,7 @@
 package us.fatykhov.nous.companion.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -118,10 +119,10 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
     }
 }
 
-/** One of several choices: the chosen one is filled. */
+/** One of several choices. */
 @Composable
 private fun Filter(name: String, chosen: Boolean, choose: () -> Unit) =
-    NousButton(choose, Modifier.semantics { selected = chosen }, kind = if (chosen) ButtonKind.Primary else ButtonKind.Default, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) { Text(name) }
+    NousButton(choose, Modifier.semantics { selected = chosen }, kind = if (chosen) ButtonKind.Chosen else ButtonKind.Default, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) { Text(name) }
 
 @Composable
 private fun ConversationRow(one: Conversation, shown: Boolean, open: () -> Unit) {
@@ -189,13 +190,13 @@ private fun Calendar(graph: AppGraph, today: LocalDate, show: (Days) -> Unit) {
 private fun DayCell(day: LocalDate, today: LocalDate, count: Int, chosen: Boolean, modifier: Modifier, press: () -> Unit) {
     val t = LocalNousTheme.current; val some = count > 0
     Box(
-        modifier.heightIn(min = Dimens.touch).clip(RoundedCornerShape(Dimens.tile)).then(if (chosen) Modifier.background(if (some) t.accent else t.mine) else Modifier)
+        modifier.heightIn(min = Dimens.touch).clip(RoundedCornerShape(Dimens.tile)).then(if (chosen) Modifier.background(t.mine) else Modifier).then(if (chosen && some) Modifier.border(1.dp, t.accent, RoundedCornerShape(Dimens.tile)) else Modifier)
             .then(if (some) Modifier.clickable(role = Role.Button, onClick = press) else Modifier)
             .clearAndSetSemantics { if (some) { contentDescription = "${dayWords(day, today)}, $count ${if (count == 1) "conversation" else "conversations"}"; selected = chosen } },
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            "${day.dayOfMonth}", style = if (some) NousType.rowValue else NousType.row, color = if (chosen && some) t.onAccent else if (some) t.text else t.muted,
+            "${day.dayOfMonth}", style = if (some) NousType.rowValue else NousType.row, color = if (some) t.text else t.muted,
             textDecoration = if (some) TextDecoration.Underline else null,
         )
     }

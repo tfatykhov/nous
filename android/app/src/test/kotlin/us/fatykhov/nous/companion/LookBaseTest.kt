@@ -1,5 +1,7 @@
 package us.fatykhov.nous.companion
 
+import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
@@ -25,6 +27,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -38,6 +41,7 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -83,12 +87,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Appearance
 import us.fatykhov.nous.companion.ui.AskFirst
 import us.fatykhov.nous.companion.ui.BarButton
 import us.fatykhov.nous.companion.ui.BottomBar
@@ -189,6 +195,7 @@ class LookBaseTest {
             need(4.5f, mapOf("text" to text, "muted" to muted), mapOf("my own message" to mine))
             for ((word, ink, tint) in listOf(Triple("ok", ok, okTint), Triple("warn", warn, warnTint), Triple("crit", crit, critTint), Triple("wait", wait, waitTint), Triple("info", info, infoTint)))
                 need(4.5f, mapOf(word to ink), mapOf("its pill" to tint))
+            need(3f, mapOf("the outline of the chosen tab" to accent), mapOf("it" to mine, "its track" to surfaceHover, "a card" to surface, "the page" to bg))
             need(4.5f, mapOf("the label" to onAccent), mapOf("the main button" to accent, "the pressed main button" to accentDim))
             need(4.5f, mapOf("the title" to barInk, "the time" to barSoft), mapOf("the navy bar" to bar))
             need(4.5f, mapOf("the state" to bar), mapOf("its pill on the navy bar" to barSoft))
@@ -224,6 +231,53 @@ class LookBaseTest {
         check(Themes.night)
         rule.runOnIdle { dark = false }
         check(Themes.day)
+    }
+
+    @Test fun the_choice_in_settings_goes_before_the_device_and_is_kept() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var graph by mutableStateOf(graph())
+        rule.setContent { DeviceConfigurationOverride(DeviceConfigurationOverride.DarkMode(true)) { CompanionApp(graph, Route.Settings) { } } }
+        fun page() = rule.onRoot().captureToImage().asAndroidBitmap().let { it.getPixel(4, it.height - 4) }
+        fun choice(label: String) = rule.onNode(hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)).performScrollTo()
+        choice("Same as device").assertIsSelected()
+        for ((label, t, mode) in listOf(
+            Triple("Light", Themes.day, UiModeManager.MODE_NIGHT_NO), Triple("Same as device", Themes.night, UiModeManager.MODE_NIGHT_AUTO),
+            Triple("Dark", Themes.night, UiModeManager.MODE_NIGHT_YES), Triple("Light", Themes.day, UiModeManager.MODE_NIGHT_NO),
+        )) {
+            choice(label).performClick().assertIsSelected()
+            assertEquals(label, t.bg.toArgb(), page())
+            assertEquals("Android is told: $label", mode, shadowOf(context.getSystemService(UiModeManager::class.java)).applicationNightMode)
+        }
+        rule.runOnIdle { graph = AppGraph(context) }; assertEquals("the app started again", Themes.day.bg.toArgb(), page())
+        rule.runOnIdle { graph.settings.clear(); graph = AppGraph(context) }   // the pairing removed
+        assertEquals("", graph.settings.baseUrl)
+        assertEquals("still light", Themes.day.bg.toArgb(), page())
+    }
+
+    /** For the start screen Android takes the ground only from a colour with a name. One written into the theme itself becomes white, also in the dark. */
+    @Test fun the_start_screen_has_the_ground_of_the_app() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        for ((night, t) in listOf(Configuration.UI_MODE_NIGHT_NO to Themes.day, Configuration.UI_MODE_NIGHT_YES to Themes.night)) {
+            val there = context.createConfigurationContext(Configuration(context.resources.configuration).apply { uiMode = Configuration.UI_MODE_TYPE_NORMAL or night })
+            val look = android.view.ContextThemeWrapper(there, R.style.Theme_NousCompanion).obtainStyledAttributes(intArrayOf(android.R.attr.windowBackground))
+            assertEquals(t.bg.toArgb(), there.getColor(look.getResourceId(0, 0))); look.recycle()
+        }
+    }
+
+    /** What Android draws follows the choice at once. Its own switch to the app's look does not happen here, as before Android 12. */
+    @Config(application = NousApp::class)
+    @Test fun the_bar_of_the_device_follows_the_choice() {
+        val app = ApplicationProvider.getApplicationContext<NousApp>()
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(app.graph.lifecycle)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            fun icons(): Pair<Boolean, Boolean> { lateinit var found: Pair<Boolean, Boolean>
+                scenario.onActivity { a -> found = WindowCompat.getInsetsController(a.window, a.window.decorView).let { it.isAppearanceLightStatusBars to it.isAppearanceLightNavigationBars } }
+                return found }
+            for ((look, darkBelow) in listOf(Appearance.DEVICE to true, Appearance.DARK to false, Appearance.LIGHT to true)) {
+                scenario.onActivity { app.graph.settings.appearance = look }; rule.waitForIdle()
+                assertEquals("$look", false to darkBelow, icons())
+            }
+        }
     }
 
     // ----------------------------------------------------------------- window

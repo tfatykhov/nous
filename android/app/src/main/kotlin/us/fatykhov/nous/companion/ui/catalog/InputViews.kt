@@ -156,7 +156,7 @@ fun ChoicePickerView(node: Node.Render) {
             for (o in visible) {
                 val on = o.value in selected
                 NousButton(
-                    onClick = { choose(o.value, !on) }, kind = if (on) ButtonKind.Primary else ButtonKind.Default, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    onClick = { choose(o.value, !on) }, kind = if (on) ButtonKind.Chosen else ButtonKind.Default, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     modifier = Modifier.testTag("option:${o.value}").semantics { if (multiple) { role = Role.Checkbox; toggleableState = ToggleableState(on) } else { role = Role.RadioButton; this.selected = on } },
                 ) { Text(o.label) }
             }
@@ -268,7 +268,7 @@ fun TabsView(node: Node.Render) {
             tabs.forEachIndexed { i, tab ->
                 val on = i == active
                 NousButton(
-                    onClick = { requested = i }, kind = if (on) ButtonKind.Primary else ButtonKind.Borderless, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                    onClick = { requested = i }, kind = if (on) ButtonKind.Chosen else ButtonKind.Borderless, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     modifier = Modifier.testTag("tab:$i").semantics { role = Role.Tab; selected = on },
                 ) { Text(tab.title) }
             }
