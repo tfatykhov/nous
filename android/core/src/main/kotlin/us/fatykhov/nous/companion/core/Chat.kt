@@ -66,6 +66,22 @@ data class ChatMessage(
             else -> null
         }
     }.filter(String::isNotBlank).joinToString("\n\n")
+
+    /** What is read aloud, in order; empty when only names of what is on the screen would be left. The same name twice in a row is said once. */
+    fun spoken(): List<String> {
+        val all = parts.flatMap { part ->
+            when (part) {
+                is ChatPart.Text -> part.blocks.spoken()
+                is ChatPart.Chart -> listOf("Chart on screen.")
+                is ChatPart.Surface, is ChatPart.Card -> listOf("Card on screen.")
+                else -> emptyList()
+            }
+        }.filter(String::isNotBlank)
+        if (all.all { it in ON_SCREEN }) return emptyList()
+        return all.filterIndexed { i, it -> it !in ON_SCREEN || it != all.getOrNull(i - 1) }
+    }
+
+    private companion object { val ON_SCREEN = setOf("Table on screen.", "Chart on screen.", "Card on screen.", "Code on screen.") }
 }
 
 /** A part of a message. Its place in the message is its identity. */

@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -106,6 +107,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     // The tapped alert can stand for an answer that another conversation has followed since, on any device.
     val lead by rememberUpdatedState(openEarlier)
     val state = rememberShown(chat) { chat().state }
+    DisposableEffect(graph) { onDispose { graph.sounds.hush() } }
     LaunchedEffect(graph, state) {
         if (state == ChatState.LIVE) snapshotFlow { graph.past }.filterNotNull().filter { it.first == null }.collectLatest { (_, id) ->
             val session = graph.earlier.holding(id) ?: return@collectLatest

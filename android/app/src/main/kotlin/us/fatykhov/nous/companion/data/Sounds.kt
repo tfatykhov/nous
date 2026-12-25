@@ -1,14 +1,22 @@
 package us.fatykhov.nous.companion.data
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import us.fatykhov.nous.companion.core.pieces
 
 /** An audio file of the chat. It keeps its place while another one plays. */
 class Sound internal constructor(internal val source: FileSource, val player: VideoPlayer) {
@@ -16,16 +24,22 @@ class Sound internal constructor(internal val source: FileSource, val player: Vi
     var trouble by mutableStateOf<Trouble?>(null); internal set
 }
 
-/** The audio files of the chat, one at a time. Kept here, so that one plays on while the person scrolls or looks at another screen. On the main thread. */
+/** The audio files of the chat and the voice that reads a reply, one at a time. Kept here, so that a file plays on while the person scrolls or looks at another screen. On the main thread. */
 class Sounds(private val context: Context, private val copies: FileCopies, private val scope: CoroutineScope) {
     private val all = HashMap<String, Sound>()
     /** The one that is loading or open. */
     var now by mutableStateOf<Sound?>(null); private set
     private var job: Job? = null
+    /** The id of the reply that is read aloud. */
+    var reading by mutableStateOf<Long?>(null); private set
+    /** The reply that could not be read, and why. */
+    var unread by mutableStateOf<Pair<Long, String>?>(null); private set
+    private var voice: Job? = null
 
     fun of(source: FileSource): Sound = all.getOrPut(source.key) { Sound(source, VideoPlayer(context, music = true)) }
 
     fun play(sound: Sound) {
+        hush()
         if (now === sound && sound.player.state == VideoPlayer.State.READY) return sound.player.play()
         stop()
         sound.trouble = null
@@ -41,14 +55,79 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
     }
 
     /** One that is still loading does not begin later. */
-    fun pause(sound: Sound? = now) { if (sound != null && now === sound) if (sound.player.state == VideoPlayer.State.READY) sound.player.pause() else stop() }
+    fun pause(sound: Sound) { if (now === sound) if (sound.player.state == VideoPlayer.State.READY) sound.player.pause() else stop() }
+
+    /** Something else is to be heard. */
+    fun pause() { hush(); now?.let { pause(it) } }
+
+    /** Reads [texts] aloud with a voice of this device that works without a network. */
+    fun read(reply: Long, texts: List<String>) {
+        pause()
+        unread = null
+        reading = reply
+        val mine = scope.launch {
+            val trouble = speak(texts.flatMap { it.pieces() })
+            if (trouble != null) unread = reply to trouble
+            reading = null
+        }
+        voice = mine
+    }
+
+    /** Ends the reading. It never goes on by itself. */
+    fun hush() {
+        voice?.cancel()
+        voice = null
+        reading = null
+        unread = null
+    }
+
+    /** Every reading has an engine of its own, so what an ended one still reports reaches nobody. Null when all was read or another app took the sound. */
+    private suspend fun speak(texts: List<String>): String? {
+        val ready = CompletableDeferred<Int>()
+        val engine = TextToSpeech(context) { ready.complete(it) }
+        val ended = CompletableDeferred<String?>()
+        val sound = context.getSystemService(AudioManager::class.java)
+        val speech = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(speech)
+            .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) ended.complete(null) }.build()
+        try {
+            if (ready.await() != TextToSpeech.SUCCESS || !engine.takeVoice()) return NO_VOICE
+            if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return NOT_READ
+            engine.setAudioAttributes(speech)
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) { if (id == texts.lastIndex.toString()) ended.complete(null) }
+                @Deprecated("Deprecated in Java") override fun onError(id: String?) { ended.complete(NOT_READ) }
+            })
+            for ((i, text) in texts.withIndex()) if (engine.speak(text, TextToSpeech.QUEUE_ADD, null, i.toString()) != TextToSpeech.SUCCESS) return NOT_READ
+            return ended.await()
+        } finally {
+            engine.stop()
+            engine.shutdown()
+            sound.abandonAudioFocusRequest(focus)
+        }
+    }
+
+    /** The voice chosen in Android's settings if it fits, or else one that does. One that is not installed is never set, because that would load it. */
+    private fun TextToSpeech.takeVoice(): Boolean {
+        val all = try { listOfNotNull(defaultVoice) + voices.orEmpty().sortedWith(compareBy({ it.locale != Locale.getDefault() }, { it.name })) } catch (e: RuntimeException) { return false }   // some engines answer with none
+        val voice = all.firstOrNull { it.locale.language in ENGLISH && !it.isNetworkConnectionRequired && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty() }
+        return voice != null && setVoice(voice) == TextToSpeech.SUCCESS
+    }
 
     /** Gives the player back. The place in the file stays. */
     fun stop() {
+        hush()
         job?.cancel()
         now?.player?.close()
         now = null
     }
 
     fun clear() { stop(); all.clear() }
+
+    private companion object {
+        val ENGLISH = setOf("en", "eng")   // some engines name it with three letters
+        const val NO_VOICE = "This device has no English voice installed."
+        const val NOT_READ = "This reply could not be read aloud."
+    }
 }
