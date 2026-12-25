@@ -255,6 +255,6 @@ internal suspend fun askJson(parsing: CoroutineDispatcher, refused: suspend (Htt
     val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); return null }
     currentCoroutineContext().ensureActive()
     val body = if (res.ok) withContext(parsing) { try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null } } else null
-    if (body == null && res.status < 500) refused(res)
+    if (body == null && res.status < 500) { refused(res); currentCoroutineContext().ensureActive() }   // a refusal can end what asked
     return body
 }

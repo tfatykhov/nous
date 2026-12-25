@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -774,10 +775,12 @@ class Chat(
     }
 
     /**
-     * An answer that refused another request about the chat's messages. What it says of the chat itself counts at once, also off the screen.
-     * Without a page read, another 404 than CHAT_OFF may only mean that the server does not know that request.
+     * An answer that refused another request about the chat's messages. What Nous or the sign-in says there counts at once,
+     * also off the screen and when what asked has ended meanwhile. Any other answer may come from something in between: it closes nothing, as that would drop what is typed in a card.
      */
-    suspend fun heard(res: Http.Response) { if (pageRead || res.status != 404 && res.status != 405 || "\"CHAT_OFF\"" in res.body) ask { res } }
+    suspend fun heard(res: Http.Response) {
+        if (res.status == 401 || res.status in 300..399 || CLOSING.any { "\"$it\"" in res.body }) withContext(NonCancellable) { ask { res } }
+    }
 
     /**
      * Sorts every answer, by its status first. Returns a good one and a refusal of this one request, or null when
@@ -821,6 +824,8 @@ class Chat(
 
 /** With these the server sends tables and charts as they are; without, it makes lists and tables of them. */
 internal const val ALL_PARTS = "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1"
+/** With these Nous itself says that there is no chat, or none for this device. */
+private val CLOSING = listOf("DEVICE_CHAT_NOT_ALLOWED", "CHAT_OFF", "OWNER_PROOF_REQUIRED", "DEVICE_TOKEN_REJECTED")
 private const val FIRST_PAUSE_MS = 1_000L
 private const val LAST_PAUSE_MS = 30_000L
 private const val BUSY_PAUSE_MS = 5_000L
