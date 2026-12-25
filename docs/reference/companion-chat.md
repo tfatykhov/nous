@@ -9,7 +9,8 @@ companion app share the same sessions. The server handles these reads in `nous/a
 Open Appearance in the top bar. Same as device follows the browser, even while the page is open.
 Light and Dark stay fixed. The browser remembers the choice locally and applies it before the chat loads.
 If storage is blocked, the choice lasts for the page. A named card theme applies only inside that card.
-A choice or Escape returns focus to Appearance. Clicking outside the menu closes it.
+Arrow keys apply the next or previous choice without closing the menu. Enter, Space, clicking a choice
+or Escape closes the menu and returns focus to Appearance. Clicking outside the menu closes it too.
 
 ## The switch
 
@@ -577,9 +578,9 @@ the list, use the latest read state for grouping.
 
 From 900 px wide the reader opens beside the list. On smaller screens, Back to updates returns to the
 list. A link can open an update outside the chosen group. The live chat continues in the background.
-With a group selected, Mark all as read takes the newest id from an unfiltered page before sending
-`up_to`, so the action covers all groups even when the current group is empty. Announce the result
-in a status message. If the unfiltered list fails to load, explain how to retry before marking all as read.
+Show Mark all as read only under All, since it covers every group. Use the newest listed id for
+`up_to`. Announce success in a status message and return focus to the Updates heading. If the list
+fails to load, explain how to retry before marking all as read.
 
 ### Updates in the conversation
 

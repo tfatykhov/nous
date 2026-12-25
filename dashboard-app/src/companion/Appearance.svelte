@@ -16,14 +16,27 @@
     root.style.colorScheme = appearance;
   }
 
-  function choose(value: Choice) {
+  function choose(value: Choice, confirm = true) {
     choice = value;
     apply();
-    closeMenu();
+    if (confirm) closeMenu();
     try {
       localStorage.setItem('nous.companion.appearance', value);
     } catch {
       // Storage may be disabled. The selection still lasts for this page.
+    }
+  }
+
+  function navigate(event: KeyboardEvent, index: number) {
+    const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key];
+    if (step) {
+      event.preventDefault();
+      const next = (index + step + options.length) % options.length;
+      choose(options[next][0], false);
+      menu.querySelectorAll('input')[next].focus();
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      choose(options[index][0]);
     }
   }
 
@@ -56,9 +69,10 @@
   <summary bind:this={trigger}>Appearance</summary>
   <fieldset>
     <legend>Appearance</legend>
-    {#each options as [value, label]}
+    {#each options as [value, label], index}
       <label>
-        <input type="radio" name="appearance" {value} checked={choice === value} onclick={() => choose(value)} />
+        <input type="radio" name="appearance" {value} checked={choice === value}
+          onkeydown={event => navigate(event, index)} onclick={() => choose(value)} />
         {label}
       </label>
     {/each}

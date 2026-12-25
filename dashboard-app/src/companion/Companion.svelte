@@ -621,9 +621,8 @@
     align-items: center;
     gap: 0.75rem;
   }
-  .app:has(.shell.opened) .rail-inner { max-width: 1088px; }
-  /* Beside a list the brand sits over the list, not over the cards. */
-  .app.with-list .rail-inner {
+  /* Keep both ends of the bar fixed as the page and card list change. */
+  .app.wide .rail-inner {
     max-width: none;
   }
   .shell {

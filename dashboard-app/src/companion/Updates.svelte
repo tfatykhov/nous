@@ -20,6 +20,7 @@
   let markedAll = $state(false);
   let retry = $state(0);
   let heading = $state<HTMLElement>();
+  let listHeading = $state<HTMLElement>();
   let controller: AbortController;
 
   const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -153,15 +154,17 @@
     markedAll = false;
     readFailed = undefined;
     try {
-      // A filtered page can miss the newest update, or contain no rows at all.
-      const key = single ?? (group ? (await chat.updates()).updates[0]?.id : items[0]?.id);
+      const key = single ?? items[0]?.id;
       if (key == null) {
         readFailed = 'all';
         return;
       }
       await chat.markRead(single ? { ids: [key] } : { up_to: key });
       totalUnread = chat.unread;
-      markedAll = single == null;
+      if (single == null && !group) {
+        markedAll = true;
+        listHeading?.focus({ preventScroll: true });
+      }
       if (report && (single ? report.id === key : report.id <= key)) report.read_at ??= new Date().toISOString();
       for (const item of items) {
         if (single ? item.id === key : item.id <= key) item.read_at ??= new Date().toISOString();
@@ -203,9 +206,9 @@
   {:else}
     <div class="index" bind:this={index} hidden={!showList}>
       <div class="actions">
-        <h1>Updates</h1>
+        <h1 tabindex="-1" bind:this={listHeading}>Updates</h1>
         <span role="status">{markedAll ? 'Updates marked as read.' : ''}</span>
-        {#if items.some(item => !item.read_at) || totalUnread || chat.unread}
+        {#if !group && (items.some(item => !item.read_at) || totalUnread || chat.unread)}
           <button disabled={saving || cannotMark || (loading && !items.length)} onclick={() => mark()}>Mark all as read</button>
         {/if}
       </div>
@@ -214,7 +217,7 @@
           <button aria-pressed={group === value} onclick={() => choose(value)}>{label}</button>
         {/each}
       </div>
-      {#if readFailed === 'all'}
+      {#if !group && readFailed === 'all'}
         <p role="alert">Could not mark as read. <button onclick={() => mark()}>Try again.</button></p>
       {/if}
       {#if !loading && !failed && items.length === 0}
@@ -318,6 +321,7 @@
   }
   .filters button[aria-pressed=true], .entry[aria-current] {
     background: var(--mine, var(--accent-glow));
+    box-shadow: var(--tab-active-shadow);
     color: var(--text);
   }
   .entry[aria-current] .details { color: var(--text); }
@@ -327,6 +331,8 @@
     box-shadow: var(--card-shadow);
     overflow: hidden;
   }
+  .entry:first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+  .entry:last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
   .entry + .entry { border-top: 1px solid var(--border); }
   .entry:not([aria-current]):hover, .filters button[aria-pressed=false]:hover { background: var(--surface-hover); }
   @media (min-width: 900px) {

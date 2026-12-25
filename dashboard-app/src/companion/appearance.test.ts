@@ -54,6 +54,23 @@ it('sets the saved scheme before mounting and follows the device only when asked
   expect(document.activeElement).toBe(document.querySelector('summary'));
 });
 
+it.each(['Enter', ' '])('applies arrow choices without closing until confirmation with %j', async (confirmKey) => {
+  render(Appearance);
+  const trigger = document.querySelector('summary')!;
+  await fireEvent.click(trigger);
+  const device = screen.getByLabelText('Same as device');
+  device.focus();
+  await fireEvent.keyDown(device, { key: 'ArrowDown' });
+  expect(root.dataset.appearance).toBe('light');
+  expect(document.activeElement).toBe(screen.getByLabelText('Light'));
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+  expect(localStorage.getItem(key)).toBe('dark');
+  expect(document.querySelector('details')!.open).toBe(true);
+  await fireEvent.keyDown(screen.getByLabelText('Dark'), { key: confirmKey });
+  expect(document.querySelector('details')!.open).toBe(false);
+  expect(document.activeElement).toBe(trigger);
+});
+
 it('uses the device on first paint and still allows a choice with storage disabled', async () => {
   const denied = () => { throw new Error('Storage disabled'); };
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(denied);
@@ -85,6 +102,9 @@ it('keeps text, chart series and fields legible on the dark page, cards and tile
     for (const mark of ['--series-1', '--series-2', '--series-3', '--series-4', '--field-border']) {
       expect(contrast(colors[mark], colors[bg]), mark + ' on ' + bg).toBeGreaterThanOrEqual(3);
     }
+  }
+  for (const ground of ['--tab-active-bg', '--rail', '--surface']) {
+    expect(contrast(colors['--accent'], colors[ground]), ground).toBeGreaterThanOrEqual(3);
   }
   for (const tone of ['--rail-ink', '--ok', '--warn', '--crit']) {
     expect(contrast(colors[tone], colors['--rail-lift']), tone).toBeGreaterThanOrEqual(4.5);

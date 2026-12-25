@@ -1635,6 +1635,7 @@ describe('updates', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }));
     expect(mark).toHaveBeenCalledWith(sample.read_all);
     expect((await screen.findByText('Updates marked as read.')).getAttribute('role')).toBe('status');
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Updates' }));
     list.mockResolvedValue({ updates: [], more: false, unread: 0 });
     chat.updatesRev = 'now-read';
     expect(await screen.findByText(/Nothing yet. Reports/)).toBeTruthy();
@@ -1654,7 +1655,7 @@ describe('updates', () => {
     expect(chat.about).toBeNull();
   });
 
-  it('keeps the chosen filter for the page and marks every group through the newest update', async () => {
+  it('keeps the chosen filter for the page and offers Mark all only under All', async () => {
     location.hash = '#/updates';
     const newest = { ...sample.detail, id: 30, group: 'tasks' as const, title: 'Newest task' };
     const check = { ...sample.detail, id: 12, group: 'checks' as const, title: 'Wind' };
@@ -1671,13 +1672,17 @@ describe('updates', () => {
     expect(await screen.findByText('Rain')).toBeTruthy();
     expect(list.mock.calls.at(-1)?.[0]).toBe(12);
     expect(list.mock.calls.at(-1)?.[2]).toBe('checks');
-    await fireEvent.click(button('Mark all as read'));
-    expect(read).toHaveBeenCalledWith({ up_to: 30 });
+    expect(screen.queryByText('Mark all as read')).toBeNull();
+    expect(read).not.toHaveBeenCalled();
     location.hash = '#/chat';
     expect(await screen.findByLabelText('Message')).toBeTruthy();
     location.hash = '#/updates';
     expect((await screen.findByText('Checks')).getAttribute('aria-pressed')).toBe('true');
     expect(await screen.findByText('Wind')).toBeTruthy();
+    await fireEvent.click(button('All'));
+    await screen.findByText('Newest task');
+    await fireEvent.click(button('Mark all as read'));
+    expect(read).toHaveBeenCalledWith({ up_to: 30 });
   });
 
   it('keeps legacy rows under All and uses warning only for a missing attention flag', async () => {
@@ -1691,8 +1696,8 @@ describe('updates', () => {
     await fireEvent.click(button('Goals'));
     expect(screen.queryByText('Garden plan')).toBeNull();
     expect(screen.queryByText('Needs a look')).toBeNull();
-    await fireEvent.click(button('Mark all as read'));
-    expect(read).toHaveBeenCalledWith(sample.read_all);
+    expect(screen.queryByText('Mark all as read')).toBeNull();
+    expect(read).not.toHaveBeenCalled();
     list.mockResolvedValue({ updates: [{ ...row, needs_look: false }], more: false, unread: 1 });
     await fireEvent.click(button('All'));
     expect(await screen.findByText('Garden plan')).toBeTruthy();
