@@ -29,6 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAudioManager
 import org.robolectric.shadows.ShadowMediaPlayer
 import org.robolectric.shadows.ShadowTextToSpeech
 import us.fatykhov.nous.companion.ui.open
@@ -46,6 +47,7 @@ class ReadAloudTest {
     private fun voice(name: String, language: String, network: Boolean = false, vararg features: String) =
         Voice(name, Locale(language), Voice.QUALITY_NORMAL, Voice.LATENCY_NORMAL, network, features.toSet())
     private fun english() = ShadowTextToSpeech.addVoice(voice("mine", "eng"))   // as some engines name it
+    private val ShadowAudioManager.AudioFocusRequest.heardBy get() = audioFocusRequest.let { it.javaClass.getMethod("getOnAudioFocusChangeListener").invoke(it) as AudioManager.OnAudioFocusChangeListener }
     private val engine get() = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
 
     private fun begin(reply: Long = 1, vararg texts: String = arrayOf("Saturday", "The market is open.")) { sounds.read(reply, texts.toList()); main.idle() }
@@ -129,8 +131,7 @@ class ReadAloudTest {
         english()
         val audio = shadowOf(graph.appContext.getSystemService(AudioManager::class.java))
         fun heard(change: Int) {
-            val focus = audio.lastAudioFocusRequest.audioFocusRequest
-            (focus.javaClass.getMethod("getOnAudioFocusChangeListener").invoke(focus) as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(change)
+            audio.lastAudioFocusRequest.heardBy.onAudioFocusChange(change)
         }
         for (end in listOf<() -> Unit>(
             { graph.lifecycle.onStop(ProcessLifecycleOwner.get()) }, { graph.chat.forget() }, { sounds.pause() }, { sounds.clear() }, { heard(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) },
@@ -212,22 +213,24 @@ class ReadAloudTest {
         until("the device goes on", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
         speaks()
         assertEquals(listOf("Two.", "Three."), byDevice)
-        assertEquals(1L to "A sentence. The voice of this device reads instead.", sounds.unread)
+        assertEquals(1L to "A sentence. Using the device voice.", sounds.unread)
         main.idle(); assertNull(sounds.reading)
     }
 
     @Test fun without_the_first_piece_or_the_list_the_device_reads_the_whole_reply() {
         chosen()
-        val general = "The chosen voice is not available right now. The voice of this device reads instead."
         // A piece that ends too early is none.
         val short = MockResponse.Builder().code(200).addHeader("X-Voice-Pieces", "3").body(Buffer().write(ByteArray(500_000))).onResponseBody(SocketEffect.ShutdownConnection).build()
-        for ((nth, no) in listOf(0 to short, 0 to answer(502, "<html></html>"), 2 to refusal(503, "PROOF_NOT_CHECKED"))) {
+        val busy = refusal(503, "PROOF_NOT_CHECKED").newBuilder().addHeader("Retry-After", "0").build()
+        for ((nth, no) in listOf(0 to short, 0 to answer(502, "<html></html>"), 0 to busy, 2 to busy)) {
+            asked.clear()
             piece = { if (it == nth) no else null }
             if (nth > 0) written = answer(503, "{}")
             val before = ShadowTextToSpeech.getLastTextToSpeechInstance()
             begin(); until("the device reads", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() !== before }
             speaks()
-            assertEquals(listOf("Saturday", "The market is open."), byDevice); assertEquals(1L to general, sounds.unread)
+            assertEquals(listOf("Saturday", "The market is open."), byDevice); assertEquals(1L to (if (nth == 0) "Deepgram is unavailable." else "Deepgram stopped.") + " Using the device voice.", sounds.unread)
+            assertEquals("no piece is paid for twice", (0..nth).toList(), posts)
             main.idle()
         }
     }
@@ -260,10 +263,7 @@ class ReadAloudTest {
     @Test fun stop_and_a_call_end_a_chosen_voice_and_nothing_goes_on() {
         chosen()
         val audio = shadowOf(graph.appContext.getSystemService(AudioManager::class.java))
-        val call = {
-            val focus = audio.lastAudioFocusRequest.audioFocusRequest
-            (focus.javaClass.getMethod("getOnAudioFocusChangeListener").invoke(focus) as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
-        }
+        val call = { audio.lastAudioFocusRequest.heardBy.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS) }
         for (end in listOf({ sounds.hush() }, call)) {
             asked.clear(); players = 0
             begin(); until("it plays") { players == 1 && posts.size == 2 }
@@ -275,11 +275,33 @@ class ReadAloudTest {
         }
     }
 
-    @Test fun when_the_chat_is_refused_the_chat_says_so_and_nothing_is_read() {
+    @Test fun what_comes_after_stop_or_a_call_is_not_heard() {
         chosen()
-        piece = { refusal(403, "DEVICE_CHAT_NOT_ALLOWED") }
-        begin(); until("the chat is closed") { sounds.reading == null }
-        assertFalse(graph.chat.state.open); assertNull(sounds.unread)
-        assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        val audio = shadowOf(graph.appContext.getSystemService(AudioManager::class.java))
+        for (end in listOf({ sounds.hush() }, { audio.lastAudioFocusRequest.heardBy.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) })) {
+            piece = { MockResponse.Builder().code(200).addHeader("X-Voice-Pieces", "1").body("x").headersDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS).build() }
+            asked.clear(); begin(); until("it is asked for") { posts.size == 1 }
+            end(); Thread.sleep(500); main.idleFor(java.time.Duration.ofSeconds(30))
+            assertNull(sounds.reading); assertNull(sounds.unread); assertEquals(0, players)
+        }
+        // Another reply meanwhile: the answer to the first one is not taken for it.
+        begin(); piece = { refusal(429, "VOICE_LIMIT") }; sounds.pause()
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        asked.clear(); begin()
+        assertEquals("during a call nothing is asked for", 1L to "This reply could not be read aloud.", sounds.unread)
+        assertEquals(emptyList<Int>(), posts); assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
+    }
+
+    @Test fun when_the_chat_is_refused_the_chat_says_so_and_nothing_is_read() {
+        val no = refusal(403, "DEVICE_CHAT_NOT_ALLOWED")
+        chosen()
+        for (refuse in listOf({ piece = { no } }, { piece = { null }; written = no })) {
+            graph.chat.onScreen(true); until("the chat") { graph.chat.state == ChatState.LIVE }; graph.chat.onScreen(false)
+            sounds.look(); until("the choice") { sounds.chosen != null }   // it went with the chat
+            refuse()
+            begin(); until("the chat is closed", 10) { sounds.reading == null }
+            assertFalse(graph.chat.state.open); assertNull(sounds.unread)
+            assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        }
     }
 }

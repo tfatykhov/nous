@@ -211,10 +211,10 @@ class ChatStartTest {
     @Test fun settings_name_the_voice_that_reads_aloud_once_nous_has_said_it() {
         settingsSay(page, ChatState.LIVE, "Allowed")
         rule.onNodeWithText("Read aloud", substring = true).assertDoesNotExist()   // a Nous without the choice
-        val change = " You change it in the dashboard, under Settings."
+        val change = " You change it in the dashboard: open Settings, then Companion app."
         for ((said, words) in listOf(
-            "deepgram\",\"usable\":true" to "Read aloud uses the voice Vera from Deepgram.", "device\",\"usable\":false" to "Read aloud uses the voice of this device.",
-            "deepgram\",\"usable\":false" to "The voice Vera from Deepgram is not available right now, so Read aloud uses the voice of this device.",
+            "deepgram\",\"usable\":true" to "Read aloud uses the voice Vera and sends the text of the reply to Deepgram.", "device\",\"usable\":false" to "Read aloud uses the voice of this device.",
+            "deepgram\",\"usable\":false" to "Deepgram is unavailable, so Read aloud uses the voice of this device.",
         )) {
             voice = json(200, """{"provider":"$said,"voice":"v","voices":[{"id":"v","name":"Vera"}]}""")
             open("Chat"); open("Settings")

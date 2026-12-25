@@ -24,6 +24,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import us.fatykhov.nous.companion.core.Http
@@ -83,7 +85,10 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         asking?.cancel()
         asking = scope.launch {
             val res = try { http.get("/conversation/voice") } catch (_: IOException) { return@launch }
-            if (res.status == 200) chosen = ReadVoice.of(res.body) else if (res.status == 404 || res.status == 405) chosen = null
+            if (res.status == 200) chosen = ReadVoice.of(res.body) else {
+                if (res.status == 404 || res.status == 405) chosen = null
+                heard(res)
+            }
         }
     }
 
@@ -97,8 +102,10 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
             .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK && voice === mine) hush() }.build()
         mine = scope.launch {
             try {
-                val left = if (chosen?.name == null) texts else fromNous(reply, texts, focus)
-                val trouble = if (left.isEmpty()) null else speak(left.flatMap { it.pieces() }, focus)
+                val trouble = if (chosen?.name == null) speak(texts, focus) else if (!focus.take()) NOT_READ else {   // before anything is asked for: a call can come meanwhile
+                    val left = fromNous(reply, texts)
+                    if (left.isEmpty()) null else speak(left, focus)
+                }
                 if (trouble != null) unread = reply to trouble
                 reading = null
             } finally { sound.abandonAudioFocusRequest(focus) }
@@ -106,11 +113,12 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         voice = mine
     }
 
-    /** Plays what Nous sends, piece by piece, each asked for while the one before it plays. Returns what is left for the voice of this device: nothing after the last piece. */
-    private suspend fun fromNous(reply: Long, texts: List<String>, focus: AudioFocusRequest): List<String> = coroutineScope {
+    /** Plays what Nous sends, piece by piece, each asked for once the one before it is heard. Returns what is left for the voice of this device: nothing after the last piece. */
+    private suspend fun fromNous(reply: Long, texts: List<String>): List<String> = coroutineScope {
         fun piece(n: Int) = async { try { http.speech(reply, n) } catch (_: IOException) { null } }
         var at = 0
-        var why: String? = NOT_NOW
+        var why: String? = null
+        var quiet = false
         var written: Deferred<List<String>>? = null
         try {
             var next = if (chosen?.usable == true) piece(0) else null
@@ -118,29 +126,41 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
                 val came = withTimeoutOrNull(15_000) { next?.await() } ?: break
                 if (came.refusal != null) {
                     if (!heard(came.refusal)) return@coroutineScope emptyList()   // the chat says why
-                    val no = NoSpeech(came.refusal)
-                    why = if (no.device) null else no.why ?: NOT_NOW
+                    ensureActive()
+                    NoSpeech(came.refusal).let { why = it.why; quiet = it.device }
                     break
                 }
-                next = if (came.more) piece(at + 1) else null
-                // Fetched now, because a lost connection is the likeliest reason to need them.
-                if (at == 0 && next != null) written = async { try { ReadVoice.pieces(http.get("/conversation/voice/$reply/pieces").body) } catch (_: IOException) { emptyList() } }
-                if (at == 0 && !focus.take() || !play(came.sound ?: break)) break
+                next = null
+                val played = play(came.sound ?: break) {
+                    if (came.more) next = piece(at + 1)
+                    if (came.more && at == 0) written = async { words(reply) }   // now, because a lost connection is the likeliest reason to need them
+                }
+                if (!played) break
                 at++
                 if (next == null) return@coroutineScope emptyList()
             }
-            if (why != null) unread = reply to "$why The voice of this device reads instead."
+            if (!quiet) unread = reply to (why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped.") + " Using the device voice."
             withTimeoutOrNull(5_000) { written?.await() }?.takeIf { at in 1 until it.size }?.drop(at) ?: texts
         } finally { coroutineContext.cancelChildren() }
     }
 
-    /** Plays one piece from memory. False when the device cannot. */
-    private suspend fun play(mp3: ByteArray): Boolean {
+    /** What each piece says, or nothing. When Nous refuses the chat, the reading ends. */
+    private suspend fun words(reply: Long): List<String> {
+        val res = try { http.get("/conversation/voice/$reply/pieces") } catch (_: IOException) { return emptyList() }
+        if (res.status == 200) return ReadVoice.pieces(res.body)
+        val open = heard(res)
+        currentCoroutineContext().ensureActive()
+        if (!open) hush()
+        return emptyList()
+    }
+
+    /** Plays one piece from memory. [begun] is called when it is heard. False when the device cannot play it. */
+    private suspend fun play(mp3: ByteArray, begun: () -> Unit): Boolean {
         val ended = CompletableDeferred<Boolean>()
         val player = MediaPlayer()
         try {
             player.setAudioAttributes(SPEECH)
-            player.setOnPreparedListener { it.start() }
+            player.setOnPreparedListener { it.start(); begun() }
             player.setOnCompletionListener { ended.complete(true) }
             player.setOnErrorListener { _, _, _ -> ended.complete(false); true }
             player.setOnInfoListener { _, what, _ -> if (what == MediaPlayer.MEDIA_INFO_AUDIO_NOT_PLAYING) ended.complete(false); false }
@@ -172,6 +192,7 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
 
     /** Every reading has an engine of its own, so what an ended one still reports reaches nobody. Null when all was read. */
     private suspend fun speak(texts: List<String>, focus: AudioFocusRequest): String? {
+        val parts = texts.flatMap { it.pieces() }
         val installed = context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).map { it.serviceInfo.packageName }
         val chosen = Settings.Secure.getString(context.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
         val names = listOf(null) + installed.filter { it != chosen }   // null: the one chosen in Android's settings
@@ -179,7 +200,7 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         for (name in names) {
             val engine = start(name, 15_000L / names.size) ?: continue   // the button must not say "Stop" for long while nothing is heard
             started = true
-            try { if (engine.takeVoice()) return engine.read(texts, focus) } finally { engine.stop(); engine.shutdown() }
+            try { if (engine.takeVoice()) return engine.read(parts, focus) } finally { engine.stop(); engine.shutdown() }
         }
         return if (started || installed.isEmpty()) NO_VOICE else NOT_READ
     }
@@ -230,7 +251,6 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
     private companion object {
         val ENGLISH = setOf("en", "eng")   // some engines name it with three letters
         val SPEECH: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-        const val NOT_NOW = "The chosen voice is not available right now."
         const val NO_VOICE = "This device has no English voice installed."
         const val NOT_READ = "This reply could not be read aloud."
     }

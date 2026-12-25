@@ -96,7 +96,13 @@ class OkHttpTransport(
 
     /** One piece of a reply as sound. OkHttp throws when less comes than was announced. */
     suspend fun speech(reply: Long, piece: Int): Speech {
-        val body = """{"reply_id":$reply,"piece":$piece}""".toRequestBody("application/json".toMediaType())
+        val text = """{"reply_id":$reply,"piece":$piece}""".toRequestBody("application/json".toMediaType())
+        val body = object : RequestBody() {
+            override fun contentType() = text.contentType()
+            override fun contentLength() = text.contentLength()
+            override fun writeTo(sink: BufferedSink) = text.writeTo(sink)
+            override fun isOneShot() = true   // each piece costs money, so OkHttp must not ask again by itself
+        }
         return plain.newCall(Request.Builder().url(url("/conversation/voice")).post(body).build()).await { res ->
             val pieces = res.header("X-Voice-Pieces")?.toIntOrNull()
             if (res.code == 200 && pieces != null) res.use { Speech(it.body.bytes(), piece + 1 < pieces, null) } else Speech(null, false, res.toCore())
