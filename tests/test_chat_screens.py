@@ -10,6 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 from mcp.types import CallToolResult, ImageContent, TextContent
@@ -111,7 +112,7 @@ async def make(db, tmp_path, monkeypatch):
         w.dispatcher = ToolDispatcher()
         rows = [
             (
-                ServerConfig(name="desk", url="https://desk.example.com/mcp", images=images),
+                ServerConfig(name="desk", url="https://desk.example.com/mcp", images=images, id=uuid4()),
                 [_tool("desk", "Click", schema=ANY), _tool("desk", "Screenshot", look, schema=ANY)],
             )
         ]
@@ -157,7 +158,7 @@ async def ask(w):
 
 
 @pytest.mark.parametrize(
-    "images, kind, what", [(True, "computer", "the computer"), (False, "service", "a connected service")]
+    "images, kind, what", [(True, "computer", "the computer"), (False, "service", "desk")]
 )
 async def test_the_live_and_finished_labels_follow_the_picture_decision_even_without_views(make, images, kind, what):
     w = await make(images=images)
