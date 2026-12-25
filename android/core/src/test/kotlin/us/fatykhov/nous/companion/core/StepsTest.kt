@@ -10,7 +10,7 @@ import kotlin.test.assertEquals
 
 class StepsTest {
     @Test fun words_and_times_are_those_of_the_shared_cases() {
-        for (case in Json.parseToJsonElement(File(RepoFiles.chatCases, "steps.json").readText()).jsonArray.map { it.jsonObject }) {
+        for (case in listOf("steps.json", "step-failures.json").flatMap { Json.parseToJsonElement(File(RepoFiles.chatCases, it).readText()).jsonArray }.map { it.jsonObject }) {
             val name = case.getValue("name").jsonPrimitive.content
             val steps = Steps.of(case["steps"], at = 0)!!
             val lines = steps.items.map { listOf(it.words, Steps.time(it.seconds)) }
@@ -40,6 +40,7 @@ class StepsTest {
         val step = Steps.of(Json.parseToJsonElement("""{"seconds":3,"later":1,"items":[{"kind":"dance","label":"Danced","state":"resting","seconds":2}]}"""), at = 0)!!.items.single()
         assertEquals(Step("dance", "Danced", null, "resting", 2.0, 1), step)
         assertEquals("Danced", step.words)
+        for (none in listOf("null", "7", "\" \"")) assertEquals("Danced. It did not work.", Steps.of(Json.parseToJsonElement("""{"seconds":3,"items":[{"kind":"dance","label":"Danced","state":"failed","failure":$none,"seconds":2}]}"""), at = 0)!!.items.single().words)
     }
 
     private fun reply(steps: String) = ChatMessage(7, "assistant", "app", "running", null, null, null, "", null, emptyList(), steps = Steps.of(Json.parseToJsonElement("""{"seconds":3,"items":[$steps]}"""), at = 0))

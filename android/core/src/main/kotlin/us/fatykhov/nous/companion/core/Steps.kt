@@ -57,17 +57,18 @@ class Steps(val seconds: Double, val items: List<Step>, val at: Long) {
 }
 
 /** [label] and [detail] are the server's words. A [kind] or [state] this app does not know changes nothing in how it is shown. */
-data class Step(val kind: String, val label: String, val detail: String?, val state: String, val seconds: Double, val count: Int, val views: List<Views> = emptyList()) {
+data class Step(val kind: String, val label: String, val detail: String?, val state: String, val seconds: Double, val count: Int, val views: List<Views> = emptyList(), val failure: String? = null) {
     internal constructor(o: JsonObject) : this(
         o["kind"]?.stringOrNull.orEmpty(), requireNotNull(o["label"]?.stringOrNull), o["detail"]?.stringOrNull,
         o["state"]?.stringOrNull.orEmpty(), o.seconds(), (o["count"] as? JsonPrimitive)?.intOrNull ?: 1,
-        (o["views"] as? JsonArray).orEmpty().mapNotNull(Views::of),
+        (o["views"] as? JsonArray).orEmpty().mapNotNull(Views::of), o["failure"]?.stringOrNull?.trim()?.ifEmpty { null },
     )
 
     val running: Boolean get() = state == "running"
     /** The label as a sentence: a full stop only where it has no end of its own. The web has the same rule. */
     internal val sentence: String get() = label.trim().let { if (it.isEmpty() || it.last() in ".!?…") it else "$it." }
-    val words: String get() = when (state) { "failed" -> "$sentence It did not work.".trim(); "stopped" -> "$sentence Stopped.".trim(); else -> label }
+    /** [failure] is Nous's own sentence for why it failed, where it knows one. */
+    val words: String get() = when (state) { "failed" -> "$sentence ${failure ?: "It did not work."}".trim(); "stopped" -> "$sentence Stopped.".trim(); else -> label }
 
     /** What the pictures of this step show, null for a step without any. A browser's place is known before its first picture. */
     val sees: String? get() = if (kind == "browser") BROWSER else if (views.any { it.computer }) COMPUTER else null
