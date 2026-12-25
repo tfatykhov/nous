@@ -4,6 +4,12 @@ For someone who writes a client (web or Android) for the owner's chat. The owner
 companion app share the same sessions. The server handles these reads in `nous/api/owner_chat.py` and
 `nous/api/chat_history.py`. See the routes in [rest-api.md](rest-api.md) (`/conversation/*`).
 
+## Appearance on the web
+
+Open Appearance in the top bar. Same as device follows the browser, even while the page is open.
+Light and Dark stay fixed. The browser remembers the choice locally and applies it before the chat loads.
+If storage is blocked, the choice lasts for the page. A named card theme applies only inside that card.
+
 ## The switch
 
 `NOUS_COMPANION_CHAT_ENABLED` (default off). Every route needs the owner's or the login proxy's secret, or the device
@@ -141,8 +147,14 @@ on either side. Wait for Play before fetching the video. A missing preview retur
 the video is gone. Without a preview, use the original video with native controls and reserve 16:9 if the
 dimensions are unknown. See the [shared cases](../../tests/fixtures/chat/files.json).
 
+Audio keeps `"type": "file"` and is told by its `media_type`: `audio/mpeg` (MP3), `audio/mp4` (M4A), `audio/wav`,
+`audio/ogg` (Vorbis, Opus or FLAC in Ogg) or `audio/flac`. Play these five in place of the file row, with Play, the
+description, the position and Save. Load nothing before Play, and pause any other audio or video in the chat when one starts.
+When playing fails, say “This audio cannot be played here.” and keep Save. A client that does not play audio shows the file
+row. Copies kept before audio was recognised stay `application/octet-stream`, as does any other kind of audio.
+
 Fetch `GET /conversation/files/{id}` with the same proof as for messages. Chat must be on. PNG, JPEG, GIF,
-WebP, MP4 and WebM open inline. Byte ranges allow seeking. Use `?download=1` to save a copy. Downloads always
+WebP, MP4, WebM and the five kinds of audio open inline. Byte ranges allow seeking. Use `?download=1` to save a copy. Downloads always
 use `application/octet-stream`, including PDF, SVG and HTML. The server sends a UTF-8 filename, `nosniff`,
 `Content-Security-Policy: sandbox; default-src 'none'` and `Cache-Control: private, max-age=31536000, immutable`.
 An unknown, expired or other agent's file returns 404. Show “No longer kept” in place of the attachment.
@@ -308,7 +320,10 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   the received values using a local monotonic clock while the reply and the relevant step are running. A change in
   progress wakes a read. The clock alone does not. Only the last item can be running.
 - Show the server's `label` as text. The stable `kind` groups related tools. Adjacent successful calls of one kind
-  share a line, a total duration and a `count`. The optional `detail` is the latest redacted reason, up to 120
+  share a line, a total duration and a `count`. A step of `kind` `service` names the connected service as the owner
+  named it in Settings: “Using homeassistant”, “Used homeassistant, 3 times”. Calls to different services never share a
+  line. A tool that no service has registered, and a reply saved before the names, say “a connected service”.
+  The optional `detail` is the latest redacted reason, up to 120
   characters. Never infer a reason from a tool name or show an argument.
 - Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
   alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
@@ -327,7 +342,11 @@ Keep the height steady as the words change. Truncate a long label with an ellips
 same running item, add “This step is taking long.” beside the label or on a second line if needed.
 Announce a new step politely once. A clock tick or a late reason must stay silent.
 
-When the reply ends, keep the still sign and a summary such as “4 steps, 1 min 44 sec. 1 did not work.”
+When the reply ends, keep the still sign and a summary such as “4 steps, 1 min 44 sec.” If steps failed, say so
+in the error colour on a line of its own below it, so that a long label leaves Copy and Details in place.
+One failed step is named by its `label`: “1 step did not work: Searched the web.” Its `detail` says why Nous took
+the step, not why it failed. Several are counted: “2 steps did not work.” Pressing the line opens Details with the
+first failed step in view.
 Put Copy reply before Details. A reply without steps has no Details. The shared examples above supply
 the data, final summaries and panel rows. Ignore the old live summary and earlier-items prompt.
 
@@ -540,6 +559,18 @@ neither the count nor the reports.
   as read use `{"up_to":18}` with the newest id shown, so a newer delivery stays unread. Use one form only.
   Both return `{"unread":0}` with the remaining count. Missing and foreign rows are ignored. Repeats
   preserve the first read time. Read state is shared by all the owner's devices.
+
+### Reading updates on the web
+
+The web companion keeps the selected group for the life of the page. All shows every update.
+Needs a look collects unread items marked for attention and those marked for attention from today,
+including read ones. Other items appear once under their local day. Opening an update preserves the
+position of its row. On a new list read the groups reflect the latest read state.
+
+From 900 px wide the reader opens beside the list. On smaller screens, Back to updates returns to the
+list. A link can open an update outside the chosen group. The live chat continues in the background.
+With a group selected, Mark all as read takes the newest id from an unfiltered page before sending
+`up_to`, so the action covers all groups even when the current group is empty.
 
 ### Updates in the conversation
 

@@ -1,6 +1,6 @@
 /* Nous Companion — standalone entry stylesheet.
    Deliberately does NOT import app.css: the companion needs no Tailwind
-   utilities, no dashboard chrome and no look switch. Its default theme
+   utilities or dashboard chrome. Its default theme
    (:root below) is the paper world of the dashboard redesign: the values it
    shares with the dashboard's paper ground are COPIES, kept in sync by
    companionParity.test.ts, which reads app.css and fails when one drifts.
@@ -166,6 +166,55 @@
   --rail-focus: #ffffff;
   --rail-lift: #1a3d62; /* a hovered list item, and the Menu button's ground */
   --rail-scrim: rgba(0, 0, 0, 0.6); /* over the page while the list is open on a phone */
+}
+
+/* The page appearance is independent of the named themes on individual cards. */
+:root[data-appearance='dark'] {
+  color-scheme: dark;
+  --bg: #0b1521;
+  --surface: #132235;
+  --surface-hover: #1a2d44;
+  --text: #e6eef5;
+  --muted: #9fb6c9;
+  --soft: #9fb6c9;
+  --border: #263c55;
+  --ctl-border: #3f5b78;
+  --field-border: #6b86a1;
+  --accent: #86a9d4;
+  --on-accent: #0b1f36;
+  --accent-dim: #b2c7dc;
+  --accent-glow: #1f3a58;
+  --chat-link: #9db8ff;
+  --rail-ink: #b2c7dc;
+  --rail-mute: #b2c7dc;
+  --ok: #86d3a0;
+  --warn: #e9bd72;
+  --crit: #ffa49c;
+  --locked: #8fc4ec;
+  --ok-mark: #86d3a0;
+  --warn-mark: #e9bd72;
+  --crit-mark: #ffa49c;
+  --chart-axis: #9fb6c9;
+  --chart-grid: #263c55;
+  --series-1: #b2c7dc;
+  --series-2: #6b86a1;
+  --series-3: #d479c0;
+  --series-4: #d0620d;
+  --card-border: 1px solid var(--border);
+  --card-shadow: none;
+  --tab-active-bg: #1f3a58;
+  --tab-active-shadow: none;
+  --video-bg: #12304f;
+  --sign-plate: #1d466f;
+  --scrim: rgba(0, 0, 0, 0.6);
+}
+
+:root[data-appearance='dark'] .app {
+  --mine: var(--accent-glow);
+}
+
+:root[data-appearance='dark'] .chat :is(.md a, a.result, .state a, a.link):not([data-theme] a, .surface a) {
+  color: var(--chat-link);
 }
 
 /* A themed root MUST re-assert the inherited properties it re-defines.
@@ -405,9 +454,7 @@
 
 [data-theme='paper'] {
   /* warm light, for reading and briefings */
-  /* Every theme declares its own color-scheme (the page's is light since
-     the paper default; the dark themes say dark). It is honored per element,
-     so declaring it on the themed surface is enough (F7). */
+  /* A named surface sets its own color-scheme independently of the page. */
   color-scheme: light;
   --sign-plate: #12304f;
   --bg: #f4f1ea;

@@ -8,6 +8,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { chat } from './talk.svelte';
   import Chat from './Chat.svelte';
+  import Appearance from './Appearance.svelte';
   import Updates from './Updates.svelte';
   import { resolveDynamic, toDisplayString } from './functions';
   import InstallPrompt from './InstallPrompt.svelte';
@@ -285,6 +286,17 @@
   });
 
   // The existing guarded chat read carries the unread count on all three screens.
+  // The controls can wrap at larger text sizes. Keep sticky panes below the whole bar.
+  function measureBar(node: HTMLElement) {
+    if (typeof ResizeObserver === 'undefined') return;
+    const bar = node.closest('header')!;
+    const update = () => bar.parentElement?.style.setProperty('--bar-h', bar.offsetHeight + 'px');
+    update();
+    const observer = new ResizeObserver(() => requestAnimationFrame(update));
+    observer.observe(bar);
+    return { destroy: () => observer.disconnect() };
+  }
+
   const reading = $derived(store.connection !== 'refused' && (chat.available || route.view === 'chat'));
   $effect(() => {
     if (!reading) return;
@@ -401,9 +413,9 @@
   {/if}
 {/snippet}
 <div class="status-fill" aria-hidden="true"></div>
-<div class="app" class:wide class:with-list={wide && hasList} class:split={wide && showingUpdates}>
+<div class="app" class:wide class:reading-updates={showingUpdates} class:with-list={wide && hasList}>
   <header class="rail" inert={drawerUp ? true : undefined}>
-    <div class="rail-inner">
+    <div class="rail-inner" use:measureBar>
       {#if hasList && !wide}
         <button
           class="menu"
@@ -425,6 +437,7 @@
         {#if chat.available}{@render places()}{/if}
       {/if}
       <span class="conn {store.connection}">{store.connection === 'error' ? 'not connected' : store.connection}</span>
+      <Appearance />
     </div>
   </header>
 
@@ -490,10 +503,7 @@
     </nav>
   {/if}
 
-  {#if wide && route.view === 'updates' && store.connection !== 'refused'}
-    <aside class="reports" aria-label="Background work"><Updates id={route.id} /></aside>
-  {/if}
-  <div class="shell" class:chatting={route.view === 'chat' || (wide && showingUpdates)} class:roomy class:history={earlier !== undefined} inert={drawerUp ? true : undefined}>
+  <div class="shell" class:chatting={route.view === 'chat' || showingUpdates} class:roomy class:history={earlier !== undefined || showingUpdates} inert={drawerUp ? true : undefined}>
     <InstallPrompt />
 
     <main>
@@ -505,10 +515,10 @@
           Nous refused this page. Open the companion through your login page.
         </p>
         <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
-      {:else if route.view === 'chat' || (wide && showingUpdates)}
-        <Chat {card} {roomy} {earlier} {showingUpdates} />
+      {:else if route.view === 'chat'}
+        <Chat {card} {roomy} {earlier} />
       {:else if route.view === 'updates'}
-        <Updates id={route.id} />
+        <Updates id={route.id} {wide} />
       {:else if route.view === 'surface'}
         {#if focused}
           <section class="surface" data-theme={focused.theme || null} aria-label={focused.surfaceId}>
@@ -564,6 +574,7 @@
      Left/right insets cover landscape notches. */
   .app {
     /* Resolve the fixed working bar palette here, outside per-card themes. */
+    --mine: var(--rail-ink);
     --work-bg: var(--rail);
     --work-text: var(--rail-focus);
     --work-step: var(--rail-ink);
@@ -575,7 +586,7 @@
     top: 0;
     z-index: 20;
     box-sizing: border-box;
-    min-height: var(--bar-h);
+    min-height: calc(3.5rem + env(safe-area-inset-top));
     display: flex;
     align-items: center;
     background: var(--rail);
@@ -599,6 +610,9 @@
     pointer-events: none;
   }
   .rail-inner {
+    position: relative;
+    z-index: 1;
+    flex-wrap: wrap;
     flex: 1;
     min-width: 0;
     max-width: 688px; /* the shell's 720px less its padding: the brand lines up with the cards */
@@ -608,7 +622,6 @@
     gap: 0.75rem;
   }
   /* Beside a list the brand sits over the list, not over the cards. */
-  .app.split .rail-inner,
   .app.with-list .rail-inner {
     max-width: none;
   }
@@ -622,6 +635,10 @@
     gap: 1rem;
   }
   .shell.history { max-width: 1120px; }
+  /* The two update panes share what remains below the bar, even when the links wrap. */
+  .reading-updates { display: flex; flex-direction: column; height: 100dvh; }
+  .reading-updates .rail { flex: none; }
+  .reading-updates .shell, .reading-updates main { width: 100%; flex: 1; min-height: 0; }
   .shell.chatting {
     padding-bottom: 0; /* the field stands at the very end and keeps the safe area itself */
   }
@@ -635,26 +652,9 @@
     grid-template-columns: 240px minmax(0, 1fr);
     align-items: start;
   }
-  .app.split {
-    display: grid;
-    grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
-    align-items: start;
-  }
-  .app.split .reports {
-    position: sticky;
-    top: var(--bar-h);
-    box-sizing: border-box;
-    height: calc(100dvh - var(--bar-h));
-    overflow: auto;
-    overscroll-behavior: contain;
-    padding: 1rem clamp(1rem, 2.4vw, 3rem) 2rem;
-    border-right: 1px solid var(--border);
-  }
-  .app.split .rail,
   .app.with-list .rail {
     grid-column: 1 / -1;
   }
-  .app.split .shell,
   .app.with-list .shell {
     width: 100%;
     box-sizing: border-box;
@@ -665,6 +665,10 @@
     font-weight: 700;
     font-size: 1.2rem;
     letter-spacing: -0.01em;
+  }
+  :global([data-appearance='dark']) .brand,
+  :global([data-appearance='dark']) .bar-title {
+    color: var(--rail-focus);
   }
   .brand span {
     color: var(--rail-mute);
@@ -683,7 +687,8 @@
   /* Cards or Chat: the white raised pill marks where you are, as in the list. */
   .places {
     display: flex;
-    flex: none;
+    min-width: 0;
+    flex-wrap: wrap;
     gap: 2px;
   }
   .places a {
@@ -713,7 +718,7 @@
     padding-inline: calc(var(--inset) + env(safe-area-inset-left)) calc(var(--inset) + env(safe-area-inset-right));
   }
   .app:not(.wide) .places a {
-    padding-inline: clamp(0.55rem, 2vw - 0.05rem, 0.85rem);
+    padding-inline: clamp(0.3rem, 2vw - 0.1rem, 0.85rem);
   }
   .app:not(.wide) .menu ~ .places ~ .conn.live {
     display: none;
@@ -760,7 +765,7 @@
     white-space: nowrap;
     font-size: 0.75rem;
     font-weight: 600;
-    padding: 0.15rem 0.65rem;
+    padding: 0.15rem 0.4rem;
     border-radius: 999px;
     background: var(--rail-ink);
     color: var(--rail);
@@ -777,6 +782,7 @@
     color: var(--warn);
   }
   /* The pill stays light in both themes. Use the header's own ink pair. */
+  :global([data-appearance='dark']) .rail .conn,
   :global([data-theme='nous-dark']) .rail .conn {
     color: var(--rail);
   }

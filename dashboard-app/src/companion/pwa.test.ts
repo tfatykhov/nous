@@ -24,8 +24,8 @@ describe('companion PWA install criteria', () => {
     expect(html).toContain('rel="apple-touch-icon"');
   });
 
-  it('the browser chrome is the paper look: a light page under the Atlantic-blue bar (PR 6)', () => {
-    expect(meta('color-scheme')).toBe('light');
+  it('keeps the Atlantic bar in both appearances', () => {
+    expect(meta('color-scheme')).toBe('light dark');
     // Android paints the status bar in theme-color: the bar's navy, so the bar runs up under it.
     expect(meta('theme-color')).toBe('#12304f');
     // iOS ignores the manifest colours; the page draws under the status bar, whose white text sits on the navy bar.

@@ -18,6 +18,7 @@
     const kinds: Record<string, string> = {
       'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP', 'image/gif': 'GIF', 'application/pdf': 'PDF',
       'text/plain': 'Text', 'video/mp4': 'MP4', 'video/webm': 'WebM',
+      'audio/mpeg': 'MP3', 'audio/mp4': 'M4A', 'audio/wav': 'WAV', 'audio/ogg': 'OGG', 'audio/flac': 'FLAC',
     };
     const n = file.size;
     const size = n < 1000 ? n + (n === 1 ? ' byte' : ' bytes') :
@@ -59,6 +60,7 @@
   let large = $state<LargeView>();
   let opener = $state<HTMLButtonElement>();
   let failed = $state(false);
+  const audio = $derived(file.type === 'file' && file.media_type.startsWith('audio/'));
   let gone = $state(false);
   let attempt = $state(0);
   const source = $derived(url + (attempt ? '?retry=' + attempt : ''));
@@ -100,6 +102,18 @@
           </button>
         {/if}
       </div>
+    {/if}
+    <figcaption class="controls">
+      <span>{description}</span>
+      {@render save()}
+    </figcaption>
+  </figure>
+{:else if audio}
+  <figure>
+    {#if failed}
+      <p class="notice" role="status">This audio cannot be played here.</p>
+    {:else}
+      <audio src={url} controls preload="none" aria-label={description} onerror={() => failed = true}></audio>
     {/if}
     <figcaption class="controls">
       <span>{description}</span>
@@ -162,6 +176,7 @@
     background: var(--video-bg);
     object-fit: contain;
   }
+  audio { display: block; width: 100%; }
   .picture {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

@@ -55,7 +55,7 @@ beforeEach(async () => {
   localStorage.clear();
   store.reset();
   store.connection = 'live';
-  Object.assign(chat, { messages: [], previous: [], pending: [], unread: 0, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
+  Object.assign(chat, { messages: [], previous: [], pending: [], unread: 0, updateGroup: undefined, about: null, status: 'live', hasOlder: false, available: true, openCards: null, starting: false });
   location.hash = '#/chat';
   await new Promise((r) => setTimeout(r, 0));
   clock = 10_000;
@@ -788,18 +788,19 @@ describe('the field in a browser without field-sizing', () => {
 
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../tests/fixtures/chat', name), 'utf8'));
 const replies: {
-  steps: NonNullable<Message['steps']>; summary: string; lines: string[][]; time?: string; earlier?: string;
+  steps: NonNullable<Message['steps']>; summary: string; failed?: string; lines: string[][]; time?: string; earlier?: string;
 }[] = fixture('steps.json');
 const tables: {
   name: string; markdown: string; streaming?: boolean; visible?: string; table: Omit<TableBlock, 'type'> | null;
 }[] = fixture('tables.json');
 
 describe('Chat steps', () => {
-  for (const { steps, summary, lines, time } of replies) {
+  for (const { steps, summary, failed, lines, time } of replies) {
     it(summary, async () => {
       const { container } = await show([time ? running('tool', { steps }) : message({ steps })]);
       const region = screen.getByRole('region', { name: 'Reply steps' });
       expect(region.textContent).toContain(time ? steps.items.at(-1)!.label : summary);
+      expect(region.querySelector('.failed')?.textContent).toBe(failed);
       if (time) {
         expect(region.textContent).toContain(time);
         expect(region.textContent).toContain('This step is taking long.');
@@ -823,6 +824,27 @@ describe('Chat steps', () => {
       });
     });
   }
+
+  it.each([
+    ['the label', [{ detail: 'To check the opening times' }], '1 step did not work: Read a web page.'],
+    ['nothing without a label', [{ label: ' ' }], '1 step did not work.'],
+    ['their number', [{}, {}], '2 steps did not work.'],
+  ])('names failed steps by %s and opens Details at the first', async (_, failures, words) => {
+    const step = { kind: 'page', label: 'Read a web page', detail: null, state: 'done', seconds: 2, count: 1 } as const;
+    const items = [...Array(9).fill(step), ...failures.map((f) => ({ ...step, state: 'failed', ...f })), ...Array(9).fill(step)];
+    await show([message({ steps: { seconds: 60, items } })]);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const row = [...(this.parentElement?.children ?? [])].indexOf(this);
+      return (this.matches('li') ? { top: 100 + 50 * row, height: 50 } : { top: 100, height: 250 }) as DOMRect;
+    });
+    const line = button(words);
+    for (const already of [false, true]) {
+      if (already) document.querySelector('.contents')!.scrollTop = 0;
+      await fireEvent.click(line);
+      await vi.waitFor(() => expect(document.querySelector('.contents')!.scrollTop).toBe(9 * 50 - 100));
+      expect(button('Details').getAttribute('aria-expanded')).toBe('true');
+    }
+  });
 
   it('keeps one line through twelve steps and follows only a reader at the end', async () => {
     const step = replies[0].steps.items[0];
@@ -1419,6 +1441,17 @@ describe('outgoing chat files', () => {
         await fireEvent.error(video);
         expect(screen.getByText('This video cannot be played here.')).toBeTruthy();
         expect(screen.getByRole('link', { name: 'Save' }).getAttribute('download')).toBe(part.name);
+      } else if (part.media_type.startsWith('audio/')) {
+        const audio = container.querySelector('audio')!;
+        expect(audio.getAttribute('src')).toBe(path);
+        expect(audio.controls && !audio.autoplay && audio.preload === 'none').toBe(true);
+        expect(audio.getAttribute('aria-label')).toBe(description);
+        expect(container.querySelector('figcaption')?.textContent).toContain(description);
+        expect(screen.getByRole('link', { name: 'Save' }).getAttribute('href')).toBe(path + '?download=1');
+        await fireEvent.error(audio);
+        expect(screen.getByText('This audio cannot be played here.')).toBeTruthy();
+        expect(container.querySelector('audio')).toBeNull();
+        expect(screen.getByRole('link', { name: 'Save' }).getAttribute('download')).toBe(part.name);
       } else {
         expect(container.querySelector('.file .name')?.textContent).toBe(part.name);
         expect(screen.getByText(meta)).toBeTruthy();
@@ -1429,6 +1462,27 @@ describe('outgoing chat files', () => {
       expect(container.textContent).toContain(fallback.text);
     });
   }
+
+  it('plays one sound at a time, and says when audio is no longer kept', async () => {
+    const head = vi.fn().mockResolvedValue({ status: 200 });
+    vi.stubGlobal('fetch', head);
+    const [tune, reading, clouds] = ['evening tune.mp3', 'reading.m4a', 'clouds.webm']
+      .map((name) => files.find(({ part }) => part.name === name)!.part);
+    const { container } = await show([message({ parts: [tune, reading] }), message({ id: 90, parts: [clouds] })]);
+    const media = [...container.querySelectorAll<HTMLMediaElement>('audio, video')];
+    expect(media).toHaveLength(3);
+    for (const one of media) one.pause = vi.fn();
+    for (const [i, one] of media.entries()) {
+      one.dispatchEvent(new Event('play'));
+      expect(one.pause).toHaveBeenCalledTimes(i);
+      for (const other of media.slice(i + 1)) expect(other.pause).toHaveBeenCalledTimes(i + 1);
+    }
+    head.mockResolvedValue({ status: 404 });
+    chat.messages = [message({ id: 91, parts: [tune] })];
+    expect(await screen.findByText('No longer kept')).toBeTruthy();
+    expect(container.querySelector('audio')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Save' })).toBeNull();
+  });
 
   it('opens a picture from the keyboard and restores focus on close', async () => {
     const {container} = await show([message({ parts: [files[0].part] })]);
@@ -1597,6 +1651,79 @@ describe('updates', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox'));
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(chat.about).toBeNull();
+  });
+
+  it('keeps the chosen filter for the page and marks every group through the newest update', async () => {
+    location.hash = '#/updates';
+    const newest = { ...sample.detail, id: 30, group: 'tasks' as const, title: 'Newest task' };
+    const check = { ...sample.detail, id: 12, group: 'checks' as const, title: 'Wind' };
+    const list = vi.spyOn(chat, 'updates').mockImplementation(async (before, _, group) => ({
+      updates: group === 'checks' ? [before ? { ...check, id: 4, title: 'Rain' } : check] : [newest, check],
+      more: group === 'checks' && !before, unread: 3,
+    }));
+    const read = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    await show();
+    expect(await screen.findByText('Newest task')).toBeTruthy();
+    await fireEvent.click(button('Checks'));
+    expect(screen.queryByText('Newest task')).toBeNull();
+    await fireEvent.click(await screen.findByText('Load older updates'));
+    expect(await screen.findByText('Rain')).toBeTruthy();
+    expect(list.mock.calls.at(-1)?.[0]).toBe(12);
+    expect(list.mock.calls.at(-1)?.[2]).toBe('checks');
+    await fireEvent.click(button('Mark all as read'));
+    expect(read).toHaveBeenCalledWith({ up_to: 30 });
+    location.hash = '#/chat';
+    expect(await screen.findByLabelText('Message')).toBeTruthy();
+    location.hash = '#/updates';
+    expect((await screen.findByText('Checks')).getAttribute('aria-pressed')).toBe('true');
+    expect(await screen.findByText('Wind')).toBeTruthy();
+  });
+
+  it('keeps legacy rows under All and uses warning only for a missing attention flag', async () => {
+    location.hash = '#/updates';
+    const row = { ...sample.detail, group: undefined, needs_look: undefined, kind: 'warning' as const };
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [row], more: false, unread: 1 });
+    const read = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    await show();
+    expect(await screen.findByText('Needs a look')).toBeTruthy();
+    expect(screen.getAllByText('Garden plan')).toHaveLength(1);
+    await fireEvent.click(button('Goals'));
+    expect(screen.queryByText('Garden plan')).toBeNull();
+    expect(screen.queryByText('Needs a look')).toBeNull();
+    await fireEvent.click(button('Mark all as read'));
+    expect(read).toHaveBeenCalledWith(sample.read_all);
+    list.mockResolvedValue({ updates: [{ ...row, needs_look: false }], more: false, unread: 1 });
+    await fireEvent.click(button('All'));
+    expect(await screen.findByText('Garden plan')).toBeTruthy();
+    expect(screen.queryByText('Needs a look')).toBeNull();
+  });
+
+  it('puts unread or current attention items first and keeps an open row in place', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    location.hash = '#/updates';
+    const old = { ...sample.detail, id: 9, title: 'Older warning', created_at: '2020-02-09T12:00:00Z', needs_look: true };
+    const today = new Date().toISOString();
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue({
+      updates: [
+        { ...sample.detail, title: 'Normal', id: 26, created_at: today, needs_look: false },
+        { ...old, title: 'Today warning', id: 25, created_at: today, read_at: today },
+        old, { ...old, title: 'Read warning', id: 8, read_at: today },
+      ], more: false, unread: 2,
+    });
+    vi.spyOn(chat, 'report').mockResolvedValue(old);
+    vi.spyOn(chat, 'markRead').mockResolvedValue();
+    const { container } = await show();
+    await screen.findByText('Older warning');
+    const order = () => Array.from(container.querySelectorAll('.updates .entry .title'), e => e.textContent);
+    expect(order()).toEqual(['Today warning', 'Older warning', 'Normal', 'Read warning']);
+    location.hash = '#/updates/9';
+    await screen.findByText('Plant mint in a pot.');
+    chat.updatesRev = 'read';
+    await tick();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(order()).toEqual(['Today warning', 'Older warning', 'Normal', 'Read warning']);
+    expect(container.querySelector('.entry[aria-current]')?.textContent).toContain('Older warning');
+    expect(document.activeElement?.textContent).toBe('Older warning');
   });
 
   it('can recover a failed page and load older updates', async () => {
