@@ -113,6 +113,24 @@ Markdown: show it as it was typed.
 titles and addresses in order with blank lines. Separate table cells with tabs. Omit steps, times, files, charts
 and cards. Hide Copy when nothing remains.
 
+**Read aloud** sits beside Copy reply on a finished reply and says Stop while it reads. It starts only by a press.
+[Examples](../../tests/fixtures/chat/spoken.json) shared by clients give the exact texts, one per paragraph, heading or
+list item.
+
+- Read prose without its marks, numbered items with their number, and code inside a sentence. Put a space for each emoji (the
+  list is in `markdown.ts`) and join spaces to one. Say a link by its name, and “Link” for a bare address.
+- Announce what only the screen shows: “Table on screen.”, “Chart on screen.”, “Card on screen.”, “Code on screen.”, the
+  same one twice in a row only once. A code block named `text`, `txt`, `markdown`, `md`, `email` or `mail` is read as
+  words. One without a name is code here, whatever its look. Skip files, pictures, web media, steps and next steps.
+- Hide the button when only announcements would remain.
+- Use only an English voice that is installed on the device and needs no network. If there is none, a press says “This
+  device has no English voice installed.” Never fall back to a voice from the network, and start no download. A browser
+  on Android does not say for certain which voice it uses, so there a press says “Read aloud works in the Nous app on
+  this device.”
+- One sound at a time: reading pauses audio and video, and playing one, or pressing a video of another site, stops the
+  reading. It also stops at New chat, on leaving the chat or hiding the page, and when access ends, and never resumes by
+  itself. Send nothing about it to the server.
+
 **Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
 A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the

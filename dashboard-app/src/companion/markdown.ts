@@ -77,6 +77,51 @@ export function replyText(parts: readonly Part[]): string {
   }).filter(words => words.trim()).join('\n\n');
 }
 
+// Emoji are not read. The same list as in the app, so that both say the same.
+const EMOJI = /[\u{1F000}-\u{1FAFF}\u2600-\u27BF\u2B00-\u2BFF\u2300-\u23FF\u200D\uFE0F\u20E3]/gu;
+const WORDS_LANG = /^(?:text|txt|markdown|md|email|mail)$/i;
+const ON_SCREEN: Record<string, string> = {
+  table: 'Table on screen.', codeblock: 'Code on screen.', chart: 'Chart on screen.', card: 'Card on screen.', surface: 'Card on screen.',
+};
+
+const withoutEmoji = (words: string) => words.replace(EMOJI, ' ').replace(/ {2,}/g, ' ').trim();
+const bareAddress = (words: string) => words.trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
+
+function spokenWords(nodes: InlineNode[]): string {
+  return nodes.map(node => {
+    if ('value' in node) return node.value;
+    const words = spokenWords(node.children);
+    if (node.type !== 'link') return words;
+    return /^\s*(?:https?:\/\/|www\.)\S+\s*$/i.test(words) || bareAddress(words) === bareAddress(node.href) ? 'Link' : words;
+  }).join('');
+}
+
+function spokenBlocks(blocks: BlockNode[]): string[] {
+  return blocks.flatMap(block => {
+    switch (block.type) {
+      case 'quote': return spokenBlocks(block.children);
+      case 'table': return ON_SCREEN.table;
+      case 'codeblock': return WORDS_LANG.test(block.lang ?? '') ? withoutEmoji(block.value) : ON_SCREEN.codeblock;
+      case 'list': return block.items.map((line, i) => {
+        const words = withoutEmoji(spokenWords(line));
+        return words && block.ordered ? (block.start ?? 1) + i + '. ' + words : words;
+      });
+      default: return withoutEmoji(spokenWords(block.children));
+    }
+  });
+}
+
+/** What Read aloud says, one text per paragraph, heading or list item. Empty when only the screen has it.
+ * The examples in tests/fixtures/chat/spoken.json are shared with the app. */
+export function spokenText(parts: readonly Part[]): string[] {
+  const onScreen = new Set(Object.values(ON_SCREEN));
+  const texts = parts
+    .flatMap(part => part.type === 'text' ? spokenBlocks(parseMarkdown(part.text ?? '', { tables: true })) : (ON_SCREEN[part.type] ?? ''))
+    .filter(Boolean)
+    .filter((words, i, all) => words !== all[i - 1] || !onScreen.has(words));
+  return texts.every(words => onScreen.has(words)) ? [] : texts;
+}
+
 // Reading time stays in step with the length of the text: `(?!\s)` keeps
 // `\s+` from scanning the same spaces again.
 const UNORDERED = /^\s*[-*+]\s+(?!\s)(.*)$/;
