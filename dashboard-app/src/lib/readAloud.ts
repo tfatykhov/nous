@@ -1,9 +1,11 @@
 import { apiRequest, type ApiAnswerError } from './api';
 
+export type VoiceModel = 'flux' | 'aura-2';
+
 export interface VoiceSettings {
   provider: 'device' | 'deepgram';
   voice: string;
-  voices: { id: string; name: string }[];
+  voices: { id: string; name: string; model: VoiceModel; accent?: string }[];
   key_stored: boolean;
   can_store_key: boolean;
   usable: boolean;

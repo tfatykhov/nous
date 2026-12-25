@@ -132,6 +132,11 @@ list item.
   to every device. When Deepgram reads a reply manually or automatically, Nous sends the speakable reply text to
   Deepgram with model improvement switched off. Try it sends only a fixed sample. The client sends a reply ID and
   piece number to Nous. The server checks chat permission and uses the same visible parts as the conversation.
+- Under Voice model, browse Flux or Aura-2. Try it previews a voice without changing the selection. Choose a voice
+  to save it. To use an English voice outside the list, enter its full name under Another voice, for example
+  `flux-sienna-en` or `aura-2-orion-en`, then press Use voice. Switching models keeps the same stored key.
+  The daily estimate uses the saved voice and Deepgram's [pay-as-you-go rates](https://deepgram.com/pricing).
+  Actual charges can vary with the plan, previews and model changes. The limit counts characters across models.
 - The server numbers sentences in order, using the same cuts while writing and after saving, even for stopped or
   failed replies. A period at the edge of incoming text waits for whitespace or a boundary so a decimal or link
   can finish. Unfinished tables, fenced blocks and link labels wait too. A complete sentence before the first
