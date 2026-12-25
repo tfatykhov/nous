@@ -188,6 +188,11 @@
     const id = aloud.id || aloud.note.of;
     if (!reading && id && !chat.messages.some((m) => m.id === id)) leave();
   });
+  $effect(() => {
+    if (!aloud.waiting) return;
+    const reply = chat.messages.find((m) => m.id === aloud.waiting);
+    if (reply && reply.status !== 'running') aloud.finished(spokenText(reply.parts));
+  });
   function leave() {
     aloud.stop();
     aloud.clear();
@@ -671,7 +676,9 @@
           {#if !reading && offering === m.id}<NextSteps message={m.id} words={m.next!} onpress={refocus} ongone={toField} />{/if}
           {#snippet copy()}
             {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
-            {#if texts.length}<ReadAloud id={m.id} {texts} onstart={() => (quiet(), say('', 'aloud'))} />{/if}
+            {#if texts.length || (m.status === 'running' && m.role === 'assistant' && m.voice_ready && aloud.live)}
+              <ReadAloud id={m.id} {texts} onstart={() => (quiet(), say('', 'aloud'))} />
+            {/if}
           {/snippet}
           {#snippet meta()}
             <div class="meta">

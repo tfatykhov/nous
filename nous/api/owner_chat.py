@@ -48,6 +48,7 @@ from starlette.routing import Route
 from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media, chat_screens, chat_search
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
+from nous.api.chat_spoken import pieces
 from nous.api.chat_steps import Steps, activity_name, interrupted, with_failures
 from nous.api.chat_voice import Voice
 from nous.api.execution_context import ChatDelivery
@@ -802,8 +803,20 @@ class OwnerChat:
         turn.stopped = self._cut(turn) or turn.stopped
         return True
 
-    async def spoken_parts(self, reply_id: int) -> list[dict]:
-        """The full companion's display rules, without activity, step details or hidden messages."""
+    async def spoken_parts(self, reply_id: int, index: int | None) -> tuple[list[str], bool]:
+        """Use the same in-memory turn as messages. Wait without holding a database session."""
+        if type(reply_id) is not int or not 0 < reply_id <= ID_MAX:
+            return [], False
+        deadline = time.monotonic() + WAIT_SECONDS
+        while turn := self._turns.get(reply_id):
+            words = _voice_pieces(turn.parts, turn)
+            if index is None or index < len(words):
+                return words, True
+            try:
+                await asyncio.wait_for(self._changed.wait(), deadline - time.monotonic())
+            except TimeoutError:
+                return words, True
+
         async with self._db.session() as s:
             row = await s.scalar(
                 select(ChatMessage).where(
@@ -813,12 +826,7 @@ class OwnerChat:
                     ChatMessage.status.in_(("done", "stopped", "interrupted", "failed")),
                 )
             )
-            if row is None:
-                return []
-            return [
-                _shown_part(row.role, part, {}, tables=True, charts=True, files=True, answers={}, media=True)
-                for part in _visible(row.parts)
-            ]
+            return (_voice_pieces(row.parts, None) if row else []), False
 
     async def device_denied(self, device: Any) -> None:
         """A phone's chat permission was taken back, or it was revoked: its waiting reads end now (each checks again
@@ -1137,6 +1145,17 @@ def _shown_part(
     return part
 
 
+def _voice_pieces(parts: list[dict], turn: Turn | None) -> list[str]:
+    shown = [
+        _shown_part("assistant", part, {}, tables=True, charts=True, files=True, answers={}, media=True)
+        for part in _visible(parts)
+    ]
+    if turn and turn.new_paragraph and shown and shown[-1]["type"] == "text":
+        # write() inserts this boundary before any more text after a tool.
+        shown[-1]["text"] += "\n\n"
+    return pieces(shown, growing=turn is not None)
+
+
 def _message(
     row: ChatMessage,
     turn: Turn | None,
@@ -1179,6 +1198,7 @@ def _message(
         "steps": steps,
         "client_id": row.client_key if row.role in ("user", "new") else None,
         "parts": shown,
+        **({"voice_ready": True} if turn and status == "running" and _voice_pieces(parts, turn) else {}),
         **({"next": _steps_of(row.parts) if status == "done" else []} if next_steps else {}),
     }
 
@@ -1581,6 +1601,14 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = 
             )
         return JSONResponse({"ok": True})
 
+    async def speak(request: Request) -> Response:
+        async def allowed() -> None:
+            if not chat.enabled:
+                raise Refused(_refuse(404, "CHAT_OFF", "Chat in the companion app is switched off."), True)
+            await recheck(request, "/conversation/voice")
+
+        return await chat.voice.speak(request, allowed)
+
     async def voice_settings(request: Request) -> Response:
         settings = chat._settings
         if (
@@ -1608,7 +1636,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard, autonomy: Any = 
         guard.chat_route("/updates/read", while_on(mark_read), methods=["POST"]),
         guard.chat_route("/updates/{id}", while_on(detail), methods=["GET"]),
         guard.chat_route("/conversation/voice", while_on(chat.voice.settings), methods=["GET"]),
-        guard.chat_route("/conversation/voice", while_on(chat.voice.speak), methods=["POST"]),
+        guard.chat_route("/conversation/voice", while_on(speak), methods=["POST"]),
         guard.chat_route("/conversation/voice/{reply_id:int}/pieces", while_on(chat.voice.words), methods=["GET"]),
         guard.route("/settings/read-aloud", while_on(voice_settings), methods=["PATCH"]),
         guard.chat_route("/conversation/earlier", reading(earlier), methods=["GET"]),

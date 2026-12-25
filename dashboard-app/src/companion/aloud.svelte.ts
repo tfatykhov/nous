@@ -55,7 +55,20 @@ class Aloud {
   private dead = 0;
   private saying: SpeechSynthesisUtterance | undefined; // held, or the browser can drop it before its end
 
-  private choice?: VoiceSettings;
+  private choice = $state.raw<VoiceSettings>();
+  waiting = $state(0);
+  private finish?: (texts: string[]) => void;
+
+  get live() {
+    return this.choice?.provider === 'deepgram' && this.choice.usable;
+  }
+
+  finished(texts: string[]) {
+    this.waiting = 0;
+    this.finish?.(texts);
+    this.finish = undefined;
+  }
+
   private preferences?: AbortController;
   private player?: VoicePlayer;
   private resume?: AbortController;
@@ -96,6 +109,15 @@ class Aloud {
           if (error instanceof VoiceError && ['DENIED', 'CHAT_OFF', 'REPLY_UNAVAILABLE'].includes(error.code)) {
             return this.end(id, error.message);
           }
+          if (!(error instanceof VoiceError && error.code === 'DEVICE_VOICE')) {
+            this.note = { of: id, text: 'Deepgram stopped. Using the device voice.' };
+          }
+          // A press while writing has no final local text. The normal chat feed supplies it.
+          if (!texts.length) {
+            this.waiting = id;
+            texts = await new Promise<string[]>((resolve) => { this.finish = resolve; });
+            if (run !== this.run) return;
+          }
           if (from > 0) {
             this.resume = new AbortController();
             try {
@@ -108,9 +130,6 @@ class Aloud {
               }
             }
             if (run !== this.run) return;
-          }
-          if (!(error instanceof VoiceError && error.code === 'DEVICE_VOICE')) {
-            this.note = { of: id, text: 'Deepgram stopped. Using the device voice.' };
           }
         }
       } else {
@@ -150,6 +169,7 @@ class Aloud {
     clearTimeout(this.dead);
     if (!this.id) return;
     this.id = 0;
+    this.finished([]);
     this.player?.stop();
     this.player = undefined;
     this.resume?.abort();

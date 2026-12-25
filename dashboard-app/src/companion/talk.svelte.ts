@@ -66,6 +66,7 @@ export interface Message {
   role: string;
   origin: string;
   status: string;
+  voice_ready?: boolean;
   reply_to: number | null;
   client_id: string | null;
   session: string | null;

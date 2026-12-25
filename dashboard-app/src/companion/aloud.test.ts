@@ -190,6 +190,34 @@ describe('Read aloud under a reply', () => {
     vi.stubGlobal('scrollTo', () => {});
   });
 
+  it('shows live reading only for a ready reply, waits for a tap and falls back on finish', async () => {
+    const fetch = vi.fn(async (_url: string, options: RequestInit) => {
+      if (options.method === 'GET') return Response.json({ provider: 'deepgram', usable: true });
+      throw new Error('Offline');
+    });
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('Audio', vi.fn(function () {
+      return { play: async () => {}, pause() {}, removeAttribute() {}, load() {} };
+    }));
+    const live = reply({ status: 'running', activity: { state: 'writing' } });
+    await show(live);
+    await vi.waitFor(() => expect(aloud.live).toBe(true));
+    expect(buttons()).toHaveLength(0);
+    chat.messages = [{ ...live, voice_ready: true }];
+    await tick();
+    expect(buttons()).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(words()).toEqual([]);
+    await read();
+    await vi.waitFor(() => expect(aloud.waiting).toBe(live.id));
+    expect(screen.getByRole('button', { name: 'Stop reading' })).toBeTruthy();
+    expect(words()).toEqual([]);
+    chat.messages = [{ ...live, status: 'stopped', parts: [{ type: 'text', text: 'All the words.' }] }];
+    await settle();
+    expect(words()).toEqual(['All the words.']);
+    expect(aloud.note.text).toContain('device voice');
+  });
+
   it('stands beside Copy on a finished reply that has something to say', async () => {
     const code: Part[] = [{ type: 'text', text: '```sh\nls\n```' }];
     await show(reply(), reply({ status: 'stopped' }), reply({ parts: code }), reply({ role: 'user' }), reply({ status: 'running', activity: { state: 'writing' } }));
@@ -341,6 +369,40 @@ describe('Deepgram playback', () => {
     await settle();
   });
   afterEach(() => aloud.close());
+
+  it('repeats only an unpaid wait, then ends quietly at the next index', async () => {
+    const live = mp3();
+    live.headers.set('X-Voice-Pieces', '-1');
+    get.mockResolvedValueOnce(live)
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const playing = aloud.start(10, []);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(4));
+    expect(get.mock.calls.slice(1).map(([, options]) => JSON.parse(options.body).piece)).toEqual([0, 1, 1]);
+    expect(aloud.id).toBe(10);
+    audio.onended!();
+    await playing;
+    expect(aloud.id).toBe(0);
+    expect(aloud.note.text).toBe('');
+    expect(words()).toEqual([]);
+  });
+
+  it('keeps going from a live piece to the final count', async () => {
+    const live = mp3();
+    live.headers.set('X-Voice-Pieces', '-1');
+    const last = mp3();
+    last.headers.set('X-Voice-Pieces', '2');
+    get.mockResolvedValueOnce(live).mockResolvedValueOnce(last);
+    const playing = aloud.start(10, []);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    audio.onended!();
+    await settle();
+    audio.onended!();
+    await playing;
+    expect(aloud.id).toBe(0);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(words()).toEqual([]);
+  });
 
   it('unlocks once during the press and never fetches more than one ahead', async () => {
     agent = 'Android';

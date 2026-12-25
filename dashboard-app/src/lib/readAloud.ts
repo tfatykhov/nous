@@ -17,7 +17,7 @@ export class VoiceError extends Error {
 
 async function request(url: string, signal: AbortSignal, method = 'GET', data?: object) {
   const response = await fetch(url, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]), method, cache: 'no-store',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(method === 'POST' ? 45000 : 25000)]), method, cache: 'no-store',
     ...(data && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
   });
   if (!response.ok) {
@@ -54,12 +54,17 @@ export class VoicePlayer {
     void this.audio.play().catch(() => {});
   }
 
-  private async fetchPiece(body: object): Promise<AudioPiece | Error> {
+  private async fetchPiece(body: object): Promise<AudioPiece | Error | null> {
     try {
-      const response = await request(path, this.cancel.signal, 'POST', body);
-      const count = Number(response.headers.get('X-Voice-Pieces'));
+      let response: Response;
+      do {
+        response = await request(path, this.cancel.signal, 'POST', body);
+        if (this.cancel.signal.aborted || response.status === 204) return null;
+      } while (response.status === 202);
+      const total = response.headers.get('X-Voice-Pieces');
+      const count = total === '-1' ? Infinity : Number(total);
       const bytes = await response.blob();
-      if (!Number.isSafeInteger(count) || count < 1 || bytes.type !== 'audio/mpeg' ||
+      if ((count !== Infinity && !Number.isSafeInteger(count)) || count < 1 || bytes.type !== 'audio/mpeg' ||
           !bytes.size || bytes.size !== Number(response.headers.get('Content-Length'))) throw new Error();
       return { bytes, count };
     } catch (error) {
@@ -75,7 +80,7 @@ export class VoicePlayer {
     let next = fetchNext(0);
     while (!signal.aborted) {
       const part = await next;
-      if (signal.aborted) return;
+      if (signal.aborted || !part) return;
       if (part instanceof Error) throw part;
       this.url = URL.createObjectURL(part.bytes);
       audio.src = this.url;

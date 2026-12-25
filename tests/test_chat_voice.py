@@ -13,11 +13,11 @@ import httpx
 import pytest
 from sqlalchemy import delete
 from starlette.applications import Starlette
-from test_owner_chat import FakeRunner, make_settings
+from test_owner_chat import FakeRunner, ev, make_settings, until
 from test_owner_chat_phone import OWNER, PROXY, FakeDevices, phone
 
-from nous.api import chat_voice
-from nous.api.chat_spoken import spoken
+from nous.api import chat_voice, owner_chat
+from nous.api.chat_spoken import pieces, spoken
 from nous.api.owner_chat import OwnerChat, build_owner_chat_routes
 from nous.api.owner_guard import OwnerGuard
 from nous.storage.models import ChatMessage, ReadAloud
@@ -243,3 +243,153 @@ async def test_stop_closes_the_outgoing_request_and_keeps_the_charge(voice):
     await asyncio.wait_for(v.closed.wait(), 3)
     assert len(v.seen) == 1 and not v.chat.voice.active
     assert (await v.client.get(PATH, headers=OWNER)).json()["used_today"] == len(chat_voice.SAMPLE)
+
+
+@pytest.mark.parametrize("case", SPOKEN, ids=[c["name"] for c in SPOKEN])
+def test_live_cuts_are_prefixes_of_final_cuts(case):
+    final = pieces(case["parts"])
+    for i, part in enumerate(case["parts"]):
+        if part["type"] == "text":
+            for end in range(len(part["text"]) + 1):
+                live = pieces([*case["parts"][:i], dict(part, text=part["text"][:end])], growing=True)
+                assert live == final[: len(live)]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "Here is a [label. More](https://not-finished",
+        "An inline " + "\x60" + "hidden. More",
+        "| Header. More |",
+        "| Header | Other |\n|----|----|\n| row | row |\n",
+        "~~~text\nNot ready. More\n~~~",
+        "~~~py\nDo not read. More\n",
+        "The cost is 2.3",
+        "1. ",
+    ],
+)
+def test_unstable_tail_does_not_escape(tail):
+    assert pieces([{"type": "text", "text": "First.\n" + tail}], growing=True) == ["First."]
+
+
+@pytest.mark.parametrize(
+    ("tail", "expected"),
+    [
+        ("Item | Cost\n---|---\napple | 2\n\nDone.", ["Table on screen.", "Done."]),
+        ("a | b is valid.", ["a | b is valid."]),
+    ],
+)
+def test_late_pipe_does_not_take_back_a_sentence(tail, expected):
+    text = "Here are prices. " + tail
+    final = ["Here are prices.", *expected]
+    previous = []
+    for end in range(len(text) + 1):
+        live = pieces([{"type": "text", "text": text[:end]}], growing=True)
+        assert previous == live[: len(previous)]
+        assert live == final[: len(live)]
+        previous = live
+    assert pieces([{"type": "text", "text": text}]) == final
+
+
+@pytest.mark.parametrize("status", ["done", "stopped", "failed", "interrupted"])
+async def test_waits_for_a_sentence_and_continues_into_the_same_saved_reply(voice, status):
+    v = voice
+    await save(v, provider="deepgram", key=KEY)
+    turn = await v.chat._begin("companion", "Question")
+
+    async def piece(index):
+        return await v.client.post(PATH, json={"reply_id": turn.id, "piece": index}, headers=OWNER)
+
+    async def ready():
+        page = (await v.client.get("/conversation/messages", headers=OWNER)).json()
+        message = page["messages"][-1]
+        assert message["id"] == turn.id
+        return message.get("voice_ready", False)
+
+    turn.parts.append({"type": "text", "text": "Never.", "hidden": True})
+    # Hidden parts are never used as the destination of a real text delta.
+    turn.parts.append({"type": "text", "text": ""})
+    await v.chat._take(turn, ev("thinking_start", "Thinking. "))
+    await v.chat._take(turn, ev("text_delta", "Check"))
+    assert not await ready()
+    call = asyncio.create_task(piece(0))
+    await until(lambda: bool(v.chat.voice.active))
+    assert not v.seen and not call.done()
+    await v.chat._take(turn, ev("text_delta", " this. I will look"))
+    assert await ready()
+    first = await asyncio.wait_for(call, 3)
+    assert first.content == b"mp3" and first.headers["x-voice-pieces"] == "-1"
+    await v.chat._take(turn, ev("tool_start", tool="search"))
+    assert (await piece(1)).content == b"mp3"
+    await v.chat._take(turn, ev("tool_end", tool="search"))
+    await v.chat._take(turn, ev("next_steps", "Private suggestion."))
+    await v.chat._take(turn, ev("text_delta", "Last words"))
+    path = f"{PATH}/{turn.id}/pieces"
+    prefix = ["Check this.", "I will look"]
+    assert (await v.client.get(path, headers=OWNER)).json() == {"pieces": prefix, "running": True}
+    call = asyncio.create_task(piece(2))
+    await until(lambda: bool(v.chat.voice.active))
+    await v.chat.finish(turn, status)
+    last = await asyncio.wait_for(call, 3)
+    assert last.content == b"mp3" and last.headers["x-voice-pieces"] == "3"
+    assert (await piece(3)).status_code == 204
+    assert (await piece(4)).status_code == 400
+    final = [*prefix, "Last words"]
+    assert [item[2]["text"] for item in v.seen] == final
+    assert (await v.client.get(path, headers=OWNER)).json() == {"pieces": final}
+    assert (await v.client.get(PATH, headers=OWNER)).json()["used_today"] == sum(map(len, final))
+
+
+async def test_live_timeout_stop_and_lost_permission_cost_nothing(voice, monkeypatch):
+    v = voice
+    await save(v, provider="deepgram", key=KEY)
+    turn = await v.chat._begin("companion", "Question")
+    device = v.devices.add(allowed=True)
+
+    async def ask():
+        return await v.client.post(PATH, headers=phone(), json={"reply_id": turn.id})
+
+    monkeypatch.setattr(owner_chat, "WAIT_SECONDS", 0.01)
+    pending = await ask()
+    assert pending.status_code == 202 and not pending.content
+    monkeypatch.setattr(owner_chat, "WAIT_SECONDS", 20)
+    call = asyncio.create_task(ask())
+    await until(lambda: bool(v.chat.voice.active))
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert not v.chat.voice.active
+    call = asyncio.create_task(ask())
+    await until(lambda: bool(v.chat.voice.active))
+    await v.devices.set_chat_allowed(device.id, False)
+    await v.chat._take(turn, ev("text_delta", "Private. "))
+    assert (await asyncio.wait_for(call, 3)).status_code == 403
+    await v.chat.finish(turn, "done")
+    assert not v.seen
+    assert (await v.client.get(PATH, headers=OWNER)).json()["used_today"] == 0
+
+
+async def test_switching_chat_off_while_waiting_stops_speech(voice):
+    v = voice
+    await save(v, provider="deepgram", key=KEY)
+    turn = await v.chat._begin("companion", "Question")
+    call = asyncio.create_task(v.client.post(PATH, json={"reply_id": turn.id}, headers=OWNER))
+    await until(lambda: bool(v.chat.voice.active))
+    v.settings.companion_chat_enabled = False
+    await v.chat._take(turn, ev("text_delta", "Too late. "))
+    assert (await asyncio.wait_for(call, 3)).status_code == 404
+    assert not v.seen
+    await v.chat.finish(turn, "done")
+
+
+async def test_stop_at_end_without_a_tail_returns_no_extra_piece(voice):
+    v = voice
+    await save(v, provider="deepgram", key=KEY)
+    turn = await v.chat._begin("companion", "Question")
+    await v.chat._take(turn, ev("text_delta", "Only this. "))
+    result = await v.client.post(PATH, json={"reply_id": turn.id}, headers=OWNER)
+    assert result.content == b"mp3"
+    call = asyncio.create_task(v.client.post(PATH, json={"reply_id": turn.id, "piece": 1}, headers=OWNER))
+    await until(lambda: bool(v.chat.voice.active))
+    await v.chat.finish(turn, "stopped")
+    assert (await asyncio.wait_for(call, 3)).status_code == 204 and len(v.seen) == 1

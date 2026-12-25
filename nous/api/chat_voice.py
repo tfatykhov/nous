@@ -14,7 +14,6 @@ from sqlalchemy.dialects.postgresql import insert
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from nous.api.chat_spoken import pieces
 from nous.cognitive.ledger_store import forget_own_secret, register_own_secret
 from nous.security.credential_cipher import KeyFile, SecretUnavailable, aad_fields
 from nous.storage.models import ReadAloud
@@ -61,7 +60,9 @@ def _today(row: ReadAloud) -> int:
 
 
 class Voice:
-    def __init__(self, db: Any, settings: Any, visible: Callable[[int], Awaitable[list[dict]]]) -> None:
+    def __init__(
+        self, db: Any, settings: Any, visible: Callable[[int, int | None], Awaitable[tuple[list[str], bool]]]
+    ) -> None:
         self.visible = visible
         self.db = db
         self.agent = settings.agent_id
@@ -143,34 +144,42 @@ class Voice:
         except Exception:
             return _error("VOICE_SETTINGS")
 
-    async def _pieces(self, reply_id: int) -> list[str]:
-        if type(reply_id) is not int or not 0 < reply_id < 2**63:
-            return []
-        return pieces(await self.visible(reply_id))
-
     async def words(self, request: Request) -> Response:
-        words = await self._pieces(request.path_params["reply_id"])
-        if not words:
+        words, running = await self.visible(request.path_params["reply_id"], None)
+        if not words and not running:
             return _error("REPLY_UNAVAILABLE")
-        return JSONResponse({"pieces": words}, headers=_PRIVATE)
+        return JSONResponse({"pieces": words, **({"running": True} if running else {})}, headers=_PRIVATE)
 
-    async def speak(self, request: Request) -> Response:
+    async def speak(self, request: Request, recheck: Callable[[], Awaitable[None]]) -> Response:
         data = await _body(request)
         if "voice" in data and (not isinstance(data["voice"], str) or data["voice"] not in VOICES):
             return _error("BAD_VOICE_REQUEST")
         voice = data.pop("voice", None)
-        preview = data.get("preview") is True
+        preview = data.get("preview") is True and set(data) == {"preview"}
         index = data.get("piece", 0)
-        if preview and set(data) == {"preview"}:
-            words = [SAMPLE]
-        elif set(data) in ({"reply_id"}, {"reply_id", "piece"}) and type(data["reply_id"]) is int:
-            words = await self._pieces(data["reply_id"])
+        if type(index) is not int or index < 0:
+            return _error("BAD_VOICE_REQUEST")
+        if not preview and (
+            set(data) not in ({"reply_id"}, {"reply_id", "piece"}) or type(data["reply_id"]) is not int
+        ):
+            return _error("BAD_VOICE_REQUEST")
+
+        async def render() -> Response:
+            if preview:
+                await recheck()
+                return await self._fetch(SAMPLE, 1, voice, True)
+            words, running = await self.visible(data["reply_id"], index)
+            await recheck()
+            if running and index >= len(words):
+                return Response(status_code=202, headers=_PRIVATE)
             if not words:
                 return _error("REPLY_UNAVAILABLE")
-        else:
-            return _error("BAD_VOICE_REQUEST")
-        if type(index) is not int or not 0 <= index < len(words):
-            return _error("BAD_VOICE_REQUEST")
+            if index == len(words):
+                return Response(status_code=204, headers=_PRIVATE)
+            if index > len(words):
+                return _error("BAD_VOICE_REQUEST")
+            return await self._fetch(words[index], -1 if running else len(words), voice, False)
+
         device = request.state.caller.device
 
         # The request body has been consumed. Watch for Stop even while waiting for the first byte.
@@ -178,13 +187,15 @@ class Voice:
             while (await request.receive())["type"] != "http.disconnect":
                 pass
 
-        fetch = asyncio.create_task(self._fetch(words[index], len(words), voice, preview))
+        fetch = asyncio.create_task(render())
         watcher = asyncio.create_task(disconnected())
         self.active[fetch] = device.id if device else None
         try:
             await asyncio.wait((fetch, watcher), return_when=asyncio.FIRST_COMPLETED)
             if fetch.done() and not fetch.cancelled():
                 return await fetch
+            if fetch.cancelled():
+                await recheck()
             return _error("VOICE_UNAVAILABLE")
         finally:
             self.active.pop(fetch, None)

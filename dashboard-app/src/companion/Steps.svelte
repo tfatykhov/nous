@@ -106,6 +106,7 @@
           <strong>{running?.label ?? (items.length ? 'Nous is working' : word)}</strong>
           {#if steps || elapsed}<span class="time">{duration(total + elapsed)}</span>{/if}
         </span>
+        {@render copy?.()}
         {#if slow}<span class="slow">This step is taking long.</span>{/if}
       {:else if items.length}
         <span class="summary">
