@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_chat_files import picture, read
 from test_entry_gate_routes import _send
 from test_owner_chat_whole import HEADERS, World
@@ -289,6 +289,40 @@ async def test_a_sweep_skips_an_uncommitted_result(world):
         await s.commit()
     await updates.close()
     assert [r.source_key for r in await table(w, OwnerUpdate)] == [key]
+
+
+async def test_a_result_does_not_wait_for_the_rest_of_the_sweep(world):
+    w = world
+    runs = [await task(w) for _ in range(2)]
+    for ctx in runs:
+        await send(w, ctx)
+        async with w.db.session() as s:
+            row = await s.get(Subtask, ctx.subtask_id)
+            row.status, row.completed_at = "completed", datetime.now(UTC) - timedelta(hours=2)
+            await s.commit()
+    first, second = (f"subtask:{ctx.subtask_id}" for ctx in runs)
+    updates = OwnerUpdates(w.db, w.settings)
+    async with w.db.session() as s:
+        # The same key, not committed: the sweep has to wait here with its notice for the second run.
+        s.add(
+            OwnerUpdate(agent_id=w.agent, kind="report", source="x", source_key=f"files:{second}", title="x", body="x")
+        )
+        await s.flush()
+        sweep = asyncio.create_task(w.background.show_left_over())
+        waits = text(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+        )
+        async with asyncio.timeout(5):
+            while not await s.scalar(waits):
+                await asyncio.sleep(0.01)
+        assert await updates.record(f"{first}:completed", "Background task", "Garden", "Done.")
+        assert not sweep.done()
+        await s.rollback()
+    await asyncio.wait_for(sweep, 5)
+    await updates.close()
+    rows = await table(w, OwnerUpdate)
+    assert {r.source_key for r in rows} == {f"{first}:completed", f"files:{second}"}
+    assert len(rows) == 2 and all(r.read_at is None for r in rows)
 
 
 async def test_a_cancelled_workflow_lists_only_files_it_sent(world):
