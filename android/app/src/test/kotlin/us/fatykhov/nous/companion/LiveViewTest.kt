@@ -76,6 +76,7 @@ import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 import java.net.InetAddress
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /** What Nous sees in its browser or on a computer, from the chat's answers and the pictures of a real socket. */
@@ -85,7 +86,7 @@ import java.util.concurrent.TimeUnit
 class LiveViewTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
-    private val asked = Collections.synchronizedList(mutableListOf<String>())
+    private val asked = CopyOnWriteArrayList<String>()
     private val tokens = Collections.synchronizedSet(mutableSetOf<String?>())
     @Volatile private var steps = ""
     @Volatile private var status = "running"

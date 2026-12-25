@@ -318,6 +318,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
         if (chatOpen) graph.earlier.open(session)
         onPauseOrDispose { graph.earlier.reader.stop() }
     }
+    AskForVoice(graph)
     LifecycleStartEffect(graph, session) { onStopOrDispose { graph.sounds.hush() } }
     val earlier = graph.earlier; val reader = earlier.reader
     val here = earlier.session == session

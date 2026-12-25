@@ -58,7 +58,7 @@ import java.io.File
 import java.net.InetAddress
 import java.time.Duration
 import java.time.Instant
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /** The updates from the list to a question about one, and their notifications, against a real socket with the shared examples. */
@@ -69,7 +69,7 @@ class UpdatesScreenTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val shared = Json.parseToJsonElement(File("../../tests/fixtures/chat/updates.json").readText()).jsonObject
-    private val asked = Collections.synchronizedList(mutableListOf<String>())
+    private val asked = CopyOnWriteArrayList<String>()
     @Volatile private var read = false
     @Volatile private var updates = true
     /** Answers in place of the list, by the group that is asked for. */

@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import us.fatykhov.nous.companion.core.About
 import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.Chat
@@ -305,6 +306,9 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
         ) else if (row.steps != null) StepsDone(row.steps, sign, words, open, details) { graph.details = Details(message.id, row.past, row.steps.firstFailed) }
         else if (ended == null && (alone != null || copy != null)) End(null, alone, copy)
         if (!row.past && message.next.isNotEmpty() && rememberShown(chat, message.id) { chat().offers(message.id) { it in graph.store.answeredInChat } }) NextSteps(message, chat, place)
+        // The voice of the device waits for the whole reply, the one from Nous for its first sentence.
+        if (message.running && (graph.sounds.reading == message.id || message.voiceReady && graph.sounds.chosen?.usable == true))
+            ReadAloud(graph.sounds, message.id, Modifier.align(Alignment.End).offset(x = 12.dp)) { graph.sounds.read(message.id, emptyList(), running = true) }
         graph.sounds.unread?.takeIf { it.first == message.id }?.let { Quiet(it.second, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
 }
@@ -367,6 +371,13 @@ private fun End(words: String?, sign: SignPlace?, copy: ReplyWords?) {
     }
 }
 
+/** Which voice reads is asked each time the screen comes to the front, so that a press need not wait for it. */
+@Composable
+internal fun AskForVoice(graph: AppGraph) {
+    val live = rememberShown(graph) { graph.chat.state == ChatState.LIVE }
+    LifecycleStartEffect(graph, live) { if (live) graph.sounds.look(); onStopOrDispose { } }
+}
+
 /** An ended reply as it is [copied], and as it is read aloud when there is something to read. */
 internal class ReplyWords(val reply: Long, val copied: String, val spoken: List<String>, val sounds: Sounds)
 
@@ -374,13 +385,16 @@ internal class ReplyWords(val reply: Long, val copied: String, val spoken: List<
 @Composable
 internal fun ReplyButtons(words: ReplyWords, modifier: Modifier = Modifier, more: @Composable () -> Unit = {}) = FlowRow(modifier, horizontalArrangement = Arrangement.End) {
     Copy("Copy this reply", whole = true) { words.copied }
-    if (words.spoken.isNotEmpty()) {
-        val reads = words.sounds.reading == words.reply
-        NousButton({ if (reads) words.sounds.hush() else words.sounds.read(words.reply, words.spoken) }, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) {
-            Text(if (reads) "Stop" else "Read aloud", Modifier.semantics { contentDescription = if (reads) "Stop reading" else "Read aloud" })
-        }
-    }
+    if (words.spoken.isNotEmpty()) ReadAloud(words.sounds, words.reply) { words.sounds.read(words.reply, words.spoken) }
     more()
+}
+
+@Composable
+private fun ReadAloud(sounds: Sounds, reply: Long, modifier: Modifier = Modifier, read: () -> Unit) {
+    val reads = sounds.reading == reply
+    NousButton({ if (reads) sounds.hush() else read() }, modifier, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) {
+        Text(if (reads) "Stop" else "Read aloud", Modifier.semantics { contentDescription = if (reads) "Stop reading" else "Read aloud" })
+    }
 }
 
 @Composable

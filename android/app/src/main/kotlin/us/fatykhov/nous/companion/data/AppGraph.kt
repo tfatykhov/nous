@@ -62,7 +62,7 @@ class AppGraph(
     /** What Nous attached to its replies and what cards show, as far as it was looked at. */
     val copies = FileCopies(File(appContext.cacheDir, "chat-files"), { settings.baseUrl }, http.files, http.elsewhere, mainScope)
     val downloads = Downloads(appContext, copies, mainScope)
-    val sounds = Sounds(appContext, copies, mainScope)
+    val sounds: Sounds = Sounds(appContext, copies, http, mainScope, heard = { chat.heard(it) }) { id -> (chat.messages + earlier.reader.rows).find { it.id == id && !it.running }?.spoken() }
     val pictures = Pictures()
     /** What the person attaches, on its way to Nous. */
     val uploads: Uploads = Uploads(appContext, http, copies, mainScope) { chat }
@@ -108,7 +108,7 @@ class AppGraph(
             if (now != told) { told = now; UpdateAlerts.read(appContext) { id -> now.first == 0 || now.second.any { it.id == id && !it.unread } } }
         }
         // Of a chat that is closed nothing earlier is kept, also not for when the connection is lost next, and it leads nowhere. Without a connection both stay.
-        chat.onChange { if (!chat.state.open) { earlier.clear(); past = null } }
+        chat.onChange { if (!chat.state.open) { earlier.clear(); past = null; sounds.closed() } }
         // Another conversation: what plays has no button on the screen any more.
         var talk: Long? = null
         chat.onChange { chat.start?.let { if (talk != null && talk != it) { sounds.stop(); ReplyAlerts.forget(appContext) }; talk = it } }
