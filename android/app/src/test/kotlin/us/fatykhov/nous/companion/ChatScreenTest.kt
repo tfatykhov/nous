@@ -341,6 +341,13 @@ class ChatScreenTest {
         says("Nous is thinking")
     }
 
+    @Test fun what_is_said_about_a_question_with_a_file_stands_below_the_file() {
+        val file = ChatFile(ChatFile.Kind.FILE, "00000000-0000-4000-8000-000000000001", "seeds.pdf", "application/pdf", 10, null, null, null)
+        hold(listOf(yours(1, "first"), growing(2, text("so far")), yours(3, "second").let { it.copy(parts = it.parts + ChatPart.File(file)) }, growing(4, activity = "waiting")))
+        open()
+        assertTrue(rule.onNodeWithText("Waits its turn").getUnclippedBoundsInRoot().top >= rule.onNodeWithText("seeds.pdf", substring = true).getUnclippedBoundsInRoot().bottom)
+    }
+
     @Test fun send_again_sends_the_same_words() {
         hold(listOf(yours(1, "What did the tram cost?"), reply(2, status = "failed")))
         open()

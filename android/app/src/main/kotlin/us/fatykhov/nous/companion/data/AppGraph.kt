@@ -30,6 +30,7 @@ import us.fatykhov.nous.companion.core.TokenPolicy
 import java.io.File
 import us.fatykhov.nous.companion.push.ReplyAlerts
 import us.fatykhov.nous.companion.push.UpdateAlerts
+import us.fatykhov.nous.companion.ui.open
 
 /**
  * Hand-wired object graph (no DI framework for a beta). One per process. [box] and
@@ -102,6 +103,8 @@ class AppGraph(
             val now = updates.unread to updates.rows
             if (now != told) { told = now; UpdateAlerts.read(appContext) { id -> now.first == 0 || now.second.any { it.id == id && !it.unread } } }
         }
+        // A chat that is closed shows nothing found in it, and leads nowhere. Without a connection both stay.
+        chat.onChange { if (!chat.state.open) { earlier.search.clear(); past = null } }
         // Another conversation: what plays has no button on the screen any more.
         var talk: Long? = null
         chat.onChange { chat.start?.let { if (talk != null && talk != it) { sounds.stop(); ReplyAlerts.forget(appContext) }; talk = it } }
@@ -129,7 +132,7 @@ class AppGraph(
         earlier.clear()
         UpdateAlerts.forget(appContext)
         ReplyAlerts.forget(appContext)
-        answer = null
+        answer = null; past = null
         uploads.clear()
         downloads.clear()
         sounds.clear()

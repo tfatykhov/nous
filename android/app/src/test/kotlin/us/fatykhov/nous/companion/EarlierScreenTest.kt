@@ -27,6 +27,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import java.net.InetAddress
 import java.time.LocalDate
@@ -86,7 +87,19 @@ class EarlierScreenTest {
     @Volatile private var origin = "phone"
     @Volatile private var fresh = false
     @Volatile private var denied = false
+    @Volatile private var off = false
     @Volatile private var away = false
+    @Volatile private var lost = false
+    private val searched = Collections.synchronizedList(mutableListOf<String>())
+    private fun hit(id: Int, session: String, role: String, left: String, match: String, right: String, field: String = "text") =
+        """{"id":$id,"session":"$session","at":"${at(today)}","role":"$role","current":${session == "now"},"field":"$field","left":"$left","match":"$match","right":"$right"}"""
+    /** "plan" is found five times, the last time by a second request; "old" once, after four requests without a hit. */
+    private fun found(body: String) = when {
+        "before\":100" in body || "before\":4" in body -> """{"hits":[${hit(1, "old", "user", "", "Plan", " the garden")}],"before":null,"scanned_to":"${at(today)}"}"""
+        "plan" in body -> """{"hits":[${hit(4, "now", "assistant", "Hi, how can I ", "help", "?")},${hit(161, "older", "assistant", "The last ", "line", "")},${hit(155, "older", "user", "", "seeds", ".png", "name")},${hit(150, "older", "user", "", "gone", "")}],"before":100,"scanned_to":"${at(today)}"}"""
+        "some" in body -> """{"hits":[${hit(100 - searched.size, "older", "user", "", "some", "")}],"before":50,"scanned_to":"${at(today)}"}"""
+        else -> """{"hits":[],"before":${if ("old" in body) 7 - (searched.size - 1) % 4 else null},"scanned_to":"${today.year}-01-03T12:00:00+00:00"}"""
+    }
     /** The reply whose alert is tapped, and its conversation. */
     @Volatile private var tapped = 4 to "now"
     private fun now() = if (fresh) listOf(message(5, "new", null)) else
@@ -99,12 +112,14 @@ class EarlierScreenTest {
                 asked += request.method + " " + path
                 return when {
                     away -> MockResponse.Builder().code(503).build()
+                    off && path.startsWith("/conversation") -> MockResponse.Builder().code(404).body("""{"error":{"code":"CHAT_OFF","message":"The chat is off."}}""").build()
                     denied && path.startsWith("/conversation") -> MockResponse.Builder().code(403).body("""{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"This device may not chat."}}""").build()
                     "limit=1&" in path -> tapped.let { (id, session) -> json("""{"rev":"r","start":${if (session == "now") 3 else id + 1},"reset":false,"more":true,"messages":[${message(id, "assistant", session, text("answer $id"))}]}""") }
                     path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
                     path.startsWith("/conversation/days") -> json("""{"days":{"$today":1}}""")
                     path.startsWith("/conversation/messages?session=older") -> json("""{"rev":"r","start":3,"reset":false,"more":${"after=0" in path},"messages":${if ("after=0" in path) (101..160).map { message(it, "assistant", "older", text("Line $it")) } else listOf(message(161, "assistant", "older", text("The last line")))}}""")
                     path.startsWith("/conversation/messages?session=old&") -> json("""{"rev":"r","start":3,"reset":false,"more":false,"messages":$old}""")
+                    path == "/conversation/search" -> { val body = request.body!!.utf8(); searched += body; if (lost) MockResponse.Builder().code(503).build() else json(found(body)) }
                     request.method == "POST" -> { if (path == "/conversation/new") fresh = true; MockResponse.Builder().code(202).body("""{"ok":true}""").build() }
                     path.startsWith("/conversation/messages") -> json("""{"rev":"r${now().size}$reply","start":${if (fresh) 5 else 3},"reset":false,"more":false,"messages":${now()}}""")
                         .newBuilder().apply { if ("seen=" in path) headersDelay(300, TimeUnit.MILLISECONDS) }.build()
@@ -211,6 +226,100 @@ class EarlierScreenTest {
         wait("no connection") { graph.chat.state == ChatState.NOT_CONNECTED && asked.any { "/conversation" in it } }
         away = false; shadowOf(Looper.getMainLooper()).idleFor(5, TimeUnit.SECONDS)   // the pause before the next read
         wait("its conversation") { route == Route.Earlier("old") && there("Here is a plan.") }
+    }
+
+    private fun look(words: String) {
+        rule.onNode(hasSetTextAction()).performTextReplacement(words)
+        wait("the button") { there("Search") }
+        press("Search")
+    }
+    private fun list() = rule.onNode(hasScrollToNodeAction())
+
+    @Test fun words_are_searched_for_and_a_message_is_opened_where_it_stands() {
+        start(Route.Earlier())
+        wait("the list") { there("The garden") }
+        rule.onNodeWithText("Search").assertIsNotEnabled()
+        look("plan")
+        wait("what was found") { there("5 messages found.") }
+        assertFalse("instead of the days and the list", there("The garden") || there("Yesterday"))
+        assertTrue(there("Hi, how can I help?") && there("Current conversation") && there("File: seeds.png") && there("Nous") && there("You"))
+        list().performScrollToNode(hasText("The last line")); press("The last line")
+        wait("the message, on the second page") { route == Route.Earlier("older") && there("The last line") && graph.past == null }
+        assertFalse(there("This message is no longer available."))
+        press("Back"); assertEquals(Route.Earlier(), route)
+        wait("what was found is still there") { there("The last line") }
+        rule.onNode(hasText("The last line", substring = true) and isSelectable()).assertIsSelected()
+        assertEquals("nobody asked again", 2, searched.size)
+        list().performScrollToNode(hasSetTextAction()); assertTrue(there("5 messages found."))
+        press("Hi, how can I help?")
+        wait("the current conversation, for reading") { route == Route.Earlier("now") && there("Current conversation") && there("Hello there") }
+        press("Back"); rule.waitForIdle(); press("Clear")
+        wait("the list again") { there("The garden") && there("Yesterday") }
+        assertEquals("", graph.earlier.search.words)
+        assertEquals("it sends nothing", listOf("POST /conversation/search"), posts().distinct())
+    }
+
+    @Test fun a_search_says_how_far_it_came_and_goes_when_earlier_is_left() {
+        start(Route.Earlier())
+        wait("the list") { there("The garden") }
+        look("a".repeat(121)); wait("too long") { there("Use up to 120 characters.") && there("The garden") }
+        look("old tree"); wait("so far") { there("Nothing found back to 3 January.") && there("Show older") }
+        press("Show older"); wait("one") { there("1 message found.") && !there("Show older") }
+        look("nothing"); wait("all") { there("No messages found.") }
+        val before = searched.size; rule.onNode(hasSetTextAction()).performTextReplacement("nothing else")
+        wait("both the answer and the button") { there("No messages found.") && there("Search") }
+        assertEquals("not without a press", before, searched.size)
+        look("some"); wait("a count with more to come") { there("4 messages found so far.") }
+        lost = true; look("tree"); wait("lost") { there("Could not search messages.") }
+        lost = false; press("Try again"); wait("again") { there("No messages found.") }
+        press("Back"); assertEquals(Route.Chat, route); rule.waitForIdle()
+        assertEquals("" to false, graph.earlier.search.run { words to on })
+    }
+
+    @Test fun a_message_that_is_gone_is_said_to_be() {
+        start(Route.Earlier())
+        wait("the list") { there("The garden") }
+        look("plan"); wait("what was found") { there("5 messages found.") }
+        assertTrue(there("Current conversation")); rule.runOnIdle { fresh = true }; wait("another one began") { graph.chat.start == 5L && !there("Current conversation") }
+        rule.runOnIdle { graph.earlier.search.open(graph.earlier.search.hits.first().copy(id = 99, session = "older")); graph.past = "older" to 99L; route = Route.Earlier("older") }
+        wait("that it is gone") { there("This message is no longer available.") && there("Line 101") }
+        assertEquals("the pages after it are not read for it", 60, graph.earlier.reader.rows.size)
+    }
+
+    @Test fun the_way_to_a_message_ends_when_its_conversation_is_left() {
+        start(Route.Earlier())
+        wait("the list") { there("The garden") }
+        away = true
+        rule.runOnIdle { graph.past = "older" to 161L; route = Route.Earlier("older") }
+        wait("that it could not be read") { there("Could not load this conversation.") }
+        assertFalse(there("Line 101"))
+        rule.waitForIdle(); systemBack(); rule.waitForIdle()
+        assertEquals(Route.Earlier() to null, route to graph.past)
+    }
+
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun in_a_wide_window_what_was_found_stands_beside_its_conversation() {
+        start(Route.Earlier())
+        wait("the list") { there("The garden") }
+        look("plan"); wait("what was found") { there("5 messages found.") && there("Choose a message to read.") }
+        press("The last line")
+        wait("its conversation") { rule.onAllNodesWithText("The last line").fetchSemanticsNodes().size == 2 }
+        press("Clear")
+        wait("both go") { route == Route.Earlier() && there("The garden") && there("Choose a conversation to read.") }
+        look("plan"); wait("what was found") { there("5 messages found.") }
+        denied = true
+        wait("the words go with the permission") { there("Check again") && graph.earlier.search.run { words.isEmpty() && hits.isEmpty() } }
+    }
+
+    @Test fun a_chat_that_is_off_keeps_nothing_that_was_found_and_a_lost_connection_does() {
+        start(Route.Earlier())
+        wait("the list") { there("The garden") }
+        look("plan"); wait("what was found") { there("5 messages found.") }
+        away = true; wait("no connection") { graph.chat.state == ChatState.NOT_CONNECTED }
+        assertTrue(there("5 messages found."))
+        rule.runOnIdle { graph.past = "older" to 161L }
+        off = true; away = false; rule.runOnIdle { graph.chat.retry() }
+        wait("off") { graph.chat.state == ChatState.OFF }
+        assertEquals(listOf("", false, null), graph.earlier.search.run { listOf(words, on, graph.past) })
     }
 
     @Test fun a_day_is_chosen_in_the_calendar() {
