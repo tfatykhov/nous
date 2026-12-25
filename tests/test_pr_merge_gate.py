@@ -52,9 +52,9 @@ def run(name="Tests", conclusion="success", status="completed", rid=1, head_sha=
     return {"id": rid, "name": name, "head_sha": head_sha, "status": status, "conclusion": conclusion, "app": app}
 
 
-GREEN = [run(), run("Lint & Format", rid=2), run("DB roles", rid=3), run("Protected paths", rid=4)]
-# PRs #753/#754 predate the DB roles and Protected paths checks (#770), so their heads lack them
-LATER_CHECKS = {"no DB roles check run on head", "no Protected paths check run on head"}
+GREEN = [run(), run("Lint & Format", rid=2), run("DB roles", rid=3), run("Protected paths", rid=4), run("Web", rid=5)]
+# PRs #753/#754 predate DB roles, Protected paths and Web.
+LATER_CHECKS = {"no DB roles check run on head", "no Protected paths check run on head", "no Web check run on head"}
 
 
 def load(n):
@@ -468,9 +468,11 @@ def test_the_required_checks_are_the_rulesets():
 
 
 def test_a_missing_required_check_fails():
-    verdict = gate.evaluate_gate([review()], [], HEAD, GREEN[:3], threads={})
-    assert not verdict.passed
-    assert "no Protected paths check run on head" in verdict.line()
+    for name in ("Protected paths", "Web"):
+        runs = [check for check in GREEN if check["name"] != name]
+        verdict = gate.evaluate_gate([review()], [], HEAD, runs, threads={})
+        assert not verdict.passed
+        assert verdict.reasons == [f"no {name} check run on head"]
 
 
 def test_a_commit_status_cannot_stand_in_for_a_check_run():

@@ -7,7 +7,7 @@ The default branch is protected by a ruleset (`scripts/ops/main-ruleset.json`), 
 - The default branch cannot be deleted or force-pushed.
 - Every change arrives by pull request. An ordinary pull request needs no approval, so the agent can merge its own on green CI.
 - A pull request that touches a path in `.github/CODEOWNERS` needs the code owner's review. A new push dismisses an earlier approval.
-- `Tests`, `DB roles` and `Protected paths` must pass, and must be reported by GitHub Actions (`integration_id` 15368). A commit status that another account posts through the API under the same name does not count.
+- `Tests`, `DB roles`, `Web` and `Protected paths` must pass, and must be reported by GitHub Actions (`integration_id` 15368). A commit status that another account posts through the API under the same name does not count.
 - The repository admin role may bypass all of it. That is how the owner merges a pull request of their own that touches a protected path (`gh pr merge <n> --admin --squash`): an author cannot approve their own pull request.
 
 ## The agent's account
