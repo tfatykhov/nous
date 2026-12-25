@@ -42,6 +42,7 @@ import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.WindowSize
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOff
@@ -294,7 +295,7 @@ class AppShellTest {
 
     /** Then the chat's pane would only say so, and its button leads to the cards. */
     @Test fun a_phone_without_a_chat_has_one_pane() {
-        talk = MockResponse.Builder().code(404).body("""{"error":{"code":"CHAT_DISABLED","message":"The chat is off."}}""").build()
+        talk = MockResponse.Builder().code(404).body("""{"error":{"code":"CHAT_OFF","message":"The chat is off."}}""").build()
         route = Route.Chat
         show()
         rule.waitUntil(5_000) { rule.runOnIdle { route } == Route.Inbox }
@@ -640,14 +641,77 @@ class AppShellTest {
             assertEquals("the bar at $place", listOf("Chat" to false, "Updates" to false, CARDS to (place == Route.Inbox), "Settings" to (place == Route.Settings)), bar)
             for (size in listOf(UPRIGHT, DpSize(850.dp, 390.dp))) { turn(size); assertEquals("the rail at $place, $size", bar, items()) }
             turn(SIDEWAYS)
-            assertEquals("the chat is there anyway", bar.drop(1), items())
-            rule.onNodeWithText("Beside the chat").assertExists()
+            assertEquals("the same places, and both that are on the screen", bar.map { (name, on) -> name to (on || name == "Chat") }, items())
         }
+        rule.onNodeWithContentDescription("Chat").performClick()
+        assertEquals("beside the chat the cards come back", 1, nodes(hasText("Cards") and isHeading).size)
+        go(Route.Updates)
+        assertEquals("the updates take both panes", listOf("Updates"), items().filter { it.second }.map { it.first })
         rule.onNodeWithContentDescription(CARDS).performClick()
         assertEquals(Route.Inbox, at())
         for (open in listOf(Route.Chat, Route.Surface(TRIP, Route.Chat), Route.Surface(TRIP))) { go(open); rule.onNodeWithContentDescription(CARDS).assertIsSelected() }
         rule.onNodeWithContentDescription("Settings").performClick()
         assertEquals("the card goes with its list", Route.Settings to 0, at() to shown("Hide"))
+    }
+
+    // ------------------------------------------------------- a wide page
+
+    @Test fun settings_have_two_columns_where_there_is_room() {
+        graph.settings.sideBySide = false; route = Route.Settings; window = DpSize(1400.dp, 876.dp)
+        show()
+        val groups = listOf("This device", "Notifications", "Appearance", "Screen", "Help")
+        groups.map(::heading).let { (device, alerts, look, screen, help) ->
+            assertEquals("side by side", alerts.top.value, device.top.value, 0.5f)
+            assertEquals("a page of 960", 960f / 2 + 12, (device.left - alerts.left).value, 1f)
+            assertTrue("one under another", listOf(alerts, look, screen, help).zipWithNext().all { (a, b) -> a.left == b.left && a.bottom < b.top })
+            assertEquals("the title stands over them", alerts.left.value, heading("Settings").left.value, 0.5f)
+        }
+        assertTrue("what removes the device is the last in its column", button("Remove this device").getUnclippedBoundsInRoot().run { top > heading("This device").bottom && left >= heading("This device").left })
+        for (turned in listOf("upright" to { turn(UPRIGHT) }, "large text" to { turn(DpSize(1400.dp, 876.dp)); rule.runOnIdle { textSize = 2f } }, "beside the chat" to { rule.runOnIdle { textSize = 1f; graph.settings.sideBySide = true } })) {
+            turned.second()
+            val there = groups.filter { nodes(hasText(it) and isHeading).isNotEmpty() }.map(::heading) + button("Remove this device").getUnclippedBoundsInRoot()
+            assertTrue("${turned.first}: one column", there.size >= 5 && there.zipWithNext().all { (a, b) -> a.bottom < b.top })
+        }
+        rule.onNodeWithText("Web companion").assertHasClickAction()
+    }
+
+    @Test fun without_a_chat_settings_do_not_offer_to_put_it_beside_the_cards() {
+        talk = MockResponse.Builder().code(404).body("""{"error":{"code":"CHAT_OFF","message":"The chat is off."}}""").build()
+        route = Route.Chat
+        show()
+        rule.waitUntil(5_000) { rule.runOnIdle { route } == Route.Inbox }
+        go(Route.Settings)
+        heading("Help")
+        assertEquals(0, nodes(hasText("Chat and cards side by side")).size)
+    }
+
+    @Test fun groups_of_an_open_app_stand_in_pairs_where_there_is_room() {
+        val app = "nous:agent:micro_app:house"
+        val long = (1..60).joinToString(" ") { "word" }
+        receive(app, "House", 0, """
+            {"id":"root","component":"Column","children":["header","first","a","b","c","d","footer"]},
+            {"id":"header","component":"AppHeader","title":"House"},
+            {"id":"first","component":"Section","title":"In short","layout":"hero","child":"words"},{"id":"words","component":"Text","text":"$long"},
+            {"id":"a","component":"Section","title":"Power","child":"at"},{"id":"at","component":"Text","text":"Less than in May"},
+            {"id":"b","component":"Section","title":"Notes","layout":"accordion","child":"bt"},{"id":"bt","component":"Text","text":"Read the meter"},
+            {"id":"c","component":"Section","title":"By month","child":"ct"},{"id":"ct","component":"DataTable","columns":[${"abcde".toList().joinToString { """{"key":"$it","label":"$it"}""" }}],"rows":[{"a":"1"}]},
+            {"id":"d","component":"Section","title":"Next","child":"dt"},{"id":"dt","component":"Text","text":"Nothing"},
+            {"id":"footer","component":"AppFooter","showRefresh":true}""")
+        graph.settings.sideBySide = false; route = Route.Surface(app); window = DpSize(1400.dp, 876.dp)
+        show()
+        val edge = 112 + (1400 - 112 - 960) / 2f
+        assertEquals("no frame: the words begin where the page does", edge, heading("In short").left.value, 0.5f)
+        assertEquals("a text runs no wider than it can be read", 640f, box(long).run { right - left }.value, 12f)
+        fun pair() = (heading("Notes").top - heading("Power").top).value to (heading("Notes").left - heading("Power").left).value
+        assertEquals(0f to 960f / 2 + 12, pair())
+        assertTrue("many columns need the whole page", heading("By month").top > heading("Power").bottom && heading("Next").top > heading("By month").bottom)
+        rule.onNode(hasText("Notes") and hasClickAction()).performClick()
+        rule.onNodeWithText("Read the meter").assertExists()
+        turn(UPRIGHT)
+        assertTrue("one under another", pair().first > 0 && pair().second == 0f)
+        rule.onNodeWithText("Read the meter").assertExists()   // still open
+        turn(DpSize(1400.dp, 876.dp))
+        rule.onNodeWithText("Read the meter").assertExists()
     }
 
     /** "Connecting" is longer than "Live". If the rail followed the word, the panes would jump with the connection. */

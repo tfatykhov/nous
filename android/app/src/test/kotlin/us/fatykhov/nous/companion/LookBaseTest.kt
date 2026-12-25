@@ -200,7 +200,7 @@ class LookBaseTest {
             need(4.5f, mapOf("the title" to barInk, "the time" to barSoft), mapOf("the navy bar" to bar))
             need(4.5f, mapOf("the state" to bar), mapOf("its pill on the navy bar" to barSoft))
             need(3f, mapOf("a field's edge" to field, "the edge in use" to accent, "the edge of an error" to crit), sheets - "a tile")
-            need(3f, mapOf("series 1" to series1, "series 2" to series2, "series 3" to series3, "series 4" to series4), sheets - "the page")
+            need(3f, mapOf("series 1" to series1, "series 2" to series2, "series 3" to series3, "series 4" to series4), sheets)
         }
     }
 

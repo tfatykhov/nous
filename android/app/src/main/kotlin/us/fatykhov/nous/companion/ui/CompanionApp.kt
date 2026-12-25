@@ -104,7 +104,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
                 val byList = atUpdates && listBeside && chat
                 ReportScreen(graph, shown.id, byList, { navigate(if (byList) Route.Chat else shown.from) }, openCards = { navigate(Route.Inbox) }) { about -> graph.chat.about = about; place.write = true; if (!bothFit || byList) navigate(Route.Chat) }
             }
-            Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }) { navigate(home) }
+            Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }, chat) { navigate(home) }
             is Route.Earlier -> if (shown.session == null && LocalHead.current != Head.BESIDE) EarlierScreen(graph, earlierPlace, (route as? Route.Earlier)?.session, { navigate(Route.Chat) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Earlier(it)) }
                 else ConversationScreen(graph, shown.session, earlierPlace, { navigate(Route.Earlier()) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Surface(it, shown)) }
             is Route.Surface -> key(shown.id) { SurfaceScreen(graph, shown.id) { navigate(shown.from) } }

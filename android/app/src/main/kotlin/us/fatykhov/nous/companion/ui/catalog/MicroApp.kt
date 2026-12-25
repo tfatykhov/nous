@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -222,6 +223,39 @@ internal fun startsCard(host: SurfaceHost, id: String): Boolean {
         .firstOrNull { child -> parts[child]?.let { it.str("component") != "AppHeader" || figuresFromNous(host) || headerWords(host, it).isNotEmpty() } ?: true } == id
 }
 
+/** A group beside another one: the line above both is drawn once. */
+internal val LocalPaired = compositionLocalOf { false }
+
+/** All parts below [id], itself included. */
+private fun within(parts: Map<String, JsonObject>, id: String, seen: MutableSet<String> = mutableSetOf()): Set<String> {
+    val part = parts[id]?.takeIf { seen.add(id) } ?: return seen
+    val children = part["children"]
+    val below = (children as? JsonArray).orEmpty().map { it.stringOrNull } + (children as? JsonObject)?.str("componentId") + part.str("child") + (part["tabs"] as? JsonArray).orEmpty().map { (it as? JsonObject)?.str("child") }
+    for (child in below.filterNotNull()) within(parts, child, seen)
+    return seen
+}
+
+/** Whether a part is a group that half a page is enough for. The first words of an app, a row of three and a table of many columns need all of it. */
+private fun fitsHalf(parts: Map<String, JsonObject>, id: String) = parts[id]?.let { part ->
+    part.str("component") == "Section" && part.str("layout") !in setOf("hero", "grid-3", "rail", "cards") &&
+        within(parts, id).none { (parts[it]?.takeIf { p -> p.str("component") == "DataTable" }?.get("columns") as? JsonArray).orEmpty().size > 4 }
+} == true
+
+/** The parts of an app one under another, and with [two] every two groups that follow each other as a pair. Null on a card without groups. */
+internal fun halves(host: SurfaceHost, children: JsonElement?, two: Boolean): List<List<String>>? {
+    val parts = host.surface?.components.orEmpty()
+    val ids = (children as? JsonArray)?.mapNotNull { it.stringOrNull }?.takeIf { ids -> ids.any { parts[it]?.str("component") == "Section" } && ids.none { parts[it]?.str("component") == "Button" } } ?: return null
+    val rows = mutableListOf<List<String>>()
+    for (id in ids) if (two && fitsHalf(parts, id) && rows.lastOrNull()?.let { it.size == 1 && fitsHalf(parts, it[0]) } == true) rows[rows.lastIndex] = rows.last() + id else rows += listOf(id)
+    return rows
+}
+
+/** Whether an open card has groups or a table, and with them a use for a wide page. */
+internal fun holdsGroups(host: SurfaceHost): Boolean {
+    val parts = host.surface?.components.orEmpty()
+    return parts.values.any { it.str("component") == "DataTable" } || halves(host, parts["root"]?.get("children"), two = true).orEmpty().any { it.size == 2 }
+}
+
 /** What a row or column holds, when all of it is figures. A list or a table needs the whole width of a phone. */
 private fun figuresIn(host: SurfaceHost, id: String?): JsonElement? {
     val parts = host.surface?.components.orEmpty()
@@ -247,10 +281,11 @@ fun SectionView(node: Node.Render) {
     val figures = rememberShown(host, node) { if (layout == "grid-2") figuresIn(host, node.props.str("child")) else null }
     // A layer of its own: a change in one section does not paint the others again.
     Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (dimmed) 0.72f else 1f }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (!first) Hairline(Modifier.padding(top = 8.dp, bottom = 2.dp))   // with the 8 dp between the parts of a card: 16 above the line, 12 below
+        if (!first && !LocalPaired.current) Hairline(Modifier.padding(top = 8.dp, bottom = 2.dp))   // with the 8 dp between the parts of a card: 16 above the line, 12 below
         if (collapsible || title.isNotBlank() || model || caption.isNotEmpty()) Row(
             Modifier.fillMaxWidth().then(if (collapsible) Modifier.clickable(role = Role.Button) { open = !open }.heightIn(min = Dimens.touch) else Modifier),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            // Beside another section both titles stand on one line.
+            verticalAlignment = if (LocalPaired.current) Alignment.Top else Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(Modifier.weight(1f)) {
                 if (title.isNotBlank()) Text(title, style = if (layout == "hero") NousType.cardTitle else NousType.section, color = t.text, modifier = Modifier.semantics { heading() })

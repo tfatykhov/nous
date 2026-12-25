@@ -30,6 +30,7 @@ class StepsTest {
         assertEquals("1 step did not work: Searched the web.", failed("Searched the web").failed); assertEquals(1, failed("x").firstFailed)
         assertEquals("1 step did not work: Read the last ten years.", failed("Read the last ten years.").failed, "one full stop, also for a label that has its own")
         assertEquals("Read a page. It did not work.", Step("k", "Read a page.", null, "failed", 1.0, 1).words)
+        for (end in listOf("Is it open?", "Look!", "Thinking…")) { assertEquals("$end It did not work.", Step("k", end, null, "failed", 1.0, 1).words); assertEquals("1 step did not work: $end", failed(end).failed) }
         for (none in listOf("", "  ")) assertEquals("1 step did not work.", failed(none).failed)
         assertEquals("2 steps did not work.", failed("a", "b").failed); assertEquals(1, failed("a", "b").firstFailed)
         assertEquals(null, failed().failed); assertEquals(-1, failed().firstFailed)

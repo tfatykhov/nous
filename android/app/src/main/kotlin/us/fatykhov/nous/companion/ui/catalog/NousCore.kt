@@ -116,7 +116,7 @@ fun StatRowView(node: Node.Render) = EqualParts(3) { Children(node.props["childr
 fun KeyValueTableView(node: Node.Render) {
     val host = LocalSurfaceHost.current
     val (rows, omitted) = Functions.splitTruncation(((host.resolve(node.props["rows"], node.scope) as? JsonArray) ?: JsonArray(emptyList())).toList())
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.widthIn(max = Dimens.line).fillMaxWidth()) {
         rows.forEachIndexed { i, r ->
             val o = r as? JsonObject
             if (i > 0) Hairline()
@@ -168,7 +168,7 @@ fun ConfidenceMeterView(node: Node.Render) {
 fun TimelineView(node: Node.Render) {
     val host = LocalSurfaceHost.current; val t = LocalNousTheme.current
     val (rows, omitted) = Functions.splitTruncation(((host.resolve(node.props["items"], node.scope) as? JsonArray) ?: JsonArray(emptyList())).toList())
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier = Modifier.widthIn(max = Dimens.line).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         rows.forEach { r ->
             val o = r as? JsonObject
             val flag = (o?.get("flag") as? JsonPrimitive)?.booleanOrNull == true

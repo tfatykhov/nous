@@ -238,8 +238,10 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     val unread = rememberShown(graph, chat) { if (chat) graph.updates.unread ?: 0.takeIf { graph.chat.state != ChatState.LIVE } else null }
     // The emulator checks find a part by its test tag, which uiautomator sees only as a resource id. A dialog is a window of its own and sets this again.
     Row(Modifier.fillMaxSize().background(t.bg).semantics { testTagsAsResourceId = true }) {
-        val marked = if (own && (watching != null || stepsBeside)) null else if (own && route is Route.Report) Route.Updates else (opened?.from ?: route).let { if (it is Route.Earlier) Route.Chat else it }
-        if (wide) Rail(graph, marked, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { graph.details = null; if (own && it == Route.Inbox) live?.toChat(); navigate(it) }
+        val at = if (own && route is Route.Report) Route.Updates else (opened?.from ?: route).let { if (it is Route.Earlier) Route.Chat else it }
+        // All that is on the screen: beside the chat a second one, unless what stands there belongs to the chat.
+        val here = if (!own || reading) setOf(at) else if (watching != null || stepsBeside) setOf(Route.Chat) else setOf(Route.Chat, if (at == Route.Chat) Route.Inbox else at)
+        if (wide) Rail(graph, here, own && !reading, chatAlone = route == Route.Chat || route is Route.Earlier, waiting, unread) { graph.details = null; if (own && it == Route.Inbox) live?.toChat(); navigate(it) }
         BoxWithConstraints(Modifier.weight(1f)) {   // the rail is as wide as its words
             // The chat's reads bring the news of the updates too. Asked in here, beside the screens: outside, it would begin before the chat's own screen ends, and that would end it.
             // Without a chat too, or "Check again" there would ask nothing; where two panes fit, the line above does it then.
@@ -405,10 +407,10 @@ internal fun Count(count: Int, ground: Color, ink: Color) =
 
 /**
  * The items of the bar at the side of a wide window, and at the lower end the state of the connection. 112 wide, or what the longest row needs.
- * With [two] panes the chat is always there, so the items are what can stand beside it.
+ * The items keep their places. [here] is what is on the screen: with [two] panes the chat and what stands beside it.
  */
 @Composable
-private fun Rail(graph: AppGraph, current: Route?, two: Boolean, chatAlone: Boolean, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
+private fun Rail(graph: AppGraph, here: Set<Route>, two: Boolean, chatAlone: Boolean, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
     // Room for the longest word of any state. Else the rail, and every pane with it, would get wider and narrower with the connection.
     val word = rememberTextMeasurer().measure("Connecting", NousType.pill).size.width
@@ -422,9 +424,7 @@ private fun Rail(graph: AppGraph, current: Route?, two: Boolean, chatAlone: Bool
     ) {
         Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Nous", style = NousType.railTitle, color = t.barInk, modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 16.dp).semantics { heading() })
-            // As wide as the rail is without it, so that a second pane does not make the rail wider.
-            if (two) Text("Beside the chat", style = NousType.small, color = t.barSoft, modifier = Modifier.padding(horizontal = 10.dp).width(least - 40.dp))
-            for (place in places(needsYou, unread)) if (!two || place.route != Route.Chat) RailItem(place, place.route == current || two && place.route == Route.Inbox && current == Route.Chat) { navigate(place.route) }
+            for (place in places(needsYou, unread)) RailItem(place, place.route in here) { navigate(place.route) }
         }
         Box(Modifier.padding(start = 20.dp, top = Dimens.edge).width(least - 22.dp)) {
             // The chat has a connection of its own. Where both can be seen, the one that is not live speaks.
