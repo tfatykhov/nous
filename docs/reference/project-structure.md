@@ -328,3 +328,7 @@ nous/
     ├── plans/                  # Implementation plans
     └── reviews/                # Code review documents
 ```
+
+## The workspace folder
+
+`/tmp/nous-workspace` in the container is a volume shared by the users of the image. `claude-runner` (Claude Code jobs) and `nous-shell` have the group `claude-runner` as their first one; the application's umask is `002`, and each folder passes its group on, so a new file can be edited by all of them. A file or folder with a mode of its own (`0600`, `0700`) stays its owner's. A volume from before the group gets the same rights once: `docker exec -i -u 0 nous-agent bash -s < scripts/ops/share_workspace.sh` (safe to run again; it prints how many entries stay open to their owner only).
