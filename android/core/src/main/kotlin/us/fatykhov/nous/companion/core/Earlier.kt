@@ -45,7 +45,7 @@ class Earlier(
     private val parsing: CoroutineDispatcher = Dispatchers.Default,
     /** As for [Steps.at]. */
     private val steadyMs: () -> Long,
-    private val refused: () -> Unit = {},
+    private val refused: suspend (Http.Response) -> Unit = {},
 ) {
     /** The newest first. */
     val list = Pages<Conversation>({ it.first }, { last -> if (last == null) "" else "&before=${last.first}" }) { o, _ ->
@@ -101,7 +101,7 @@ class Earlier(
         }
     }
 
-    /** With the chat: the pairing has ended, or this device may not chat. */
+    /** With the chat: the pairing has ended, or the chat is closed. */
     fun clear() {
         counting?.cancel()
         counts = null; countsFailed = false; days = null; session = null
@@ -109,9 +109,11 @@ class Earlier(
         changed()
     }
 
-    /** What Nous refuses to show again is not shown from before either. */
+    /** A refusal, or a page to sign in, which can also come with a 200: what is not shown again is not shown from before either. Any other answer takes nothing away. */
+    private fun ends(res: Http.Response) = res.status < 400 || res.status == 401 || res.status == 403
+
     private suspend fun <R : Any> ask(path: String, parse: (JsonObject) -> R): R? =
-        askJson(parsing, { if (it == 401 || it == 403) search.reset(); list.drop(); reader.drop(); counts = null; refused() }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
+        askJson(parsing, { if (ends(it)) { search.reset(); list.drop(); reader.drop(); counts = null }; refused(it) }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
 
     private fun conversation(o: JsonObject) = Conversation(
         o.text("session"), o.getValue("first").jsonPrimitive.long, o.text("at"), o.getValue("messages").jsonPrimitive.int, o.text("title"), o.getValue("telegram").jsonPrimitive.boolean,
@@ -190,7 +192,7 @@ class Earlier(
                 var requests = 0
                 do {
                     val body = buildJsonObject { put("q", asked); before?.let { put("before", it) }; put("limit", most - hits.size) }.toString()
-                    val page = askJson(parsing, { if (it == 401 || it == 403) drop(); refused() }) { http.postJson("/conversation/search", body) }
+                    val page = askJson(parsing, { if (it.status == 401 || it.status == 403) drop(); refused(it) }) { http.postJson("/conversation/search", body) }
                         ?.let { withContext(parsing) { try { found(it) } catch (_: Exception) { null } } }
                     if (page == null) { failed = true; break }
                     hits = (hits + page.first).distinctBy { it.id }
@@ -223,7 +225,8 @@ class Earlier(
         /** The last read did not bring all that it should. */
         var failed = false; private set
         private var path = ""
-        private var anew = true
+        /** The last read began at the first row, not after the last one held. */
+        var anew = true; private set
         private var job: Job? = null
 
         /** As far down as it was held, and what is held stays until then. Another [path] is another list. */
@@ -233,6 +236,9 @@ class Earlier(
         }
 
         fun loadMore() { if (more && !loading) read(anew = false) }
+
+        /** Its screen is left: nothing more is asked for, and [load] begins anew. */
+        fun stop() { job?.cancel() }
 
         /** After [failed]. */
         fun again() = read(anew)

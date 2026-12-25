@@ -79,13 +79,23 @@ class EarlierTest {
         e.load(zone); runCurrent(); e.list.loadMore(); runCurrent()
         assertTrue(e.list.failed && e.list.more)
         assertEquals(2 to 0, e.list.rows.size to refused)
+        answers["$list&before=3"] = { res(404, "Not Found") }
+        e.list.again(); runCurrent()
+        assertEquals(listOf(2, 1), listOf(e.list.rows.size, refused), "an answer from something in between takes nothing away")
         answers["$list&before=3"] = { page(2 downTo 1, false) }
         e.list.again(); runCurrent()
         assertEquals(4, e.list.rows.size)
-        answers[list] = { res(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}""") }
-        e.load(zone); runCurrent()
-        assertEquals(true to 1, e.list.failed to refused)
-        assertEquals(emptyList(), e.list.rows, "what this device may not read is not shown from before")
+        for ((i, closed) in listOf(
+            res(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}"""), res(401, ""), res(302, ""), res(200, "<html><body>Sign in</body></html>"),
+        ).withIndex()) {
+            answers[list] = { page(4 downTo 1, false) }
+            e.load(zone); runCurrent()
+            assertEquals(4, e.list.rows.size)
+            answers[list] = { closed }
+            e.load(zone); runCurrent()
+            assertEquals(true to 2 + i, e.list.failed to refused)
+            assertEquals(emptyList(), e.list.rows, "${closed.status}: what this device may not read is not shown from before")
+        }
         e.clear()
         assertEquals(emptyList(), e.list.rows)
     }

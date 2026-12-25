@@ -49,7 +49,7 @@ class Updates(
     private val http: Http,
     private val scope: CoroutineScope,
     private val parsing: CoroutineDispatcher = Dispatchers.Default,
-    private val refused: () -> Unit = {},
+    private val refused: suspend (Http.Response) -> Unit = {},
     /** The list is also read while nobody looks at it: a notification may stand for one that was read elsewhere. */
     private val wanted: () -> Boolean = { false },
 ) {
@@ -159,7 +159,7 @@ class Updates(
             if (got == null) {
                 val gone = answer?.status == 404 && answer.body.contains("\"NOT_FOUND\"")   // a proxy has a 404 too
                 trouble = if (gone) "This update is no longer kept." else "Could not load this update."
-                if (answer != null && !gone && answer.status < 500) refused()
+                if (answer != null && !gone && answer.status < 500) refused(answer)
                 changed()
                 return@launch
             }
@@ -222,7 +222,7 @@ class Updates(
         changed()
     }
 
-    private suspend fun ask(request: suspend () -> Http.Response) = askJson(parsing, { refused() }, request)
+    private suspend fun ask(request: suspend () -> Http.Response) = askJson(parsing, refused, request)
 
     private class Page(o: JsonObject) {
         val updates = o.getValue("updates").jsonArray.map { update(it.jsonObject) }
@@ -250,11 +250,11 @@ class Updates(
     }
 }
 
-/** What a good answer holds, or null. [refused] is called with the status when Nous answered with something else. */
-internal suspend fun askJson(parsing: CoroutineDispatcher, refused: (Int) -> Unit, request: suspend () -> Http.Response): JsonObject? {
+/** What a good answer holds, or null. [refused] is called with the answer when Nous answered with something else. */
+internal suspend fun askJson(parsing: CoroutineDispatcher, refused: suspend (Http.Response) -> Unit, request: suspend () -> Http.Response): JsonObject? {
     val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); return null }
     currentCoroutineContext().ensureActive()
     val body = if (res.ok) withContext(parsing) { try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null } } else null
-    if (body == null && res.status < 500) refused(res.status)
+    if (body == null && res.status < 500) { refused(res); currentCoroutineContext().ensureActive() }   // a refusal can end what asked
     return body
 }

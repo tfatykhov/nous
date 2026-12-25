@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -28,12 +29,16 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import java.net.InetAddress
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -87,9 +92,12 @@ class EarlierScreenTest {
     @Volatile private var origin = "phone"
     @Volatile private var fresh = false
     @Volatile private var denied = false
+    @Volatile private var signIn = false
     @Volatile private var off = false
     @Volatile private var away = false
     @Volatile private var lost = false
+    /** The second page of the long conversation comes when this opens. */
+    @Volatile private var gate: CountDownLatch? = null
     private val searched = Collections.synchronizedList(mutableListOf<String>())
     private fun hit(id: Int, session: String, role: String, left: String, match: String, right: String, field: String = "text") =
         """{"id":$id,"session":"$session","at":"${at(today)}","role":"$role","current":${session == "now"},"field":"$field","left":"$left","match":"$match","right":"$right"}"""
@@ -113,11 +121,13 @@ class EarlierScreenTest {
                 return when {
                     away -> MockResponse.Builder().code(503).build()
                     off && path.startsWith("/conversation") -> MockResponse.Builder().code(404).body("""{"error":{"code":"CHAT_OFF","message":"The chat is off."}}""").build()
+                    signIn && path.startsWith("/conversation") -> MockResponse.Builder().code(302).addHeader("Location", "https://login.invalid/").build()
                     denied && path.startsWith("/conversation") -> MockResponse.Builder().code(403).body("""{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"This device may not chat."}}""").build()
                     "limit=1&" in path -> tapped.let { (id, session) -> json("""{"rev":"r","start":${if (session == "now") 3 else id + 1},"reset":false,"more":true,"messages":[${message(id, "assistant", session, text("answer $id"))}]}""") }
                     path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
                     path.startsWith("/conversation/days") -> json("""{"days":{"$today":1}}""")
-                    path.startsWith("/conversation/messages?session=older") -> json("""{"rev":"r","start":3,"reset":false,"more":${"after=0" in path},"messages":${if ("after=0" in path) (101..160).map { message(it, "assistant", "older", text("Line $it")) } else listOf(message(161, "assistant", "older", text("The last line")))}}""")
+                    lost && "after=160" in path -> MockResponse.Builder().code(503).build()
+                    path.startsWith("/conversation/messages?session=older") -> { if ("after=160" in path) gate?.await(10, TimeUnit.SECONDS); json("""{"rev":"r","start":3,"reset":false,"more":${"after=0" in path},"messages":${if ("after=0" in path) (101..160).map { message(it, "assistant", "older", text("Line $it")) } else listOf(message(161, "assistant", "older", text("The last line")))}}""") }
                     path.startsWith("/conversation/messages?session=old&") -> json("""{"rev":"r","start":3,"reset":false,"more":false,"messages":$old}""")
                     path == "/conversation/search" -> { val body = request.body!!.utf8(); searched += body; if (lost) MockResponse.Builder().code(503).build() else json(found(body)) }
                     request.method == "POST" -> { if (path == "/conversation/new") fresh = true; MockResponse.Builder().code(202).body("""{"ok":true}""").build() }
@@ -191,11 +201,79 @@ class EarlierScreenTest {
     @Test fun a_long_conversation_opens_at_its_first_message_and_goes_on() {
         start(Route.Earlier("older"))
         wait("its first message") { there("Line 101") }
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Show more messages"))
-        press("Show more messages")
+        val further = { asked.count { "after=160" in it } }
+        swipe(); rule.waitForIdle()
+        assertEquals("far from the end nothing is asked for", 0, further())
+        lost = true
+        for (i in 1..20) if (!there("Could not load more messages.")) swipe()
+        wait("a lost page is told at the end") { there("Could not load more messages.") }
+        assertFalse("and not above what is being read", there("Could not load this conversation."))
+        swipe(); rule.waitForIdle()
+        assertEquals("it is not asked for again and again", 1, further())
+        lost = false; gate = CountDownLatch(1)
+        val before = rule.onNodeWithText("Line 160").getUnclippedBoundsInRoot().top
+        press("Try again")
+        wait("it is on its way") { further() == 2 }
+        rule.waitForIdle(); assertEquals("nothing moves", before.value, rule.onNodeWithText("Line 160").getUnclippedBoundsInRoot().top.value, 0.5f)
+        gate!!.countDown()
         wait("the rest") { graph.earlier.reader.rows.size == 61 }
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("The last line"))
+        rule.waitForIdle(); assertEquals("nothing moves", before.value, rule.onNodeWithText("Line 160").getUnclippedBoundsInRoot().top.value, 0.5f)
+        swipe(); assertTrue(there("The last line"))
         assertFalse(there("Show more messages"))
+    }
+
+    @Test fun the_next_page_comes_while_scrolling_and_moves_nothing() {
+        gate = CountDownLatch(1)
+        start(Route.Earlier("older"))
+        wait("its first message") { there("Line 101") }
+        for (i in 1..20) if (asked.none { "after=160" in it }) { swipe(300f); shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(50) }
+        wait("the page is asked for") { asked.any { "after=160" in it } }
+        rule.waitForIdle()
+        val read = (101..160).first { there("Line $it") && rule.onNodeWithText("Line $it").getUnclippedBoundsInRoot().top > 200.dp }
+        val before = rule.onNodeWithText("Line $read").getUnclippedBoundsInRoot().top
+        gate!!.countDown()
+        wait("the rest") { graph.earlier.reader.rows.size == 61 }
+        rule.waitForIdle(); assertEquals("nothing moves", before.value, rule.onNodeWithText("Line $read").getUnclippedBoundsInRoot().top.value, 0.5f)
+    }
+    @Test fun a_page_on_its_way_is_not_waited_for_after_leaving() {
+        gate = CountDownLatch(1)
+        start(Route.Earlier("older"))
+        wait("its first message") { there("Line 101") }
+        for (i in 1..20) if (asked.none { "after=160" in it }) swipe()
+        wait("the page is asked for") { asked.any { "after=160" in it } }
+        rule.runOnIdle { route = Route.Chat }; wait("the chat") { there("Hi, how can I help?") }
+        gate!!.countDown()
+        for (i in 1..10) { Thread.sleep(50); shadowOf(Looper.getMainLooper()).idle() }
+        assertEquals(60, graph.earlier.reader.rows.size); assertFalse(graph.earlier.reader.failed)
+        rule.runOnIdle { route = Route.Earlier("older") }
+        wait("it is read again") { asked.count { "session=older" in it && "after=0" in it } == 2 && !graph.earlier.reader.loading }
+    }
+    private fun swipe(by: Float = 600f) { rule.onNode(hasScrollToNodeAction()).performTouchInput { swipeUp(startY = height * 0.9f, endY = height * 0.9f - by, durationMillis = 400) }; rule.waitForIdle() }
+
+    /** Settings cover a search and what it found, as a card does. */
+    @Test fun back_from_the_settings_leads_to_the_found_message() {
+        start(Route.Earlier()); wait("the list") { there("The garden") }
+        look("plan"); wait("what was found") { there("5 messages found for \"plan\".") }
+        press("The last line"); wait("it is open") { route == Route.Earlier("older") && there("The last line") && graph.past == null }
+        rule.runOnIdle { route = Route.Settings }; wait("the settings") { there("Appearance") }
+        rule.waitForIdle(); systemBack()
+        wait("the message") { route == Route.Earlier("older") && there("The last line") }
+        rule.waitForIdle(); systemBack(); wait("the search") { route == Route.Earlier() && there("5 messages found for \"plan\".") }
+        rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()
+        rule.runOnIdle { route = Route.Chat }; wait("the chat") { there("Hi, how can I help?") }
+        assertEquals("then it is over", "", graph.earlier.search.words)
+        rule.runOnIdle { route = Route.Earlier() }; look("some"); wait("a search with more to come") { there("4 messages found so far for \"some\".") }
+        rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()
+        off = true; rule.runOnIdle { graph.earlier.search.more() }
+        wait("a chat that is closed is closed behind Settings too") { graph.chat.state == ChatState.OFF }
+        assertTrue(graph.earlier.search.run { words.isEmpty() && hits.isEmpty() && !on && !failed && !loading })
+        rule.waitForIdle(); systemBack(); rule.waitForIdle(); assertEquals("without a chat to the cards", Route.Inbox, route)
+        off = false
+        rule.runOnIdle { route = Route.Earlier("old") }; wait("a conversation") { there("Here is a plan.") }
+        rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()
+        rule.runOnIdle { graph.chat.forget() }
+        rule.waitForIdle(); systemBack(); rule.waitForIdle()
+        assertEquals("not to what may not be seen any more", Route.Chat, route)
     }
 
     @Test fun a_tapped_answer_is_shown_in_its_own_conversation_when_another_has_begun_since() {
@@ -394,6 +472,17 @@ class EarlierScreenTest {
         denied = false
         press("Check again")
         wait("its messages again") { there("Here is a plan.") }
+    }
+
+    @Test fun while_the_chat_asks_for_a_sign_in_not_even_the_title_is_shown() {
+        start(Route.Earlier()); wait("the list") { there("The garden") }
+        press("The garden"); wait("its messages") { there("Here is a plan.") && there("The garden") }
+        signIn = true
+        wait("the notice") { graph.chat.state == ChatState.SIGN_IN }
+        rule.waitForIdle(); assertFalse(there("The garden")); assertTrue(there("Earlier conversation"))
+        assertTrue("nothing can come back without a connection", graph.earlier.run { list.rows.isEmpty() && reader.rows.isEmpty() })
+        signIn = false; rule.runOnIdle { graph.chat.retry() }
+        wait("all of it is read again") { there("Here is a plan.") }
     }
 
     @Test fun a_reply_for_telegram_has_no_stop_and_history_goes_with_the_permission() {

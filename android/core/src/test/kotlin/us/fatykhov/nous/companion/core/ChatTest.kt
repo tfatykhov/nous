@@ -2,8 +2,10 @@
 
 package us.fatykhov.nous.companion.core
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -267,6 +269,30 @@ class ChatTest {
             chat.retry(); runCurrent()
             assertEquals(4, server.log.size, "$case, tried again")
         }
+    }
+
+    @Test fun a_refusal_of_another_request_counts_at_once_also_off_the_screen() = runTest {
+        for ((answer, state) in listOf(
+            error(403, "DEVICE_CHAT_NOT_ALLOWED") to ChatState.NOT_ALLOWED, error(404, "CHAT_OFF") to ChatState.OFF, res(401, "") to ChatState.SIGN_IN,
+            error(403, "DEVICE_TOKEN_REJECTED") to ChatState.NOT_PAIRED, res(403, """{"detail":"CHAT_OFF"}""") to ChatState.LIVE, error(403, "CHAT_OFF") to ChatState.LIVE, res(200, "<html></html>") to ChatState.LIVE,
+            res(404, "Not Found") to ChatState.LIVE, res(400, "") to ChatState.LIVE, res(503, "") to ChatState.LIVE,
+        )) {
+            val chat = chat(ChatServer(LIST to page("first-page")), token = true)
+            chat.onScreen(true); runCurrent(); chat.onScreen(false)
+            val asked = launch { coroutineContext[Job]!!.cancel(); chat.heard(answer) }   // what asked is left just then
+            asked.join()
+            assertEquals(state, chat.state, "${answer.status} ${answer.body}")
+        }
+        val both = chat(ChatServer(LIST to page("first-page")), token = true)
+        both.onScreen(true); runCurrent(); both.onScreen(false)
+        val states = mutableSetOf<ChatState>(); both.onChange { states += both.state }
+        launch { both.heard(error(403, "OWNER_PROOF_REQUIRED")) }; launch { both.heard(res(401, "")) }; runCurrent()
+        assertEquals(setOf(ChatState.SIGN_IN), states, "of two answers at once, the one without a check of the proof closes nothing")
+        val chat = chat(ChatServer())
+        chat.heard(res(404, "Not Found"))
+        assertEquals(ChatState.LOADING, chat.state, "before a page it may only not know the request")
+        chat.heard(error(404, "CHAT_OFF"))
+        assertEquals(ChatState.OFF, chat.state)
     }
 
     @Test fun leaving_the_screen_starts_no_read() = runTest {

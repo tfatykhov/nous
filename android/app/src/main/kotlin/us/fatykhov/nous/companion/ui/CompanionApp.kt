@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import us.fatykhov.nous.companion.core.ChatState
+import us.fatykhov.nous.companion.core.Connection
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
 import java.time.ZoneId
@@ -71,13 +72,25 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // Above the screens, so that a look at the cards changes nothing in the chat. A new connection begins at its end.
     val place = remember(configured) { ChatPlace() }
     val updatesPlace = remember(configured) { UpdatesPlace() }
-    val atUpdates = route == Route.Updates || (route as? Route.Report)?.from == Route.Updates
+    // Settings only cover what was there: it stays as it was, and Back leads to it. A card that ends meanwhile, and what this device may not see any more, is forgotten at once.
+    val covered = remember(configured) { arrayOf<Route>(Route.Chat) }
+    if (route != Route.Settings) covered[0] = route
+    val holds = rememberShown(graph, covered[0]) {
+        when (val it = covered[0]) {
+            Route.Chat, Route.Inbox -> true
+            is Route.Surface -> graph.engine.refused == null && (graph.store.surfaces[it.id] != null || graph.store.connection != Connection.LIVE)
+            else -> graph.chat.state.open
+        }
+    }
+    if (route == Route.Settings && !holds) covered[0] = Route.Chat
+    val there = covered[0]
+    val atUpdates = there == Route.Updates || (there as? Route.Report)?.from == Route.Updates
     SideEffect { if (!atUpdates) updatesPlace.left() }
     val earlierPlace = remember(configured) { EarlierPlace() }
     // What was searched for goes when "Earlier" is left, but not for a card that covers a conversation. The way to a message ends when its conversation is left.
-    LaunchedEffect(route) {
-        if (route !is Route.Earlier && (route as? Route.Opened)?.from !is Route.Earlier) graph.earlier.search.clear()
-        graph.past?.first?.let { if (it != (route as? Route.Earlier)?.session) graph.past = null }
+    LaunchedEffect(there) {
+        if (there !is Route.Earlier && (there as? Route.Opened)?.from !is Route.Earlier) graph.earlier.search.clear()
+        graph.past?.first?.let { if (it != (there as? Route.Earlier)?.session) graph.past = null }
     }
     val bothFit = windowLayout(graph.settings) == WindowLayout.TWO_PANES
     val listBeside = roomFor() == WindowLayout.TWO_PANES
@@ -109,7 +122,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
                 val byList = atUpdates && listBeside && chat
                 ReportScreen(graph, shown.id, byList, { navigate(if (byList) Route.Chat else shown.from) }, openCards = { navigate(Route.Inbox) }) { about -> graph.chat.about = about; place.write = true; if (!bothFit || byList) navigate(Route.Chat) }
             }
-            Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }, chat) { navigate(home) }
+            Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }, chat) { navigate(if (there == Route.Chat) home else there) }
             is Route.Earlier -> if (shown.session == null && LocalHead.current != Head.BESIDE) EarlierScreen(graph, earlierPlace, (route as? Route.Earlier)?.session, { navigate(Route.Chat) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Earlier(it)) }
                 else ConversationScreen(graph, shown.session, earlierPlace, { navigate(Route.Earlier()) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Surface(it, shown)) }
             is Route.Surface -> key(shown.id) { SurfaceScreen(graph, shown.id) { navigate(shown.from) } }
@@ -122,7 +135,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
             BackHandler(enabled = configured && !pairing && route !is Route.Opened && route != home && !bothShown) { navigate(home) }
             // On a phone from a conversation to their list, and from there to the chat.
             BackHandler(enabled = configured && !pairing && route is Route.Earlier) { navigate(if ((route as? Route.Earlier)?.session == null || listBeside) Route.Chat else Route.Earlier()) }
-            AppShell(graph, route, alone = pairing || !configured, chat, navigate, rememberLive(graph)) { shown ->
+            AppShell(graph, route, alone = pairing || !configured, chat, navigate, rememberLive(graph), there) { shown ->
                 if (pairing) PairScreen(graph, onBack = { pairing = false }) { pairing = false; configured = true }
                 else if (!configured) ConnectScreen(graph) { navigate(Route.Chat); openPairing() }
                 else screen(shown)

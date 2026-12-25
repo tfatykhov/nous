@@ -316,7 +316,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
     val answering = rememberShown(graph, session) { graph.chat.previous.any { it.session == session } }   // its end is read once it is there
     LifecycleResumeEffect(graph, session, answering, chatOpen) {
         if (chatOpen) graph.earlier.open(session)
-        onPauseOrDispose { }
+        onPauseOrDispose { graph.earlier.reader.stop() }
     }
     LifecycleStartEffect(graph, session) { onStopOrDispose { graph.sounds.hush() } }
     val earlier = graph.earlier; val reader = earlier.reader
@@ -339,10 +339,17 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
         snapshotFlow { at.list.isScrollInProgress }.first { it }
         place.found = null
     }
+    // The next page comes with the reader's own scrolling, near the end of what is there. A lost one waits for "Try again".
+    LaunchedEffect(at) {
+        snapshotFlow { at.list.run { isScrollInProgress && layoutInfo.run { (visibleItemsInfo.lastOrNull()?.index ?: 0) >= totalItemsCount - 10 } } }.collect { near ->
+            if (near && graph.earlier.session == session && !graph.earlier.reader.failed) graph.earlier.reader.loadMore()
+        }
+    }
+    val lost = here && reader.failed; val lostMore = lost && !reader.anew && sought == null
     Column(Modifier.fillMaxSize()) {
-        TopBar(if (hit?.inCurrent(start) == true) "Current conversation" else earlier.list.rows.firstOrNull { it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
+        TopBar(if (hit?.inCurrent(start) == true) "Current conversation" else earlier.list.rows.firstOrNull { chatOpen && it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
         if (!chatOpen) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
-        if (here && reader.failed) Trouble("Could not load this conversation.") { graph.earlier.reader.again() }
+        if (lost && !lostMore) Trouble("Could not load this conversation.") { graph.earlier.reader.again() }
         // Not from its beginning meanwhile: the reader would see that, and then something else.
         if (sought != null) {
             if (!reader.failed) Box(Modifier.fillMaxSize(), Alignment.Center) {
@@ -365,6 +372,10 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
                     if (!here || reader.loading) "Loading messages." else "This conversation is no longer kept.",
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.body, color = t.muted,
                 )
+                else if (lostMore) FlowRow(horizontalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {   // here and as high as the button, so that it moves nothing
+                    Text("Could not load more messages.", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = t.crit)
+                    TextButton("Try again") { graph.earlier.reader.again() }
+                }
                 else if (reader.more) TextButton("Show more messages", enabled = !reader.loading) { graph.earlier.reader.loadMore() }
             }
         }
