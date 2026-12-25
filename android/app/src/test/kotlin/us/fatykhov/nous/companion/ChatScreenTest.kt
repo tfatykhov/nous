@@ -66,6 +66,7 @@ import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -380,6 +381,24 @@ class ChatScreenTest {
         val steps = steps(Step("search", "Searched the web", null, "done", 11.0, 1))
         hold(listOf(yours(1, "q"), reply(2, text("some text")).copy(steps = steps))); assertEquals("in the same place with steps", alone, signs().single())
         hold(listOf(yours(1, "q"), reply(2, text("some text")).copy(steps = steps), yours(3, "and?"), reply(4, text("more")))); assertEquals("older steps keep theirs", 2, signs().size)
+    }
+
+    @Test fun a_reply_is_read_aloud_by_a_press_and_the_same_button_stops_it() {
+        open()
+        fun read() = rule.onAllNodesWithContentDescription("Read aloud")
+        fun stop() = rule.onAllNodesWithContentDescription("Stop reading")
+        hold(listOf(yours(1, "q"), growing(2, text("some")))); read().assertCountEquals(0)
+        hold(listOf(yours(1, "q"), reply(2, text("```python\nprint(3)\n```"), app()))); read().assertCountEquals(0)
+        hold(listOf(yours(1, "q"), reply(2, text("some **words**"), status = "stopped"), yours(3, "and?"), reply(4, text("more"))))
+        read().assertCountEquals(2); stop().assertCountEquals(0); assertNull("nothing begins by itself", graph.sounds.reading)
+        read()[0].assertHeightIsAtLeast(48.dp).performClick(); assertEquals(2L, graph.sounds.reading)
+        stop().assertCountEquals(1); read()[0].performClick(); assertEquals("another one", 4L, graph.sounds.reading)
+        stop()[0].performClick(); assertNull(graph.sounds.reading); read().assertCountEquals(2)
+        read()[1].performClick(); rule.onNodeWithText("New chat").performClick(); assertNull("a New chat ends it, before the server knows", graph.sounds.reading)
+        read()[1].performClick(); rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED); assertNull("at once with the lock", graph.sounds.reading)
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED); rule.waitForIdle(); assertNull(graph.sounds.reading)
+        read()[1].performClick(); rule.runOnIdle { org.robolectric.Shadows.shadowOf(org.robolectric.shadows.ShadowTextToSpeech.getLastTextToSpeechInstance()).onInitListener.onInit(android.speech.tts.TextToSpeech.ERROR) }
+        rule.onNodeWithText("This device has no English voice installed.").assertExists(); read().assertCountEquals(2)
     }
 
     @Test fun every_ended_reply_with_words_is_copied_from_its_last_line() {
