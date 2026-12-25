@@ -137,16 +137,16 @@ async def test_a_link_is_followed_only_inside_the_workspace(send, tool):
 
 @linux_only
 @TOOLS
-@pytest.mark.parametrize("swapped", ["file", "folder"])
-async def test_a_path_that_becomes_a_link_after_the_check_is_refused(send, tool, swapped, monkeypatch):
+@pytest.mark.parametrize("linked", ["file", "folder"])
+async def test_a_link_in_the_path_is_refused(send, tool, linked, monkeypatch):
     folder = send.workspace / "made"
     folder.mkdir()
     (folder / "outside.txt").write_bytes(b"mine")
     check = builtin_tools._in_workspace
 
-    def then_swap(*args: object) -> tuple[Path, Path]:
+    def then_link(*args: object) -> tuple[Path, Path]:
         found = check(*args)
-        if swapped == "file":
+        if linked == "file":
             (folder / "outside.txt").unlink()
             (folder / "outside.txt").symlink_to(send.outside)
         else:
@@ -154,7 +154,7 @@ async def test_a_path_that_becomes_a_link_after_the_check_is_refused(send, tool,
             folder.symlink_to(send.outside.parent)
         return found
 
-    monkeypatch.setattr(builtin_tools, "_in_workspace", then_swap)
+    monkeypatch.setattr(builtin_tools, "_in_workspace", then_link)
     text, is_error = await send(tool, "made/outside.txt")
     assert is_error and "is not a regular file" in text and send.sent == []
 

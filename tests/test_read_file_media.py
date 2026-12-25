@@ -686,16 +686,16 @@ async def test_the_analysis_call_is_logged_with_its_tokens_and_no_file_data(db, 
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="links and folder handles")
-@pytest.mark.parametrize("swapped", ["file", "folder"])
-async def test_a_path_that_becomes_a_link_after_the_check_is_not_read(tmp_path, monkeypatch, swapped):
+@pytest.mark.parametrize("linked", ["file", "folder"])
+async def test_a_link_in_the_path_is_not_read(tmp_path, monkeypatch, linked):
     workspace, folder = tmp_path / "ws", tmp_path / "ws" / "notes"
     folder.mkdir(parents=True)
     (folder / "a.txt").write_text("mine")
     (tmp_path / "a.txt").write_text("elsewhere")
     read = builtin_tools._read_media
 
-    def swap_first(*args: Any) -> Any:
-        if swapped == "file":
+    def link_first(*args: Any) -> Any:
+        if linked == "file":
             (folder / "a.txt").unlink()
             (folder / "a.txt").symlink_to(tmp_path / "a.txt")
         else:
@@ -703,6 +703,6 @@ async def test_a_path_that_becomes_a_link_after_the_check_is_not_read(tmp_path, 
             folder.symlink_to(tmp_path)
         return read(*args)
 
-    monkeypatch.setattr(builtin_tools, "_read_media", swap_first)
+    monkeypatch.setattr(builtin_tools, "_read_media", link_first)
     result = await read_file_tool("notes/a.txt", _workspace_dir=str(workspace))
     assert result["is_error"] and result["content"][0]["text"].startswith("File not read")
