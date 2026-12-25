@@ -19,6 +19,7 @@ from nous.dag.delivery import DAGResultDelivery
 from nous.handlers.continuation_publisher import OwnerPublisher
 from nous.handlers.subtask_worker import SubtaskWorkerPool
 from nous.heart.owner_updates import OwnerUpdates
+from nous.heartbeat.dynamic import DynamicCheck
 from nous.heartbeat.runner import HeartbeatRunner
 from nous.heartbeat.send_result import SendResult
 from nous.storage.models import (
@@ -139,6 +140,22 @@ async def test_senders_store_once_even_when_telegram_unavailable(feed, delivery)
     d.status = "failed"
     await w.dags._leg_telegram(d, "Failed")
     assert (await rows(w))[-1].source_key == f"dag:{d.id}:g2"
+
+
+async def test_checks_that_read_alike_have_an_entry_each(feed, monkeypatch):
+    w = feed
+    monkeypatch.setattr("nous.heartbeat.runner.CALLBACK_RETRY_DELAY_SECONDS", 0)
+    w.hb._get_triage_runner = MagicMock(return_value=AsyncMock(run_turn=AsyncMock(side_effect=RuntimeError)))
+    for _ in range(2):  # the same check again on the same day adds nothing
+        for check_id, name in (("a1", "gate_watch"), ("b2", "gate-watch")):
+            await w.hb._execute_callback(DynamicCheck(check_id=check_id, name=name, prompt="Look", tools=[]))
+    assert [r.title for r in await rows(w)] == ["Check failed: Gate watch"] * 2
+    for pending_since in ("09:00", "11:00"):  # a second stall on one day reads the same and is still told
+        w.hb._dag_pending_since = pending_since
+        await w.hb._escalate_dag_stall(900)
+    stuck = (await rows(w))[2:]
+    assert [r.title for r in stuck] == ["Workflows are stuck"] * 2
+    assert "15 minutes" in stuck[0].body and "tick" not in stuck[0].body and "_" not in stuck[0].body
 
 
 async def test_send_switch_and_fallback(feed, monkeypatch):

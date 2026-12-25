@@ -362,7 +362,7 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   named it in Settings: “Using homeassistant”, “Used homeassistant, 3 times”. Calls to different services never share a
   line. A tool that no service has registered, and a reply saved before the names, say “a connected service”.
   The optional `detail` is the latest redacted reason, up to 120
-  characters. Never infer a reason from a tool name or show an argument.
+  characters. A file path in it is cut to the file's name. Never infer a reason from a tool name or show an argument.
 - Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
   alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
   drops thinking under ten seconds when it ends. Writing is part of the total only. The list stops growing at 40 lines.
@@ -402,7 +402,8 @@ the data, final summaries and panel rows. Ignore the old live summary and earlie
   If the chat was at its end on opening, show the new end on close. Leave a reader who had scrolled
   up in place. Use at least 44px web or 48dp Android touch targets.
 - Keep **Close** beside **What Nous is doing**. Show the live picture first, then every step in order.
-  Each row has its full label, a proportional duration bar and a time. Give the running item its reason.
+  Each row has its full label, a proportional duration bar and a time. Give the running item and each failed
+  item its reason (`detail`).
   Append “It did not work.” or “Stopped.” where applicable. Offer the saved pictures at their step.
   Follow new rows only while the reader is at the end of the list.
 - On completion leave the panel open, change its heading to **What Nous did** and append **Thinking
@@ -600,6 +601,7 @@ neither the count nor the reports.
   as read use `{"up_to":18}` with the newest id shown, so a newer delivery stays unread. Use one form only.
   Both return `{"unread":0}` with the remaining count. Missing and foreign rows are ignored. Repeats
   preserve the first read time. Read state is shared by all the owner's devices.
+- The same notice of one check makes one row a day. Two checks whose names read alike have a row each.
 
 ### Files from background work
 

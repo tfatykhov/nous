@@ -74,6 +74,15 @@ def failed_follow_up(name: str) -> str:
     return f"The follow-up for {check_label(name)} failed twice. Please check it."
 
 
+def stuck_workflows(seconds: float) -> tuple[str, str]:
+    """Title and text when the job that moves all workflows on does not return. The log has the details."""
+    minutes = max(1, round(seconds / 60))
+    return "Workflows are stuck", (
+        f"Workflows are stuck: none has moved on for {minutes} {'minute' if minutes == 1 else 'minutes'}. "
+        "If they do not go on by themselves, restart Nous. The details are in its log."
+    )
+
+
 def sentence(finding: Finding) -> str:
     """What happened, the number now and the usual one. Other checks already write a sentence: their summary."""
     if finding.source.startswith("dynamic-callback:"):

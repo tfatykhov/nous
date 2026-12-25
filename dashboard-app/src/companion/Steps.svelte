@@ -23,7 +23,7 @@
   // Named by its label: the reason of a step says why Nous took it, not why it failed.
   const failedLabel = $derived(failures[0]?.label?.trim());
   const failed = $derived(failures.length > 1 ? `${failures.length} steps did not work.`
-    : `1 step did not work${failedLabel ? ': ' + failedLabel : ''}${/[.!?…]$/.test(failedLabel ?? '') ? '' : '.'}`);
+    : sentence(`1 step did not work${failedLabel ? ': ' + failedLabel : ''}`));
   // Subtract what the reader sees, so fractional seconds never leave a gap in the total.
   const rest = $derived(Math.max(0,
     Math.floor(total) - items.reduce((sum, item) => sum + Math.floor(item.seconds), 0),
@@ -56,9 +56,13 @@
     return minutes ? `${minutes} min${secs ? ' ' + secs + ' sec' : ''}` : `${secs} sec`;
   }
 
+  function sentence(text: string): string {
+    return /[.!?…]$/.test(text) ? text : text + '.';
+  }
+
   function words(step: Step): string {
-    if (step.state === 'failed') return step.label + '. It did not work.';
-    if (step.state === 'stopped') return step.label + '. Stopped.';
+    if (step.state === 'failed') return sentence(step.label) + ' It did not work.';
+    if (step.state === 'stopped') return sentence(step.label) + ' Stopped.';
     return step.label;
   }
 </script>
@@ -77,7 +81,7 @@
         <span>{words(step)}</span>
         {@render bar(seconds)}
         <span class="time">{duration(seconds)}</span>
-        {#if active && step.detail}<span class="detail">{step.detail}</span>{/if}
+        {#if step.detail && (active || step.state === 'failed')}<span class="detail">{step.detail}</span>{/if}
         {#if kept.length && !active}
           {@const why = missing[pictureUrl(kept[0])]}
           <div class="kept">

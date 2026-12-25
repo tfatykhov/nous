@@ -90,7 +90,7 @@ describe('the way to the chat', () => {
     expect(screen.getByRole('link', { name: /Cards.*1 from Nous/ })).toBeTruthy();
   });
 
-  it('keeps the connection warning short when the phone bar also has Menu', async () => {
+  it('says offline in every width', async () => {
     vi.stubGlobal('innerWidth', 390);
     store.connection = 'error';
     live('nous:heartbeat:approval_gate:a');
@@ -100,7 +100,7 @@ describe('the way to the chat', () => {
     expect(screen.getByText('offline')).toBeTruthy();
     vi.stubGlobal('innerWidth', 1300);
     await fireEvent.resize(window);
-    expect(screen.getByText('not connected')).toBeTruthy();
+    expect(screen.getByText('offline')).toBeTruthy();
   });
 
   it('is asked for again when the card stream opens, and not while the page is refused', async () => {
@@ -151,7 +151,7 @@ describe('what the screen says', () => {
     ['signin', 'Sign in again to chat.'],
     ['loading', 'Loading the chat.'],
     ['live', 'No messages yet. What you write here and in Telegram is one conversation.'],
-    ['offline', 'No connection. Trying again.'],
+    ['offline', 'Offline. Trying again.'],
   ] as const)('%s', async (status, words) => {
     const { container } = await show([], status);
     expect(container.textContent).toContain(words);
@@ -553,7 +553,7 @@ describe('the button', () => {
     chat.messages = [message()];
     chat.status = 'offline';
     await tick();
-    expect(container.querySelector('.line')?.textContent).toBe('No connection. Trying again.');
+    expect(container.querySelector('.line')?.textContent).toBe('Offline. Trying again.');
   });
 
   it('takes a key press after a press that ended without a click, and keeps the guard for a finger', async () => {
@@ -627,7 +627,7 @@ describe('a screen reader', () => {
     await show([message()]);
     chat.status = 'offline';
     await tick();
-    expect(said()).toBe('No connection. Trying again.');
+    expect(said()).toBe('Offline. Trying again.');
     chat.status = 'live';
     await tick();
     expect(said()).toBe('');
@@ -837,6 +837,19 @@ describe('Chat steps', () => {
       });
     });
   }
+
+  it('keeps the reason of a failed step in Details, and of no other finished step', async () => {
+    const step = { kind: 'page', label: 'Read a web page', state: 'done', seconds: 2, count: 1 } as const;
+    await show([message({ steps: { seconds: 9, items: [
+      { ...step, detail: 'To see the prices' },
+      { ...step, label: 'Used Lake Cabins Inc.', state: 'failed', detail: 'To check the opening times' },
+    ] } })]);
+    await fireEvent.click(button('Details'));
+    const rows = document.querySelectorAll('#reply-details li');
+    expect(rows[0].textContent).not.toContain('To see the prices');
+    expect(rows[1].firstElementChild?.textContent).toBe('Used Lake Cabins Inc. It did not work.');
+    expect(rows[1].querySelector('.detail')?.textContent).toBe('To check the opening times');
+  });
 
   it.each([
     ['the label', [{ detail: 'To check the opening times' }], '1 step did not work: Read a web page.'],
@@ -1595,6 +1608,24 @@ describe('files in the message field', () => {
     await fireEvent.keyDown(field(), { key: 'Enter' });
     expect(send).toHaveBeenCalledWith('Garden', [saved]);
     expect(screen.queryByText('Ready')).toBeNull();
+  });
+
+  it('keeps a chosen file on a visit to Cards', async () => {
+    const upload = vi.spyOn(chat, 'upload').mockResolvedValue(saved);
+    const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+    await show();
+    await type('Garden');
+    await fireEvent.paste(field(), { clipboardData: { files: [photo] } });
+    await screen.findByText('Ready');
+    location.hash = '#/';
+    await vi.waitFor(() => expect(screen.queryByLabelText('Message')).toBeNull());
+    location.hash = '#/chat';
+    await screen.findByLabelText('Message');
+    expect(screen.getByText('Ready')).toBeTruthy();
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(upload.mock.calls[0][1].aborted).toBe(false);
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith('Garden', [saved]);
   });
 
   it('still cancels an upload when the page closes on Updates', async () => {

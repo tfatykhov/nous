@@ -1560,6 +1560,22 @@ async def test_steps_match_client_fixture_and_survive_the_last_save(env, monkeyp
     assert answer["parts"][0]["text"] == "Before\n\nAfter"
 
 
+async def test_a_failed_step_keeps_its_reason_without_a_path(env):
+    turn = (await telegram(env)).turn
+    for reason in (
+        "To read /home/sam/plans/garden.md, then C:\\plans\\beds.txt",
+        "See https://a.example/x/y and/or 1/2/2026",
+    ):
+        await env.chat._take(turn, StreamEvent(type="tool_run", tool_name="read_file", reason=reason))
+        await env.chat._take(turn, StreamEvent(type="tool_end", tool_name="read_file", is_error=True))
+    await env.chat.finish(turn, "done")
+    steps = (await row(env, turn.id)).steps["items"]
+    assert [(step["state"], step["detail"]) for step in steps] == [
+        ("failed", "To read garden.md, then beds.txt"),
+        ("failed", "See https://a.example/x/y and/or 1/2/2026"),
+    ]
+
+
 async def test_progress_changes_wake_reads_and_time_alone_does_not(env, monkeypatch):
     from nous.api import chat_steps
 

@@ -241,7 +241,7 @@
     const count = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'character' : 'characters'}`;
     if (length > MAX) return `${count(length - MAX)} too many.`;
     if (length >= NEAR) return `${count(MAX - length)} left`;
-    if (chat.status === 'offline') return 'No connection. Trying again.';
+    if (chat.status === 'offline') return 'Offline. Trying again.';
     if (full) return 'Four replies are waiting. Send when one has ended.';
     if (current?.origin === 'telegram') return TELEGRAM;
     return '';
@@ -854,7 +854,7 @@
   dialog.panel::backdrop { background: var(--scrim); }
   .panel .row { justify-content: space-between; padding: 0.75rem 0; border-bottom: 1px solid var(--border); }
   .panel .btn, .panel .link { min-height: 44px; min-width: 44px; }
-  .panel .link { color: var(--text); }
+  .panel .link { color: var(--text); padding: 0; text-align: left; }
   .panel .btn:not(.quiet) { border-color: var(--muted); }
   .panel h2 { margin: 0; font-size: 1.125rem; font-weight: 600; }
   .panel h3 { margin: 0 0 0.625rem; font-size: 0.9375rem; font-weight: 600; }
@@ -881,6 +881,7 @@
     overflow-wrap: anywhere;
     font-size: 0.9rem;
   }
+  .about .link { flex: none; }
   :global([data-theme='nous-dark']) .result {
     color: color-mix(in srgb, var(--accent), var(--text) 25%);
   }
