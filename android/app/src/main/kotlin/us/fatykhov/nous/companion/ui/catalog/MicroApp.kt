@@ -256,12 +256,12 @@ internal fun holdsGroups(host: SurfaceHost): Boolean {
     return parts.values.any { it.str("component") == "DataTable" } || halves(host, parts["root"]?.get("children"), two = true).orEmpty().any { it.size == 2 }
 }
 
-/** What a row or column holds, when all of it is figures. A list or a table needs the whole width of a phone. */
-private fun figuresIn(host: SurfaceHost, id: String?): JsonElement? {
+/** What a row or column holds, when each part of it is a [kind]. */
+private fun allOf(kind: String, host: SurfaceHost, id: String?): JsonElement? {
     val parts = host.surface?.components.orEmpty()
     val children = parts[id]?.takeIf { it.str("component") in setOf("Row", "Column") }?.get("children")
     val ids = when (children) { is JsonArray -> children.map { it.stringOrNull }; is JsonObject -> listOf(children.str("componentId")); else -> emptyList() }
-    return children?.takeIf { ids.isNotEmpty() && ids.all { child -> parts[child]?.str("component") == "MetricCard" } }
+    return children?.takeIf { ids.isNotEmpty() && ids.all { child -> parts[child]?.str("component") == kind } }
 }
 
 @Composable
@@ -278,7 +278,8 @@ fun SectionView(node: Node.Render) {
     val first = rememberShown(host, node.componentId) { startsCard(host, node.componentId) }
     var open by rememberSaveable { mutableStateOf(false) }
     val collapsible = layout == "accordion"
-    val figures = rememberShown(host, node) { if (layout == "grid-2") figuresIn(host, node.props.str("child")) else null }
+    val figures = rememberShown(host, node) { if (layout == "grid-2") allOf("MetricCard", host, node.props.str("child")) else null }
+    val goals = rememberShown(host, node) { if (layout == "grid-3") allOf("ScoreCard", host, node.props.str("child")) else null }
     // A layer of its own: a change in one section does not paint the others again.
     Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = if (dimmed) 0.72f else 1f }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!first && !LocalPaired.current) Hairline(Modifier.padding(top = 8.dp, bottom = 2.dp))   // with the 8 dp between the parts of a card: 16 above the line, 12 below
@@ -294,8 +295,9 @@ fun SectionView(node: Node.Render) {
             }
             if (collapsible) Text(if (open) "Hide" else "Show", style = NousType.label, color = t.muted)
         }
-        // A collapsed panel is NOT composed (mirrors Tabs). Of the grids only a pair of figures is one on a phone.
+        // A collapsed panel is NOT composed (mirrors Tabs). Of the grids only figures in pairs and goals in threes are ones here: a list or a table needs the whole width of a phone.
         if (figures != null) EqualParts(2) { Children(figures, node) }
+        else if (goals != null) BesideOrBelow { Children(goals, node) }
         else if (!collapsible || open) node.props.str("child")?.let { Render(it, node.scope, node.depth, node.ancestors) }
     }
 }

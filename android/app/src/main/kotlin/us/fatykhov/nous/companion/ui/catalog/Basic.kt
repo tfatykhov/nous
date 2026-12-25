@@ -51,7 +51,9 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.positionInRoot
@@ -108,6 +110,7 @@ import us.fatykhov.nous.companion.ui.LocalButtonInk
 import us.fatykhov.nous.companion.ui.LocalCardList
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NO_END
 import us.fatykhov.nous.companion.ui.NousButton
 import us.fatykhov.nous.companion.ui.NousTheme
 import us.fatykhov.nous.companion.ui.NousType
@@ -318,7 +321,7 @@ internal fun Tile(modifier: Modifier = Modifier, gap: Dp = 4.dp, content: @Compo
 )
 
 @Composable
-fun CardView(node: Node.Render) = Tile { ChildSlot(node.props["child"], node) }
+fun CardView(node: Node.Render) = Tile { CompositionLocalProvider(LocalRoom provides roomInCard() - 24.dp) { ChildSlot(node.props["child"], node) } }
 
 @Composable
 fun DividerView(node: Node.Render) {
@@ -339,12 +342,31 @@ internal fun EqualParts(most: Int, content: @Composable () -> Unit) = Layout(con
         val row = rows.lastOrNull()
         if (row != null && row.size < beside && (row + i).all { widths[it] <= column(row.size + 1) }) row += i else rows += mutableListOf(i)
     }
+    placeRows(parts, rows, whole, gap) { column(it) }
+}
+
+/** How wide a card of a goal has to be, at the least, to stand beside others. */
+private val GOAL = 160.dp
+
+/** Goals in columns, three at the most, or one below another. Never two and one: one that stands alone would seem to matter less. */
+@Composable
+internal fun BesideOrBelow(content: @Composable () -> Unit) = Layout(content) { parts, room ->
+    val gap = 8.dp.roundToPx()
+    val columns = parts.size.coerceIn(1, 3)
+    val whole = if (room.hasBoundedWidth) room.maxWidth else NO_END.roundToPx()   // inside a list that moves sideways
+    val width = (whole - gap * (columns - 1)) / columns
+    val fits = width >= (GOAL * fontScale.coerceAtLeast(1f)).roundToPx()
+    placeRows(parts, parts.indices.chunked(if (fits) columns else 1), whole, gap) { if (fits) width else whole }
+}
+
+/** [rows] of parts one below another. The parts of a row have the [width] for that many, and one height. */
+private fun MeasureScope.placeRows(parts: List<Measurable>, rows: List<List<Int>>, whole: Int, gap: Int, width: (parts: Int) -> Int): MeasureResult {
     val measured = rows.map { row ->
-        val width = column(row.size)
+        val width = width(row.size)
         val height = row.maxOf { i -> runCatching { parts[i].maxIntrinsicHeight(width) }.getOrDefault(0) }
         row.map { parts[it].measure(Constraints.fitPrioritizingWidth(minWidth = width, maxWidth = width, minHeight = height, maxHeight = Constraints.Infinity)) }   // a very long text is higher than a layout can say
     }
-    layout(whole, measured.sumOf { row -> row.maxOf { it.height } } + gap * (rows.size - 1).coerceAtLeast(0)) {
+    return layout(whole, measured.sumOf { row -> row.maxOf { it.height } } + gap * (rows.size - 1).coerceAtLeast(0)) {
         var y = 0
         for (row in measured) {
             row.forEachIndexed { i, part -> part.placeRelative(i * (part.width + gap), y) }
