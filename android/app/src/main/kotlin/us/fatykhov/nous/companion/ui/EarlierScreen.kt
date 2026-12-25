@@ -89,7 +89,7 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
         TopBar("Earlier", onBack = onBack)
         if (!chatOpen) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
         if (list.failed) Trouble("Could not load earlier conversations.") { graph.earlier.list.again() }
-        val days = rows.map { dayOf(it.at) }
+        val names = rows.map { blockOf(dayOf(it.at), today) }
         LazyColumn(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), place.list,
             PaddingValues(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally,
@@ -105,7 +105,7 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
                     earlier.days?.takeIf { it !in named.values }?.let { Text(wordsOf(it, today), style = NousType.rowValue, color = t.text) }
                 }
             }
-            byDay(rows, days, today, { it.session }) { one -> ConversationRow(one, one.session == shown) { open(one.session) } }
+            inBlocks(rows, names, { it.session }) { one -> ConversationRow(one, one.session == shown) { open(one.session) } }
             item(key = "end") {
                 Column(Modifier.widthIn(max = LocalLine.current).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (list.more) TextButton("Show more", enabled = !list.loading) { graph.earlier.list.loadMore() }
@@ -121,7 +121,7 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
 
 /** One of several choices. */
 @Composable
-private fun Filter(name: String, chosen: Boolean, choose: () -> Unit) =
+internal fun Filter(name: String, chosen: Boolean, choose: () -> Unit) =
     NousButton(choose, Modifier.semantics { selected = chosen }, kind = if (chosen) ButtonKind.Chosen else ButtonKind.Default, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) { Text(name) }
 
 @Composable
@@ -202,6 +202,12 @@ private fun DayCell(day: LocalDate, today: LocalDate, count: Int, chosen: Boolea
     }
 }
 
+/** Beside a list. Without [words] the list says what is wrong. */
+@Composable
+internal fun NothingChosen(words: String?) = Box(Modifier.fillMaxSize(), Alignment.Center) {
+    if (words != null) Text(words, Modifier.padding(Dimens.edge), style = NousType.body, color = LocalNousTheme.current.muted)
+}
+
 /** One conversation before the current one, from its first message on. For reading: no field, no Stop, and a card only names itself. */
 @Composable
 internal fun ConversationScreen(graph: AppGraph, session: String?, place: EarlierPlace, onBack: () -> Unit, openCards: () -> Unit, openCard: (String) -> Unit) {
@@ -210,7 +216,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
     val beside = LocalHead.current == Head.BESIDE   // the list
     val chatOpen = rememberShown(graph) { graph.chat.state.open }
     if (beside && (!chatOpen || session == null)) {   // the list says why there is no chat
-        Box(Modifier.fillMaxSize(), Alignment.Center) { if (chatOpen) Text("Choose a conversation to read.", Modifier.padding(Dimens.edge), style = NousType.body, color = t.muted) }
+        NothingChosen("Choose a conversation to read.".takeIf { chatOpen })
         return
     }
     if (session == null) return

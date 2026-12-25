@@ -3,11 +3,11 @@ package us.fatykhov.nous.companion.ui
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +70,9 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     val zone by produceState(ZoneId.systemDefault(), life) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { value = ZoneId.systemDefault(); delay(30_000) } } }
     // Above the screens, so that a look at the cards changes nothing in the chat. A new connection begins at its end.
     val place = remember(configured) { ChatPlace() }
-    val updatesPlace = remember(configured) { LazyListState() }
+    val updatesPlace = remember(configured) { UpdatesPlace() }
+    val atUpdates = route == Route.Updates || (route as? Route.Report)?.from == Route.Updates
+    SideEffect { if (!atUpdates) updatesPlace.left() }
     val earlierPlace = remember(configured) { EarlierPlace() }
     val bothFit = windowLayout(graph.settings) == WindowLayout.TWO_PANES
     val listBeside = roomFor() == WindowLayout.TWO_PANES
@@ -96,8 +98,12 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
             Route.Chat -> ChatScreen(graph, place, openCard = { navigate(Route.Surface(it, Route.Chat)) }, openCards = { navigate(Route.Inbox) }, openSettings = { navigate(Route.Settings) }, openEarlier = { navigate(Route.Earlier(it)) })
             // Beside the chat a card covers nothing but this list, so Back leads to the chat when the tablet is held upright.
             Route.Inbox -> InboxScreen(graph) { navigate(if (route == Route.Chat && it is Route.Surface) it.copy(from = Route.Chat) else it) }
-            Route.Updates -> UpdatesScreen(graph, updatesPlace, openCards = { navigate(Route.Inbox) }) { navigate(Route.Report(it)) }
-            is Route.Report -> key(shown.id) { ReportScreen(graph, shown.id, { navigate(shown.from) }, openCards = { navigate(Route.Inbox) }) { about -> graph.chat.about = about; place.write = true; if (!bothFit) navigate(Route.Chat) } }
+            Route.Updates -> if (LocalHead.current != Head.BESIDE) UpdatesScreen(graph, updatesPlace, (route as? Route.Report)?.id, openCards = { navigate(Route.Inbox) }) { navigate(Route.Report(it)) }
+                else NothingChosen("Choose an update to read.".takeIf { chatState.open })
+            is Route.Report -> key(shown.id) {
+                val byList = atUpdates && listBeside && chat
+                ReportScreen(graph, shown.id, byList, { navigate(if (byList) Route.Chat else shown.from) }, openCards = { navigate(Route.Inbox) }) { about -> graph.chat.about = about; place.write = true; if (!bothFit || byList) navigate(Route.Chat) }
+            }
             Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }) { navigate(home) }
             is Route.Earlier -> if (shown.session == null && LocalHead.current != Head.BESIDE) EarlierScreen(graph, earlierPlace, (route as? Route.Earlier)?.session, { navigate(Route.Chat) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Earlier(it)) }
                 else ConversationScreen(graph, shown.session, earlierPlace, { navigate(Route.Earlier()) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Surface(it, shown)) }

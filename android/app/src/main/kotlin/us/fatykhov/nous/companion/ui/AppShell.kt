@@ -178,7 +178,7 @@ private fun AskForTheChat(graph: AppGraph, again: Boolean = true) {
 /**
  * What stands around the screens: on a phone the bar below them; in a wider window the rail at their side, and where there is room
  * for it the chat at the left with the rest beside it: the steps of a reply, the open card, Settings, what Nous sees now, else the cards. Without a [chat] there is one pane.
- * The list of earlier conversations takes the chat's place there, with the one that is read beside it.
+ * The list of earlier conversations and that of the updates take the chat's place there, with the one that is read beside it.
  * [screen] draws the screen of a route. [alone]: Connect and Pair lead nowhere else and stand as on a phone.
  *
  * All of it is one tree whose parts come and go, so that the chat and the card have a single place each in the code. They keep what was
@@ -200,8 +200,10 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     val lends = !alone && chat && !own && route == Route.Chat && bothFit
     val lent = if (!lends || typing && held == null) null else live?.takeIf { it.mayStandBeside } ?: held?.takeIf { typing }
     SideEffect { held = lent }
-    // The conversation of old takes the whole window: its list stands where the chat stood, also where the owner wants one column.
-    val reading = !alone && chat && route is Route.Earlier && bothFit
+    // A conversation of old and an update take the whole window: their list stands where the chat stood, also where the owner wants one column.
+    // An update that was opened from the chat stands beside the chat.
+    val list = if (alone || !chat || !bothFit) null else when { route is Route.Earlier -> Route.Earlier(); route == Route.Updates || (route as? Route.Report)?.from == Route.Updates -> Route.Updates; else -> null }
+    val reading = list != null
     // The steps of one reply, while it is there to be read, its screen is shown and the owner stays where they opened them: beside the chat where two columns fit, else over it.
     // It may have none for a moment: Nous takes a short "Thinking" away when it ends.
     val asked = graph.details
@@ -258,10 +260,10 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
                     if (two || route == Route.Chat) Pane(
                         if (wide) Head.PANE else Head.BAR, if (two) chatPane else room, shownBeside = (opened as? Route.Surface)?.id,
                         modifier = (if (two) Modifier.width(chatPane).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)) else Modifier.weight(1f)).then(low).onFocusChanged { inTheChat = it.hasFocus },
-                    ) { CompositionLocalProvider(LocalCovered provides (steps != null && !stepsBeside), LocalLive provides live?.let { LiveInChat(it, beside = watching != null || steps?.id == it.now.reply) }) { screen(if (reading) Route.Earlier() else Route.Chat) } }
+                    ) { CompositionLocalProvider(LocalCovered provides (steps != null && !stepsBeside), LocalLive provides live?.let { LiveInChat(it, beside = watching != null || steps?.id == it.now.reply) }) { screen(list ?: Route.Chat) } }
                     if (two) VerticalDivider(thickness = 1.dp, color = t.border)
                     if (beside != Route.Chat) Pane(
-                        if (two && (opened != null || watching != null || stepsBeside)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
+                        if (two && (opened != null || reading || watching != null || stepsBeside)) Head.BESIDE else if (wide) Head.PANE else Head.BAR, if (two) room - chatPane - 1.dp else room,
                         line = if (two) 688.dp else Dimens.line, modifier = Modifier.weight(1f).then(low).then(if (own && seen == null && !stepsBeside) busy.watch else Modifier),
                     ) { if (stepsBeside) { BackHandler { graph.details = null }; StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null } } else if (watching != null) LiveScreen(graph, watching) { held = null; watching.hide() } else kept.SaveableStateProvider(place) { screen(beside) } }
                 }

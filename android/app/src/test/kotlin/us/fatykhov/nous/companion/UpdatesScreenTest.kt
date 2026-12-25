@@ -10,8 +10,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -50,6 +53,8 @@ import us.fatykhov.nous.companion.ui.CompanionApp
 import us.fatykhov.nous.companion.ui.Route
 import java.io.File
 import java.net.InetAddress
+import java.time.Duration
+import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 
@@ -64,6 +69,8 @@ class UpdatesScreenTest {
     private val asked = Collections.synchronizedList(mutableListOf<String>())
     @Volatile private var read = false
     @Volatile private var updates = true
+    /** Answers in place of the list, by the group that is asked for. */
+    @Volatile private var list: ((String?) -> String)? = null
     /** Answers in place of an update. */
     @Volatile private var other: MockResponse? = null
     private fun json(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
@@ -76,7 +83,7 @@ class UpdatesScreenTest {
                 return when {
                     path == "/updates/read" -> { read = true; json(200, shared["after_read"].toString()) }
                     path.startsWith("/updates/") -> other ?: json(200, now(shared["detail"]).replace("\"id\":18", "\"id\":${path.substringAfterLast('/')}"))
-                    path.startsWith("/updates?") -> json(200, now(shared["page"]))
+                    path.startsWith("/updates?") -> json(200, list?.invoke(path.substringAfter("&group=", "").ifEmpty { null }) ?: now(shared["page"]))
                     request.method == "POST" -> json(202, """{"id":73}""")
                     path.startsWith("/conversation/messages") -> json(200, if (updates) now(shared["chat"]) else """{"rev":"r","reset":false,"more":false,"messages":[]}""")
                         .newBuilder().apply { if ("seen=" in path) headersDelay(300, TimeUnit.MILLISECONDS) }.build()
@@ -145,6 +152,63 @@ class UpdatesScreenTest {
         rule.onNodeWithText("Finished: Garden plan").performClick()
         wait("the report") { there("Next steps") }
         rule.onNode(hasContentDescription("Updates", substring = true) and isSelectable()).assertIsSelected()
+    }
+
+    private fun one(id: Int, title: String, group: String, look: Boolean, days: Long, unread: Boolean = true) = """{"id":$id,"kind":"${if (look) "warning" else "report"}","source":"X","title":"$title","preview":"","group":"$group","needs_look":$look,
+        "created_at":"${Instant.now().minus(Duration.ofDays(days))}","read_at":${if (unread) null else "\"2026-12-23T13:00:00+00:00\""}}"""
+    /** Of these the server has marked as read what was opened. */
+    private fun some(group: String?) = listOf(
+        "checks" to one(9, "Fine again", "checks", false, 0), "goals" to one(8, "A goal waits", "goals", true, 0, unread = false), "checks" to one(7, "Disk is full", "checks", true, 1, unread = !read), "checks" to one(6, "An old warning", "checks", true, 3, unread = false),
+    ).filter { group == null || it.first == group }.joinToString(",", """{"updates":[""", """],"more":false,"unread":${if (read) 1 else 2}}""") { it.second }
+    private fun top(text: String) = rule.onNodeWithText(text).getUnclippedBoundsInRoot().top
+    private fun inOrder(vararg texts: String) = assertEquals(texts.toList(), texts.sortedBy { top(it) })
+
+    @Test fun what_needs_a_look_stands_first_and_stays_there_after_a_look_at_it() {
+        list = ::some
+        start(Route.Updates)
+        wait("the rows") { there("Disk is full") }
+        inOrder("All", "Needs a look", "A goal waits", "Disk is full", "Today", "Fine again", "An old warning")
+        assertTrue("its day is named", rule.onAllNodesWithText("Yesterday, ", substring = true).fetchSemanticsNodes().size == 1 && !there("Yesterday"))
+        rule.onNodeWithText("Disk is full").performClick()
+        wait("the report") { there("Next steps") && read }
+        rule.onNodeWithText("Back").performClick()
+        wait("the news of it") { there("Disk is full") && graph.updates.rows[2].unread.not() }
+        inOrder("Needs a look", "A goal waits", "Disk is full", "Today")
+        rule.onNodeWithText("Checks").performClick()
+        wait("only checks") { !there("A goal waits") && !graph.updates.loading }
+        rule.onNodeWithText("Checks").assertIsSelected(); inOrder("Needs a look", "Disk is full", "Today", "Fine again")
+        rule.onNodeWithText("Tasks").performClick()
+        wait("none") { there("No updates of this kind.") }
+        rule.runOnIdle { route = Route.Inbox }; rule.waitForIdle()
+        rule.runOnIdle { route = Route.Updates }; rule.waitForIdle()
+        rule.onNodeWithText("Tasks").assertIsSelected()
+        rule.onNodeWithText("All").performClick()
+        wait("all") { there("A goal waits") }
+        inOrder("Needs a look", "A goal waits", "Today", "Yesterday", "Disk is full")
+    }
+
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun in_a_wide_window_the_chosen_one_stands_beside_the_list() {
+        list = ::some
+        start(Route.Updates)
+        wait("the list") { there("Disk is full") }
+        assertTrue(there("Choose an update to read.")); assertTrue("the rail leads back to the chat", named("Chat"))
+        rule.onNodeWithText("Disk is full").performClick()
+        wait("the report") { there("Next steps") && read && there("Disk is full") }
+        rule.onNode(hasText("Disk is full") and hasClickAction()).assertIsSelected()
+        inOrder("Needs a look", "Disk is full", "Today")
+        assertFalse(there("Back") || there("Hide"))
+        rule.onNodeWithText("Fine again").performClick()
+        wait("the other one") { route == Route.Report(9) }
+        rule.onNode(hasText("Fine again") and hasClickAction()).assertIsSelected()
+        list = { some(it).replace("[{", "[" + one(10, "Just in", "tasks", false, 0) + ",{") }
+        rule.runOnIdle { graph.updates.news(2, "newer") }
+        wait("a new one, while another is read") { there("Just in") }
+        inOrder("Needs a look", "Disk is full", "Today", "Just in"); assertEquals(Route.Report(9), route)
+        rule.onNodeWithText("Ask about this").performClick()
+        wait("the chat, with it") { route == Route.Chat && there("About: Garden plan") }
+        rule.runOnIdle { route = Route.Report(9) }; wait("again") { there("Next steps") }
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.runOnIdle { assertEquals(Route.Chat, route) }
     }
 
     @Test fun a_server_without_updates_has_no_place_for_them() {

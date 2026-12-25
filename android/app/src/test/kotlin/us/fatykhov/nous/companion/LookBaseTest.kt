@@ -192,7 +192,7 @@ class LookBaseTest {
             }
             val sheets = mapOf("a card" to surface, "the page" to bg, "a tile" to surfaceHover)
             need(4.5f, mapOf("text" to text, "muted" to muted, "link" to link, "ok" to ok, "warn" to warn, "crit" to crit, "wait" to wait, "info" to info), sheets)
-            need(4.5f, mapOf("text" to text, "muted" to muted), mapOf("my own message" to mine))
+            need(4.5f, mapOf("text" to text, "muted" to muted, "unread" to accent, "a warning" to crit), mapOf("my own message, the chosen row" to mine))
             for ((word, ink, tint) in listOf(Triple("ok", ok, okTint), Triple("warn", warn, warnTint), Triple("crit", crit, critTint), Triple("wait", wait, waitTint), Triple("info", info, infoTint)))
                 need(4.5f, mapOf(word to ink), mapOf("its pill" to tint))
             need(3f, mapOf("the outline of the chosen tab" to accent), mapOf("it" to mine, "its track" to surfaceHover, "a card" to surface, "the page" to bg))
