@@ -33,6 +33,11 @@ class SpokenTest {
 
     @Test fun equal_items_are_all_read() = assertEquals(listOf("yes", "yes"), reply(text("- yes\n- yes")).spoken())
 
+    @Test fun a_name_that_is_the_address_without_its_beginning_is_a_link_too() = assertEquals(
+        listOf("Link, Link and the plan."),
+        reply(text("[example.com/plan](https://example.com/plan/), [www.example.com](https://example.com) and [the plan](https://example.com/plan).")).spoken(),
+    )
+
     @Test fun a_draft_with_an_empty_line_is_one_text() =
         assertEquals(listOf("Hello Ana,\n\nthe bowls are ready."), reply(text("```mail\nHello Ana,\n\nthe bowls are ready.\n```")).spoken())
 

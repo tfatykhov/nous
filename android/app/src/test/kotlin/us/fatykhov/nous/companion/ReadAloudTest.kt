@@ -67,12 +67,22 @@ class ReadAloudTest {
         assertEquals(1L to "This device has no English voice installed.", sounds.unread)
     }
 
-    @Test fun an_engine_that_does_not_start_is_not_called_a_missing_voice() {
+    @Test fun the_other_engines_are_asked_when_the_first_does_not_start_or_has_no_voice() {
         val there = ResolveInfo().apply { serviceInfo = ServiceInfo().apply { packageName = "example.tts"; name = "Voice"; applicationInfo = ApplicationInfo() } }
         @Suppress("DEPRECATION") shadowOf(graph.appContext.packageManager).addResolveInfoForIntent(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), there)
         begin()
         engine.onInitListener.onInit(TextToSpeech.ERROR); main.idle()
+        assertEquals("the installed one is asked by its name too", 1L, sounds.reading)
+        engine.onInitListener.onInit(TextToSpeech.ERROR); main.idle()
         assertEquals(1L to "This reply could not be read aloud.", sounds.unread)
+        // One without such a voice hands over to the next.
+        begin()
+        val first = engine
+        first.onInitListener.onInit(TextToSpeech.SUCCESS); main.idle()
+        assertTrue(first.isShutdown); assertEquals(1L, sounds.reading)
+        english(); speaks()
+        assertEquals("mine", engine.currentVoice.name); assertNull(first.currentVoice)
+        main.idle(); assertNull(sounds.reading); assertNull(sounds.unread)
     }
 
     @Test fun an_error_of_the_voice_ends_it_with_one_sentence() {
@@ -88,7 +98,7 @@ class ReadAloudTest {
         main.idleFor(java.time.Duration.ofSeconds(8))
         assertNull(sounds.reading); assertEquals(1L to "This reply could not be read aloud.", sounds.unread)
         assertTrue(engine.isShutdown)
-        begin(2); main.idleFor(java.time.Duration.ofSeconds(61))
+        begin(2); main.idleFor(java.time.Duration.ofSeconds(16))
         assertNull("nor one that never starts", sounds.reading); assertEquals(2L, sounds.unread?.first)
     }
 

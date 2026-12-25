@@ -336,7 +336,8 @@ fun List<Block>.spoken(): List<String> = flatMap { b ->
 }
 
 private val SAID = setOf("text", "txt", "markdown", "md", "email", "mail")
-private val ADDRESS_NAME = JsRegex.compile("""^\s*(https?://|mailto:|www\.)\S+\s*$""", RegexOption.IGNORE_CASE)
+private val ADDRESS_NAME = JsRegex.compile("""^\s*(https?://|www\.)\S+\s*$""", RegexOption.IGNORE_CASE)
+private val SCHEME = JsRegex.compile("""^https?://""", RegexOption.IGNORE_CASE)
 private val GAPS = JsRegex.compile("""[^\S\n]+""")
 private val SENTENCE_END = JsRegex.compile("""[.!?:]\s|\n""")
 
@@ -347,8 +348,10 @@ private fun Inline.said(): String = when (this) {
     is Inline.Code -> value
     is Inline.Strong -> children.joinToString("") { it.said() }
     is Inline.Em -> children.joinToString("") { it.said() }
-    is Inline.Link -> children.joinToString("") { it.said() }.let { if (it == href || ADDRESS_NAME.containsMatchIn(it)) "Link" else it }
+    is Inline.Link -> children.joinToString("") { it.said() }.let { if (ADDRESS_NAME.containsMatchIn(it) || it.bareAddress() == href.bareAddress()) "Link" else it }
 }
+
+private fun String.bareAddress(): String = trim().replace(SCHEME, "").removeSuffix("/")
 
 /** A voice would say the name of every little picture. A gap stays in its place, or two numbers beside it would become one. */
 private fun String.withoutPictures(): String = buildString {

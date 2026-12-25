@@ -1,9 +1,11 @@
 package us.fatykhov.nous.companion.data
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.getValue
@@ -84,36 +86,48 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
 
     /** Every reading has an engine of its own, so what an ended one still reports reaches nobody. Null when all was read or another app took the sound. */
     private suspend fun speak(texts: List<String>): String? {
+        val installed = context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).map { it.serviceInfo.packageName }
+        val chosen = Settings.Secure.getString(context.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
+        val names = listOf(null) + installed.filter { it != chosen }   // null: the one chosen in Android's settings
+        var started = false
+        for (name in names) {
+            val engine = start(name, 15_000L / names.size) ?: continue   // the button must not say "Stop" for long while nothing is heard
+            started = true
+            try { if (engine.takeVoice()) return engine.read(texts) } finally { engine.stop(); engine.shutdown() }
+        }
+        return if (started || installed.isEmpty()) NO_VOICE else NOT_READ
+    }
+
+    private suspend fun start(name: String?, most: Long): TextToSpeech? {
         val ready = CompletableDeferred<Int>()
         lateinit var engine: TextToSpeech
         // One that was given up while it still started connects all the same, and has to be given back then.
-        engine = TextToSpeech(context) { if (!ready.complete(it)) engine.shutdown() }
+        engine = TextToSpeech(context, { if (!ready.complete(it)) engine.shutdown() }, name)
+        var works = false
+        try { works = withTimeoutOrNull(most) { ready.await() } == TextToSpeech.SUCCESS } finally { ready.cancel(); if (!works) engine.shutdown() }
+        return engine.takeIf { works }
+    }
+
+    private suspend fun TextToSpeech.read(texts: List<String>): String? {
         val ended = CompletableDeferred<String?>()
         val sound = context.getSystemService(AudioManager::class.java)
         val speech = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(speech)
             .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) ended.complete(null) }.build()
+        if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return NOT_READ
         try {
-            if (withTimeoutOrNull(60_000) { ready.await() } != TextToSpeech.SUCCESS) return if (engine.engines.isEmpty()) NO_VOICE else NOT_READ
-            if (!engine.takeVoice()) return NO_VOICE
-            if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return NOT_READ
-            engine.setAudioAttributes(speech)
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            setAudioAttributes(speech)
+            setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {}
                 override fun onDone(id: String?) { if (id == texts.lastIndex.toString()) ended.complete(null) }
                 @Deprecated("Deprecated in Java") override fun onError(id: String?) { ended.complete(NOT_READ) }
             })
-            for ((i, text) in texts.withIndex()) if (engine.speak(text, TextToSpeech.QUEUE_ADD, null, i.toString()) != TextToSpeech.SUCCESS) return NOT_READ
+            for ((i, text) in texts.withIndex()) if (speak(text, TextToSpeech.QUEUE_ADD, null, i.toString()) != TextToSpeech.SUCCESS) return NOT_READ
             // An engine that dies says nothing. Between two texts it can be silent for a moment, so it is asked twice.
             var silent = false
-            while (withTimeoutOrNull(5_000) { ended.join() } == null) if (engine.isSpeaking) silent = false else if (silent) return NOT_READ else silent = true
+            while (withTimeoutOrNull(5_000) { ended.join() } == null) if (isSpeaking) silent = false else if (silent) return NOT_READ else silent = true
             return ended.await()
-        } finally {
-            ready.cancel()
-            engine.stop()
-            engine.shutdown()
-            sound.abandonAudioFocusRequest(focus)
-        }
+        } finally { sound.abandonAudioFocusRequest(focus) }
     }
 
     /** The voice chosen in Android's settings if it fits, or else one that does. One that is not installed is never set, because that would load it. */
