@@ -58,7 +58,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # P2-9: Reflection parsing regex — case-insensitive, supports markdown bullets
-_LEARNED_PATTERN = re.compile(r"^\s*[-*]?\s*learned:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_LEARNED_PATTERN = re.compile(r"^[^\S\n]*(?:[-*]\s*)?learned:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 
 # Significance threshold constants (005.5 Phase A)
 # NOTE: _MIN_CONTENT_LENGTH removed — now read from settings.episode_min_content_length

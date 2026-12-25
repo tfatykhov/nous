@@ -145,8 +145,8 @@ _NETWORK_MODULES = (
     r"(?:smtplib|requests|httpx|aiohttp|urllib3?|http\.client|socket|ssl|ftplib|paramiko|telnetlib"
     r"|imaplib|poplib|nntplib|websockets?|pycurl|xmlrpc\.client)")
 _NETWORK_CODE = re.compile(
-    r"^\s*(?:import|from)\s+" + _NETWORK_MODULES + r"\b"        # import smtplib / from urllib.request import
-    r"|^\s*from\s+http\s+import\b"                               # from http import client
+    r"^[^\S\n]*(?:import|from)\s+" + _NETWORK_MODULES + r"\b"        # import smtplib / from urllib.request import
+    r"|^[^\S\n]*from\s+http\s+import\b"                               # from http import client
     r"|\b" + _NETWORK_MODULES + r"\."                            # requests.get(...), socket.socket()
     r"|\b(?:open_connection|create_connection|create_server)\("  # asyncio / socket helpers
     r"|https?://|\bapi\.telegram\.org\b"

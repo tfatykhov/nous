@@ -2089,11 +2089,16 @@ HEARTBEAT_OUTWARD_TEXT = (
 # What the shell walk cannot read exactly (a `$`, a glob, a brace) and run_python's code, read as text: a gh call
 # with a write verb, `gh api` in any form, a git push, or a curl/wget that sends data. Narrow on purpose; the walk
 # is the rule.
-_OUTWARD_TEXT = re.compile(
-    r"\bgh\b[\s\S]*\b(?:merge|comment|close|create|edit|review|reopen|ready|delete|rerun|lock)\b"
-    r"|\bgh\s+api\b|\bgit\b[\s\S]*\bpush\b"
-    r"|\b(?:curl|wget)\b[\s\S]*(?:\s-[A-Za-z]*[dFTK]|--(?:data|form|json|post|body|upload|config)"
-    r"|-X\s*(?:POST|PUT|PATCH|DELETE))"
+_OUTWARD_PAIRS = (
+    (
+        re.compile(r"\bgh\b"),
+        re.compile(r"\b(?:merge|comment|close|create|edit|review|reopen|ready|delete|rerun|lock)\b"),
+    ),
+    (re.compile(r"\bgit\b"), re.compile(r"\bpush\b")),
+    (
+        re.compile(r"\b(?:curl|wget)\b"),
+        re.compile(r"\s-[A-Za-z]*[dFTK]|--(?:data|form|json|post|body|upload|config)|-X\s*(?:POST|PUT|PATCH|DELETE)"),
+    ),
 )
 _SSH = re.compile(r"(?:^|[\s;&|(/'\"])ssh\s")
 _SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
@@ -2260,16 +2265,27 @@ def _invocation_outward(prog: str, args: list[str], depth: int) -> bool:
     return classify_bash_command(shlex.join([name, *args])) == "external"
 
 
+def _outward_text(text: str) -> bool:
+    """The first occurrence of each program already sees every later option or verb."""
+    if re.search(r"\bgh\s+api\b", text):
+        return True
+    for program, action in _OUTWARD_PAIRS:
+        first = program.search(text)
+        if first and action.search(text, first.end()):
+            return True
+    return False
+
+
 def _shell_outward(command: str, depth: int = 0) -> bool:
     """Whether a shell command makes an outward write. Every simple command is read the way the side-effect
     classifier reads it (``command_invocations``: wrappers, ``env``, ``xargs``, ``bash -c`` with any flag cluster,
     ``eval``, ``;`` ``&&`` ``||`` ``|`` chains, nested strings), then judged by ``_invocation_outward``. A command it
-    cannot read is judged by ``_OUTWARD_TEXT``."""
+    cannot read is judged by ``_outward_text``."""
     if _SSH.search(command):
         return True  # command_invocations reads through ssh to the remote command; ssh itself is the outward act
     invocations = command_invocations(command)
     if invocations is None:
-        return _OUTWARD_TEXT.search(command) is not None or _HTTP_CLIENT_TEXT.search(command) is not None
+        return _outward_text(command) or _HTTP_CLIENT_TEXT.search(command) is not None
     if any(prog.rsplit("/", 1)[-1] in _HTTP_CLIENTS for prog, _ in invocations) and (
         "<" in command or _PIPE_INTO_CLIENT.search(command)
     ):
@@ -2280,7 +2296,7 @@ def _shell_outward(command: str, depth: int = 0) -> bool:
 def heartbeat_outward_violation(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
     """Whether a heartbeat_triage call acts outward: a tool whose class is external or irreversible (send_email,
     send_file), a bash command the classifier rates outward that writes (``_shell_outward``), or run_python code
-    that reads as one (``_OUTWARD_TEXT``)."""
+    that reads as one (``_outward_text``)."""
     cls = tool_class(tool_name)
     if cls is not None and cls.side_effect in ("external", "irreversible"):
         return True
@@ -2289,7 +2305,7 @@ def heartbeat_outward_violation(tool_name: str, tool_input: Mapping[str, Any]) -
         return isinstance(command, str) and _shell_outward(command)
     if tool_name == "run_python":
         code = tool_input.get("code")
-        return isinstance(code, str) and _OUTWARD_TEXT.search(code) is not None
+        return isinstance(code, str) and _outward_text(code)
     return False
 
 
