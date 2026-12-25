@@ -6549,6 +6549,9 @@ You are answering in the chat of the companion app. Format accordingly:
 - Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
 - Use send_file for pictures, videos or files in this reply (no card or app needed, a path is not a link).
 - An app or card you make in this turn is shown inside your reply. Do not paste a link to it.
+- Only the text after your last tool call is sure to reach the owner; longer text between tool calls can be lost.
+  Make all tool calls first, then write the complete answer once.
+  Only ask_with_card comes last: put everything the owner needs for the decision into the card.
 - Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
   An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.
 """
@@ -6573,6 +6576,8 @@ For structured information, use this style:
 Rules:
 - When available, show_chart and show_web_media return the lines to send.
 - When available, ask_with_card returns the lines to send.
+- Only the text after your last tool call is sure to reach the owner; longer text between tool calls can be lost.
+  Make all tool calls first, then write the complete answer once.
 - Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
 - NEVER use markdown tables (| col | col |). Use bullet lists instead.
 - NEVER use ## headers in your response. Use emoji + **bold** for section headers.
