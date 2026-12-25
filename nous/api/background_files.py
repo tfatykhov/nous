@@ -2,30 +2,36 @@
 
 The copy goes into the chat file store, linked to one message per run that no page of the chat shows (role ``result``,
 status ``deleted``). ``GET /updates/{id}`` adds the files of a run to its result. A run without a result of its own
-gets one Updates row, without an alert: Telegram has announced the file already.
+gets one Updates row, without an alert: Telegram has announced the file already. So does a run that ended without the
+result it should have written (``show_left_over``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.api import chat_files
 from nous.api.execution_context import ExecutionContext
 from nous.api.owner_chat import _clean
 from nous.brain import continuation, intentions
-from nous.heart.owner_updates import FILES_KEY
+from nous.dag.store import TERMINAL_DAG_STATUSES
+from nous.heart.owner_updates import FILES_KEY, title_of
 from nous.storage.models import ChatMessage, ExecutionDAG, GoalSession, Intention, OwnerUpdate, Subtask
 
 logger = logging.getLogger(__name__)
 
 _MAX_HOPS = 10  # from a run to the schedule that fired it, to the work that made the schedule, and so on
 _TITLE_NAME = 60
+_CHECK_SECONDS = 900
+_RESULT_WAIT = timedelta(hours=1)  # an ended run may still be writing its result
+_LOOK_BACK = timedelta(days=30)
 
 
 def _run(ctx: ExecutionContext) -> str | None:
@@ -35,6 +41,10 @@ def _run(ctx: ExecutionContext) -> str | None:
         return f"subtask:{ctx.subtask_id}"
     run = ctx.run_id or ctx.session_id
     return f"session:{run}" if run else None
+
+
+def _names(parts: list[dict[str, Any]]) -> list[str]:
+    return [" ".join(part["name"].split()) for part in parts]
 
 
 class BackgroundFiles:
@@ -52,6 +62,81 @@ class BackgroundFiles:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def start(self) -> None:
+        task = asyncio.create_task(self._watch(), name="background-files-left-over")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _watch(self) -> None:
+        while True:
+            try:
+                await self.show_left_over()
+            except Exception as exc:
+                logger.warning("Could not look for files without a result (%s)", type(exc).__name__)
+            await asyncio.sleep(_CHECK_SECONDS)
+
+    async def show_left_over(self) -> None:
+        """Give the files of a run that ended without writing its result one quiet Updates row."""
+        if not self._chat.enabled:
+            return
+        now = datetime.now(UTC)
+        run = func.substr(ChatMessage.client_key, len(FILES_KEY) + 1)
+        shown = (
+            select(OwnerUpdate.id)
+            .where(
+                OwnerUpdate.agent_id == self._agent,
+                or_(
+                    OwnerUpdate.source_key.in_([ChatMessage.client_key, run]),
+                    OwnerUpdate.source_key.startswith(run + ":"),
+                ),
+            )
+            .exists()
+        )
+        added = False
+        async with self._chat._db.session() as s:
+            left = await s.execute(
+                select(ChatMessage.client_key, ChatMessage.parts).where(
+                    ChatMessage.agent_id == self._agent,
+                    ChatMessage.origin == "background",
+                    ChatMessage.client_key.startswith(FILES_KEY),
+                    ChatMessage.created_at > now - _LOOK_BACK,
+                    ~shown,
+                )
+            )
+            for key, parts in left.all():
+                _, kind, run_id, *retry = key.split(":")
+                if kind not in ("dag", "subtask"):
+                    continue
+                model = ExecutionDAG if kind == "dag" else Subtask
+                work = await s.scalar(select(model).where(model.agent_id == self._agent, model.id == UUID(run_id)))
+                if work is None:
+                    continue
+                if kind == "dag":
+                    name, source, ends = work.name, "Workflow", TERMINAL_DAG_STATUSES
+                    retried = bool(retry) and retry[0] != f"g{work.delivery_generation}"
+                else:
+                    meta = work.metadata_ or {}
+                    name = meta.get("schedule_name") or work.task
+                    source = "Scheduled task" if meta.get("schedule_id") else "Background task"
+                    ends, retried = ("completed", "failed", "cancelled"), False
+                ended = work.status in ends and (work.completed_at or work.created_at) < now - _RESULT_WAIT
+                if not (ended or retried):
+                    continue
+                s.add(
+                    OwnerUpdate(
+                        agent_id=self._agent,
+                        kind="report",
+                        source=source,
+                        source_key=key,
+                        title=title_of(name, source),
+                        body="Ended without a result in Updates. Sent to Telegram: " + ", ".join(_names(parts)),
+                    )
+                )
+                added = True
+            await s.commit()
+        if added:
+            self._chat.updates_changed()
+
     async def close(self) -> None:
         for task in self._tasks:
             task.cancel()
@@ -62,18 +147,21 @@ class BackgroundFiles:
         try:
             if run is None:
                 return
+            if (
+                ctx.dag_id
+            ):  # each retry of a workflow has a result of its own; read before the wait, during which one may start
+                async with self._chat._db.session() as s:
+                    generation = await s.scalar(
+                        select(ExecutionDAG.delivery_generation).where(
+                            ExecutionDAG.agent_id == self._agent, ExecutionDAG.id == ctx.dag_id
+                        )
+                    )
+                run = f"{run}:g{generation or 0}"
             async with self._one:
                 async with self._chat._db.session() as s:
                     root = await self._owners_root(s, ctx.root_intention_id)
                     if root is None:
                         return
-                    if ctx.dag_id:  # each retry of a workflow has a result of its own
-                        generation = await s.scalar(
-                            select(ExecutionDAG.delivery_generation).where(
-                                ExecutionDAG.agent_id == self._agent, ExecutionDAG.id == ctx.dag_id
-                            )
-                        )
-                        run = f"{run}:g{generation or 0}"
                     has_result = await self._has_result(s, ctx)
                 file = await asyncio.to_thread(
                     files.prepare, None, _clean(name), data, _clean(caption) if caption else None
@@ -103,7 +191,7 @@ class BackgroundFiles:
         message.parts = [*message.parts, chat_files.part(file, seconds)]
         if has_result:
             return
-        names = [" ".join(part["name"].split()) for part in message.parts]
+        names = _names(message.parts)
         first = names[0] if len(names[0]) <= _TITLE_NAME else names[0][: _TITLE_NAME - 1] + "…"
         title = first + (f" and {len(names) - 1} more" if len(names) > 1 else "")
         body = "Sent to Telegram: " + ", ".join(names)

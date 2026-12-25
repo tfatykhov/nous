@@ -582,6 +582,8 @@ Without the option each file is a line of text such as `Picture: beds.png`, so o
   a workflow, tasks without a notification and tasks whose result goes back to Nous. The title is the first
   file name (`plan.pdf and 2 more`) and the kind is `report`. Another file of the same run marks the row unread
   again. The phone gets no alert, because Telegram has announced the file.
+- A task or workflow that ends without the result it should have written gets one row as well, about an hour after
+  its end. The title says what was running and the body names the files. The phone gets no alert.
 - Nous keeps a copy only when the work certainly comes from the owner: its first cause is a goal or a session of
   the owner's chat. A check that was not made inside such work and a schedule made elsewhere record no such
   cause, so their files go only to Telegram. This needs `NOUS_INTENTIONS_ENABLED`.
