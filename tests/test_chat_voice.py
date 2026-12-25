@@ -20,6 +20,7 @@ from nous.api import chat_voice, owner_chat
 from nous.api.chat_spoken import pieces, spoken
 from nous.api.owner_chat import OwnerChat, build_owner_chat_routes
 from nous.api.owner_guard import OwnerGuard
+from nous.security.credential_cipher import aad_fields
 from nous.storage.models import ChatMessage, ReadAloud
 
 PATH = "/conversation/voice"
@@ -95,7 +96,9 @@ async def voice(db, tmp_path, monkeypatch):
             await writer.drain()
 
     server = await asyncio.start_server(answer, "127.0.0.1", 0)
-    monkeypatch.setattr(chat_voice, "SPEAK", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1/speak")
+    host = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    monkeypatch.setattr(chat_voice, "SPEAK", host + "/v1/speak")
+    monkeypatch.setattr(chat_voice, "FLUX_SPEAK", host + "/v2/speak")
 
     async def message(parts, **kw):
         async with db.session() as session:
@@ -530,3 +533,62 @@ def test_readiness_stops_as_soon_as_prose_is_ready(monkeypatch):
     assert chat_spoken.ready([{"type": "text", "text": "Code on screen. Now read this. "}])
     assert chat_spoken.ready([{"type": "text", "text": "First.\nUnneeded.\n"}])
     assert not chat_spoken.ready([{"type": "chart"}, {"type": "text", "text": "### 1. Setup"}])
+
+
+async def test_model_switch_keeps_a_key_sealed_for_the_original_address(voice, db):
+    v = voice
+    agent = v.settings.agent_id
+    fields = aad_fields(agent, "read-aloud", "https://api.deepgram.com/v1/speak", "deepgram")
+    key_id, nonce, ciphertext = v.chat.voice.keys.box().seal(fields, KEY.encode())
+    async with db.session() as session:
+        session.add(
+            ReadAloud(
+                agent_id=agent,
+                provider="deepgram",
+                voice="aura-2-orion-en",
+                key_id=key_id,
+                nonce=nonce,
+                ciphertext=ciphertext,
+            )
+        )
+        await session.commit()
+    settings = (await v.client.get(PATH, headers=OWNER)).json()
+    assert settings["usable"] and settings["voice"] == "aura-2-orion-en"
+    assert len(settings["voices"]) == 21
+    for item in settings["voices"]:
+        assert item["id"] == f"{item['model']}-{item['name'].lower()}-en"
+    reply = await v.message([{"type": "text", "text": "Hello."}])
+    for name in ["aura-2-orion-en", "flux-sienna-en", "flux-other-en", "aura-2-new-en"]:
+        if name != settings["voice"]:
+            changed = await save(v, voice=name)
+            assert changed["usable"]
+            assert changed == (await v.client.get(PATH, headers=PROXY)).json()
+            assert sum(item["id"] == name for item in changed["voices"]) == 1
+            if name == "flux-other-en":
+                assert changed["voices"][-1] == {"id": name, "model": "flux", "name": "Other"}
+        result = await v.client.post(PATH, json={"reply_id": reply}, headers=OWNER)
+        assert result.content == b"mp3"
+        method, url, body, authorized = v.seen[-1]
+        assert authorized and method == "POST" and body == {"text": "Hello."}
+        assert url.path == ("/v2/speak" if name.startswith("flux-") else "/v1/speak")
+        assert parse_qs(url.query) == {"model": [name], "mip_opt_out": ["true"], "encoding": ["mp3"]}
+    async with db.session() as session:
+        row = await session.get(ReadAloud, agent)
+        assert (row.key_id, row.nonce, row.ciphertext) == (key_id, nonce, ciphertext)
+
+
+async def test_custom_voice_validation_and_unknown_preview(voice):
+    v = voice
+    await save(v, provider="deepgram", key=KEY)
+    for invalid in ("flux-a1-en", "aura-2--en", "flux-a-fr", "Flux-test-en", "flux-a-en\n", "flux-a-en?x", 3, None):
+        assert (await v.client.patch(SAVE, headers=OWNER, json={"voice": invalid})).status_code == 400
+        result = await v.client.post(PATH, headers=OWNER, json={"preview": True, "voice": invalid})
+        assert result.json()["error"]["code"] == "BAD_VOICE_REQUEST"
+    assert not v.seen
+    v.status = 400
+    result = await v.client.post(PATH, headers=OWNER, json={"preview": True, "voice": "flux-unknown-en"})
+    assert result.json()["error"]["code"] == "VOICE_UNKNOWN"
+    assert "does not recognize" in result.text and KEY not in result.text
+    assert v.seen[0][1].path == "/v2/speak" and v.seen[0][2] == {"text": chat_voice.SAMPLE}
+    current = (await v.client.get(PATH, headers=OWNER)).json()
+    assert current["used_today"] == 0 and current["voice"] == "aura-2-thalia-en"

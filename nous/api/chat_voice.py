@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime
 from typing import Any
@@ -18,14 +19,28 @@ from nous.cognitive.ledger_store import forget_own_secret, register_own_secret
 from nous.security.credential_cipher import KeyFile, SecretUnavailable, aad_fields
 from nous.storage.models import ReadAloud
 
+# The original address also identifies every sealed key, whichever voice is selected.
 SPEAK = "https://api.deepgram.com/v1/speak"
-VOICES = {f"aura-2-{name.lower()}-en": name for name in ("Thalia", "Andromeda", "Apollo", "Orion")}
+FLUX_SPEAK = "https://api.deepgram.com/v2/speak"
+VOICE_ID = re.compile(r"(aura-2|flux)-[a-z]+-en")
+VOICES = {
+    f"{model}-{name.lower()}-en": {"name": name, "model": model, "accent": accent}
+    for model, accent, names in (
+        ("aura-2", "American", "Thalia Andromeda Helena Apollo Arcas Aries Orion"),
+        ("flux", "American", "Sienna Jordan Jess Heather Cole Hannah Cliff Sasha"),
+        ("flux", "British", "Warren Florence Sean"),
+        ("flux", "Australian", "Ross Tegan"),
+        ("flux", "Irish", "Maeve"),
+    )
+    for name in names.split()
+}
 SAMPLE = "Good morning. This is how I sound when I read a reply aloud."
 _PRIVATE = {"Cache-Control": "no-store, no-transform"}
 _ERRORS = {
     "BAD_VOICE_REQUEST": (400, "Choose a reply or a voice sample."),
     "REPLY_UNAVAILABLE": (404, "This reply cannot be read aloud."),
     "DEVICE_VOICE": (409, "Device voice is selected."),
+    "VOICE_UNKNOWN": (400, "Deepgram does not recognize this voice. Check its name or choose another voice."),
     "VOICE_KEY_MISSING": (409, "Add a Deepgram key in Settings."),
     "VOICE_KEY_LOCKED": (503, "Nous cannot open the stored key."),
     "VOICE_KEY_REFUSED": (502, "Deepgram did not accept the key."),
@@ -53,6 +68,10 @@ async def _body(request: Request) -> dict:
     except (ValueError, RecursionError):
         return {}
     return obj if isinstance(obj, dict) else {}
+
+
+def _valid_voice(value: Any) -> bool:
+    return isinstance(value, str) and VOICE_ID.fullmatch(value) is not None
 
 
 def _today(row: ReadAloud) -> int:
@@ -106,6 +125,10 @@ class Voice:
 
     def _state(self, row: ReadAloud) -> JSONResponse:
         used = _today(row)
+        voices = [{"id": voice, **details} for voice, details in VOICES.items()]
+        if row.voice not in VOICES and _valid_voice(row.voice):
+            model, name, _ = row.voice.rsplit("-", 2)
+            voices.append({"id": row.voice, "name": name.capitalize(), "model": model})
         return JSONResponse(
             {
                 "provider": row.provider,
@@ -115,7 +138,7 @@ class Voice:
                 "key_stored": row.ciphertext is not None,
                 "can_store_key": self.keys.box() is not None,
                 "usable": self._usable(row),
-                "voices": [{"id": voice, "name": name} for voice, name in VOICES.items()],
+                "voices": voices,
             },
             headers=_PRIVATE,
         )
@@ -124,7 +147,7 @@ class Voice:
         change = request.method == "PATCH"
         data = await _body(request) if change else {}
         key = data.pop("key", None) if "key" in data else ...
-        if "voice" in data and (not isinstance(data["voice"], str) or data["voice"] not in VOICES):
+        if "voice" in data and not _valid_voice(data["voice"]):
             return _error("BAD_VOICE_REQUEST")
         if change and (
             not data
@@ -172,7 +195,7 @@ class Voice:
 
     async def speak(self, request: Request, recheck: Callable[[], Awaitable[None]]) -> Response:
         data = await _body(request)
-        if "voice" in data and (not isinstance(data["voice"], str) or data["voice"] not in VOICES):
+        if "voice" in data and not _valid_voice(data["voice"]):
             return _error("BAD_VOICE_REQUEST")
         voice = data.pop("voice", None)
         preview = data.get("preview") is True and set(data) == {"preview"}
@@ -269,7 +292,9 @@ class Voice:
         if isinstance(charged, Response):
             return charged
         key, selected = charged
-        params = {"model": voice or selected, "encoding": "mp3", "mip_opt_out": "true"}
+        model = voice or selected
+        address = FLUX_SPEAK if model.startswith("flux-") else SPEAK
+        params = {"model": model, "encoding": "mp3", "mip_opt_out": "true"}
         register_own_secret(key)
         try:
             # Keep a connection across playback. The pool drops idle sockets closed by the peer.
@@ -279,12 +304,18 @@ class Voice:
             client = self._client
             async with asyncio.timeout(20):
                 async with client.stream(
-                    "POST", SPEAK, params=params, headers={"Authorization": f"Token {key}"}, json={"text": words}
+                    "POST", address, params=params, headers={"Authorization": f"Token {key}"}, json={"text": words}
                 ) as upstream:
                     if upstream.status_code != 200:
                         if upstream.status_code >= 400:
                             await self._refund(len(words), day)
-                        code = {401: "VOICE_KEY_REFUSED", 403: "VOICE_KEY_REFUSED", 402: "VOICE_NO_CREDIT"}
+                        code = {
+                            400: "VOICE_UNKNOWN",
+                            404: "VOICE_UNKNOWN",
+                            401: "VOICE_KEY_REFUSED",
+                            403: "VOICE_KEY_REFUSED",
+                            402: "VOICE_NO_CREDIT",
+                        }
                         return _error(code.get(upstream.status_code, "VOICE_UNAVAILABLE"))
                     if upstream.headers.get("content-type", "").split(";")[0] != "audio/mpeg":
                         return _error("VOICE_UNAVAILABLE")
