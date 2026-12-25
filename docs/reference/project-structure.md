@@ -125,6 +125,9 @@ nous/
 │   │   ├── protocol.py         # Initiation protocol
 │   │   └── tools.py            # Identity-related tools
 │   ├── observability/          # Telemetry writers. Dashboards read these tables in full; the agent (`db_query`) reads only what `scripts/ops/db_roles.sql` section 5d lists: `tool_call_log` (redacted, capped previews and reasons, never the full result), `model_call_log` and `model_call_attempt` (never a prompt or response), and the numbers, ids and labels of `agent_turn_log` (never a message). The tool-notes review (`nous/handlers/tool_notes.py`) also reads `tool_call_log`, and `tool_note` (migration 103) is read and written by the app only
+│   │   ├── action_checks.py    # Advisory checks and private observations, with daily retention
+│   │   ├── action_check_report.py # Read-only counts and case IDs for the operator
+│   │   ├── deletions.py        # Static interpretation of deletion commands and paths
 │   │   ├── context_logger.py   # F035.4 per-turn context payload log (its context estimate lives in model_calls.py); with NOUS_MODEL_CALL_LOG_ENABLED on it keeps its in-memory ring but writes no context_log row
 │   │   ├── context_view.py     # F108: what the context endpoints read. RingContextView (the in-memory ring, as before) while NOUS_MODEL_CALL_LOG_ENABLED is off; TableContextView (model_call_log rows of the runner's own calls, as ContextLogEntry objects with a few added keys; payload and section text from the text store, else the ring) while it is on. main.py builds one and hands it to create_app
 │   │   ├── model_call_text.py  # F108: the model-call text store. split_payload (a call's system blocks, messages, tool list and response as blocks), prepare_block (base64 replaced, redacted, cut, sha256 of the body), response_from_events (a stream's response rebuilt from its events), and TextStore (store: one transaction of hash-ordered block upserts that touch, then the call's refs; load; describe: a call's blocks without their bodies, with how many calls reuse each, for the dashboard; load_one: one block's body by its ref's primary key; an LRU of prepared blocks). main.py builds it when NOUS_MODEL_CALL_LOG_ENABLED and NOUS_MODEL_CALL_TEXT_ENABLED are both on and hands it to the ModelCallRecorder, which submits each call's text after its row commits
@@ -250,7 +253,7 @@ nous/
 │       ├── chat_chart.py # F127 validates owner chat charts and makes text alternatives for Telegram and older clients
 │       ├── chat_files.py # F127 accepts, stores, serves and expires owner chat attachments (heart.chat_files, migrations 163–164)
 │       ├── chat_screens.py # F127 keeps pictures of a computer Nous uses through an external MCP server, for the owner chat
-│       ├── chat_steps.py # F127: bounded reply timeline, fixed tool labels and elapsed time (migration 162)
+│       ├── chat_steps.py # F127: bounded reply timeline, fixed tool labels, the owner's name for a connected service and elapsed time (migration 162)
 │       ├── owner_chat.py # F127: the owner's one chat shared by Telegram and the companion app (heart.chat_messages, migration 160): OwnerChat (turns, session choice, paged and waiting reads) and the five /conversation routes; format in `docs/reference/companion-chat.md`
 │       ├── owner_guard.py # Owner routes require the owner's or the proxy's secret: the check and the route wrapper (OwnerGuard), and which proof grants which capability
 │       ├── entry_gate.py # The chat routes and the inbound MCP server require the owner's or the proxy's secret (on /mcp, the owner's secret or the MCP key) under NOUS_OWNER_ENTRY_MODE (off, warn, enforce): the route and mount wrappers, the count by session class and the daily notice

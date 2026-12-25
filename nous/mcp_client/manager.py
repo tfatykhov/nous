@@ -1538,9 +1538,15 @@ class McpClientManager:
                         return closed, None
                     conn = await server.connection()  # raises ClientClosed when closed meanwhile
                     session = conn.session
+
+                    async def invoke(payload):
+                        if outcome and outcome.watch:
+                            await outcome.watch.check("deletion", outcome.watch.connected, raw_name)
+                        return await session.call_tool(raw_name, payload)
+
                     # The server's own name for the tool; the call ends with its connection.
                     if access is None:
-                        raw = await _unless_ended(conn.stop, lambda: session.call_tool(raw_name, arguments))
+                        raw = await _unless_ended(conn.stop, lambda: invoke(arguments))
                     else:
 
                         async def send_member_call():
@@ -1562,7 +1568,7 @@ class McpClientManager:
                             else:
                                 expanded = await prepare_arguments(raw_name, arguments, kept, limit)
                                 if expanded is None:
-                                    return await session.call_tool(raw_name, arguments)
+                                    return await invoke(arguments)
                             if conn.stop.is_set() or server.closed or not access.allowed() or not operation_current():
                                 raise TeamTaskError("this service is no longer granted to the member")
                             if server.config.team_artifact_max_bytes < limit:
@@ -1571,7 +1577,7 @@ class McpClientManager:
                             if receipt_digest is not None:
                                 # Once transmitted, a timeout or an unverifiable reply cannot establish what ran.
                                 outcome.uncertain = True
-                            return await session.call_tool(raw_name, expanded)
+                            return await invoke(expanded)
 
                         raw = await _unless_ended(conn.stop, send_member_call)
         except (PathRefused, TeamTaskError) as exc:

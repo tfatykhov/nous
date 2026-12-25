@@ -850,6 +850,8 @@ class BoxTools:
                     )
 
                 await authorize()
+            if outcome and outcome.watch:
+                await outcome.watch.check("deletion", outcome.watch.command, command, remote=True)
             began = True
             try:
                 if binding is not None:

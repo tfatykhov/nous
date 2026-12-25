@@ -308,7 +308,10 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   the received values using a local monotonic clock while the reply and the relevant step are running. A change in
   progress wakes a read. The clock alone does not. Only the last item can be running.
 - Show the server's `label` as text. The stable `kind` groups related tools. Adjacent successful calls of one kind
-  share a line, a total duration and a `count`. The optional `detail` is the latest redacted reason, up to 120
+  share a line, a total duration and a `count`. A step of `kind` `service` names the connected service as the owner
+  named it in Settings: “Using homeassistant”, “Used homeassistant, 3 times”. Calls to different services never share a
+  line. A tool that no service has registered, and a reply saved before the names, say “a connected service”.
+  The optional `detail` is the latest redacted reason, up to 120
   characters. Never infer a reason from a tool name or show an argument.
 - Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
   alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
@@ -525,6 +528,12 @@ neither the count nor the reports.
   The limit defaults to 30 and is clamped to 1 through 100. Each row has a positive integer `id`, a `kind`
   of `report`, `warning` or `result`, plain `source`, `title` and `preview` (up to 200 characters), and
   offset timestamps `created_at` and `read_at`. A null `read_at` means unread.
+- Rows include `group` and `needs_look`. A Check belongs to `checks`, a Goal to `goals` and all other sources
+  to `tasks`. Warnings have `needs_look: true`. On older servers, show rows without a group only under All
+  and use `kind == "warning"` when `needs_look` is absent.
+- Pass `group=checks`, `group=tasks` or `group=goals` to filter before paging. Omit the parameter for All.
+  Other values return 400 `BAD_REQUEST`. The cursor and `more` apply to that group. The unread count
+  always includes every group.
 - `GET /updates/{id}` returns the same fields plus the complete `body` string and ordered `parts`.
   Render the text, tables, code and charts with the reply renderer. Treat every string as data, never HTML.
   A fenced block labelled `chart` containing valid chart JSON uses the same validation and table fallback

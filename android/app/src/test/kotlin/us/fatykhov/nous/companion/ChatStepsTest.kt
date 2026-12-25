@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -39,6 +40,7 @@ import us.fatykhov.nous.companion.core.ChatMessage
 import us.fatykhov.nous.companion.core.Step
 import us.fatykhov.nous.companion.core.Steps
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Details
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.StepsDone
 import us.fatykhov.nous.companion.ui.StepsPanel
@@ -56,16 +58,17 @@ class ChatStepsTest {
     private var ended by mutableStateOf(false)
     private var wide by mutableStateOf(false)
     private var open by mutableStateOf(false)
+    private var shown = 0
     private fun step(label: String, seconds: Double, state: String = "done", detail: String? = null) = Step("k", label, detail, state, seconds, 1)
     private fun of(seconds: Double, vararg items: Step) = Steps(seconds, items.toList(), SystemClock.elapsedRealtime())
     private fun line() {
         rule.setContent { NousThemed(Themes.day) { Box(Modifier.size(if (wide) 640.dp else 340.dp, 400.dp)) {
-            if (ended) StepsDone(steps!!, copy = "some words", open = open) { open = !open } else Working("Nous is thinking", null, steps, writing = false, open = open) { open = !open }
+            if (ended) StepsDone(steps!!, copy = "some words", open = open, details = { open = !open }) { shown++ } else Working("Nous is thinking", null, steps, writing = false, open = open) { open = !open }
         } } }
         rule.waitForIdle()
     }
+    private val graph by lazy { AppGraph(ApplicationProvider.getApplicationContext(), FakeBox()) }
     private fun panel(high: Int = 1500) {
-        val graph = AppGraph(ApplicationProvider.getApplicationContext(), FakeBox())
         rule.setContent { NousThemed(Themes.day) { Box(Modifier.size(340.dp, high.dp)) {
             StepsPanel(graph, ChatMessage(2, "assistant", "companion", if (ended) "done" else "running", 1, null, "s", "2026-12-24T12:00:00+00:00", null, emptyList()).copy(steps = steps), null) { open = !open }
         } } }
@@ -115,15 +118,43 @@ class ChatStepsTest {
         steps = of(20.0, step("Looked in memory", 2.0), step("Used the browser", 10.0, "failed"))
         ended = true
         line()
-        rule.onNodeWithText("2 steps, 20 sec. 1 did not work.").assertExists()
-        rule.onAllNodes(hasClickAction()).assertCountEquals(2)   // "Copy" and this
+        rule.onNodeWithText("2 steps, 20 sec.").assertExists()
+        rule.onAllNodes(hasClickAction()).assertCountEquals(3)   // "Copy", this and what did not work
         rule.onNodeWithText("Details").assertHeightIsAtLeast(48.dp).assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)).performClick()
         assertTrue(open)
         rule.onNodeWithText("Details").assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse)).performClick()
         assertTrue(!open)
         silent("Looked in memory")
         later(30)
-        rule.onNodeWithText("2 steps, 20 sec. 1 did not work.").assertExists()
+        rule.onNodeWithText("2 steps, 20 sec.").assertExists()
+    }
+
+    @Test fun what_did_not_work_is_named_below_the_line_and_opens_its_step() {
+        steps = of(20.0, step("Looked in memory", 2.0), step("Used the browser", 10.0, "failed", "To find a cabin")); ended = true
+        line()
+        silent("To find a cabin")
+        val buttons = bounds("Details"); val copy = bounds("Copy")
+        rule.onNodeWithText("1 step did not work: Used the browser.").assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(1, shown); assertTrue("Details is the other button", !open)
+        steps = of(20.0, step("Looked for a saved copy of a page that has moved to another place, with many words. ".repeat(3), 10.0, "failed"))
+        rule.waitForIdle()
+        assertEquals("a long one moves nothing", listOf(buttons, copy), listOf(bounds("Details"), bounds("Copy")))
+        steps = of(20.0, step("Looked in memory", 2.0, "failed"), step("Used the browser", 10.0, "failed")); rule.waitForIdle()
+        rule.onNodeWithText("2 steps did not work.").assertExists()
+        steps = of(20.0, step("Looked in memory", 2.0)); rule.waitForIdle()
+        silent("did not work")
+    }
+
+    @Test fun the_panel_brings_the_step_into_view_that_was_asked_for_each_time() {
+        fun seen(words: String) = bounds(words).let { it.height > 0.dp && it.top >= 0.dp && it.bottom <= 400.dp }
+        steps = of(90.0, *Array(30) { step("Step $it", 1.0, if (it == 15) "failed" else "done") }); ended = true
+        graph.details = Details(2, step = steps!!.firstFailed)
+        panel(400)
+        assertTrue("it opens there", seen("Step 15. It did not work.")); assertEquals(Details(2), graph.details)
+        repeat(4) { rule.onNode(hasScrollAction()).performTouchInput { swipeDown() } }; rule.waitForIdle()
+        assertTrue("the reader may go on", seen("Step 0"))
+        rule.runOnIdle { graph.details = Details(2, step = 15) }; rule.waitForIdle()
+        assertTrue("again", seen("Step 15. It did not work."))
     }
 
     @Test fun the_panel_has_every_step_and_ends_with_the_rest_of_the_time() {
@@ -151,7 +182,7 @@ class ChatStepsTest {
 
     @Test fun new_steps_are_followed_only_from_the_end_of_the_list() {
         fun many(n: Int) = of(90.0, *Array(n) { step("Step $it", 1.0) }, step("Now $n", 3.0, "running"))
-        fun seen(words: String) = bounds(words).let { it.height > 0.dp && it.bottom <= 400.dp }
+        fun seen(words: String) = bounds(words).let { it.height > 0.dp && it.top >= 0.dp && it.bottom <= 400.dp }
         steps = many(20)
         panel(400)
         assertTrue("it opens at the first", seen("Step 0"))

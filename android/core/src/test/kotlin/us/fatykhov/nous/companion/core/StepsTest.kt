@@ -18,8 +18,19 @@ class StepsTest {
             assertEquals(case.getValue("lines").jsonArray.map { line -> line.jsonArray.map { it.jsonPrimitive.content } },
                 if (live) lines else lines + listOf(listOf("Thinking and writing", Steps.time(steps.rest))), name)
             if (live) assertEquals(case.getValue("time").jsonPrimitive.content, Steps.time(steps.seconds), name)
-            else assertEquals(case.getValue("summary").jsonPrimitive.content, steps.summary, name)
+            else {
+                assertEquals(case.getValue("summary").jsonPrimitive.content, steps.summary, name)
+                assertEquals(case["failed"]?.jsonPrimitive?.content, steps.failed, name)
+            }
         }
+    }
+
+    @Test fun a_step_that_did_not_work_is_named_by_its_label_and_several_are_counted() {
+        fun failed(vararg labels: String) = Steps(9.0, listOf(Step("k", "Thought", "To begin", "done", 1.0, 1)) + labels.map { Step("k", it, "To find a cabin", "failed", 1.0, 1) }, 0)
+        assertEquals("1 step did not work: Searched the web.", failed("Searched the web").failed); assertEquals(1, failed("x").firstFailed)
+        for (none in listOf("", "  ")) assertEquals("1 step did not work.", failed(none).failed)
+        assertEquals("2 steps did not work.", failed("a", "b").failed); assertEquals(1, failed("a", "b").firstFailed)
+        assertEquals(null, failed().failed); assertEquals(-1, failed().firstFailed)
     }
 
     @Test fun an_unknown_kind_and_state_are_a_plain_line() {

@@ -194,6 +194,7 @@ def test_the_scan_reports_known_reads(found):
         "nous/goals/seed.py::main",
         "nous/handlers/chat_repair.py::_run",
         "nous/mcp_client/seed.py::main",
+        "nous/observability/action_check_report.py::main",
         "nous/observability/task_score_job.py::_run",
         "nous/telegram_bot.py::main",
     }

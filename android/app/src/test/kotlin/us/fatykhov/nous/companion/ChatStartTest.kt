@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -219,7 +220,7 @@ class ChatStartTest {
     @Test fun removing_warns_about_what_is_not_sent_only_while_there_is_some() {
         graph(); show(Route.Settings)
         val warning = rule.onNodeWithText("What you have not sent is deleted.", substring = true)
-        rule.onNodeWithText("Remove this device").performClick()
+        rule.onNodeWithText("Remove this device").performScrollTo().performClick()
         rule.onNodeWithText("Cards and chat stop here", substring = true).assertExists()
         warning.assertDoesNotExist()
         rule.runOnIdle { graph.chat.draft = "  " }

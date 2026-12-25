@@ -157,7 +157,7 @@ class ConnectScreensTest {
 
     private fun remove() {
         button("Settings").performClick()
-        button("Remove this device").performClick()
+        button("Remove this device").performScrollTo().performClick()
         button("Remove").performClick()
         waitForText("Connect this device")
     }
@@ -326,7 +326,7 @@ class ConnectScreensTest {
         val release = CountDownLatch(1)
         answer = { if (it == "/a2ui/devices/unpair") release.await(5, TimeUnit.SECONDS); null }
         graph(base, paired = true); route = Route.Settings; show()
-        button("Remove this device").performClick()
+        button("Remove this device").performScrollTo().performClick()
         button("Remove").performClick()
         waitFor { graph.credential.pairedFor(base) == null || seen.any { it.url.encodedPath == "/a2ui/devices/unpair" } }
         rule.runOnIdle { graph.credential.clear() }   // Settings now offers to pair
@@ -342,7 +342,8 @@ class ConnectScreensTest {
         answer = { if (it == "/a2ui/devices/unpair") json(500, "") else null }
         graph(base, paired = true); show()
         button("Settings").performClick()
-        button("Remove this device").performClick()
+        assertTrue("the last on the page", bounds("Remove this device").top > rule.onNodeWithText("Version", substring = true).getUnclippedBoundsInRoot().bottom)
+        button("Remove this device").performScrollTo().performClick()
         heading("Remove this device from Nous?").assertExists()
         button("Keep it").performClick()
         rule.onNodeWithText("Remove this device from Nous?").assertDoesNotExist()

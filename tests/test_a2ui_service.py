@@ -1605,7 +1605,7 @@ async def test_live_card_step_is_only_for_the_running_tool(service, no_lag, db, 
         await frames.aclose()
 
 
-async def test_live_steps_coalesce_per_task_and_contain_only_chat_words(service):
+async def test_live_steps_coalesce_per_task_and_never_repeat_an_unknown_name(service):
     from nous.api.chat_steps import card_step
 
     q = service.subscribe()

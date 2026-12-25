@@ -316,6 +316,7 @@ class Dispatched(NamedTuple):
     ledger_entry_id: UUID | None
     images: list[dict] | None = None  # the image blocks of the call's result (``CallOutcome.images``)
     usage: dict[str, int] | None = None  # a model call the tool made itself (``CallOutcome.usage``)
+    watch: Any = None
 
 
 class SingleCall(NamedTuple):
@@ -813,6 +814,7 @@ class AgentRunner:
         ledger_entry_id: UUID | None,
         session_id: str | None,
         started_at: datetime | None,
+        watch: Any = None,
     ) -> None:
         """F108: hand one tool call to the recorder. ``result_text`` is the call's text as its ``ToolResult``
         keeps it: the result preview of a call that worked, the error text of one that did not. Never raises:
@@ -849,7 +851,8 @@ class AgentRunner:
                     duration_ms=duration_ms,
                     started_at=started_at,
                     ledger_entry_id=ledger_entry_id,
-                )
+                ),
+                **({"watch": watch} if watch and watch.note else {}),
             )
         except Exception as exc:  # noqa: BLE001 -- recording must not change a turn
             # The type only: an exception message can echo the call's arguments.
@@ -4694,6 +4697,7 @@ class AgentRunner:
                                 refused_by="action_gate" if gated else None,
                                 duration_ms=duration_ms,
                                 ledger_entry_id=None if gated else entry_id,
+                                watch=None if gated else outcome.watch,
                                 session_id=session_id,
                                 started_at=call_started,
                             )
@@ -5100,6 +5104,7 @@ class AgentRunner:
             else:
                 keyed = send_key is not None
                 if goal_lifted:  # F115: past every check that could still refuse it
+                    outcome.goal_granted = True
                     self._goal_note_use(ctx, tool_name)
                     if ctx.team_task is not None and tool_name in (ctx.worker_tools or ()):
                         outcome.resource_link_tool = tool_name
@@ -5211,7 +5216,8 @@ class AgentRunner:
                 # Held until an orphaned worker thread finishes.
                 release_write_path_lock_after(_write_lock2, outcome.write_worker)
         return Dispatched(
-            result_text, is_error, suppressed, send_key, entry_id, None if is_error else outcome.images, outcome.usage
+            result_text, is_error, suppressed, send_key, entry_id, None if is_error else outcome.images, outcome.usage,
+            outcome.watch,
         )
 
     async def execute_single_call(self, ctx: ExecutionContext, tool_name: str, tool_input: dict) -> SingleCall:
@@ -5336,6 +5342,7 @@ class AgentRunner:
                 refused_by=None,
                 duration_ms=int((time.monotonic() - start_time) * 1000),
                 ledger_entry_id=dispatched.ledger_entry_id,
+                watch=dispatched.watch,
                 session_id=ctx.session_id,
                 started_at=call_started,
             )
@@ -6217,6 +6224,7 @@ class AgentRunner:
                             else:
                                 logger.debug("F026 gate: %s would block (%s)", tool_name, gate_result.reason)
 
+                    watch = None
                     if not gated:
                         start_time = time.monotonic()
                         suppressed: Suppressed | None = None  # harness 2b: set by _open_for_call
@@ -6255,6 +6263,7 @@ class AgentRunner:
                                 **({"received": received} if received.changed else {}),
                             )
                             result_text, is_error = dispatched.text, dispatched.is_error
+                            watch = dispatched.watch
                             call_images = dispatched.images
                             if dispatched.usage:  # read_file's question: its model call counts toward the run
                                 total_usage["input_tokens"] += billed_input(dispatched.usage)
@@ -6368,6 +6377,7 @@ class AgentRunner:
                             refused_by="action_gate" if gated else None,
                             duration_ms=duration_ms,
                             ledger_entry_id=None if gated else ledger_entry_id,
+                            watch=watch,
                             session_id=session_id,
                             started_at=call_started,
                         )

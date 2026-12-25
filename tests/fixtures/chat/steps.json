@@ -10,7 +10,8 @@
         {"kind":"card","label":"Built a card","detail":"To compare the options","state":"done","seconds":15,"count":1}
       ]
     },
-    "summary": "4 steps, 1 min 44 sec. 1 did not work.",
+    "summary": "4 steps, 1 min 44 sec.",
+    "failed": "1 step did not work: Searched the web.",
     "lines": [
       ["Thought","12 sec"],
       ["Searched the web, 4 times","16 sec"],

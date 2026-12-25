@@ -60,7 +60,7 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
         Column(Modifier.fillMaxSize()) {
             TopBar("Settings", graph.store.connection, graph.engine.refused)
             Page {
-                ThisPhone(graph, onDisconnect)
+                ThisPhone(graph)
                 MayDo(graph)
                 Notifications(graph)
                 if (roomFor() == WindowLayout.TWO_PANES) SideBySide(graph)
@@ -76,6 +76,7 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
                     "Version " + graph.appContext.appVersion(),
                     style = NousType.small, color = LocalNousTheme.current.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
                 )
+                RemoveThisDevice(graph, onDisconnect)
             }
         }
     }
@@ -86,20 +87,25 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
 private fun largeText() = LocalDensity.current.fontScale >= 1.5f
 
 @Composable
-private fun ThisPhone(graph: AppGraph, onDisconnect: () -> Unit) {
-    val t = LocalNousTheme.current
-    val work = graph.pairing.state
-    var asking by remember { mutableStateOf(false) }
-    val unsent = rememberShown(graph) { graph.chat.run { draft.isNotBlank() || entries.any { !it.accepted } } }
+private fun ThisPhone(graph: AppGraph) {
     GroupHeading("This device")
-    NousCard(padding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp), gap = 0.dp) {
+    NousCard(padding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), gap = 0.dp) {
         ValueRow("Name", rememberPaired(graph)?.name ?: graph.settings.deviceName)
         Hairline()
         ValueRow("Address of Nous", graph.settings.baseUrl.removePrefix("https://"))
-        Hairline(Modifier.padding(bottom = 12.dp))
-        if (graph.needsHttps()) Text(NEEDS_HTTPS, style = NousType.small, color = t.crit, modifier = Modifier.padding(bottom = 12.dp))
-        NousButton(onClick = { asking = true }, modifier = if (largeText()) Modifier.fillMaxWidth() else Modifier, enabled = !work.busy, kind = ButtonKind.Danger, busy = work.running == PairingActions.Op.DISCONNECT) {
-            Text(if (work.running == PairingActions.Op.DISCONNECT) "Removing…" else "Remove this device")
+        if (graph.needsHttps()) { Hairline(); Text(NEEDS_HTTPS, style = NousType.small, color = LocalNousTheme.current.crit, modifier = Modifier.padding(vertical = 12.dp)) }
+    }
+}
+
+/** The last thing on the page, and quiet: red words without a fill. */
+@Composable
+private fun RemoveThisDevice(graph: AppGraph, onDisconnect: () -> Unit) {
+    val work = graph.pairing.state
+    var asking by remember { mutableStateOf(false) }
+    val unsent = rememberShown(graph) { graph.chat.run { draft.isNotBlank() || entries.any { !it.accepted } } }
+    NousCard(Modifier.padding(top = 12.dp), padding = PaddingValues(4.dp), gap = 0.dp) {
+        NousButton(onClick = { asking = true }, modifier = Modifier.fillMaxWidth(), enabled = !work.busy, kind = ButtonKind.Borderless, busy = work.running == PairingActions.Op.DISCONNECT) {
+            Text(if (work.running == PairingActions.Op.DISCONNECT) "Removing…" else "Remove this device", color = LocalNousTheme.current.crit)
         }
     }
     // The work is on the app's scope and after any pairing still running (PairingActions). The push
@@ -197,7 +203,7 @@ private fun SideBySide(graph: AppGraph) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text("Chat and cards side by side", style = NousType.row, color = t.text)
-                Text("Off: one at a time, chosen on the left.", style = NousType.small, color = t.muted)
+                Text("The chat stays at the left and cards open beside it.", style = NousType.small, color = t.muted)
             }
             Switch(on, onCheckedChange = null)
         }

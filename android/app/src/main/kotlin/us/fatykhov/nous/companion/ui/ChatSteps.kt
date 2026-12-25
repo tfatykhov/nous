@@ -3,6 +3,7 @@ package us.fatykhov.nous.companion.ui
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,8 +25,11 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +41,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
@@ -105,9 +111,12 @@ internal fun Working(words: String, asked: Long?, steps: Steps?, writing: Boolea
 /** From the sign to the words. */
 private val BESIDE = 12.dp
 
-/** The one line of a reply that has ended. "Copy" stands in it for [copy], before "Details". */
+/**
+ * The one line of a reply that has ended. "Copy" stands in it for [copy], before "Details". What did not work has a line of its own below,
+ * so that its length moves nothing; a press on it [show]s that step.
+ */
 @Composable
-internal fun StepsDone(steps: Steps, sign: SignPlace? = null, copy: String? = null, open: Boolean = false, details: () -> Unit = {}) =
+internal fun StepsDone(steps: Steps, sign: SignPlace? = null, copy: String? = null, open: Boolean = false, details: () -> Unit = {}, show: () -> Unit = {}) = Column {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
         // As high as the buttons also without them beside it: the sign keeps its place when those go below.
         Row(Modifier.heightIn(min = Dimens.touch), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -120,6 +129,13 @@ internal fun StepsDone(steps: Steps, sign: SignPlace? = null, copy: String? = nu
             DetailsButton(open, Modifier, details)
         }
     }
+    steps.failed?.let { words ->
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Dimens.tile)).clickable(onClickLabel = "show the step", role = Role.Button, onClick = show).heightIn(min = Dimens.touch).padding(vertical = 8.dp),
+            Alignment.CenterStart,
+        ) { Text(words, style = NousType.small, color = LocalNousTheme.current.crit) }
+    }
+}
 
 @Composable
 internal fun DetailsButton(open: Boolean, modifier: Modifier, onClick: () -> Unit) =
@@ -149,6 +165,20 @@ internal fun StepsPanel(graph: AppGraph, reply: ChatMessage, live: LiveView?, cl
     }
 }
 
+/** Brings the step into view that was asked for. Then it is done, so that the same one can be asked for again. */
+@Composable
+private fun rememberAskedStep(reply: ChatMessage, graph: AppGraph): Pair<Int?, BringIntoViewRequester> {
+    val view = remember { BringIntoViewRequester() }
+    val asked = rememberShown(graph, reply.id) { graph.details?.takeIf { it.reply == reply.id }?.step }
+    LaunchedEffect(asked) {
+        if (asked == null) return@LaunchedEffect
+        withFrameNanos { }   // its place is known after the first drawing
+        view.bringIntoView()
+        graph.details?.let { if (it.reply == reply.id) graph.details = it.copy(step = null) }
+    }
+    return asked to view
+}
+
 /** The [StepsPanel] over the chat: the whole screen of a phone, at the right of a wider window. */
 @Composable
 internal fun StepsSheet(close: () -> Unit, content: @Composable () -> Unit) {
@@ -174,14 +204,15 @@ private fun StepsList(reply: ChatMessage, graph: AppGraph) {
     val since = if (reply.running) rememberSince(steps) else null
     fun spent(step: Step) = step.seconds + if (step.running && since != null) since() else 0.0
     val longest = { maxOf(if (reply.running) 0.0 else steps.rest, steps.items.maxOf(::spent)) }
-    for (step in steps.items) Column {
+    val (asked, view) = rememberAskedStep(reply, graph)
+    steps.items.forEachIndexed { i, step -> Column(if (i == asked) Modifier.bringIntoViewRequester(view) else Modifier) {
         when {
             step.running -> Timed(step.words, NousType.rowValue, t.text, t.accent, longest, step.detail?.takeIf { it.isNotBlank() }) { spent(step) }
             step.state == "failed" -> Timed(step.words, NousType.row, t.crit, t.crit, longest) { step.seconds }
             else -> Timed(step.words, NousType.row, t.muted, t.mark, longest) { step.seconds }
         }
         if (!step.running) SeenButton(step, graph, Modifier.offset(x = (-12).dp))
-    }
+    } }
     if (!reply.running) Timed("Thinking and writing", NousType.row, t.muted, t.field, longest) { steps.rest }
 }
 

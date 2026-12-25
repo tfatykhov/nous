@@ -20,6 +20,7 @@ import androidx.compose.ui.test.WindowSize
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -313,6 +314,19 @@ class LiveViewTest {
         wait("the steps of the first reply, and the picture in the chat") { there("What Nous did") && there("Read the list") && there("What Nous sees now") }
         rule.onAllNodesWithText("Details")[0].performClick()
         wait("the picture beside the chat again") { besideTheChat() && !there("What Nous did") }
+    }
+
+    @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun the_line_of_what_did_not_work_opens_the_panel_at_that_step_each_time() {
+        says((1..30).joinToString(",") { step("read", if (it == 25) "failed" else "done") }, ends = "done")
+        start(Route.Inbox)
+        fun failed() = rule.onNodeWithText("It did not work.", substring = true)
+        fun line() = rule.onNodeWithText("1 step did not work:", substring = true).performClick()
+        wait("the reply") { there("Details") }
+        line(); wait("the panel") { there("What Nous did") }
+        rule.waitForIdle(); failed().assertIsDisplayed()
+        rule.onAllNodesWithText("Using it")[0].performScrollTo(); rule.waitForIdle(); failed().assertIsNotDisplayed()
+        line(); rule.waitForIdle()
+        assertTrue("it stays open", there("What Nous did")); failed().assertIsDisplayed()
     }
 
     /** Another question is asked, and its reply has no steps yet or the first one. */
