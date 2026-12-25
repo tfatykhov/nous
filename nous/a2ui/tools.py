@@ -12,14 +12,19 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 from typing import Any
 
 from nous.api.tools import ToolDispatcher, _tool_error
 from nous.brain import continuation
 
 from .builders import TEMPLATES
-from .compose import _is_nonempty
+from .compose import (
+    _AGENT_ACTION_INSTRUCTION_MAX,
+    _AGENT_ACTION_LABEL_MAX,
+    _AGENT_ACTIONS_MAX,
+    _is_nonempty,
+    _normalize_agent_actions,
+)
 from .dsl import SurfaceValidationError
 from .service import FallbackOverwriteRefused
 
@@ -251,45 +256,6 @@ def _compose_schema_for(composer: Any) -> dict:
         # write a script the server will reject is worse than silence.
         props["params"]["description"] = "Fetcher params (e.g. {q}, {dag_id}, {days})."
     return schema
-
-
-_AGENT_ACTIONS_MAX = 4
-_AGENT_ACTION_LABEL_MAX = 40
-_AGENT_ACTION_INSTRUCTION_MAX = 500
-_AGENT_ACTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
-
-
-def _normalize_agent_actions(raw: Any) -> list[dict] | str:
-    """Validate + normalize compose_surface's agent_actions. Returns the
-    clean list or an error STRING (caller input error, like data_sources).
-
-    Caps are load-bearing, not cosmetic: the instruction is stored and
-    replayed into a future agent turn with nobody in the loop, so it is
-    bounded at declaration time — the only moment the agent is deliberate
-    about it."""
-    if not isinstance(raw, list):
-        return "agent_actions must be an array of {id, label, instruction}"
-    if len(raw) > _AGENT_ACTIONS_MAX:
-        return f"agent_actions: at most {_AGENT_ACTIONS_MAX} actions"
-    out: list[dict] = []
-    seen: set[str] = set()
-    for i, item in enumerate(raw):
-        if not isinstance(item, dict):
-            return f"agent_actions[{i}] must be an object"
-        action_id = str(item.get("id") or "").strip()
-        label = str(item.get("label") or "").strip()
-        instruction = str(item.get("instruction") or "").strip()
-        if not _AGENT_ACTION_ID_RE.match(action_id):
-            return f"agent_actions[{i}].id must be a slug ([a-z0-9][a-z0-9_-]{{0,39}})"
-        if action_id in seen:
-            return f"agent_actions: duplicate id {action_id!r}"
-        seen.add(action_id)
-        if not label or len(label) > _AGENT_ACTION_LABEL_MAX:
-            return f"agent_actions[{i}].label required, max {_AGENT_ACTION_LABEL_MAX} chars"
-        if not instruction or len(instruction) > _AGENT_ACTION_INSTRUCTION_MAX:
-            return f"agent_actions[{i}].instruction required, max {_AGENT_ACTION_INSTRUCTION_MAX} chars"
-        out.append({"id": action_id, "label": label, "instruction": instruction})
-    return out
 
 
 def _intent_slug(intent: str) -> str:
@@ -920,4 +886,8 @@ def register_a2ui_tools(
             ],
         }
 
+    async def publish_app(app: dict, *, origin: str, session_id: str | None) -> dict:
+        return await composer.publish_app(app, surface_service, origin=origin, session_id=session_id)
+
+    dispatcher.publish_app = publish_app
     dispatcher.register("compose_surface", compose_surface, _compose_schema_for(composer))

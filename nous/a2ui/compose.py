@@ -33,12 +33,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, ValidationError
+
 from nous.handlers import call_background_llm
 
 from .catalog_summary import catalog_property_summary
 from .dsl import BuiltSurface, SurfaceValidationError
-from .grammar import _children_of, lint_micro_app
-from .sources import SourceRegistry, UnknownSourceError, is_series
+from .grammar import _children_of, caps_for, lint_micro_app
+from .sources import BusyRecords, SourceRegistry, UnknownSourceError, is_series
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +292,82 @@ Respond with ONLY a JSON object (no prose, no code fence) shaped:
 """
 
 
+_AGENT_ACTIONS_MAX = 4
+_AGENT_ACTION_LABEL_MAX = 40
+_AGENT_ACTION_INSTRUCTION_MAX = 500
+_AGENT_ACTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+
+def _normalize_agent_actions(raw: Any) -> list[dict] | str:
+    """Validate + normalize compose_surface's agent_actions. Returns the
+    clean list or an error STRING (caller input error, like data_sources).
+
+    Caps are load-bearing, not cosmetic: the instruction is stored and
+    replayed into a future agent turn with nobody in the loop, so it is
+    bounded at declaration time — the only moment the agent is deliberate
+    about it."""
+    if not isinstance(raw, list):
+        return "agent_actions must be an array of {id, label, instruction}"
+    if len(raw) > _AGENT_ACTIONS_MAX:
+        return f"agent_actions: at most {_AGENT_ACTIONS_MAX} actions"
+    out: list[dict] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            return f"agent_actions[{i}] must be an object"
+        action_id = str(item.get("id") or "").strip()
+        label = str(item.get("label") or "").strip()
+        instruction = str(item.get("instruction") or "").strip()
+        if not _AGENT_ACTION_ID_RE.match(action_id):
+            return f"agent_actions[{i}].id must be a slug ([a-z0-9][a-z0-9_-]{{0,39}})"
+        if action_id in seen:
+            return f"agent_actions[{i}].id is a duplicate"
+        seen.add(action_id)
+        if not label or len(label) > _AGENT_ACTION_LABEL_MAX:
+            return f"agent_actions[{i}].label required, max {_AGENT_ACTION_LABEL_MAX} chars"
+        if not instruction or len(instruction) > _AGENT_ACTION_INSTRUCTION_MAX:
+            return f"agent_actions[{i}].instruction required, max {_AGENT_ACTION_INSTRUCTION_MAX} chars"
+        out.append({"id": action_id, "label": label, "instruction": instruction})
+    return out
+
+
+def _source_status(data: dict) -> tuple[dict, dict, dict]:
+    """An empty source, a wholly erased value and a shortened list need different handling."""
+    empty, erased, trimmed = {}, {}, {}
+    for key, value in data.items():
+        if isinstance(value, BusyRecords):
+            empty[key] = "script slots already in use"
+        elif isinstance(value, list):
+            if not value:
+                empty[key] = "empty records"
+            for row in value:
+                if isinstance(row, dict) and row.get("_truncated"):
+                    trimmed[key] = row.get("omitted") or "tail"
+        elif isinstance(value, dict) and value.get("_truncated"):
+            erased[key] = value.get("reason") or "truncation marker"
+        elif is_series(value) and not value.get("points"):
+            empty[key] = str((value.get("meta") or {}).get("reason") or "empty series")
+    return empty, erased, trimmed
+
+
+class _AuthoredApp(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    title: str
+    components: list[dict]
+    dedup_key: str
+    archetype: str | None = None
+    theme: str | None = None
+    data_model: dict | None = None
+    refine_options: Any = None  # ignored, a model rewrite would replace the authored tree
+    intent: str | None = None
+    update_hint: str | None = None
+    data_sources: list[dict] = []
+    agent_actions: list[dict] = []
+    notify: bool = False
+    dry_run: bool = False
+
+
 @dataclass
 class ComposedApp:
     built: BuiltSurface
@@ -367,14 +445,46 @@ class SurfaceComposer:
                 errors[:3],
             )
             return self._fallback(
-                intent, composed_at, data_sources, source_data, origin, priority,
+                intent,
+                composed_at,
+                data_sources,
+                source_data,
+                origin,
+                priority,
                 agent_actions=agent_actions,
             )
 
+        built = self._build(
+            parsed,
+            source_data,
+            composed_at,
+            data_sources,
+            agent_actions,
+            intent=intent,
+            archetype=archetype,
+            origin=origin,
+            priority=priority,
+        )
+        return ComposedApp(built=built, app_spec=built.app_spec, fallback=False, repairs=repairs)
+
+    def _build(
+        self,
+        parsed: dict,
+        source_data: dict,
+        composed_at: str,
+        data_sources: list[dict],
+        agent_actions: list[dict],
+        *,
+        intent: str,
+        archetype: str | None,
+        origin: str,
+        priority: int,
+        authored: bool = False,
+    ) -> BuiltSurface:
         data_model = self._merge_data_model(parsed, source_data, composed_at)
-        provenance = {
-            key: "model" for key in (parsed.get("dataModel") or {}) if key not in source_data
-        }
+        provenance = (
+            {} if authored else {key: "model" for key in (parsed.get("dataModel") or {}) if key not in source_data}
+        )
         refine_options = _clean_refine_options(parsed.get("refine_options"))
         built = BuiltSurface(
             kind="micro_app",
@@ -386,8 +496,10 @@ class SurfaceComposer:
             # LLM cannot widen it (push_built's fail-closed guard holds).
             allowed_actions=["app.close"] + (["app.act"] if agent_actions else []),
             components=self._with_footer_options(
-                parsed["components"], refine_options,
-                has_sources=bool(data_sources), agent_actions=agent_actions,
+                parsed["components"],
+                refine_options,
+                has_sources=authored or bool(data_sources),
+                agent_actions=agent_actions,
             ),
             data_model=data_model,
             expires_in=None,
@@ -402,7 +514,7 @@ class SurfaceComposer:
             # Validated against _THEMES in _validate. The default, nous-default,
             # is the paper look since the dashboard redesign (PR 6); the old
             # violet-on-dark default stays pickable as nous-dark (F093 §3.1).
-            "theme": str(parsed.get("theme") or _DEFAULT_THEME),
+            "theme": str(parsed.get("theme") or ("default" if authored else _DEFAULT_THEME)),
         }
         if agent_actions:
             # Full records incl. instruction live here (server truth for
@@ -410,7 +522,132 @@ class SurfaceComposer:
             # {id, label}.
             app_spec["agent_actions"] = agent_actions
         built.app_spec = app_spec
-        return ComposedApp(built=built, app_spec=app_spec, fallback=False, repairs=repairs)
+        return built
+
+    async def publish_app(self, app: dict, service: Any, *, origin: str, session_id: str | None) -> dict:
+        """Publish a script's finished tree, with no model, repair cycle or fallback."""
+        if not self._settings.a2ui_enabled or not self._settings.a2ui_compose_enabled:
+            return {"published": False, "error": "compose_surface is disabled"}
+        try:
+            card = _AuthoredApp.model_validate(app)
+        except ValidationError as exc:
+            fields = {str(e["loc"][0]) for e in exc.errors(include_input=False) if e["loc"]}
+            names = sorted(fields.intersection(_AuthoredApp.model_fields))
+            return {"published": False, "error": "invalid or missing fields: " + (", ".join(names) or "app")}
+        for field in ("dedup_key", "title"):
+            if not getattr(card, field).strip():
+                return {"published": False, "error": f"{field} is required"}
+        if card.theme is not None and card.theme not in _THEMES:
+            return {"published": False, "error": "invalid theme"}
+        limits = caps_for(card.archetype)
+        if len(card.components) > limits[0]:
+            return {"published": False, "error": f"components allows at most {limits[0]} entries"}
+        # SourceRegistry enforces the same time, row and payload budgets as a refresh.
+        # Also cap fan-out before a script can schedule many tiny fetches.
+        if len(card.data_sources) > limits[0]:
+            return {"published": False, "error": f"data_sources allows at most {limits[0]} entries"}
+        keys = set()
+        for i, decl in enumerate(card.data_sources):
+            key = decl.get("key")
+            if (
+                not isinstance(key, str)
+                or not key.strip()
+                or key == _META_KEY
+                or key in keys
+                or not isinstance(decl.get("source"), str)
+                or not isinstance(decl.get("params", {}), dict)
+            ):
+                return {"published": False, "error": f"invalid data_sources[{i}].key, source or params"}
+            keys.add(key)
+        if card.agent_actions and not getattr(self._settings, "a2ui_agent_actions_enabled", False):
+            return {"published": False, "error": "agent_actions are disabled"}
+        actions = _normalize_agent_actions(card.agent_actions)
+        if isinstance(actions, str):
+            return {"published": False, "error": actions}
+
+        started = time.monotonic()
+        for attempt in range(1, 4):
+            try:
+                data = await self._sources.resolve(card.data_sources, for_compose=False)
+            except Exception:
+                return {"published": False, "error": "could not resolve data_sources, check source and params"}
+            empty, erased, trimmed = _source_status(data)
+            busy = [k for k, reason in empty.items() if "slots already in use" in reason or "cannot reserve" in reason]
+            if not busy or attempt == 3:
+                break
+            await asyncio.sleep(6)
+        elapsed = round(time.monotonic() - started, 2)
+        parsed = {
+            "title": card.title,
+            "archetype": card.archetype,
+            "theme": card.theme,
+            "components": card.components,
+            "dataModel": card.data_model or {},
+        }
+        try:
+            lint = lint_micro_app(card.components, archetype=card.archetype)
+            errors = self._validate(parsed, data)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return {"published": False, "error": "invalid components or data_model"}
+        # The script needs the rule it broke to repair its card. A schema error can quote a whole value, so it is cut.
+        report = {
+            "published": False,
+            "dedup_key": card.dedup_key,
+            "components": len(card.components),
+            "caps": f"{limits[0]}/{limits[1]}",
+            "sections": sum(c.get("component") == "Section" for c in card.components),
+            "sources": len(card.data_sources),
+            "agent_actions": [a["id"] for a in actions],
+            "source_keys": sorted(data),
+            "resolve_seconds": elapsed,
+            "resolve_attempts": attempt,
+            "lint": [str(e)[:300] for e in lint[:10]],
+            "validate": [str(e)[:300] for e in errors[:10]],
+            "empty_sources": empty or None,
+            "truncated_tails": trimmed or None,
+            "erased_sources": erased or None,
+            "payload_chars": sum(len(json.dumps(x, default=str)) for x in data.values()),
+        }
+        if busy:
+            return {**report, "error": f"script-slot contention in {len(busy)} source(s) after {attempt} attempts"}
+        if erased:
+            return {**report, "error": "data_sources exceeded the payload budget and would render blank"}
+        if lint or errors:
+            return report
+        if card.dry_run:
+            return {**report, "dry_run": True}
+
+        built = self._build(
+            parsed,
+            data,
+            datetime.now(UTC).isoformat(timespec="seconds"),
+            card.data_sources,
+            actions,
+            intent=card.intent or card.title,
+            archetype=card.archetype,
+            origin=origin,
+            priority=0,
+            authored=True,
+        )
+        if card.update_hint:
+            built.app_spec["update_hint"] = card.update_hint[:300]
+        payload_bytes = len(json.dumps({"c": built.components, "d": built.data_model}, default=str))
+        # A source may have handled cancellation itself. Never start a push after the caller stopped.
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
+        try:
+            sid = await service.push_built(built, dedup_key=card.dedup_key, session_id=session_id, notify=card.notify)
+        except PermissionError:
+            return {**report, "error": "surface blocked by session or censor"}
+        except Exception:
+            return {**report, "error": "could not publish app, check dedup_key and payload"}
+        return {
+            **report,
+            "published": True,
+            "surface_id": sid,
+            "data_model_keys": sorted(built.data_model),
+            "payload_bytes": payload_bytes,
+        }
 
     # ------------------------------------------------------------------ refresh
 

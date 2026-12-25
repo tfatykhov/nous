@@ -99,6 +99,8 @@ class CallOutcome:
     goal_granted: bool = False
     # Only a runner-authorized web_fetch for an owner chat preview receives this callback.
     picture: Callable[[str], Awaitable[bool]] | None = None
+    # Only run_python gets a publisher bound to this turn's compose_surface permission.
+    publish_app: Callable[[dict], Awaitable[dict]] | None = None
 
 
 @dataclass(frozen=True)

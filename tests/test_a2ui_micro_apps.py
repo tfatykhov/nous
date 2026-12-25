@@ -1969,3 +1969,216 @@ def test_build_prompt_warns_against_nested_bindings_in_table_rows(composer: Surf
     for name in ("KeyValueTable", "DataTable"):
         lines = [ln for ln in prompt.splitlines() if ln.startswith(f"- {name}: ")]
         assert any("inside a literal" in ln and "raw JSON" in ln for ln in lines)
+
+
+# Authored cards travel through the actual script pipes, including a second process for the data source.
+@pytest.fixture
+def authored():
+    return {
+        "title": "Workshop",
+        "dedup_key": "app:workshop",
+        "components": [
+            {"id": "root", "component": "Column", "children": ["header", "sec", "footer"]},
+            {"id": "header", "component": "AppHeader", "title": "Tools", "composedAt": {"path": "/meta/composedAt"}},
+            {"id": "sec", "component": "Section", "title": "Stock", "child": "items"},
+            {"id": "items", "component": "KeyValueTable", "rows": {"path": "/stock"}},
+            {"id": "footer", "component": "AppFooter"},
+        ],
+        "data_sources": [
+            {
+                "key": "stock",
+                "source": "agent_script",
+                "params": {
+                    "code": "result = [{'key': 'pens', 'value': '3'}]",
+                },
+            }
+        ],
+        "update_hint": "Rebuild the inventory",
+        "agent_actions": [{"id": "order", "label": " Order ", "instruction": "Ask about supplies"}],
+        "refine_options": [{"id": "ignored", "label": "Ignored"}],
+    }
+
+
+@pytest.fixture
+def run_card(a2ui_settings, service, tmp_path):
+    from nous.a2ui.sources import build_default_registry
+    from nous.a2ui.tools import register_a2ui_tools
+    from nous.api.execution_context import ExecutionContext
+    from nous.api.runner import AgentRunner
+    from nous.api.tools import ToolDispatcher, create_programmatic_tools, register_programmatic_tools
+
+    settings = a2ui_settings.model_copy(
+        update={
+            "workspace_dir": str(tmp_path),
+            "a2ui_agent_actions_enabled": True,
+            "programmatic_tools_enabled": True,
+            "programmatic_tools_max_concurrent": 4,
+            "tool_offered_set_enforcement_mode": "enforce",
+        }
+    )
+    service._settings = settings
+    dispatcher = ToolDispatcher()
+    runner = AgentRunner(None, None, None, settings)
+    runner.set_dispatcher(dispatcher)
+    register_programmatic_tools(dispatcher, None, None, settings)
+    source = create_programmatic_tools(None, None, settings)["run_script_structured"]
+    registry = build_default_registry(run_script=source, settings=settings)
+    register_a2ui_tools(dispatcher, service, composer=SurfaceComposer(None, settings, registry))
+
+    async def run(app, *, kind="scheduled", code=None, offered=True, timeout=False):
+        ctx = ExecutionContext(kind=kind, session_id="workshop")
+        dispatched = await runner._dispatch_with_ledger(
+            ctx,
+            "run_python",
+            {"code": code or f"result = json.dumps(publish_app({app!r}))"},
+            session_id=ctx.session_id,
+            ledger=None,
+            keys_this_turn=set(),
+            dag_node_id=None,
+            turn_number=1,
+            is_background=ctx.is_background,
+            offered_names=frozenset({"run_python", "compose_surface"} if offered else {"run_python"}),
+        )
+        if timeout:
+            assert dispatched.is_error and "timed out" in dispatched.text
+            return
+        assert not dispatched.is_error, dispatched.text
+        return json.loads(dispatched.text)
+
+    return run, registry, settings
+
+
+async def test_script_publishes_and_replaces_a_card_from_a_module(run_card, authored, tmp_path, db):
+    run, _, _ = run_card
+    folder = tmp_path / "helpers"
+    folder.mkdir()
+    (folder / "inventory.py").write_text(
+        "from nous_tools import publish_app\ndef build(app): return publish_app(app)\n"
+    )
+    code = (
+        f"import sys\nsys.path.insert(0, {str(folder)!r})\nimport inventory\n"
+        f"result = json.dumps(inventory.build({authored!r}))"
+    )
+    first = await run(authored, code=code)
+    assert first["published"] and "app" not in first and first["agent_actions"] == ["order"]
+    row = await _surface_row(db, first["surface_id"])
+    assert row.origin == "agent" and row.session_id == "workshop"
+    assert row.data_model["stock"][0]["value"] == "3"
+    assert row.app_spec["update_hint"] == authored["update_hint"] and row.app_spec["refine_options"] == []
+    assert row.app_spec["data_sources"] == authored["data_sources"]
+    assert row.app_spec["agent_actions"][0]["instruction"] == "Ask about supplies"
+    assert row.components[-1]["agentActions"] == [{"id": "order", "label": "Order"}]
+    assert row.components[-1]["showRefresh"] is True
+    second = await run({**authored, "title": "Restocked"}, kind="interactive")
+    assert second["surface_id"] == first["surface_id"]
+    row = await _surface_row(db, first["surface_id"])
+    assert row.title == "Restocked" and row.origin == "chat"
+
+
+async def test_script_dry_run_and_lint_never_push(run_card, authored, service, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    run, _, _ = run_card
+    push = AsyncMock()
+    monkeypatch.setattr(service, "push_built", push)
+    assert (await run({**authored, "dry_run": True}))["dry_run"]
+    authored["components"][0]["children"].reverse()
+    report = await run(authored)
+    assert report["lint"] and report["validate"] and not report["published"]
+    assert any("AppHeader" in e for e in report["lint"]), report["lint"]  # names what to repair
+    push.assert_not_awaited()
+
+
+async def test_script_preserves_card_after_busy_or_erased_source(run_card, authored, service, monkeypatch, db):
+    from unittest.mock import AsyncMock
+
+    run, registry, settings = run_card
+    first = await run(authored)
+    authored["title"] = "Replacement"
+    settings.programmatic_tools_max_concurrent = 3  # publisher holds the only unreserved slot
+    with monkeypatch.context() as patch:
+        wait = AsyncMock()
+        patch.setattr(compose_mod, "asyncio", type("Clock", (), {"sleep": wait}))
+        busy = await run(authored)
+        assert wait.await_count == 2 and busy["resolve_attempts"] == 3
+        assert "contention" in busy["error"] and not busy["published"]
+    registry.register("large", AsyncMock(return_value={"text": "x" * 13000}))
+    authored["data_sources"][0]["source"] = "large"
+    erased = await run(authored)
+    assert "stock" in erased["erased_sources"] and not erased["published"]
+    assert (await _surface_row(db, first["surface_id"])).title == "Workshop"
+
+
+async def test_script_obeys_tool_policy_and_session_block(run_card, authored, service, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from nous.autonomy import tool_guard
+
+    run, registry, _ = run_card
+    with monkeypatch.context() as patch:
+        resolve = AsyncMock()
+        patch.setattr(registry, "resolve", resolve)
+        assert not (await run(authored, offered=False))["published"]
+        tool_guard.install(tool_guard.ToolGuard(denied=frozenset({"compose_surface"})))
+        assert "not allowed" in (await run(authored))["error"]
+        resolve.assert_not_awaited()
+    tool_guard.install(None)
+    service.block_push_session("workshop", 60)
+    assert "blocked" in (await run(authored))["error"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("dedup_key", " "),
+        ("components", [{"id": ["private-value"]}]),
+        ("agent_actions", [{"id": "private-value", "instruction": "private-value"}]),
+        ("data_sources", [{"key": "stock", "source": "private-value"}]),
+        ("notify", "private-value"),
+        ("theme", "private-value"),
+        ("data_model", "private-value"),
+    ],
+)
+async def test_script_rejected_fields_do_not_echo_values(run_card, authored, field, value):
+    run, _, _ = run_card
+    report = await run({**authored, field: value})
+    assert not report["published"] and field in report["error"] and "private-value" not in report["error"]
+
+
+async def test_script_censor_refuses_a_card(run_card, authored, service, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    run, _, _ = run_card
+    censor = AsyncMock(side_effect=PermissionError("private-value"))
+    monkeypatch.setattr(service, "_censor_gate", censor)
+    report = await run(authored)
+    assert not report["published"] and "censor" in report["error"] and "private-value" not in report["error"]
+    censor.assert_awaited_once()
+
+
+async def test_script_timeout_stops_the_nested_source_and_releases_both_slots(run_card, authored, service, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from nous.api.tools import run_python_active_runs
+
+    run, _, settings = run_card
+    push = AsyncMock()
+    monkeypatch.setattr(service, "push_built", push)
+    settings.programmatic_tools_timeout = 2
+    authored["data_sources"][0]["params"]["code"] = "import time; time.sleep(60); result = []"
+    await run(authored, timeout=True)
+    assert run_python_active_runs() == 0
+    push.assert_not_awaited()
+
+
+@pytest.mark.parametrize("flag", ["a2ui_enabled", "a2ui_compose_enabled", "a2ui_agent_actions_enabled"])
+async def test_script_refuses_disabled_cards_or_actions_before_resolution(run_card, authored, monkeypatch, flag):
+    from unittest.mock import AsyncMock
+
+    run, registry, settings = run_card
+    setattr(settings, flag, False)
+    resolve = AsyncMock()
+    monkeypatch.setattr(registry, "resolve", resolve)
+    report = await run(authored)
+    assert not report["published"] and "disabled" in report["error"]
+    resolve.assert_not_awaited()
