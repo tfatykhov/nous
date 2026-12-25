@@ -85,7 +85,7 @@
         {/each}
       </fieldset>
     {:else if !busy}
-      <Button variant="outline" size="sm" onclick={() => save()}>Retry</Button>
+      <Button class="max-md:min-h-11" variant="outline" size="sm" onclick={() => save()}>Retry</Button>
     {/if}
   </div>
   {#if settings}
@@ -99,12 +99,12 @@
           {#if settings.can_store_key}
             <input id="voice-key" type="password" autocomplete="new-password" bind:value={key}
               placeholder={settings.key_stored ? 'New key' : 'Enter a key'} />
-            <Button type="submit" size="sm" disabled={busy || key.trim().length < 8}>
+            <Button class="max-md:min-h-11" type="submit" size="sm" disabled={busy || key.trim().length < 8}>
               {settings.key_stored ? 'Replace' : 'Save key'}
             </Button>
           {/if}
           {#if settings.key_stored}
-            <Button variant="outline" size="sm" disabled={busy} onclick={removeKey}>Remove key</Button>
+            <Button class="max-md:min-h-11" variant="outline" size="sm" disabled={busy} onclick={removeKey}>Remove key</Button>
           {/if}
         </form>
       </div>
@@ -117,7 +117,7 @@
         <label for="voice-limit">Daily character limit</label>
         <form onsubmit={(event) => { event.preventDefault(); if (validLimit) void save({ daily_limit: limit }); }}>
           <input id="voice-limit" type="number" min="0" max="1000000" step="1" bind:value={limit} required />
-          <Button size="sm" type="submit" disabled={busy || !validLimit || limit === settings.daily_limit}>Save limit</Button>
+          <Button class="max-md:min-h-11" size="sm" type="submit" disabled={busy || !validLimit || limit === settings.daily_limit}>Save limit</Button>
         </form>
       </div>
       <p>{settings.used_today.toLocaleString()} of {settings.daily_limit.toLocaleString()} characters used today, including samples.
@@ -132,7 +132,7 @@
           <div class="row">
             <label><input type="radio" name="english-voice" value={voice.id} bind:group={selected}
               onchange={() => save({ voice: voice.id })} />{voice.name}</label>
-            <Button variant="outline" size="sm" aria-label={(playing === voice.id ? 'Stop ' : 'Try ') + voice.name}
+            <Button class="max-md:min-h-11" variant="outline" size="sm" aria-label={(playing === voice.id ? 'Stop ' : 'Try ') + voice.name}
               disabled={!settings.usable} onclick={() => preview(voice.id)}>{playing === voice.id ? 'Stop' : 'Try it'}</Button>
           </div>
         {/each}
@@ -163,11 +163,10 @@
   .voices .row + .row { border-top: 1px solid var(--border); }
   .voices label { min-height: 2.75rem; }
   label { cursor: pointer; }
-  input { accent-color: var(--accent); }
   form input { width: 10rem; height: 2rem; border-radius: var(--radius-sm); padding: 0 0.5rem; background: var(--surface);
     border: 1px solid var(--field-border); color: var(--text); font: inherit; }
   @media(max-width: 767px) {
-    form input, .choice label, .voice :global(button) { min-height: 2.75rem; }
+    form input, .choice label { min-height: 2.75rem; }
     .voices .row { padding: 0.25rem 0; }
   }
 </style>
