@@ -98,10 +98,10 @@ class Aloud {
   private resume?: AbortController;
 
   // Load on entering chat so a press can start the audio element inside the user gesture.
+  // The last choice stays until the new one is here, or the switch would vanish on every return.
   open() {
     this.preferences?.abort();
     const controller = this.preferences = new AbortController();
-    this.choice = undefined;
     void voiceSettings(controller.signal).then((settings) => {
       if (!controller.signal.aborted) this.choice = settings;
     }).catch(() => {});

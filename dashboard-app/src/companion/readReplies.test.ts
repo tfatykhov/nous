@@ -150,12 +150,17 @@ it.each(['failed', 'stopped', 'interrupted', 'empty', 'media', 'new', 'off', 'un
   media = reason === 'media';
   if (reason === 'new') await chat.startNew();
   if (reason === 'off') chat.reader.toggle(false);
-  if (reason === 'unloaded') aloud.open();
+  if (reason === 'unloaded') { aloud.close(true); aloud.open(); }
   page(reason === 'empty' ? { ...reply(2), parts: [] } : reply(2, ['failed', 'stopped', 'interrupted'].includes(reason) ? reason : 'done'));
   await tick();
   media = false;
   page(reply(2));
   expect(ids).toEqual([]);
+});
+
+it('keeps the last voice choice while a new one loads', async () => {
+  aloud.open();
+  expect(aloud.cloud).toBe(true);
 });
 
 it.each([true, false])('first fresh state on return decides whether to stay armed, ready = %s', async ready => {
