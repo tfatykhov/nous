@@ -644,7 +644,9 @@
   {/key}
 {/snippet}
 
-<div class="chat" bind:this={root} style:--composer-height={composerHeight + 'px'}>
+<!-- One sound at a time. The play event does not bubble, so it is caught on the way down. -->
+<div class="chat" bind:this={root} onplaycapture={(e) =>
+  root?.querySelectorAll<HTMLMediaElement>('audio, video').forEach((other) => other !== e.target && other.pause())} style:--composer-height={composerHeight + 'px'}>
   {#if !reading}<h1 class="sr">Chat</h1>{/if}
   {#if chat.status === 'off'}
     <p class="state">The chat is switched off. <a href="#/">Back to the cards</a></p>

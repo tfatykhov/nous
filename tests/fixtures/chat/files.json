@@ -271,5 +271,140 @@
     },
     "meta": "WebM, 2.5 MB",
     "description": "clouds.webm"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "name": "evening tune.mp3",
+      "media_type": "audio/mpeg",
+      "size": 2100000,
+      "width": null,
+      "height": null,
+      "caption": "A short evening tune"
+    },
+    "part": {
+      "type": "file",
+      "id": "00000000-0000-4000-8000-000000000011",
+      "name": "evening tune.mp3",
+      "media_type": "audio/mpeg",
+      "size": 2100000,
+      "width": null,
+      "height": null,
+      "caption": "A short evening tune"
+    },
+    "fallback": {
+      "type": "text",
+      "text": "File: evening tune.mp3"
+    },
+    "meta": "MP3, 2.1 MB",
+    "description": "A short evening tune"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000012",
+      "name": "reading.m4a",
+      "media_type": "audio/mp4",
+      "size": 940000,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "part": {
+      "type": "file",
+      "id": "00000000-0000-4000-8000-000000000012",
+      "name": "reading.m4a",
+      "media_type": "audio/mp4",
+      "size": 940000,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "File: reading.m4a"
+    },
+    "meta": "M4A, 940 KB",
+    "description": "reading.m4a"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000013",
+      "name": "bell.wav",
+      "media_type": "audio/wav",
+      "size": 264678,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "part": {
+      "type": "file",
+      "id": "00000000-0000-4000-8000-000000000013",
+      "name": "bell.wav",
+      "media_type": "audio/wav",
+      "size": 264678,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "File: bell.wav"
+    },
+    "meta": "WAV, 264.7 KB",
+    "description": "bell.wav"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000014",
+      "name": "birds.ogg",
+      "media_type": "audio/ogg",
+      "size": 51200,
+      "width": null,
+      "height": null,
+      "caption": "Birds at the pond"
+    },
+    "part": {
+      "type": "file",
+      "id": "00000000-0000-4000-8000-000000000014",
+      "name": "birds.ogg",
+      "media_type": "audio/ogg",
+      "size": 51200,
+      "width": null,
+      "height": null,
+      "caption": "Birds at the pond"
+    },
+    "fallback": {
+      "type": "text",
+      "text": "File: birds.ogg"
+    },
+    "meta": "OGG, 51.2 KB",
+    "description": "Birds at the pond"
+  },
+  {
+    "input": {
+      "id": "00000000-0000-4000-8000-000000000015",
+      "name": "strings.flac",
+      "media_type": "audio/flac",
+      "size": 12400000,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "part": {
+      "type": "file",
+      "id": "00000000-0000-4000-8000-000000000015",
+      "name": "strings.flac",
+      "media_type": "audio/flac",
+      "size": 12400000,
+      "width": null,
+      "height": null,
+      "caption": null
+    },
+    "fallback": {
+      "type": "text",
+      "text": "File: strings.flac"
+    },
+    "meta": "FLAC, 12.4 MB",
+    "description": "strings.flac"
   }
 ]

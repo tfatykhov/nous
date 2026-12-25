@@ -1419,6 +1419,17 @@ describe('outgoing chat files', () => {
         await fireEvent.error(video);
         expect(screen.getByText('This video cannot be played here.')).toBeTruthy();
         expect(screen.getByRole('link', { name: 'Save' }).getAttribute('download')).toBe(part.name);
+      } else if (part.media_type.startsWith('audio/')) {
+        const audio = container.querySelector('audio')!;
+        expect(audio.getAttribute('src')).toBe(path);
+        expect(audio.controls && !audio.autoplay && audio.preload === 'none').toBe(true);
+        expect(audio.getAttribute('aria-label')).toBe(description);
+        expect(container.querySelector('figcaption')?.textContent).toContain(description);
+        expect(screen.getByRole('link', { name: 'Save' }).getAttribute('href')).toBe(path + '?download=1');
+        await fireEvent.error(audio);
+        expect(screen.getByText('This audio cannot be played here.')).toBeTruthy();
+        expect(container.querySelector('audio')).toBeNull();
+        expect(screen.getByRole('link', { name: 'Save' }).getAttribute('download')).toBe(part.name);
       } else {
         expect(container.querySelector('.file .name')?.textContent).toBe(part.name);
         expect(screen.getByText(meta)).toBeTruthy();
@@ -1429,6 +1440,27 @@ describe('outgoing chat files', () => {
       expect(container.textContent).toContain(fallback.text);
     });
   }
+
+  it('plays one sound at a time, and says when audio is no longer kept', async () => {
+    const head = vi.fn().mockResolvedValue({ status: 200 });
+    vi.stubGlobal('fetch', head);
+    const [tune, reading, clouds] = ['evening tune.mp3', 'reading.m4a', 'clouds.webm']
+      .map((name) => files.find(({ part }) => part.name === name)!.part);
+    const { container } = await show([message({ parts: [tune, reading] }), message({ id: 90, parts: [clouds] })]);
+    const media = [...container.querySelectorAll<HTMLMediaElement>('audio, video')];
+    expect(media).toHaveLength(3);
+    for (const one of media) one.pause = vi.fn();
+    for (const [i, one] of media.entries()) {
+      one.dispatchEvent(new Event('play'));
+      expect(one.pause).toHaveBeenCalledTimes(i);
+      for (const other of media.slice(i + 1)) expect(other.pause).toHaveBeenCalledTimes(i + 1);
+    }
+    head.mockResolvedValue({ status: 404 });
+    chat.messages = [message({ id: 91, parts: [tune] })];
+    expect(await screen.findByText('No longer kept')).toBeTruthy();
+    expect(container.querySelector('audio')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Save' })).toBeNull();
+  });
 
   it('opens a picture from the keyboard and restores focus on close', async () => {
     const {container} = await show([message({ parts: [files[0].part] })]);

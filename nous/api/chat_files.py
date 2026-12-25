@@ -44,6 +44,10 @@ MAX_PENDING = 20
 BINARY = "application/octet-stream"
 IMAGES = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}
 VIDEOS = {"video/mp4", "video/webm"}
+# Audio keeps the part type "file". Clients that cannot play it go on showing the file row.
+AUDIO = {"audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/flac"}
+MP3_KBPS = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+MP3_LOW_KBPS = (8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
 
 
 class UploadError(Exception):
@@ -118,8 +122,43 @@ def _kind(media_type: str) -> str:
     return "video" if media_type in VIDEOS else "file"
 
 
+def _mp3_frame(data: bytes, at: int) -> int:
+    """The length of the MPEG Layer III frame at this offset, or 0 when none starts there."""
+    head = data[at : at + 4]
+    if len(head) < 4 or head[0] != 0xFF or head[1] & 0xE6 != 0xE2:
+        return 0
+    version, rate, sample = head[1] >> 3 & 3, head[2] >> 4, head[2] >> 2 & 3
+    if version == 1 or rate in (0, 15) or sample == 3:
+        return 0
+    kbps = (MP3_KBPS if version == 3 else MP3_LOW_KBPS)[rate - 1]
+    hertz = (44100, 48000, 32000)[sample] // {3: 1, 2: 2, 0: 4}[version]
+    return (144000 if version == 3 else 72000) * kbps // hertz + (head[2] >> 1 & 1)
+
+
+def _mp3(data: bytes) -> bool:
+    """Two frames in a row, after the tag if there is one. Two bytes alone also start other files."""
+    at = 0
+    if data.startswith(b"ID3") and len(data) > 10:
+        at = 10 + sum((byte & 127) << shift for byte, shift in zip(data[6:10], (21, 14, 7, 0), strict=True))
+    length = _mp3_frame(data, at)
+    return length > 0 and _mp3_frame(data, at + length) > 0
+
+
+def _audio(data: bytes) -> str | None:
+    if data.startswith(b"fLaC"):
+        return "audio/flac"
+    if data.startswith(b"RIFF") and data[8:12] == b"WAVE":
+        return "audio/wav"
+    if data.startswith(b"OggS"):
+        # The first pages name every stream in the file.
+        head = data[:4096]
+        sound = any(codec in head for codec in (b"OpusHead", b"\x01vorbis", b"\x7fFLAC"))
+        return "audio/ogg" if sound and b"\x80theora" not in head else None
+    return "audio/mpeg" if _mp3(data) else None
+
+
 def _type(data: bytes) -> tuple[str, int | None, int | None]:
-    # Require a video track too. Audio, AVIF and other containers can have the same first bytes.
+    # Look for the track too. AVIF and other containers can have the same first bytes.
     # MP4's movie header can follow the media data. QuickTime uses 'mhlr' in the handler box.
     if data[4:8] == b"ftyp" and data[8:12] in (
         b"isom",
@@ -131,15 +170,20 @@ def _type(data: bytes) -> tuple[str, int | None, int | None]:
         b"mp42",
         b"avc1",
         b"M4V ",
+        b"M4A ",
+        b"M4B ",
         b"qt  ",
     ):
-        if b"hdlr" + bytes(8) + b"vide" in data or b"hdlr" + bytes(4) + b"mhlrvide" in data:
-            return "video/mp4", None, None
+        for track, media in ((b"vide", "video/mp4"), (b"soun", "audio/mp4")):
+            if b"hdlr" + bytes(8) + track in data or b"hdlr" + bytes(4) + b"mhlr" + track in data:
+                return media, None, None
     if data.startswith(b"\x1aE\xdf\xa3") and b"\x42\x82\x84webm" in data[:128]:
         if any(codec in data[:65536] for codec in (b"V_VP8", b"V_VP9", b"V_AV1")):
             return "video/webm", None, None
     if data.startswith(b"%PDF-"):
         return "application/pdf", None, None
+    if audio := _audio(data):
+        return audio, None, None
     # Restrict Pillow to the four inline formats. Never decode pixels or guess from the extension.
     try:
         with Image.open(io.BytesIO(data), formats=list(IMAGES)) as image:
@@ -330,7 +374,7 @@ class ChatFiles:
             if row is None or (preview and row.media_type not in VIDEOS):
                 return Response(status_code=404)
             name = row.name + ".jpg" if preview else row.name
-            inline = not download and _kind(row.media_type) != "file"
+            inline = not download and (_kind(row.media_type) != "file" or row.media_type in AUDIO)
             disposition = "inline" if inline else "attachment"
             headers = {
                 "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(name, safe='')}",
