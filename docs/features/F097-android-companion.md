@@ -400,7 +400,7 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 
 - For a question asked in this app, on the device that asked: the server sends it there alone. While the app is in front it says nothing.
 - The push carries the id of the reply and `done` or `failed`. The app asks our own server for that one reply: "Nous answered" with the first line of the answer, "Nous sent a file" or "Nous sent a chart" for one without words, "Nous could not finish the answer" for a failed one. Without a reply within eight seconds it says "Nous answered" alone. A reply that was stopped, or after which a new chat has begun, brings nothing.
-- There is one, and a newer answer takes its place. It goes when the chat is opened, with the pairing and with the right to chat. The locked screen follows the rule of Updates: the title alone where the owner hides private content.
+- There is one, and a newer answer takes its place. It goes when the chat is opened, with the pairing and with the right to chat. The newest answer that was shown, or that came while the app was in front, is remembered for an hour, as long as a push lives: a later try of its push, or of an older one, brings nothing. The locked screen follows the rule of Updates: the title alone where the owner hides private content.
 - A tap opens the chat where that answer begins.
 - It has a category of its own in Android's settings, "Answers in the chat". When a reply brings a card that asks for a decision, only the card's alert comes: with the category of the cards switched off, such a reply makes no sound.
 

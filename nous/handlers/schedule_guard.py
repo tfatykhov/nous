@@ -34,7 +34,7 @@ from typing import Any
 
 from nous.cognitive.execution_ledger import redact_error_text
 from nous.cognitive.ledger_store import durable_key_args
-from nous.utils import kill_process_group
+from nous.utils import agent_command_env, kill_process_group
 
 SKIP_WHEN_EXIT0_QUIET = "exit0_quiet"
 MODE_SHADOW = "shadow"
@@ -238,6 +238,7 @@ async def run_guard(spec: GuardSpec) -> GuardResult:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=agent_command_env(),
             start_new_session=True,
         )
     except Exception as exc:

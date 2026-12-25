@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 # holds them, or for a kill the kernel refused.
 _KILL_WAIT_SECONDS = 5.0
 
-# The only variables a command the agent runs (ordinary bash, a DAG completion check) inherits. The process holds
+# The only variables a command the agent runs (bash, a DAG completion check, a run guard) inherits. The process holds
 # every API key and the app's database login, which owns the memory and settings tables. GITHUB_TOKEN stays: gh and
 # git authenticate through it, and runner.sh hands it to Claude Code jobs (which read their own login from a file),
 # as it does CSTP_TOKEN and CSTP_MCP_URL, the decisions server's login and address for the jobs' forge plugin. A

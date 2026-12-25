@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import os
 import signal
+import sys
 import time
 import uuid
 from types import SimpleNamespace
@@ -230,6 +231,14 @@ async def test_a_non_zero_exit_falls_through():
     assert (record["exit_code"], record["stderr_bytes"], record["stderr_head"]) == (3, 5, "boom\n")
     assert "exit: 3" in task
     assert "boom" in task
+
+
+async def test_a_guard_command_gets_the_environment_of_the_agents_commands(monkeypatch):
+    monkeypatch.setenv("NOUS_SOME_FLAG", "unlisted")
+    monkeypatch.setenv("NOUS_WORKSPACE_DIR", "/listed")
+    probe = "import os; print(os.environ.get('NOUS_SOME_FLAG'), os.environ.get('NOUS_WORKSPACE_DIR'))"
+    result = await schedule_guard.run_guard(_spec(f'"{sys.executable}" -c "{probe}"', timeout_seconds=20))
+    assert result.stdout.split() == ["None", "/listed"], result
 
 
 async def test_a_timeout_falls_through_and_kills_the_commands_children(tmp_path):

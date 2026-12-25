@@ -21,8 +21,9 @@
   const slow = $derived(running && running.seconds + elapsed >= 60);
   const failures = $derived(items.filter((item) => item.state === 'failed'));
   // Named by its label: the reason of a step says why Nous took it, not why it failed.
+  const failedLabel = $derived(failures[0]?.label?.trim());
   const failed = $derived(failures.length > 1 ? `${failures.length} steps did not work.`
-    : `1 step did not work${failures[0]?.label.trim() ? ': ' + failures[0].label.trim() : ''}.`);
+    : `1 step did not work${failedLabel ? ': ' + failedLabel : ''}${/[.!?…]$/.test(failedLabel ?? '') ? '' : '.'}`);
   // Subtract what the reader sees, so fractional seconds never leave a gap in the total.
   const rest = $derived(Math.max(0,
     Math.floor(total) - items.reduce((sum, item) => sum + Math.floor(item.seconds), 0),
