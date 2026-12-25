@@ -520,3 +520,22 @@ async def test_a_new_file_and_its_directories_get_the_default_modes(tmp_path):
     assert not result.get("is_error"), result
     assert stat.S_IMODE((tmp_path / "made" / "new.txt").stat().st_mode) == 0o666 & ~umask
     assert stat.S_IMODE((tmp_path / "made").stat().st_mode) == 0o777 & ~umask
+
+
+@_POSIX
+@pytest.mark.asyncio
+async def test_a_file_that_is_there_is_opened_without_the_create_flag(tmp_path, monkeypatch):
+    """In a sticky folder Linux refuses O_CREAT for another user's file."""
+    (tmp_path / "notes.txt").write_text("v1", encoding="utf-8")
+    opened, real = [], os.open
+
+    def record(path, flags, *args, **kwargs):
+        if path == "notes.txt":
+            opened.append(flags)
+        return real(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", record)
+    result = await write_file_tool("notes.txt", "v2", _workspace_dir=str(tmp_path))
+    assert not result.get("is_error")
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "v2"
+    assert len(opened) == 1 and not opened[0] & os.O_CREAT

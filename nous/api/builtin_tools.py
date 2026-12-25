@@ -1040,10 +1040,17 @@ def _write_text_in_place(target: Path, content: str, root: Path) -> None:
         with _parent_dir(target, root, create=True) as (dfd, name):
 
             def opener(_path: str, flags: int) -> int:
+                # open()'s own flags for "w" without the truncation: that
+                # waits for the type check below.
+                flags = (flags & ~os.O_TRUNC) | _NOFOLLOW | _NONBLOCK
                 try:
-                    # open()'s own flags for "w" without the truncation: that
-                    # waits for the type check below.
-                    return os.open(name, (flags & ~os.O_TRUNC) | _NOFOLLOW | _NONBLOCK, 0o666, dir_fd=dfd)
+                    # A file that is there is opened without O_CREAT: in a sticky
+                    # folder Linux refuses that flag for another user's file
+                    # (fs.protected_regular), also to root.
+                    try:
+                        return os.open(name, flags & ~os.O_CREAT, dir_fd=dfd)
+                    except FileNotFoundError:
+                        return os.open(name, flags, 0o666, dir_fd=dfd)
                 except OSError as exc:
                     if exc.errno == errno.ELOOP:
                         raise PreconditionFailed(f"{name!r} is a symlink") from exc
