@@ -182,6 +182,16 @@ function start(server: Server, backoffMs = 5, timeoutMs = 30000) {
   chat.open();
   return chat;
 }
+it('requests the chosen update group on every page and omits it for All', async () => {
+  const fetchImpl = vi.fn(async (_input: RequestInfo | URL) => Response.json({ updates: [], more: false, unread: 0 }));
+  const chat = new Chat({ fetchImpl });
+  await chat.updates();
+  await chat.updates(17, undefined, 'goals');
+  expect(fetchImpl.mock.calls.map(([path]) => String(path))).toEqual([
+    '/updates?limit=30', '/updates?limit=30&group=goals&before=17',
+  ]);
+});
+
 afterEach(() => {
   vi.useRealTimers();
   localStorage.clear();

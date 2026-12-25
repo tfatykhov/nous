@@ -240,7 +240,7 @@ describe('afterwards', () => {
 });
 
 describe('with the updates', () => {
-  it('stands under its step while Updates takes the room beside the chat', async () => {
+  it('keeps the live reply available when returning from the Updates reader', async () => {
     vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
     await show(reply([browser(views(2))]), 1600);
     await loaded();
@@ -249,7 +249,7 @@ describe('with the updates', () => {
       location.hash = open ? '#/updates' : '#/chat';
       window.dispatchEvent(new Event('hashchange'));
       await vi.advanceTimersByTimeAsync(0);
-      expect([!!small(), !!beside()]).toEqual([open, !open]);
+      expect([!!small(), !!beside()]).toEqual([false, !open]);
     }
   });
 
