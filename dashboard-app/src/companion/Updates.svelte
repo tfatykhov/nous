@@ -6,7 +6,7 @@
   import { chat, type Report, type UpdateGroup, type UpdateItem } from './talk.svelte';
 
   type Row = UpdateItem & { attention: boolean };
-  let { id, wide }: { id?: number; wide: boolean } = $props();
+  let { id, wide, listReady }: { id?: number; wide: boolean; listReady: boolean } = $props();
   let items = $state<Row[]>([]);
   let report = $state<Report>();
   let more = $state(false);
@@ -59,7 +59,8 @@
       markedAll = false;
       return;
     }
-    if (!showList) return;
+    // On a direct visit, the first chat check supplies the starting revision.
+    if (!showList || !listReady) return;
     // A visible list follows arrivals and reads, including beside an open report.
     void chat.updatesRev;
     void group;

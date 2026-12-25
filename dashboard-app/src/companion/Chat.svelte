@@ -24,7 +24,12 @@
 
   /** `card` draws one live card in its own frame: the frame's style belongs to the shell. `roomy`: there is room beside
    * the chat for what Nous sees. */
-  let { card, roomy = false, earlier }: { card: Snippet<[string]>; roomy?: boolean; earlier?: string } = $props();
+  let { card, roomy = false, earlier, uploads = $bindable() }: {
+    card: Snippet<[string]>;
+    roomy?: boolean;
+    earlier?: string;
+    uploads: Upload[];
+  } = $props();
   const reading = $derived(earlier !== undefined);
 
   const MAX = 32000;
@@ -50,7 +55,6 @@
     value !== undefined && Object.hasOwn(words, value) ? words[value] : other;
 
   let picker = $state<ReturnType<typeof ChatUploads>>();
-  let uploads = $state<Upload[]>([]);
 
   let text = $state('');
   let note = $state(''); // what went wrong with Stop or New chat
@@ -500,7 +504,6 @@
     }
     return () => {
       place = atEnd ? null : lastTop; // not scrollY: the list is gone by now, and the page has moved up
-      for (const item of uploads) item.controller.abort();
     };
   });
 

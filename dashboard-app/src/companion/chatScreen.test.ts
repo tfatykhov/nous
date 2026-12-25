@@ -1568,6 +1568,46 @@ describe('files in the message field', () => {
     expect(screen.queryByText('Ready')).toBeNull();
   });
 
+  it.each([true, false])('keeps an upload on a visit to Updates (finishes there: %s)', async (away) => {
+    let finish!: (file: FilePart) => void;
+    const upload = vi.spyOn(chat, 'upload').mockImplementation((_file, _signal, progress) => {
+      progress(45);
+      return new Promise((resolve) => finish = resolve);
+    });
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+    await show();
+    await type('Garden');
+    await fireEvent.paste(field(), { clipboardData: { files: [photo] } });
+    location.hash = '#/updates';
+    await screen.findByText(/Nothing yet. Reports/);
+    expect(upload.mock.calls[0][1].aborted).toBe(false);
+    if (away) finish(saved);
+    location.hash = '#/chat';
+    await screen.findByLabelText('Message');
+    if (!away) {
+      expect((screen.getByRole('progressbar') as HTMLProgressElement).value).toBe(45);
+      expect(button('Send').getAttribute('aria-disabled')).toBe('true');
+      finish(saved);
+    }
+    await screen.findByText('Ready');
+    expect(upload).toHaveBeenCalledTimes(1);
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith('Garden', [saved]);
+    expect(screen.queryByText('Ready')).toBeNull();
+  });
+
+  it('still cancels an upload when the page closes on Updates', async () => {
+    const upload = vi.spyOn(chat, 'upload').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    const view = await show();
+    await fireEvent.paste(field(), { clipboardData: { files: [photo] } });
+    location.hash = '#/updates';
+    await screen.findByText(/Nothing yet. Reports/);
+    view.unmount();
+    expect(upload.mock.calls[0][1].aborted).toBe(true);
+  });
+
   it('cancels a transfer on Remove and leaves a plain paste alone', async () => {
     const upload = vi.spyOn(chat, 'upload').mockImplementation((_file, _signal, progress) => {
       progress(33);
@@ -1644,6 +1684,34 @@ describe('updates', () => {
     expect(screen.getByRole('link', { name: /Updates.*99\+/ })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Finished: Garden plan' }).getAttribute('href')).toBe('#/updates/18');
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+  });
+
+  it('reads the list once on a direct visit, then follows later changes', async () => {
+    location.hash = '#/updates';
+    chat.available = false;
+    chat.updatesRev = '';
+    let answer!: () => void;
+    const pending = new Promise<void>((resolve) => answer = resolve);
+    vi.mocked(chat.probe).mockReturnValue(pending);
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue(sample.page);
+    await show([], 'loading');
+    chat.updatesRev = 'initial';
+    chat.available = true;
+    answer();
+    await screen.findByText('Garden plan');
+    expect(list).toHaveBeenCalledTimes(1);
+    chat.updatesRev = 'new';
+    await tick();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('still reads the list when the first chat check gives no answer', async () => {
+    location.hash = '#/updates';
+    chat.available = false;
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue(sample.page);
+    await show([], 'loading');
+    await screen.findByText('Garden plan');
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it('marks up to the newest shown id and refreshes when another device reads', async () => {

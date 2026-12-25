@@ -8,6 +8,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { chat } from './talk.svelte';
   import Chat from './Chat.svelte';
+  import type { Upload } from './ChatUploads.svelte';
   import Appearance from './Appearance.svelte';
   import Updates from './Updates.svelte';
   import { resolveDynamic, toDisplayString } from './functions';
@@ -208,6 +209,18 @@
   }
 
   let route = $state<View>(parseHash());
+  let chatChecked = $state(false);
+
+  // An upload belongs to the draft even while Updates takes the place of Chat.
+  let uploads = $state<Upload[]>([]);
+  const keepingDraft = $derived(store.connection !== 'refused' && (route.view === 'chat' || route.view === 'updates'));
+  $effect(() => {
+    if (!keepingDraft) return;
+    return () => {
+      for (const item of uploads) item.controller.abort();
+      uploads = [];
+    };
+  });
 
   // The list of live surfaces is ONE element: a drawer under the Menu button
   // on a phone, a permanent sidebar on a wide screen. `wide` is the only
@@ -269,7 +282,7 @@
     };
     document.addEventListener('visibilitychange', onVisible);
     void transport.connect();
-    void chat.probe();
+    void chat.probe().finally(() => chatChecked = true);
     const again = setInterval(onVisible, 30000); // until the chat has answered once; then probe() does nothing
     return () => {
       clearInterval(again);
@@ -517,9 +530,9 @@
         </p>
         <button type="button" class="again" onclick={() => location.reload()}>Try again</button>
       {:else if route.view === 'chat'}
-        <Chat {card} {roomy} {earlier} />
+        <Chat {card} {roomy} {earlier} bind:uploads />
       {:else if route.view === 'updates'}
-        <Updates id={route.id} {wide} />
+        <Updates id={route.id} {wide} listReady={chat.available || chatChecked} />
       {:else if route.view === 'surface'}
         {#if focused}
           <section class="surface" data-theme={focused.theme || null} aria-label={focused.surfaceId}>
