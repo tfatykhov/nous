@@ -1905,6 +1905,96 @@ describe('updates', () => {
   });
 });
 
+describe('next steps under the newest reply', () => {
+  const { message: reply, press } = fixture('next-steps.json');
+  const { parts, next } = reply;
+  const offered = (over: Partial<Message> = {}) => message({ id: press.next.message, parts, next, ...over });
+  const steps = () => screen.queryByRole('group', { name: 'Next steps' });
+
+  it('are buttons with the words of the server, and a press keeps the draft', async () => {
+    const take = vi.spyOn(chat, 'takeStep').mockResolvedValue();
+    const send = vi.spyOn(chat, 'send');
+    const { container } = await show([message({ parts, next }), offered()]);
+    expect(screen.getAllByRole('group', { name: 'Next steps' })).toHaveLength(1);
+    expect(container.querySelectorAll('.reply')[1].contains(steps())).toBe(true);
+    expect([...steps()!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(next);
+    await type('My own words');
+    await fireEvent.click(button(next[0]));
+    expect(take).toHaveBeenCalledExactlyOnceWith(press.next.message, press.next.text);
+    expect(button(next[1]).hasAttribute('disabled')).toBe(true);
+    await fireEvent.click(button(next[0]));
+    expect(take).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(field().value).toBe('My own words');
+  });
+
+  it.each<[string, () => Message[]]>([
+    ['the reply still runs', () => [offered({ status: 'running', activity: { state: 'writing' } })]],
+    ['it was stopped', () => [offered({ status: 'stopped' })]],
+    ['the owner wrote again', () => [offered(), message({ role: 'user' })]],
+    ['a result came after it', () => [offered(), message({ role: 'result', parts: [{ type: 'text', text: 'Done', update: 3 }] })]],
+    ['a new chat began', () => [offered(), message({ role: 'new', parts: [] })]],
+    ['it asks a question', () => [offered({ parts: [...parts, fixture('cards.json')[0].part] })]],
+    ['it waits for a yes', () => [offered({ parts: [...parts, surface({ kind: 'approval_gate' })] })]],
+    ['it offers none', () => [offered({ next: [] })]],
+    ['the server is older', () => [offered({ next: undefined })]],
+  ])('are not there when %s', async (_why, messages) => {
+    await show(messages());
+    expect(steps()).toBeNull();
+  });
+
+  it('are there beside an app, and go while a message is on its way', async () => {
+    await show([offered({ parts: [...parts, surface()] })]);
+    expect(steps()).toBeTruthy();
+    chat.pending.push({ clientId: 'c', text: 'x', at: Date.now(), state: 'sending', final: false, error: '' });
+    await tick();
+    expect(steps()).toBeNull();
+  });
+
+  it('take no tap in the first half second', async () => {
+    const take = vi.spyOn(chat, 'takeStep').mockResolvedValue();
+    await show([offered({ status: 'running', activity: { state: 'writing' } })]);
+    chat.messages = [offered()];
+    await tick();
+    clock += 499;
+    await fireEvent.click(button(next[0]));
+    expect(take).not.toHaveBeenCalled();
+    clock += 1;
+    await fireEvent.click(button(next[0]));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['', next[0]], ['My own words', `My own words\n${next[0]}`]])(
+    'give the words of a step that is no longer open to the field, after the draft "%s"', async (draft, expected) => {
+      vi.spyOn(chat, 'takeStep').mockRejectedValue({ status: 409, body: { error: { code: 'STEP_GONE', message: 'No longer open.' } } });
+      const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+      await show([offered()]);
+      await type(draft);
+      await fireEvent.click(button(next[0]));
+      expect((await screen.findByRole('alert')).textContent).toBe('No longer open.');
+      expect(steps()!.querySelector('button')).toBeNull();
+      expect(field().value).toBe(expected);
+      expect(document.activeElement).toBe(field());
+      expect(send).not.toHaveBeenCalled();
+      await fireEvent.click(button('Send'));
+      expect(send).toHaveBeenCalledExactlyOnceWith(expected);
+    },
+  );
+
+  it('say why a press did not go through, and stay only when another can', async () => {
+    const take = vi.spyOn(chat, 'takeStep').mockRejectedValueOnce(new Error('gone'))
+      .mockRejectedValueOnce({ status: 409, body: { error: { code: 'STEP_TAKEN', message: 'Already chosen.' } } });
+    await show([offered()]);
+    await fireEvent.click(button(next[0]));
+    expect((await screen.findByRole('alert')).textContent).toBe('No answer. Try again.');
+    await fireEvent.click(button(next[0]));
+    expect(await screen.findByText('Already chosen.')).toBeTruthy();
+    expect(field().value).toBe('');
+    expect(steps()!.querySelector('button')).toBeNull();
+    expect(take).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('a quick question inside a reply', () => {
   const [pick, form] = fixture('cards.json');
 

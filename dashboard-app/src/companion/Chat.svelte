@@ -19,6 +19,7 @@
   import CopyButton from './CopyButton.svelte';
   import { replyText } from './markdown';
   import Steps from './Steps.svelte';
+  import NextSteps from './NextSteps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
   import { store } from './store.svelte';
 
@@ -253,6 +254,15 @@
     return at;
   });
 
+  /** The reply whose next steps can be pressed: the newest of all, with nothing on its way and no question in it. */
+  const offering = $derived.by(() => {
+    const m = chat.messages.at(-1);
+    if (!m?.next?.length || m.role !== 'assistant' || m.status !== 'done' || chat.pending.length || chat.starting) return 0;
+    const asks = (p: Part) => p.type === 'card' ||
+      (p.type === 'surface' && p.kind !== 'micro_app' && p.state === 'open' && chat.openCards?.has(String(p.surface_id)) !== false);
+    return m.parts.some(asks) ? 0 : m.id;
+  });
+
   // ---- the buttons ----
   // After Send the field is empty, so the button turns into Stop under the same finger, and the next reply can begin
   // under it. A tap counts only when what the button does has not changed for half a second and was the same when the
@@ -314,6 +324,12 @@
     keepDraft();
     field?.focus();
     void tick().then(toEnd); // once the message is in the list
+  }
+
+  function toField(words: string) {
+    text = text.trim() ? `${text}\n${words}` : words;
+    keepDraft();
+    field?.focus({ preventScroll: true });
   }
 
   const canStart = $derived(
@@ -620,6 +636,7 @@
             />
           {/if}
           {#if m.status !== 'running' && !alone}{@render meta()}{/if}
+          {#if !reading && offering === m.id}<NextSteps message={m.id} words={m.next!} onpress={refocus} ongone={toField} />{/if}
           {#snippet copy()}
             {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
           {/snippet}
