@@ -22,11 +22,19 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Nous web" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
-    <!-- The paper default (PR 6): a light page under the Atlantic-blue bar.
-         Android paints its status bar in theme-color; iOS ignores it and the
-         page draws under the black-translucent status bar, whose white text
-         sits on the bar's navy. -->
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Set the page colours before stylesheets and the companion module load. -->
+    <script>
+      (() => {
+        let choice;
+        try { choice = localStorage.getItem('nous.companion.appearance'); } catch {}
+        const root = document.documentElement;
+        const fixed = choice === 'light' || choice === 'dark';
+        root.dataset.preference = fixed ? choice : 'device';
+        root.dataset.appearance = fixed ? choice : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        root.style.colorScheme = root.dataset.appearance;
+      })();
+    </script>
     <meta name="theme-color" content="#12304f" />
     <title>Nous Companion</title>
   </head>

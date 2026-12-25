@@ -4,6 +4,12 @@ For someone who writes a client (web or Android) for the owner's chat. The owner
 companion app share the same sessions. The server handles these reads in `nous/api/owner_chat.py` and
 `nous/api/chat_history.py`. See the routes in [rest-api.md](rest-api.md) (`/conversation/*`).
 
+## Appearance on the web
+
+Open Appearance in the top bar. Same as device follows the browser, even while the page is open.
+Light and Dark stay fixed. The browser remembers the choice locally and applies it before the chat loads.
+If storage is blocked, the choice lasts for the page. A named card theme applies only inside that card.
+
 ## The switch
 
 `NOUS_COMPANION_CHAT_ENABLED` (default off). Every route needs the owner's or the login proxy's secret, or the device

@@ -279,7 +279,7 @@ components:
 
 **Creative North Star: "The Agent's Mind, Visible"**
 
-Three surfaces share one world. The dashboard is a nineteen-screen reading room for one expert reader; the companion is a phone-first column of cards the agent composes; the Android app shows the same cards on a phone. All sit on a cool chart-paper ground with white rounded cards, deep Atlantic-blue navigation, and dark ink. There is one look and no look switch; the Android app also has a dark one, which follows the phone. The last section, [Android app](#android-app), says what else differs there.
+Three surfaces share one world. The dashboard is a nineteen-screen reading room for one expert reader; the companion is a phone-first column of cards the agent composes; the Android app shows the same cards on a phone. All sit on a cool chart-paper ground with white rounded cards, deep Atlantic-blue navigation, and dark ink. The dashboard uses these colours throughout. The web companion and Android app also have a dark appearance. The last section, [Android app](#android-app), says what else differs there.
 
 Meaning is carried by plain words and colour. A turn is tinted with the colour of the frame the agent was in, the frame is named in a word, and a frame change is said in one sentence with its reason. A status is a word in a tinted pill. Nothing is encoded in an invented symbol. The app icon is the one picture: a capital N whose right leg is an amber bookmark ribbon, chosen by the owner on 2026-12-22.
 
@@ -326,7 +326,7 @@ A cool, low-chroma paper and ink, one deep navy for structure and action, and sm
 
 **The Marks And Text Rule.** A status fill is a mark; status text uses the text tone on its tint. `hexGuard.test.ts` fails a component that sets a status fill as a text colour.
 
-**The Atlantic Action Rule.** Every filled action is Atlantic Blue. The saturated blue is left to links, focus and the question frame.
+**The Atlantic Action Rule.** By day, every filled action is Atlantic Blue. In the dark, use the filled button and text pair in the dark table below. The saturated blue is left to links, focus and the question frame.
 
 **The Separate Families Rule.** No chart series, graph node, relation or retrieval disposition colour is a frame colour or an ok, warn or error fill or text tone, and each stays a measured distance from those status tones. `tokens.test.ts` pins this, with the contrast of each colour on the surfaces it is drawn on and the distance between colours one chart draws together under normal vision, protanopia and deuteranopia.
 
@@ -457,7 +457,7 @@ Companion plots share the card renderers. Put the unit on the axis and describe 
 The Graph screen draws memory as one mass in three dimensions (`lib/viz/BrainGraph.svelte`, on 3d-force-graph, loaded only on that screen): memories are bodies in their `--gv-*` type colour, sized by their links and paler with age; links are thin curved fibres in `--gv-other` that fade with distance into the card's surface. A tapped memory sends activation along its links, one step and then a second: small ink (`--text`) marks travel them, and those links take their `--rel-*` relation colour. Memory text appears as a hover label and in the detail sheet, never drawn on the canvas.
 
 ### Companion
-- **Top bar:** Atlantic, with the product name and the connection state as a word on a light pill. On a phone with a list, Menu sits first, with the number of surfaces Nous raised as a round badge, and an open surface's name takes the product name's place.
+- **Top bar:** Atlantic, with the product name and the connection state as a word on a light pill. Appearance opens a small menu at the end of the bar. On a phone with a list, Menu sits first, with the number of surfaces Nous raised as a round badge, and an open surface's name takes the product name's place.
 - **Surface list:** the rail's treatment: Home, then "From Nous" and "Apps" under 11px headings, 14px medium items on a 10px radius, hover lifts the ground, and the current one is the white raised pill. "Close all apps" sits at the foot; armed, it turns to the light pill and its words change.
 - **Surface:** a white 18px card with the card shadow and about 18px padding; nested cards and evidence tiles are a wash at 12px with no shadow.
 - **Work on a card** stays in a sticky bar inside its lower edge. Leave room to scroll the footer above it. In chat, clear the composer and keep dialogs in front. The header keeps the last update time. In lists, show just the small sign and “Nous is working” when the card is known to be busy.
@@ -501,7 +501,7 @@ State changes take 0.2s on a decelerating curve (`cubic-bezier(0.16, 1, 0.3, 1)`
 - **Don't** fill a control with the saturated blue; filled actions are Atlantic.
 - **Don't** set a status fill as a text colour; use the text tone on its tint.
 - **Don't** write a colour literal, a named colour or a palette utility class in a component.
-- **Don't** bring back the look switch or a value from the retired dark palette.
+- **Don't** bring back the dashboard look switch or a value from its retired dark palette.
 - **Don't** put a coloured side stripe on a callout, alert or list row.
 - **Don't** set labels in tracked capitals or Title Case.
 - **Don't** let the Overview timeline lead or dominate its page.
@@ -513,7 +513,7 @@ State changes take 0.2s on a decelerating curve (`cubic-bezier(0.16, 1, 0.3, 1)`
 The Android app (F097) shows the companion's cards and the owner's chat with Nous on a phone. It belongs to the same world: what stands above about colours, words, figures and timestamps holds for it too, except for what follows. `Theme.kt` holds every colour and text style of the app, and the sizes that all screens share. `Parts.kt` and `Buttons.kt` hold the parts that its screens share.
 
 ### Colours by day and in the dark
-By day the app has the colours of this document. When the phone is set to dark, it has a second set. There is no switch in the app, and the theme that a card names changes nothing.
+Appearance offers Same as device, Light and Dark. The default follows the device, including changes while reading. A choice takes effect immediately and stays on that device. The web companion shares the table below for its shell, chat and default cards. In the dark the owner's messages use #1f3a58. A named theme stays with its card on the web and has no effect in the Android app. Keep pictures and players as they are.
 
 | Where | By day | In the dark |
 |---|---|---|
