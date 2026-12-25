@@ -70,7 +70,7 @@ CODEX_LOGIN = "chatgpt-codex-connector[bot]"
 TESTS_CHECK = "Tests"
 ACTIONS_APP_ID = 15368  # GitHub Actions: the integration_id the ruleset pins its required checks to
 # The checks the default-branch ruleset requires (scripts/ops/main-ruleset.json; a test keeps them in sync)
-REQUIRED_CHECKS = (TESTS_CHECK, "DB roles", "Protected paths")
+REQUIRED_CHECKS = (TESTS_CHECK, "DB roles", "Web", "Protected paths")
 OK_CONCLUSIONS = {"success", "neutral", "skipped"}
 _BADGE = re.compile(r"!\[(P\d) Badge\]")
 _BLOCKING = {"P0", "P1"}
