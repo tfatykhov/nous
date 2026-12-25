@@ -45,7 +45,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media, chat_screens
+from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media, chat_screens, chat_search
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
 from nous.api.chat_steps import Steps, activity_name, interrupted
@@ -1421,6 +1421,38 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 await chat_history.earlier(s, chat._settings.agent_id, zone, first, last, before, limit)
             )
 
+    async def search(request: Request) -> JSONResponse:
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 4096:
+                return _refuse(413, "TOO_LONG", "Search requests can be up to 4 KiB.")
+            raw.extend(chunk)
+        try:
+            body = json.loads(raw.decode())
+        except (ValueError, RecursionError):
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("q"), str):
+            raise BadId("Supply a search term.")
+        q = chat_search.normalize(body["q"])
+        before, limit = body.get("before"), body.get("limit", 20)
+        if (
+            body.keys() - {"q", "before", "limit"}
+            or not 1 <= len(q) <= 120 or _clean(q) != q
+            or ("before" in body and not valid_id(before))
+            or type(limit) is not int or not 1 <= limit <= 20
+        ):
+            raise BadId("Use 1–120 characters, a positive message ID and a limit of 1–20.")
+        async with chat_search.gate:
+            await recheck(request, "/conversation/search")
+            if not chat.enabled:
+                return _refuse(404, "CHAT_OFF", "Chat in the companion app is switched off.")
+            async with chat._db.session() as s:
+                page = await chat_search.search(s, chat._settings.agent_id, q, before, limit)
+            await recheck(request, "/conversation/search")
+            if not chat.enabled:
+                return _refuse(404, "CHAT_OFF", "Chat in the companion app is switched off.")
+            return JSONResponse(page, headers={"Cache-Control": "private, no-store"})
+
     async def days(request: Request) -> JSONResponse:
         zone = zone_of(request)
         try:
@@ -1550,6 +1582,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         guard.chat_route("/updates/read", while_on(mark_read), methods=["POST"]),
         guard.chat_route("/updates/{id}", while_on(detail), methods=["GET"]),
         guard.chat_route("/conversation/earlier", reading(earlier), methods=["GET"]),
+        guard.chat_route("/conversation/search", reading(search), methods=["POST"]),
         guard.chat_route("/conversation/days", reading(days), methods=["GET"]),
         guard.chat_route("/conversation/messages", reading(read), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(send), methods=["POST"]),

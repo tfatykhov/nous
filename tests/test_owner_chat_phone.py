@@ -109,6 +109,7 @@ ROUTES = [
     ("GET", "/conversation/messages?session=unknown", None),
     ("GET", "/conversation/messages", None),
     ("POST", "/conversation/files", {"text": "hello"}),
+    ("POST", "/conversation/search", {"q": "hello"}),
     ("POST", "/conversation/messages", {"text": "hello"}),
     ("POST", "/conversation/messages/5/stop", {}),
     ("POST", "/conversation/new", {}),
@@ -720,3 +721,19 @@ async def test_upload_rechecks_device_after_stream_and_requires_proxy_header(wor
     authorized = {**PROXY, **raw}
     assert (await world.client.post(path, headers=authorized, content=b"hello")).status_code == 201
     assert (await world.client.post("/conversation/messages", headers=authorized, content=b"{}")).status_code == 415
+
+
+@pytest.mark.parametrize("switch_off", [False, True])
+async def test_permission_rechecked_before_search_results_leave(world, switch_off):
+    device = world.devices.add(allowed=True)
+    entered, release = world.db.pause = asyncio.Event(), asyncio.Event()
+    request = asyncio.create_task(call(world, "POST", "/conversation/search", {"q": "hello"}, phone()))
+    await asyncio.wait_for(entered.wait(), 3)
+    if switch_off:
+        world.settings.companion_chat_enabled = False
+    else:
+        await world.devices.set_chat_allowed(device.id, False)
+    release.set()
+    response = await request
+    assert response.status_code == (404 if switch_off else 403)
+    assert "hits" not in response.json()

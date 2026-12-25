@@ -29,7 +29,7 @@
     if (m) return { view: 'surface', id: decodeURIComponent(m[1]) };
     const update = /^#\/updates(?:\/(\d+))?$/.exec(h);
     if (update) return { view: 'updates', id: update[1] ? Number(update[1]) : undefined };
-    const earlier = /^#\/chat\/earlier(?:\/([a-zA-Z0-9_-]+))?$/.exec(h);
+    const earlier = /^#\/chat\/earlier(?:\/([a-zA-Z0-9_-]+(?:\/message\/[1-9]\d*)?))?$/.exec(h);
     if (earlier) return { view: 'chat', earlier: earlier[1] ?? '' };
     if (h === '#/chat') return { view: 'chat' };
     return { view: 'feed' };

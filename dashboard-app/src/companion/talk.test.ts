@@ -1294,3 +1294,19 @@ it('polls from the earliest unfinished reply across New chat until each one ends
   expect(s.reads.at(-1)?.get('after')).toBe(String(s.start));
   expect(c.shown).toEqual([]);
 });
+
+describe('private message search', () => {
+  it('keeps terms in the JSON body and never sends them as a chat turn', async () => {
+    const fetchImpl = vi.fn(async (_path: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json({ hits: [], before: null, scanned_to: null }));
+    const chat = new Chat({ fetchImpl });
+    const signal = new AbortController().signal;
+    await chat.search('street & garden?', undefined, 20, signal);
+    await chat.search('street & garden?', 192, 7, signal);
+    expect(fetchImpl.mock.calls.map(([path, init]) => [path, init?.method, JSON.parse(String(init?.body))])).toEqual([
+      ['/conversation/search', 'POST', { q: 'street & garden?', limit: 20 }],
+      ['/conversation/search', 'POST', { q: 'street & garden?', before: 192, limit: 7 }],
+    ]);
+    expect(chat.pending).toEqual([]);
+  });
+});
