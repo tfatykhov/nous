@@ -23,6 +23,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -75,8 +76,7 @@ import kotlin.math.min
 
 /** One picture or video on the whole screen, on a dark ground by day too: its name, Save and Close above it. Back closes it. */
 @Composable
-internal fun Viewer(graph: AppGraph, shown: Viewing) = OnDark(shown.file.name, { graph.view(null) }, { SaveButton(shown.file, graph) }) {
-    Box(Modifier.padding(horizontal = Dimens.edge)) { SaveWords(shown.file, graph) }
+internal fun Viewer(graph: AppGraph, shown: Viewing) = OnDark(shown.file.name, { graph.view(null) }, { SaveButton(shown.file, graph) }, { SaveMessage(graph) }) {
     if (shown.player == null) LargePicture(graph, shown.file.source, shown.description) else Video(graph, shown, shown.player)
 }
 
@@ -95,10 +95,10 @@ internal fun SeenViewer(graph: AppGraph, seeing: Seeing) {
     // One that was asked for comes at once. Those that follow the newest wait for the one on its way: on a slow line none would ever be there.
     LaunchedEffect(seeing) { snapshotFlow { if (seeing.at != null || ended == loading) wanted else loading }.collect { loading = it } }
     val number = all.indexOf(there) + 1
-    OnDark("Picture $number of ${all.size}", { graph.seeing = null }) {
+    OnDark("Picture $number of ${all.size}", { graph.seeing = null }, over = { SaveMessage(graph) }) {
         val sight = loading
         LargePicture(graph, remember(sight) { FileSource.of(sight) }, "${there.of}, picture $number", gone = "These pictures were kept for 7 days.") { ended = sight; there = sight }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.atLowerEdge().fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton("Previous", enabled = at > 0) { turn(at - 1) }
             TextButton("Next", enabled = at < all.lastIndex) { turn(at + 1) }
         }
@@ -106,11 +106,11 @@ internal fun SeenViewer(graph: AppGraph, seeing: Seeing) {
 }
 
 @Composable
-internal fun OnDark(title: String, close: () -> Unit, action: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
+internal fun OnDark(title: String, close: () -> Unit, action: @Composable () -> Unit = {}, over: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // Its window has a status bar of its own, whose clock would be dark by day.
         (LocalView.current.parent as? DialogWindowProvider)?.window?.let { SideEffect { WindowCompat.getInsetsController(it, it.decorView).run { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false } } }
-        NousThemed(Themes.night) {
+        CompositionLocalProvider(LocalLowerEdge provides remember { LowerEdge() }) { NousThemed(Themes.night) {
             val t = LocalNousTheme.current
             Column(Modifier.fillMaxSize().background(t.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(start = Dimens.edge, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -120,7 +120,8 @@ internal fun OnDark(title: String, close: () -> Unit, action: @Composable () -> 
                 }
                 content()
             }
-        }
+            over()
+        } }
     }
 }
 
@@ -198,7 +199,7 @@ private fun ColumnScope.Video(graph: AppGraph, shown: Viewing, player: VideoPlay
             Modifier.aspectRatio(ratio).semantics { contentDescription = "Video: ${shown.description}" }.then(if (player.playing) Modifier.keepScreenOn() else Modifier), isOpaque = false,
         ) { onSurface { surface, _, _ -> player.show(surface); surface.onDestroyed { player.show(null) } } }
     }
-    if (player.state == VideoPlayer.State.READY) Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.edge)) {
+    if (player.state == VideoPlayer.State.READY) Column(Modifier.atLowerEdge().fillMaxWidth().padding(horizontal = Dimens.edge)) {
         PositionLine(player, "Position")
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text("${clock(player.position)} of ${clock(player.length)}", style = NousType.small, color = t.muted)

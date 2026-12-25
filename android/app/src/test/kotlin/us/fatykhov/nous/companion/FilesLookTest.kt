@@ -7,13 +7,13 @@ import android.content.Intent
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.net.Uri
-import android.provider.MediaStore
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.assertHasClickAction
@@ -21,7 +21,7 @@ import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -48,8 +49,10 @@ import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.VideoPlayer
 import us.fatykhov.nous.companion.data.Viewing
+import us.fatykhov.nous.companion.ui.AskWhere
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.ReplyFile
+import us.fatykhov.nous.companion.ui.SaveMessage
 import us.fatykhov.nous.companion.ui.Themes
 import us.fatykhov.nous.companion.ui.Viewer
 import us.fatykhov.nous.companion.ui.Zoom
@@ -59,15 +62,19 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Android's own list of downloads, in memory. */
-class FakeMedia : ContentProvider() {
+/** Android's files, in memory: one document at a place the person has chosen. */
+class FakeFiles : ContentProvider() {
     override fun onCreate() = true
-    override fun insert(uri: Uri, values: ContentValues?): Uri { rows += values!!; return Uri.parse("content://media/external/downloads/${rows.size}") }
-    override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<String>?): Int { rows.last().putAll(values); return 1 }
-    override fun delete(uri: Uri, s: String?, a: Array<String>?): Int { deleted += uri; return 1 }
-    override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<String>?) = 0
+    override fun delete(uri: Uri, s: String?, a: Array<String>?) = 0
+    override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor? =
+        if (asked?.also { it.first.countDown(); it.second.await(5, TimeUnit.SECONDS) } != null || there) android.database.MatrixCursor(arrayOf("_display_name")).apply { addRow(arrayOf(name)) } else null
     override fun getType(uri: Uri): String? = null
-    companion object { val rows = mutableListOf<ContentValues>(); val deleted = mutableListOf<Uri>() }
+    override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle? { if (method == "android:deleteDocument") { there = false; deleted++ }; return null }
+    companion object { var name = "report.pdf"; var there = true; var deleted = 0
+        /** Its first tells of a question for the name, its second lets the answer go. */
+        @Volatile var asked: Pair<CountDownLatch, CountDownLatch>? = null }
 }
 
 /** What Nous attached: in the reply, on the whole screen, and on its way to Downloads. The copies are there already, so nothing is fetched. */
@@ -75,23 +82,25 @@ class FakeMedia : ContentProvider() {
 @Config(application = TestApp::class, sdk = [34], qualifiers = "w390dp-h844dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FilesLookTest {
-    @get:Rule val rule = createComposeRule()
+    @get:Rule val rule = createAndroidComposeRule<androidx.activity.ComponentActivity>()
+    private val place = Uri.parse("content://files.example/document/1")
     private lateinit var graph: AppGraph
     private val saved = java.io.ByteArrayOutputStream()
     private var full = false
+    private var locked = false
     private var slow: java.io.OutputStream? = null
+    private var measured: (Int) -> Unit = {}
     private var shown by mutableStateOf<ChatFile?>(null)
 
     @Before fun start() {
-        FakeMedia.rows.clear(); FakeMedia.deleted.clear()
-        Robolectric.setupContentProvider(FakeMedia::class.java, MediaStore.AUTHORITY)
+        FakeFiles.name = "report.pdf"; FakeFiles.there = true; FakeFiles.deleted = 0; FakeFiles.asked = null
+        Robolectric.setupContentProvider(FakeFiles::class.java, "files.example")
         shadowOf(ApplicationProvider.getApplicationContext<Application>().contentResolver).run {
-            val first = Uri.parse("content://media/external/downloads/1")
-            registerOutputStreamSupplier(first) { if (full) object : java.io.OutputStream() { override fun write(b: Int) = throw java.io.IOException("full") } else slow ?: saved }
-            registerInputStreamSupplier(first) { saved.toByteArray().inputStream() }
+            registerOutputStreamSupplier(place) { if (locked) throw SecurityException("only to read") else if (full) object : java.io.OutputStream() { override fun write(b: Int) = throw java.io.IOException("full") } else slow ?: saved }
+            registerInputStreamSupplier(place) { saved.toByteArray().inputStream() }
         }
         graph = AppGraph(ApplicationProvider.getApplicationContext())
-        rule.setContent { NousThemed(Themes.day) { Box(Modifier.width(358.dp)) { shown?.let { ReplyFile(it, graph) } }; graph.viewing?.let { Viewer(graph, it) } } }
+        rule.setContent { NousThemed(Themes.day) { Box(Modifier.width(358.dp).onSizeChanged { measured(it.height) }) { shown?.let { ReplyFile(it, graph) } }; AskWhere(graph); if (graph.viewing == null) SaveMessage(graph); graph.viewing?.let { Viewer(graph, it) } } }
         rule.waitForIdle(); Thread.sleep(100)   // the start without a pairing empties the folder
     }
 
@@ -120,45 +129,173 @@ class FilesLookTest {
         rule.onNodeWithText("Try again").assertHasClickAction()
     }
 
-    @Test fun a_document_is_saved_whole_and_then_opened_alone() {
-        show(file(ChatFile.Kind.FILE, "report.pdf", "application/pdf", bytes = "%PDF-words".toByteArray()))
-        rule.onNodeWithText("PDF, 10 bytes").assertExists()
-        rule.onNodeWithText("Save").performClick()
-        wait { rule.onAllNodesWithText("Saved to Downloads.").fetchSemanticsNodes().isNotEmpty() }
-        assertEquals("%PDF-words", saved.toString())
-        FakeMedia.rows.single().run { assertEquals("report.pdf", getAsString("_display_name")); assertEquals("application/pdf", getAsString("mime_type")); assertEquals(0, getAsInteger("is_pending")) }
-        rule.onNodeWithText("Open").performClick()
-        val intent = shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity
-        assertEquals(Intent.ACTION_VIEW, intent.action); assertEquals("application/pdf", intent.type); assertEquals("content://media/external/downloads/1", intent.data.toString())
-        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK, intent.flags)
+    private fun said(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    /** The page of Android that was opened. */
+    private fun page(): Intent { rule.waitForIdle(); return shadowOf(rule.activity).nextStartedActivityForResult.intent }
+    /** What the person does there: they choose the [place], or leave it with null. */
+    private fun answer(asked: Intent, place: Uri?) = rule.runOnUiThread {
+        shadowOf(rule.activity).receiveResult(asked, if (place == null) android.app.Activity.RESULT_CANCELED else android.app.Activity.RESULT_OK, place?.let { Intent().setData(it) })
+    }
+    private fun save(name: String = "report.pdf") { rule.onNodeWithContentDescription("Save $name").performClick(); answer(page(), place) }
+    /** A server that lets the file wait for [go]. */
+    private fun server(go: CountDownLatch, code: Int = 200) = mockwebserver3.MockWebServer().apply {
+        dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): mockwebserver3.MockResponse { go.await(5, TimeUnit.SECONDS); return mockwebserver3.MockResponse.Builder().code(code).body("%PDF-words").build() }
+        }
+        start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+        graph.settings.baseUrl = "http://localhost:$port"
+    }
+    private fun pdf() = file(ChatFile.Kind.FILE, "report.pdf", "application/pdf", bytes = "%PDF-words".toByteArray())
+    private fun notYetHere(file: ChatFile) = file.also { File(graph.appContext.cacheDir, "chat-files/${it.id}").delete() }
+
+    /** Every size the row is drawn at while the file comes over a slow line and is written: a chat that follows its end would jump with it. */
+    @Test fun the_row_keeps_its_height_while_a_file_is_saved() {
+        val go = CountDownLatch(1); val heights = mutableListOf<Int>()
+        server(go).use {
+            val file = notYetHere(pdf())
+            measured = { heights += it }
+            show(file); save()
+            wait { said("Saving report.pdf") }
+            go.countDown()
+            wait { said("Saved: report.pdf") }
+            rule.onNodeWithContentDescription("Open report.pdf").assertExists()
+            assertEquals("$heights", 1, heights.distinct().size)
+        }
     }
 
-    @Test fun a_program_is_saved_and_not_opened() {
-        show(file(ChatFile.Kind.FILE, "tool.apk", "application/octet-stream"))
+    @Test @Config(fontScale = 2f) fun with_very_large_text_open_stands_only_in_the_message() {
+        show(pdf()); val before = rule.onNodeWithContentDescription("Save report.pdf").getUnclippedBoundsInRoot()
+        save()
+        wait { said("Saved: report.pdf") }
+        rule.onNodeWithText("Open").assertHasClickAction(); rule.onNodeWithContentDescription("Open report.pdf").assertDoesNotExist()
+        assertEquals(before, rule.onNodeWithContentDescription("Save report.pdf").getUnclippedBoundsInRoot())
+    }
+
+    @Test fun the_page_of_android_asks_for_the_name_and_the_place_and_can_be_left() {
+        show(pdf())
         rule.onNodeWithText("Save").performClick()
-        wait { rule.onAllNodesWithText("Saved to Downloads.").fetchSemanticsNodes().isNotEmpty() }
+        val asked = page()
+        assertEquals(listOf(Intent.ACTION_CREATE_DOCUMENT, "application/pdf", "report.pdf"), listOf(asked.action, asked.type, asked.getStringExtra(Intent.EXTRA_TITLE)))
+        assertEquals("downloads", android.provider.DocumentsContract.getDocumentId(asked.getParcelableExtra("android.provider.extra.INITIAL_URI", Uri::class.java)))
+        rule.onNodeWithText("Save").performClick(); rule.waitForIdle()
+        assertNull("a second press opens no second page", shadowOf(rule.activity).nextStartedActivityForResult)
+        answer(asked, null); rule.waitForIdle()
+        assertNull(graph.downloads.note); assertEquals(0, saved.size())
+        rule.onNodeWithText("Save").performClick()
+        assertEquals("and again", Intent.ACTION_CREATE_DOCUMENT, page().action)
+        answer(Intent(asked), Uri.parse("file:///data/data/x")); rule.waitForIdle()
+        assertNull("only a document", graph.downloads.note)
+    }
+
+    @Test fun a_document_is_saved_whole_and_then_opened_alone() {
+        show(pdf())
+        FakeFiles.name = "My report.pdf"   // the person has changed it there
+        rule.onNodeWithText("PDF, 10 bytes").assertExists()
+        save()
+        wait { said("Saved: My report.pdf") }
+        assertEquals("%PDF-words", saved.toString())
+        val app = shadowOf(ApplicationProvider.getApplicationContext<Application>())
+        for (open in listOf({ rule.onAllNodesWithText("Open")[1].performClick(); Unit }, { rule.onNodeWithContentDescription("Open report.pdf").performClick(); Unit })) {
+            open(); var intent: Intent? = null
+            wait { intent = app.nextStartedActivity; intent != null }
+            assertEquals(Intent.ACTION_VIEW, intent!!.action); assertEquals("application/pdf", intent!!.type); assertEquals(place, intent!!.data)
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK, intent!!.flags)
+            assertNull("the message has done its work", graph.downloads.note)
+        }
+        rule.onNodeWithContentDescription("Save report.pdf").assertHasClickAction()
+        FakeFiles.there = false
+        rule.onNodeWithContentDescription("Open report.pdf").performClick()
+        wait { said("This copy is no longer where it was saved.") }
         rule.onNodeWithText("Open").assertDoesNotExist()
     }
 
-    @Test fun a_save_that_fails_leaves_nothing_behind() {
-        show(file(ChatFile.Kind.FILE, "report.pdf", "application/pdf"))
-        full = true
-        rule.onNodeWithText("Save").performClick()
-        wait { rule.onAllNodesWithText("It could not be saved.").fetchSemanticsNodes().isNotEmpty() }
-        assertEquals(1, FakeMedia.deleted.size)
-        rule.onNodeWithText("Try again").assertHasClickAction()
+    @Test fun the_message_goes_after_a_while() {
+        show(pdf()); save(); wait { said("Saved: report.pdf") }
+        rule.mainClock.advanceTimeBy(5_000); rule.waitForIdle(); assertTrue(said("Saved: report.pdf"))
+        rule.mainClock.advanceTimeBy(1_500); rule.waitForIdle(); assertFalse(said("Saved: report.pdf"))
     }
 
-    @Test fun a_save_that_runs_when_the_pairing_ends_does_not_appear_in_downloads() {
+    @Test fun a_program_is_saved_and_not_opened() {
+        FakeFiles.name = "tool.apk"
+        show(file(ChatFile.Kind.FILE, "tool.apk", "application/octet-stream")); save("tool.apk")
+        wait { said("Saved: tool.apk") }
+        rule.onNodeWithText("Open").assertDoesNotExist()
+    }
+
+    @Test fun a_save_that_fails_leaves_nothing_behind_and_can_be_tried_again() {
+        show(pdf())
+        full = true; save()
+        wait { said("Not saved: report.pdf") && said("It could not be written to that place.") }
+        assertEquals(1, FakeFiles.deleted)
+        full = false; FakeFiles.there = true
+        rule.onNodeWithText("Try again").performClick(); answer(page(), place)
+        wait { said("Saved: report.pdf") }
+    }
+
+    @Test fun a_file_that_does_not_come_replaces_none_that_was_there() {
+        server(CountDownLatch(0), code = 500).use {
+            show(notYetHere(pdf()))
+            saved.write("mine".toByteArray()); save()
+            wait { said("The file could not be loaded.") }
+            assertEquals("mine", saved.toString()); assertEquals(0, FakeFiles.deleted)
+            saved.reset(); rule.onNodeWithText("Try again").performClick(); answer(page(), place)
+            wait { FakeFiles.deleted == 1 }
+        }
+    }
+
+    @Test fun a_file_that_may_not_be_written_is_not_deleted() {
+        locked = true; saved.write("mine".toByteArray())
+        show(pdf()); save()
+        wait { said("It could not be written to that place.") }
+        assertEquals("mine", saved.toString()); assertEquals(0, FakeFiles.deleted)
+    }
+
+    @Test fun open_never_shows_another_file_that_was_saved_in_the_same_place() {
+        val first = pdf(); show(first); save(); wait { said("Saved: report.pdf") }
+        val second = file(ChatFile.Kind.VIDEO, "clip.mp4", "video/mp4")
+        rule.runOnUiThread { graph.downloads.ask(second.saveable()); graph.downloads.chosen(place) }
+        wait { graph.downloads.opens(second.saveable().source) }
+        assertEquals(false, graph.downloads.opens(first.saveable().source))
+    }
+
+    @Test fun nothing_opens_and_nothing_stays_when_the_pairing_ends_while_the_place_is_asked_for_its_name() {
+        show(pdf()); save(); wait { said("Saved: report.pdf") }
+        for (press in listOf<() -> Unit>({ graph.downloads.open(pdf().saveable()) }, { graph.downloads.ask(pdf().saveable()); graph.downloads.chosen(place) })) {
+            val name = CountDownLatch(1) to CountDownLatch(1); FakeFiles.asked = name; saved.reset()
+            rule.runOnUiThread { press() }; wait { name.first.count == 0L }
+            rule.runOnUiThread { graph.downloads.clear() }; name.second.countDown()
+            Thread.sleep(100); rule.waitForIdle()
+            assertNull(graph.downloads.note)
+        }
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).let { app -> assertTrue(generateSequence { app.nextStartedActivity }.none { it.action == Intent.ACTION_VIEW }) }
+        wait { FakeFiles.deleted == 1 }
+    }
+
+    @Test fun one_that_nous_no_longer_keeps_says_so_in_its_row_too() {
+        server(CountDownLatch(0), code = 404).use {
+            val heights = mutableListOf<Int>(); measured = { heights += it }
+            show(notYetHere(pdf())); save()
+            wait { said("Nous no longer keeps it.") && said("No longer kept") }
+            rule.onNodeWithText("Save").assertDoesNotExist(); rule.onNodeWithText("Try again").assertDoesNotExist()
+            assertEquals("$heights", 1, heights.distinct().size)
+        }
+    }
+
+    @Test fun an_answer_for_an_app_that_was_ended_in_between_leaves_no_empty_file() {
+        rule.runOnUiThread { graph.downloads.chosen(place) }
+        wait { said("Not saved: report.pdf") }
+        assertEquals(1, FakeFiles.deleted)
+    }
+
+    @Test fun a_save_that_runs_when_the_pairing_ends_leaves_nothing_behind() {
         val writing = CountDownLatch(1); val go = CountDownLatch(1)
         slow = object : java.io.OutputStream() { override fun write(b: Int) { writing.countDown(); go.await(5, TimeUnit.SECONDS) } }
-        show(file(ChatFile.Kind.FILE, "report.pdf", "application/pdf"))
-        rule.onNodeWithText("Save").performClick()
+        show(pdf()); save()
         wait { writing.count == 0L }
         rule.runOnIdle { graph.downloads.clear() }
         go.countDown()
-        wait { FakeMedia.deleted.isNotEmpty() }
-        assertEquals("still pending", 1, FakeMedia.rows.single().getAsInteger("is_pending"))
+        wait { FakeFiles.deleted == 1 }
+        assertNull(graph.downloads.note)
     }
 
     @Test fun a_video_plays_on_the_whole_screen_and_ends_with_it() {
@@ -219,7 +356,7 @@ class FilesLookTest {
         rule.onNodeWithContentDescription("Pause audio: talk.mp3").performClick(); rule.mainClock.advanceTimeBy(300)
         assertEquals(false, player.playing)
         rule.onNodeWithContentDescription("Play audio: talk.mp3").assertExists()
-        assertEquals(0, FakeMedia.rows.size)
+        assertEquals(0, saved.size()); assertNull(graph.downloads.note)
     }
 
     @Test fun another_sound_ends_the_one_before_which_keeps_its_place() {

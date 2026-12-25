@@ -279,9 +279,13 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
             }
         }
     }
-    if (steps != null && !stepsBeside) StepsSheet({ graph.details = null }) {
+    // Not under a window that lies above this one: that has its own.
+    val message = @Composable { if (graph.viewing == null && graph.watching == null && graph.seeing == null) SaveMessage(graph) }
+    if (steps == null || stepsBeside) message()
+    else StepsSheet({ graph.details = null }) {
         StepsPanel(graph, steps, live?.takeIf { it.now.reply == steps.id }) { graph.details = null }
         if (!asked!!.past) Aloud { graph.chat }
+        CompositionLocalProvider(LocalLowerEdge provides remember { LowerEdge() }) { message() }
     }
 }
 

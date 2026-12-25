@@ -83,7 +83,7 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
     if (place?.write == true) LaunchedEffect(place) { field.requestFocus(); place.write = false }
     val stop = now.button == ChatButton.STOP || now.button == ChatButton.STOP_OFF
 
-    UnderMessages(modifier) {
+    UnderMessages(modifier.atLowerEdge()) {
         val notices = listOfNotNull(
             now.notice, "New chat did not reach Nous.".takeIf { now.newChatLost },
             "Attach up to five files per message.".takeIf { uploads.tooMany }, "Text files together may be up to 2 MB.".takeIf { now.textFilesTooLong },
