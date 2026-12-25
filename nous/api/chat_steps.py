@@ -3,6 +3,7 @@ reason leave here."""
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -40,6 +41,7 @@ _WORDS = {
 }
 _KINDS = {name: kind for kind, (_, _, names) in _WORDS.items() for name in names}
 _LIMIT = 40
+_PATH = re.compile(r"(?<![\w:/\\.])(?:[A-Za-z]:|~)?(?:[/\\][\w.@+-]+){2,}[/\\]?")
 
 
 def tool_kind(name: str) -> str:
@@ -171,6 +173,7 @@ class Steps:
         if not self.running:
             self._open(kind, now, service)
         if self.running and reason:
+            reason = _PATH.sub(lambda path: re.split(r"[/\\]", path[0].rstrip("/\\"))[-1], reason)  # only the name
             self.running.detail = reason if len(reason) <= 120 else reason[:121].rpartition(" ")[0] or None
         return bool(self.running)
 

@@ -19,6 +19,7 @@
   import CopyButton from './CopyButton.svelte';
   import { replyText } from './markdown';
   import Steps from './Steps.svelte';
+  import NextSteps from './NextSteps.svelte';
   import { blocks, chat, type Message, type Part, type Pending } from './talk.svelte';
   import { store } from './store.svelte';
 
@@ -240,7 +241,7 @@
     const count = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'character' : 'characters'}`;
     if (length > MAX) return `${count(length - MAX)} too many.`;
     if (length >= NEAR) return `${count(MAX - length)} left`;
-    if (chat.status === 'offline') return 'No connection. Trying again.';
+    if (chat.status === 'offline') return 'Offline. Trying again.';
     if (full) return 'Four replies are waiting. Send when one has ended.';
     if (current?.origin === 'telegram') return TELEGRAM;
     return '';
@@ -251,6 +252,15 @@
     const at: Record<string, number> = {};
     for (const m of chat.messages) for (const p of m.parts) if (p.type === 'surface') at[String(p.surface_id)] = m.id;
     return at;
+  });
+
+  /** The reply whose next steps can be pressed: the newest of all, with nothing on its way and no question in it. */
+  const offering = $derived.by(() => {
+    const m = chat.messages.at(-1);
+    if (!m?.next?.length || m.role !== 'assistant' || m.status !== 'done' || chat.pending.length || chat.starting) return 0;
+    const asks = (p: Part) => p.type === 'card' ||
+      (p.type === 'surface' && p.kind !== 'micro_app' && p.state === 'open' && chat.openCards?.has(String(p.surface_id)) !== false);
+    return m.parts.some(asks) ? 0 : m.id;
   });
 
   // ---- the buttons ----
@@ -314,6 +324,12 @@
     keepDraft();
     field?.focus();
     void tick().then(toEnd); // once the message is in the list
+  }
+
+  function toField(words: string) {
+    text = text.trim() ? `${text}\n${words}` : words;
+    keepDraft();
+    field?.focus({ preventScroll: true });
   }
 
   const canStart = $derived(
@@ -620,6 +636,7 @@
             />
           {/if}
           {#if m.status !== 'running' && !alone}{@render meta()}{/if}
+          {#if !reading && offering === m.id}<NextSteps message={m.id} words={m.next!} onpress={refocus} ongone={toField} />{/if}
           {#snippet copy()}
             {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
           {/snippet}
@@ -837,7 +854,7 @@
   dialog.panel::backdrop { background: var(--scrim); }
   .panel .row { justify-content: space-between; padding: 0.75rem 0; border-bottom: 1px solid var(--border); }
   .panel .btn, .panel .link { min-height: 44px; min-width: 44px; }
-  .panel .link { color: var(--text); }
+  .panel .link { color: var(--text); padding: 0; text-align: left; }
   .panel .btn:not(.quiet) { border-color: var(--muted); }
   .panel h2 { margin: 0; font-size: 1.125rem; font-weight: 600; }
   .panel h3 { margin: 0 0 0.625rem; font-size: 0.9375rem; font-weight: 600; }
@@ -864,6 +881,7 @@
     overflow-wrap: anywhere;
     font-size: 0.9rem;
   }
+  .about .link { flex: none; }
   :global([data-theme='nous-dark']) .result {
     color: color-mix(in srgb, var(--accent), var(--text) 25%);
   }

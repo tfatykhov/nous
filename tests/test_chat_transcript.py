@@ -28,6 +28,7 @@ from nous.api.owner_chat import OwnerChat
 from nous.api.runner import AgentRunner
 from nous.brain import Brain
 from nous.cognitive import CognitiveLayer
+from nous.cognitive.action_gate import ActionGate
 from nous.cognitive.ledger_store import detail_text
 from nous.config import Settings
 from nous.events import EventBus
@@ -37,7 +38,14 @@ from nous.handlers.fact_extractor import FactExtractor
 from nous.handlers.session_monitor import SessionTimeoutMonitor
 from nous.handlers.sleep_handler import SleepHandler
 from nous.heart import Heart
-from nous.heart.chat_transcript import FAILED_REPLY, STOPPED_REPLY, ChatTurn, transcript_lines
+from nous.heart.chat_transcript import (
+    FAILED_REPLY,
+    PRESSED_STEP,
+    PRESSED_STEP_GATE,
+    STOPPED_REPLY,
+    ChatTurn,
+    transcript_lines,
+)
 from nous.main import _resume_owner_chat
 from nous.observability.tool_calls import REPLY_TEXT_MAX_CHARS, TRIGGER_TEXT_MAX_CHARS
 from nous.storage.models import AgentTurnLog, ChatMessage, Episode, Fact
@@ -980,3 +988,82 @@ async def test_without_a_saved_file_the_mention_stays_short(files, monkeypatch, 
     assert await asked(p) == ["[Picture: bed.png]"]
     assert "private words" not in caplog.text
     assert ("not looked up (OSError)" in caplog.text) == (case == "failure")
+
+
+# ---- next steps ------------------------------------------------------------------------------------------------------
+
+
+async def test_the_steps_of_a_reply_are_no_words_of_it_and_a_press_says_what_it_is(world):
+    p = await world()
+    p.runner._dispatcher.available_tools.return_value = [
+        {"name": "learn_fact", "description": "Saves", "input_schema": {"type": "object"}}
+    ]
+    p.runner._dispatcher.dispatch = AsyncMock(return_value=("ok", False))
+    p.model.script = [
+        round_of("I look.\n[[next: Too early]]", tool="learn_fact"),
+        round_of("Two plants ", "fit.\n\n[[ne", "xt: Draw the bed]]\n[[next: List the soils]]"),
+    ]
+    reply = await p.chat.send("How many plants fit?", None)
+    turn = p.chat._turns[reply]
+    await turn.task
+    whole = "I look.\n\nTwo plants fit."
+
+    seen = (await p.chat.page(next_steps=True))["messages"][-1]
+    assert [part["text"] for part in seen["parts"]] == [whole]
+    assert seen["next"] == ["Draw the bed", "List the soils"]
+    assert "next" not in (await p.chat.page())["messages"][-1]
+    assert said(p.runner._conversations[turn.session_id].messages)[-1] == ("assistant", whole)
+    assert p.cognitive._session_metadata[turn.session_id].transcript[-1] == f"Assistant: {whole}"
+
+    words = "Draw the bed"
+    part = {"type": "text", "text": words, "suggested": True}
+    pressed = await p.chat.send(words, f"next:{reply}", answer=part, step_of=reply)
+    await p.chat._turns[pressed].task
+    asked = f"{words}\n\n{PRESSED_STEP}"
+    assert p.model.chats[-1][-1] == ("user", asked)
+    assert p.cognitive._session_metadata[turn.session_id].transcript[-2] == f"User: {words}"
+    page = (await p.chat.page())["messages"]
+    assert [m["parts"] for m in page if m["role"] == "user"][-1] == [{"type": "text", "text": words}]
+
+    after = await world()
+    await after.say("Thanks")
+    await p.say("Thanks")
+    assert after.model.chats[-1] == p.model.chats[-1]
+    assert ("user", asked) in after.model.chats[-1]
+
+
+async def test_the_action_gate_is_not_told_to_do_a_pressed_step_now(world):
+    p = await world()
+    judge = AsyncMock(return_value='{"approved": true, "reason": "asked for"}')
+    p.runner._action_gate = ActionGate(p.settings, call_gate_model=judge)
+    p.runner._dispatcher.available_tools.return_value = [
+        {"name": n, "description": "Sends", "input_schema": {"type": "object"}} for n in ("send_email", "send_file")
+    ]
+    p.runner._dispatcher.dispatch = AsyncMock(return_value=("ok", False))
+    p.model.script = [round_of("Two plants fit.\n[[next: Draw the bed]]")]
+    reply = await p.chat.send("How many plants fit?", None)
+    await p.chat._turns[reply].task
+
+    p.model.script = [round_of(tool="send_email"), round_of(tool="send_file"), round_of("Here it is.")]
+    part = {"type": "text", "text": "Draw the bed", "suggested": True}
+    pressed = await p.chat.send("Draw the bed", f"next:{reply}", answer=part, step_of=reply)
+    await p.chat._turns[pressed].task
+
+    # A gate that approves everything lifts nothing: the mail is refused before it. Only the reply's own file gets on.
+    assert [call.args[0] for call in p.runner._dispatcher.dispatch.await_args_list] == ["send_file"]
+    [prompt] = [call.args[0] for call in judge.await_args_list]
+    request = prompt.split("USER REQUEST:\n")[1].split("\n\nPROPOSED ACTION")[0]
+    assert request == f"Draw the bed\n\n{PRESSED_STEP_GATE}"
+    assert "Do it now" in PRESSED_STEP and "Do it now" not in prompt
+
+
+async def test_telegram_shows_no_mark_and_gets_no_steps(world):
+    p = await world()
+    p.model.script = [round_of("Two plants fit.\n[[next: Draw the bed]]")]
+    p.chat._guard.grants = AsyncMock(return_value=True)
+    entry = await p.chat.admit(MagicMock(), {"platform": "telegram", "chat_id": 42}, "How many?")
+    seen = [event async for event in p.chat.follow(entry.turn, p.runner.stream_chat(
+        entry.session_id, "How many?", platform="telegram", chat_delivery=p.chat.delivery(entry.turn)
+    ))]  # fmt: skip
+    assert "".join(event.text for event in seen if event.type == "text_delta") == "Two plants fit."
+    assert not any(event.type == "next_steps" for event in seen)

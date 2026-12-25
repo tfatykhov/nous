@@ -1,6 +1,7 @@
 """Text checks on long and short versions of the same input."""
 
 from time import thread_time
+from timeit import Timer
 
 import pytest
 
@@ -31,12 +32,9 @@ def _outward(code):
 def test_check_time_tracks_length(check, prefix, part, suffix, size):
     def cost(n):
         text = prefix + part * n + suffix
-        samples = []
-        for _ in range(3):
-            start = thread_time()
-            check(text)
-            samples.append(thread_time() - start)
-        return min(samples)
+        # Measure a batch because the Windows thread clock can round one call to zero.
+        calls, elapsed = Timer(lambda: check(text), timer=thread_time).autorange()
+        return elapsed / calls
 
     assert cost(4 * size) < 10 * cost(size)
 

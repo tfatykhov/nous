@@ -44,6 +44,7 @@ from nous.heartbeat.plain_words import (
     open_findings_message,
     sentence,
     shorten,
+    stuck_workflows,
     urgent_message,
 )
 from nous.heartbeat.quiet_hours import in_quiet_hours
@@ -63,7 +64,7 @@ _ESCALATION_LADDER: dict[str, str] = {"low": "normal", "normal": "high", "high":
 # threshold, not proof: a tick is as slow as the slowest thing it awaits.
 _DAG_STALL_TIMEOUTS = 3
 
-# Telegram rejects a text over 4096 characters (nous/dag/delivery.py cuts at the same length).
+# Telegram rejects a text over 4096 characters: the tests hold the overdue watcher's messages to this.
 _TELEGRAM_MAX_CHARS = 3900
 
 
@@ -600,8 +601,9 @@ class HeartbeatRunner:
         # Nothing reads a CRITICAL line, so a person is told as well. The
         # sender returns at once when Telegram is not configured, and it only
         # logs a send that fails or that Telegram rejects; the line above has
-        # the text in full.
-        await self._send_telegram(f"[Heartbeat] {reason}"[:_TELEGRAM_MAX_CHARS], title="Workflow stalled")
+        # the details. Its key comes from them: a second stall is a new entry.
+        title, text = stuck_workflows(pending_for)
+        await self._send_telegram(text, title=title, source_key=check_key(reason))
         if self.dag_stall_action is not None:
             self.dag_stall_action(reason)
 
@@ -1104,7 +1106,7 @@ class HeartbeatRunner:
                     ]
                     if ack_items:
                         title, text = open_findings_message(check_name, [t.finding for t in ack_items])
-                        await self._send_telegram(text, title=title)
+                        await self._send_telegram(text, title=title, source_key=f"{check_key(text)}:{check_name}")
 
             findings = routed_findings
 
@@ -1340,7 +1342,9 @@ class HeartbeatRunner:
 
         # Layer 2: Both attempts failed — send Telegram notification
         title = shorten(f"Check failed: {check_label(check.name)}")
-        await self._send_telegram(failed_follow_up(check.name), title=title)
+        text = failed_follow_up(check.name)
+        # Two checks can read alike ("gate_watch" and "gate-watch"): each keeps an entry of its own.
+        await self._send_telegram(text, title=title, source_key=f"{check_key(text)}:{check.check_id}")
 
         # Layer 3: Create warning Finding
         failure_finding = Finding(

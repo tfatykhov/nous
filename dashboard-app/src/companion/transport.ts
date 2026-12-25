@@ -74,7 +74,7 @@ export interface TransportOptions {
  * out of date then, so nothing is sent. The controls keep their look: a
  * reconnect mostly takes a moment, and all of them would flicker. */
 const NOT_CONNECTED =
-  'Not sent: the page is not connected, so this card may be out of date. Press again when the connection is back.';
+  'Not sent: the page is offline, so this card may be out of date. Press again when the connection is back.';
 
 export class Transport {
   private streamFactory: StreamFactory;

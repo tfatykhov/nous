@@ -211,9 +211,9 @@
   let route = $state<View>(parseHash());
   let chatChecked = $state(false);
 
-  // An upload belongs to the draft even while Updates takes the place of Chat.
+  // An upload belongs to the draft, also while Cards or Updates take the place of Chat.
   let uploads = $state<Upload[]>([]);
-  const keepingDraft = $derived(store.connection !== 'refused' && (route.view === 'chat' || route.view === 'updates'));
+  const keepingDraft = $derived(store.connection !== 'refused');
   $effect(() => {
     if (!keepingDraft) return;
     return () => {
@@ -450,7 +450,7 @@
         <a class="brand" href="#/">Nous <span>Companion</span></a>
         {#if chat.available}{@render places()}{/if}
       {/if}
-      <span class="conn {store.connection}">{compact ? 'offline' : store.connection === 'error' ? 'not connected' : store.connection}</span>
+      <span class="conn {store.connection}">{store.connection === 'error' ? 'offline' : store.connection}</span>
       <Appearance />
     </div>
   </header>

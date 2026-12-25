@@ -633,7 +633,9 @@ def lineage_write_dirs(
     """The resolved directories an internal_only turn may write into: the root's own
     ``<workspace_dir>/intentions/<root_id>/`` when it has a root, and ``<workspace_dir>/claude-jobs/prompts/``
     only with ``lineage_shell`` (a prompt file there is for ``runner.sh launch``, which only the lineage shell
-    can run). Shared by write_file (``_write_path_allowed``) and the lineage shell's redirections.
+    can run). A pressed step (``ctx.suggested_step``) has no root and may launch nothing: it gets
+    ``<workspace_dir>/intentions/next-steps/`` instead of both. Shared by write_file (``_write_path_allowed``) and
+    the lineage shell's redirections.
 
     ``extra_dirs`` (``NOUS_F099_LINEAGE_WRITE_DIRS``) are the owner's directories, resolved here at every call
     (symlinks followed, ``config.lineage_write_dir_resolved``): one is dropped when its text is refused, or when it
@@ -646,9 +648,11 @@ def lineage_write_dirs(
         return []
     workspace = Path(workspace_dir).resolve()
     dirs: list[Path] = []
+    if ctx.suggested_step:  # below intentions/, where no build command runs
+        dirs.append(workspace / "intentions" / "next-steps")
     if ctx.root_intention_id is not None:
         dirs.append(workspace / "intentions" / str(ctx.root_intention_id))
-    if lineage_shell:
+    if lineage_shell and not ctx.suggested_step:
         dirs.append(workspace / "claude-jobs" / "prompts")
     for entry in extra_dirs:
         d, _ = lineage_write_dir_resolved(workspace_dir, entry)
@@ -672,7 +676,7 @@ def write_path_refusal_hint(
             f"write_file may only write under {where} in the workspace, to a path with no link, no '..' and no "
             "hidden name in it."
         )
-    if ctx.root_intention_id is None:
+    if ctx.root_intention_id is None and not ctx.suggested_step:
         return "write_file may not write in this turn: it has no root intention."
     dirs = " or ".join(
         f"{d}/"
@@ -699,7 +703,9 @@ def _write_path_allowed(
     path = tool_input.get("path")
     if ctx.one_folder:
         return any(team_task.may_write(folder, path, workspace_dir) for folder in ctx.write_folders)
-    if ctx.root_intention_id is None or not isinstance(path, str) or not path.strip():
+    if ctx.root_intention_id is None and not ctx.suggested_step:
+        return False
+    if not isinstance(path, str) or not path.strip():
         return False
     if "\x00" in path:  # Windows' realpath drops a NUL instead of raising (gh-106242)
         return False
@@ -2357,6 +2363,89 @@ HEARTBEAT_RESOLVE_TEXT = (
 def heartbeat_resolve_violation(tool_name: str) -> bool:
     """Whether a heartbeat_triage call resolves a decision (``HEARTBEAT_RESOLVE_TOOLS``)."""
     return tool_name in HEARTBEAT_RESOLVE_TOOLS
+
+
+# A next step the owner pressed under a reply (ExecutionContext.suggested_step): Nous wrote its words, so it approves
+# nothing that goes out. It may do what an internal_only turn may (internal_only_allowed and its per-call rules, which
+# refuse a tool nobody classified), and on top of that only what suggested_step_violation names.
+SUGGESTED_STEP_TEXT = (
+    "Tool error: the owner pressed a step you suggested, and a press does not cover this call: {why}. If that names "
+    "another way, take it. Otherwise do what you can without this call, then tell the owner in one plain sentence "
+    "which part needs a message in their own words. Do not call it an error and name no tool."
+)
+_STEP_SHOWS: frozenset[str] = frozenset({"show_chart", "ask_with_card", "show_web_media"})  # parts of this very reply
+_STAMPED_SPAWN_TOOLS: frozenset[str] = frozenset({"spawn_task", "spawn_sync", "dag_create", "schedule_task"})
+
+
+def _launches_job(command: object) -> bool:
+    """Whether a bash command the lineage allowlist accepts starts a Claude Code job."""
+    if not isinstance(command, str) or not lineage_runs_runner(command):
+        return False
+    commands = simple_commands(command, globs=True)
+    return commands is None or any("launch" in words for words, _, _, _ in commands)
+
+
+def suggested_step_violation(
+    ctx: ExecutionContext,
+    tool_name: str,
+    tool_input: Mapping[str, Any],
+    *,
+    stamps: bool,
+    workspace_dir: str,
+    lineage_shell: bool = False,
+    build_commands: bool = False,
+    extra_write_dirs: Sequence[str] = (),
+) -> str | None:
+    """Why a pressed step may not make this call, or None. ``stamps``: started work carries its authority
+    (NOUS_INTENTIONS_ENABLED); without it nothing would hold that work to less than the owner's rights. The other
+    settings are those of ``internal_only_call_violation``."""
+    if tool_name in _STEP_SHOWS:
+        return None
+    if (  # a file that is attached to this very reply reaches nobody else
+        tool_name == "send_file"
+        and ctx.chat_delivery is not None
+        and ctx.chat_delivery.app
+        and tool_input.get("chat_id") is None
+        and tool_input.get("step_id") is None
+    ):
+        return None
+    # What it starts is stamped internal_only: tools.py, _origin_args and heartbeat_check_create.
+    if tool_name == "heartbeat_check_create" or (stamps and tool_name in _STAMPED_SPAWN_TOOLS):
+        return None
+    if tool_name in _HEARTBEAT_MANAGE_ACTIONS and not heartbeat_spawn_violation(tool_name, tool_input):
+        return None
+    if tool_name == "compose_surface":
+        # Both are stored, and run later with the owner's own rights.
+        if tool_input.get("agent_actions") or tool_input.get("data_sources"):
+            return "pass no agent_actions and no data_sources, put the data into the intent"
+        return None
+    if heartbeat_spawn_violation(tool_name, tool_input):
+        return "it starts work with the owner's own rights"
+    if classify_side_effect(tool_name, dict(tool_input)) in ("external", "irreversible"):
+        return "it goes outside or cannot be undone"
+    if not internal_only_allowed(tool_name, ctx=ctx, lineage_shell=lineage_shell):
+        return "it runs code or changes how you work from now on"
+    violation = internal_only_call_violation(
+        ctx,
+        tool_name,
+        tool_input,
+        workspace_dir=workspace_dir,
+        lineage_shell=lineage_shell,
+        build_commands=build_commands,
+        extra_write_dirs=extra_write_dirs,
+    )
+    if violation == "write_path":
+        hint = write_path_refusal_hint(
+            ctx, workspace_dir, lineage_shell=lineage_shell, extra_write_dirs=extra_write_dirs
+        )
+        return hint.rstrip(".")
+    if violation == "foreign_cancel":
+        return "pass the task's full id (list_tasks shows it)"
+    if violation is not None:
+        return "bash only reads here, with simple commands written out in full"
+    if tool_name == "bash" and _launches_job(tool_input.get("command")):  # a job carries no stamp
+        return "it starts work with the owner's own rights"
+    return None
 
 
 # F112 MCP client: which execution kinds may use a tool of an external MCP server (``mcp__<server>__<tool>``). A

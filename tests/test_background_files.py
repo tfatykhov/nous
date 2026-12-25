@@ -206,6 +206,106 @@ async def test_a_workflow_shows_it_with_its_result_unless_that_goes_elsewhere(wo
         assert (await detail(w, rows["report"]))["parts"][1]["name"] == "beds.png"
 
 
+async def test_a_run_that_ended_without_its_result_gets_one_quiet_row(world):
+    w = world
+    long_ago = datetime.now(UTC) - timedelta(hours=2)
+    ended, told, fresh, running = [await task(w) for _ in range(4)]
+    for ctx in (ended, told, fresh, running):
+        await send(w, ctx)
+    await send(w, ended, "plan.pdf", b"%PDF-1.4 plan")
+    dag, dag_told = uuid.uuid4(), uuid.uuid4()
+    for key in (dag, dag_told):
+        work = intention(w, session=w.session, kind="dag", source=key)
+        await add(w, ExecutionDAG(id=key, agent_id=w.agent, name="Week", status="running"), work)
+        await send(w, ExecutionContext(kind="dag_node", session_id="s", dag_id=key, root_intention_id=work.id))
+
+    async def change(model, key, **values):
+        async with w.db.session() as s:
+            row = await s.get(model, key)
+            for name, value in values.items():
+                setattr(row, name, value)
+            await s.commit()
+
+    await change(Subtask, ended.subtask_id, status="cancelled", completed_at=long_ago)
+    await change(Subtask, told.subtask_id, status="completed", completed_at=long_ago)
+    await change(Subtask, fresh.subtask_id, status="completed", completed_at=datetime.now(UTC))
+    await change(Subtask, running.subtask_id, status="running", created_at=long_ago)
+    await change(ExecutionDAG, dag_told, status="failed", completed_at=long_ago)
+    results = [f"subtask:{told.subtask_id}:completed", f"dag:{dag_told}:g0"]
+    await add(
+        w,
+        *(OwnerUpdate(agent_id=w.agent, kind="report", source="x", source_key=k, title="x", body="x") for k in results),
+    )
+    for _ in range(2):
+        await w.background.show_left_over()
+    (row,) = [r for r in await table(w, OwnerUpdate) if r.source_key not in results]
+    assert (row.source_key, row.kind, row.source) == (
+        f"files:subtask:{ended.subtask_id}",
+        "report",
+        "Background task",
+    )
+    assert (row.title, row.body) == ("Weigh", "Ended without a result in Updates. Sent to Telegram: beds.png, plan.pdf")
+    assert [p["type"] for p in (await detail(w, row.id))["parts"]] == ["text", "image", "file"]
+    # A retry ends the run before it for good, while it goes on itself. The check looks as soon as Nous starts.
+    await change(ExecutionDAG, dag, delivery_generation=1)
+    w.background.start()
+    async with asyncio.timeout(5):
+        while len(await table(w, OwnerUpdate)) < 4:
+            await asyncio.sleep(0.01)
+    row = next(r for r in await table(w, OwnerUpdate) if r.source_key == f"files:dag:{dag}:g0")
+    assert (row.title, row.source) == ("Week", "Workflow")
+
+
+async def test_a_key_that_cannot_be_read_does_not_stop_the_other_lines(world, caplog):
+    w = world
+
+    def held(key):
+        return ChatMessage(
+            agent_id=w.agent, role="result", origin="background", status="deleted", client_key=key, parts=[]
+        )
+
+    await add(w, held("files:dag:private-words"), held("files:private-words"), held("files:session:check-1"))
+    ctx = await task(w)
+    await send(w, ctx)
+    async with w.db.session() as s:
+        row = await s.get(Subtask, ctx.subtask_id)
+        row.status, row.completed_at = "failed", datetime.now(UTC) - timedelta(hours=2)
+        await s.commit()
+    await w.background.show_left_over()
+    assert [r.source_key for r in await table(w, OwnerUpdate)] == [f"files:subtask:{ctx.subtask_id}"]
+    assert caplog.text.count("cannot be read") == 2 and "private-words" not in caplog.text
+
+
+async def test_a_copy_that_waits_stays_with_the_run_that_sent_it(world):
+    w = world
+    dag = uuid.uuid4()
+    work = intention(w, session=w.session, kind="dag", source=dag)
+    await add(w, ExecutionDAG(id=dag, agent_id=w.agent, name="Week", status="running"), work)
+    read = asyncio.Event()
+    lock = w.background._one
+
+    class Lock:
+        async def __aenter__(self):
+            read.set()
+            await lock.acquire()
+
+        async def __aexit__(self, *_):
+            lock.release()
+
+    w.background._one = Lock()
+    path = w.dir / "beds.png"
+    path.write_bytes(picture())
+    async with lock:
+        ctx = ExecutionContext(kind="dag_node", session_id="s", dag_id=dag, root_intention_id=work.id)
+        await w.tools.dispatch("send_file", {"file_path": str(path)}, context=ctx)
+        await asyncio.wait_for(read.wait(), 5)
+        async with w.db.session() as s:
+            (await s.get(ExecutionDAG, dag)).delivery_generation = 1
+            await s.commit()
+    await drain(w)
+    assert f"files:dag:{dag}:g0" in {m.client_key for m in await table(w, ChatMessage)}
+
+
 async def test_only_work_that_is_certainly_the_owners_keeps_a_copy(world):
     w = world
     guest = await task(w, session="guest", notify=False)
