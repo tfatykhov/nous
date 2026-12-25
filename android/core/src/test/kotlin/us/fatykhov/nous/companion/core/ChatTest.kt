@@ -44,7 +44,7 @@ private class ChatServer(vararg answers: Pair<String, Http.Response?>) {
     }
     val log: List<String> get() = http.log.map(::asked)
     /** Every read asks for tables and charts, so that is checked here once and left out. */
-    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(60).also { assertTrue(line == "$it?tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1" || line == "$it&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1", line) }
+    private fun asked(line: String) = if (!line.startsWith(LIST)) line else line.dropLast(67).also { assertTrue(line == "$it?tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1" || line == "$it&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1", line) }
     /** What was sent, each as its text (null for a New chat) and its client_id. */
     val sent get() = http.bodies.map { Json.parseToJsonElement(it).jsonObject }.map { it["text"]?.stringOrNull to it["client_id"]?.stringOrNull }
     fun answer(request: String, with: Http.Response?) { left.value += request to with }
@@ -413,6 +413,70 @@ class ChatTest {
         val (oldBlocks, newBlocks) = listOf(old, new).map { (it[1] as ChatPart.Text).blocks }
         assertEquals(Markdown.parse("# Plan\n\nFirst.\n\nSecond."), newBlocks)
         assertEquals(listOf(true, true, false), oldBlocks.zip(newBlocks) { a, b -> a === b })
+    }
+
+    private val shared = Json.parseToJsonElement(File(RepoFiles.chatCases, "next-steps.json").readText()).jsonObject
+    private val steps = shared["message"]!!.jsonObject["next"]!!
+    private val step = steps.jsonArray[0].jsonPrimitive.content
+
+    /** The reply 12 of the shared example, and what is [newer]. */
+    private fun offer(rev: String, parts: String = """{"type":"text","text":"Two updates."}""", status: String = "done", newer: String = "") = res(200, """{"rev":"$rev","reset":false,"more":false,"messages":[
+        {"id":12,"role":"assistant","origin":"companion","status":"$status","at":"2030-01-02T10:00:00+00:00","parts":[$parts],"next":$steps}$newer]}""")
+
+    @Test fun a_next_step_whose_answer_is_lost_is_sent_again_as_the_same_press() = runTest {
+        val server = ChatServer(LIST to offer("r1"))
+        val chat = chat(server)
+        chat.draft = "half a thought"
+        chat.onScreen(true); runCurrent()
+        assertEquals(steps.jsonArray.map { it.jsonPrimitive.content }, chat.messages.single().next)
+        assertTrue(chat.offers(12) { false })
+
+        fun press() { chat.takeStep(12, step) { error("not into the field") }; runCurrent() }
+        press(); press()
+        assertEquals(1, server.http.bodies.size, "a second press while the first is on its way")
+        assertEquals(StepPress(12, sending = true), chat.step)
+        server.answer(SEND, null); runCurrent()
+        assertEquals(StepPress(12, sending = false, "No answer from Nous. Try again."), chat.step)
+        assertTrue(chat.offers(12) { false })
+        press(); server.answer(SEND, accepted(14)); runCurrent()
+        assertEquals(List(2) { shared["press"] }, server.http.bodies.map(Json::parseToJsonElement), "the server knows it by the reply")
+        assertTrue(chat.step!!.sending, "until the list shows it")
+
+        server.answer("$LIST?after=12&seen=r1", res(200, """{"rev":"r2","reset":false,"more":false,"messages":[{"id":13,"role":"user","origin":"companion","status":"done","client_id":"next:12","at":"2030-01-02T10:01:00+00:00","parts":[{"type":"text","text":"$step"}]}]}""")); runCurrent()
+        assertEquals(listOf(12L, 13L), chat.ids)
+        assertFalse(chat.offers(12) { false })
+        assertEquals("half a thought", chat.draft)
+    }
+
+    @Test fun a_next_step_that_is_gone_moves_into_the_field_and_a_taken_one_does_not() = runTest {
+        for ((code, draft) in listOf("STEP_GONE" to "half a thought\n$step", "STEP_TAKEN" to "half a thought")) {
+            val server = ChatServer(LIST to offer("r1"), SEND to error(409, code))
+            val chat = chat(server, file = folder.newFile())
+            chat.draft = "half a thought"
+            chat.onScreen(true); runCurrent()
+            var toField = 0
+            repeat(2) { chat.takeStep(12, step) { toField++ }; runCurrent() }
+            assertEquals(StepPress(12, sending = false, "Words for $code.", over = true), chat.step)
+            assertEquals(1, server.http.bodies.size, "it is final")
+            assertEquals(draft, chat.draft)
+            assertEquals(if (code == "STEP_GONE") 1 else 0, toField)
+        }
+    }
+
+    @Test fun next_steps_are_offered_under_a_finished_newest_reply_that_asks_nothing() = runTest {
+        fun card(kind: String, state: String) = """{"type":"surface","surface_id":"s","title":"T","kind":"$kind","state":"$state"}"""
+        val newer = """,{"id":13,"role":"result","origin":"companion","status":"done","at":"2030-01-02T10:01:00+00:00","parts":[{"type":"text","text":"Finished"}]}"""
+        for ((page, offered) in listOf(
+            offer("r") to true, offer("r", status = "stopped") to false, offer("r", newer = newer) to false,
+            offer("r", card("question", "open")) to false, offer("r", card("question", "closed")) to true, offer("r", card("micro_app", "open")) to true,
+        )) {
+            val chat = chat(ChatServer(LIST to page), file = folder.newFile())
+            chat.onScreen(true); runCurrent()
+            assertEquals(offered, chat.offers(12) { false }, page.body)
+            if ("question" in page.body) assertTrue(chat.offers(12) { it == "s" }, "answered here")
+            chat.send("something else")
+            assertFalse(chat.offers(12) { true }, "a message is on its way")
+        }
     }
 
     @Test fun steps_keep_the_moment_they_came_in_with() = runTest {

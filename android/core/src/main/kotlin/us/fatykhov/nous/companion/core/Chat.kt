@@ -54,6 +54,8 @@ data class ChatMessage(
     val parts: List<ChatPart>,
     /** What the reply has done, with its times; null when the server sent none. */
     val steps: Steps? = null,
+    /** What the owner could say next, as plain text: a finished reply can offer up to two. */
+    val next: List<String> = emptyList(),
 ) {
     /** Only a running message can still change. */
     val running: Boolean get() = status == "running"
@@ -111,6 +113,9 @@ sealed interface ChatPart {
     /** A part that this app cannot show: of a type it does not know, or a chart, file or card that it cannot read. */
     data class Unknown(val type: String) : ChatPart
 }
+
+/** A press on a next step of the reply [message]. It stays [sending] until the list shows the message that it became. */
+data class StepPress(val message: Long, val sending: Boolean, val note: String? = null, /** The reply takes no step any more. */ val over: Boolean = false)
 
 /** A message or a New chat that was tapped here and that the list does not show yet. */
 data class ChatEntry(
@@ -275,7 +280,10 @@ class Chat(
     private var answerJob: Job? = null
     /** Cards can be answered now. Not while a New chat is on its way: the answer could land on the wrong side of it. */
     val takesAnswers: Boolean get() = state == ChatState.LIVE && !answering && entries.none { it.text == null && it.waits }
-    /** When Nous last took the answer to a card from here. */
+    /** The last press on a next step. */
+    var step: StepPress? = null; private set
+    private var stepJob: Job? = null
+    /** When Nous last took the answer to a card or a next step from here. */
     var answeredAt = 0L; private set
     /** How cards have ended, by id: the state and the button. Kept apart, because an answer that was made earlier can come in later and call a card open. */
     private val ends = HashMap<String, Pair<String, String?>>()
@@ -480,6 +488,31 @@ class Chat(
         }
     }
 
+    /** The reply [id] offers its next steps: nothing is newer or on its way, and nothing in it waits for an answer. [answered] knows the cards that were answered here. */
+    fun offers(id: Long, answered: (String) -> Boolean): Boolean {
+        val m = messages.lastOrNull()?.takeIf { it.id == id && it.role == "assistant" && it.status == "done" && it.next.isNotEmpty() } ?: return false
+        return entries.isEmpty() && m.parts.none { it is ChatPart.Card || it is ChatPart.Surface && it.kind != "micro_app" && it.state != "closed" && !answered(it.surfaceId) }
+    }
+
+    /**
+     * Says the next step [text] of the reply [message]. The server takes one press for each reply, so a repeat after a lost
+     * answer is safe. When the reply is no longer the last word, the text goes below the draft and [toField] is called.
+     */
+    fun takeStep(message: Long, text: String, toField: () -> Unit) {
+        val before = step?.takeIf { it.message == message }
+        if (state != ChatState.LIVE || before != null && (before.sending || before.over)) return
+        step = StepPress(message, sending = true)
+        changed()
+        val body = buildJsonObject { put("next", buildJsonObject { put("message", message); put("text", text) }) }.toString()
+        stepJob = scope.launch {
+            val answer = ask { http.postJson("/conversation/messages", body) }
+            if (answer?.status == 202) answeredAt = nowMs()
+            else step = StepPress(message, sending = false, answer?.refusal ?: "No answer from Nous. Try again.", over = answer?.status == 409)
+            if (answer?.code == "STEP_GONE") { draft = if (draft.isBlank()) text else "$draft\n$text"; toField() }
+            changed()
+        }
+    }
+
     private fun end(id: String, state: String, button: String?) {
         learn(id, state, button)
         messages = messages.map(::ended)
@@ -609,6 +642,7 @@ class Chat(
         clear()
         forms.clear()
         ends.clear()
+        step = null
         onCleared()
     }
 
@@ -617,6 +651,8 @@ class Chat(
         sender?.cancel()
         answerJob?.cancel()
         forms.replaceAll { _, form -> form.copy(sending = null) }
+        stepJob?.cancel()
+        step = step?.copy(sending = false)
         sending = false
         endStop()
     }
@@ -776,7 +812,7 @@ class Chat(
 }
 
 /** With these the server sends tables and charts as they are; without, it makes lists and tables of them. */
-internal const val ALL_PARTS = "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1"
+internal const val ALL_PARTS = "tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1"
 private const val FIRST_PAUSE_MS = 1_000L
 private const val LAST_PAUSE_MS = 30_000L
 private const val BUSY_PAUSE_MS = 5_000L
@@ -873,6 +909,7 @@ private fun message(o: JsonObject, held: Map<Long, ChatMessage>, at: Long): Chat
         activity = (o["activity"] as? JsonObject)?.get("state")?.stringOrNull,
         parts = parts.mapIndexed { i, part -> linked(o.text("role"), part.jsonObject) ?: part(part.jsonObject, old?.parts?.getOrNull(i), growing = running && i == parts.lastIndex) },
         steps = Steps.of(o["steps"], at)?.orHeld(old?.steps),
+        next = (o["next"] as? JsonArray).orEmpty().mapNotNull { it.stringOrNull }.filter(String::isNotBlank).take(2),
     ).orHeld(old)
 }
 
