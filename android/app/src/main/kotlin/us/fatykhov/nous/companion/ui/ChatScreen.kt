@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -47,6 +48,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import us.fatykhov.nous.companion.core.Block
 import us.fatykhov.nous.companion.core.Chat
@@ -98,6 +101,13 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     LifecycleResumeEffect(chat, removing) {
         if (!removing) { chat().onScreen(true); ReplyAlerts.forget(graph.appContext) }
         onPauseOrDispose { chat().onScreen(false) }
+    }
+    // The tapped alert can stand for an answer that another conversation has followed since, on any device.
+    val lead by rememberUpdatedState(openEarlier)
+    LaunchedEffect(graph) {
+        snapshotFlow { graph.answer }.filterNotNull().collectLatest { id ->
+            graph.earlier.holding(id)?.let { graph.answer = null; graph.past = it to id; lead(it) }
+        }
     }
     val state = rememberShown(chat) { chat().state }
     val empty = rememberShown(chat) { chat().shown.isEmpty() && chat().entries.isEmpty() }

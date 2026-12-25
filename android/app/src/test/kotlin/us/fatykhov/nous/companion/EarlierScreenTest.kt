@@ -86,6 +86,8 @@ class EarlierScreenTest {
     @Volatile private var origin = "phone"
     @Volatile private var fresh = false
     @Volatile private var denied = false
+    /** The reply whose alert is tapped, and its conversation. */
+    @Volatile private var tapped = 4 to "now"
     private fun now() = if (fresh) listOf(message(5, "new", null)) else
         listOfNotNull(reply?.let { message(2, "assistant", "old", text("Here is"), status = it, origin = origin) }) + message(3, "user", "now", text("Hello there")) + message(4, "assistant", "now", text("Hi, how can I help?"))
     private fun json(body: String) = MockResponse.Builder().code(200).body(body).build()
@@ -96,6 +98,7 @@ class EarlierScreenTest {
                 asked += request.method + " " + path
                 return when {
                     denied && path.startsWith("/conversation") -> MockResponse.Builder().code(403).body("""{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"This device may not chat."}}""").build()
+                    "limit=1&" in path -> tapped.let { (id, session) -> json("""{"rev":"r","start":${if (session == "now") 3 else id + 1},"reset":false,"more":true,"messages":[${message(id, "assistant", session, text("answer $id"))}]}""") }
                     path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
                     path.startsWith("/conversation/days") -> json("""{"days":{"$today":1}}""")
                     path.startsWith("/conversation/messages?session=older") -> json("""{"rev":"r","start":3,"reset":false,"more":${"after=0" in path},"messages":${if ("after=0" in path) (101..160).map { message(it, "assistant", "older", text("Line $it")) } else listOf(message(161, "assistant", "older", text("The last line")))}}""")
@@ -176,6 +179,20 @@ class EarlierScreenTest {
         wait("the rest") { graph.earlier.reader.rows.size == 61 }
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("The last line"))
         assertFalse(there("Show more messages"))
+    }
+
+    @Test fun a_tapped_answer_is_shown_in_its_own_conversation_when_another_has_begun_since() {
+        tapped = 161 to "older"; graph.answer = 161   // as MainActivity does it
+        start()
+        wait("the answer, on the second page") { route == Route.Earlier("older") && there("The last line") }
+        wait("it is led to") { graph.past == null }
+        rule.waitForIdle(); systemBack(); rule.waitForIdle(); systemBack()
+        wait("the chat, which leads nowhere again") { route == Route.Chat && there("Hi, how can I help?") && graph.answer == null }
+        tapped = 4 to "now"; rule.runOnIdle { graph.answer = 4 }
+        wait("one of the current conversation") { graph.answer == null && asked.any { "after=3&limit=1&" in it } }
+        rule.waitForIdle(); assertEquals(Route.Chat, route)
+        tapped = 4 to "old"; rule.runOnIdle { graph.answer = 4 }
+        wait("one that the chat still holds, but whose conversation is over") { route == Route.Earlier("old") }
     }
 
     @Test fun a_day_is_chosen_in_the_calendar() {

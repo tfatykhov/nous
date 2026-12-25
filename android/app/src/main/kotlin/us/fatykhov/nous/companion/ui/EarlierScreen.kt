@@ -229,6 +229,15 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
     val here = earlier.session == session
     val rows = remember(reader.rows, reader.more, here, LocalZone.current) { if (here) pastRows(reader.rows, reader.more) else emptyList() }
     val at = remember(session) { place.reader(session) }
+    // To the answer whose alert was tapped, as many pages down as it takes.
+    val sought = graph.past?.takeIf { here && it.first == session }?.second
+    val found = if (sought == null) -1 else rows.indexOfFirst { it.message?.id == sought }
+    LaunchedEffect(at, sought, found, rows.size, reader.loading, reader.failed) {
+        if (sought == null || reader.loading || reader.failed) return@LaunchedEffect
+        if (found < 0 && reader.more) { graph.earlier.reader.loadMore(); return@LaunchedEffect }
+        if (found >= 0) at.list.scrollToItem(found)
+        graph.past = null
+    }
     Column(Modifier.fillMaxSize()) {
         TopBar(earlier.list.rows.firstOrNull { it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
         if (!chatOpen) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }

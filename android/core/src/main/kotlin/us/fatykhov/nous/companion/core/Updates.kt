@@ -76,7 +76,8 @@ class Updates(
     var trouble: String? = null; private set
 
     private var visible = false
-    private var rev: String? = null
+    /** Changes with the updates, also when a file is added to one. */
+    var rev: String? = null; private set
     /** The [rev] that [rows] are of. */
     private var rowsRev: String? = null
     private var list: Job? = null
@@ -146,14 +147,14 @@ class Updates(
         }
     }
 
-    /** Reads one in full, and marks it as read once it is here. */
+    /** Reads one in full, also one that is open, and marks it as read once it is here. */
     fun open(id: Long) {
         opening?.cancel()
         if (report?.update?.id != id) report = null
         trouble = null
         changed()
         opening = scope.launch {
-            val answer = try { http.get("/updates/$id") } catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
+            val answer = try { http.get("/updates/$id?files=1") } catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
             val got = answer?.takeIf { it.ok }?.let { res -> withContext(parsing) { try { report(res.body) } catch (_: Exception) { null } } }
             if (got == null) {
                 val gone = answer?.status == 404 && answer.body.contains("\"NOT_FOUND\"")   // a proxy has a 404 too

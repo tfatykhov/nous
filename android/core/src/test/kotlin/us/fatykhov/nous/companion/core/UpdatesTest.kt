@@ -33,7 +33,7 @@ class UpdatesTest {
 
     @Test fun the_shared_example_is_read_opened_and_marked() = runTest {
         answers["GET /updates?limit=30"] = { res(200, shared["page"].toString()) }
-        answers["GET /updates/18"] = { res(200, shared["detail"].toString()) }
+        answers["GET /updates/18?files=1"] = { res(200, shared["detail"].toString()) }
         answers["POST /updates/read"] = { res(200, shared["after_read"].toString()) }
         val u = updates()
         assertNull(u.unread, "nothing is known yet")
@@ -86,8 +86,8 @@ class UpdatesTest {
     }
 
     @Test fun one_that_is_gone_says_so_and_a_refusal_is_the_chats_to_explain() = runTest {
-        answers["GET /updates/7"] = { res(404, """{"error":{"code":"NOT_FOUND","message":"x"}}""") }
-        answers["GET /updates/8"] = { res(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}""") }
+        answers["GET /updates/7?files=1"] = { res(404, """{"error":{"code":"NOT_FOUND","message":"x"}}""") }
+        answers["GET /updates/8?files=1"] = { res(403, """{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"x"}}""") }
         val u = updates()
         u.open(7); runCurrent()
         assertEquals("This update is no longer kept." to 0, u.trouble to refused)
@@ -117,7 +117,7 @@ class UpdatesTest {
         assertEquals("""{"up_to":41}""", http.bodies.single()); assertFalse(u.rows.any { it.unread })
         answers["GET /updates?limit=1"] = { throw IOException() }
         u.readAll(); runCurrent(); assertTrue(u.readFailed)
-        answers["GET /updates/9"] = { res(200, row(9).dropLast(1) + ""","body":"","parts":[]}""") }
+        answers["GET /updates/9?files=1"] = { res(200, row(9).dropLast(1) + ""","body":"","parts":[]}""") }
         u.open(9); runCurrent(); assertEquals("""{"ids":[9]}""", http.bodies.last(), "one that is opened does not take all along")
         answers["GET /updates?limit=1"] = { throw IOException() }
         u.readAll(); runCurrent(); assertTrue(u.readFailed)
@@ -150,7 +150,7 @@ class UpdatesTest {
 
     @Test fun what_was_opened_is_marked_also_when_the_next_one_opens_before_the_answer() = runTest {
         answers["GET /updates?limit=30"] = { page(3 downTo 1, false, 3) }
-        for (id in 1..3) answers["GET /updates/$id"] = { res(200, row(id).dropLast(1) + ""","body":"","parts":[]}""") }
+        for (id in 1..3) answers["GET /updates/$id?files=1"] = { res(200, row(id).dropLast(1) + ""","body":"","parts":[]}""") }
         answers["POST /updates/read"] = { throw IOException("gone") }
         val u = updates()
         u.news(3, "a"); u.onScreen(true); runCurrent()
@@ -163,7 +163,7 @@ class UpdatesTest {
     }
 
     @Test fun no_more_than_100_are_marked_with_one_request() = runTest {
-        for (id in 1..101) answers["GET /updates/$id"] = { res(200, row(id).dropLast(1) + ""","body":"","parts":[]}""") }
+        for (id in 1..101) answers["GET /updates/$id?files=1"] = { res(200, row(id).dropLast(1) + ""","body":"","parts":[]}""") }
         answers["POST /updates/read"] = { throw IOException("gone") }
         val u = updates()
         for (id in 1..101) { u.open(id.toLong()); runCurrent() }
