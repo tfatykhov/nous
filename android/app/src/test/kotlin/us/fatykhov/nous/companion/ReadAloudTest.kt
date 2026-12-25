@@ -162,8 +162,8 @@ class ReadAloudTest {
                 asked += "${request.method} ${request.url.encodedPath}$body"
                 return when (request.url.encodedPath) {
                     "/conversation/voice" -> if (request.method == "GET") answer(200, choice) else {
-                        assertTrue(body, body.startsWith("{\"reply_id\":1,\"piece\":"))
-                        piece(body.substringAfterLast(":").dropLast(1).toInt()) ?: MockResponse.Builder().code(200).addHeader("X-Voice-Pieces", "3").body(Buffer().write(ByteArray(500))).build()
+                        assertTrue(body, Regex("""\{"reply_id":[12],"piece":\d\}""").matches(body))
+                        piece(body.substringAfterLast(":").dropLast(1).toInt()) ?: MockResponse.Builder().code(200).addHeader("X-Voice-Pieces", "3").body(Buffer().write(ByteArray(500))).onResponseEnd(SocketEffect.ShutdownConnection).build()   // and hangs up
                     }
                     "/conversation/voice/1/pieces" -> written
                     else -> answer(200, """{"rev":"1","reset":false,"more":false,"messages":[]}""")
@@ -308,6 +308,12 @@ class ReadAloudTest {
         until("the device goes on", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
         speaks()
         assertEquals(listOf("Two.", "Three."), byDevice)
+        assertEquals("it does not wait any more", 1L to "A sentence. Using the device voice.", sounds.unread)
+        // The choice changed meanwhile: nothing to say about it.
+        main.idle(); piece = { if (it == 0) some(-1) else refusal(409, "DEVICE_VOICE") }
+        val before = engine; beginEarly(); until("the device goes on", 100) { engine !== before }
+        assertNull(sounds.unread); sounds.hush()
+        piece = { if (it == 0) some(-1) else refusal(429, "VOICE_LIMIT") }
         // Nothing to be learnt any more: the button does not stay on "Stop".
         main.idle(); written = answer(503, "{}")
         beginEarly(); until("it gives up", 100) { sounds.reading == null }
@@ -323,8 +329,12 @@ class ReadAloudTest {
             end(); Thread.sleep(500); main.idleFor(java.time.Duration.ofSeconds(30))
             assertNull(sounds.reading); assertNull(sounds.unread); assertEquals(0, players)
         }
-        // Another reply meanwhile: the answer to the first one is not taken for it.
-        begin(); piece = { refusal(429, "VOICE_LIMIT") }; sounds.pause()
+        // Another reply meanwhile: the late refusal of the first one changes nothing.
+        piece = { refusal(429, "VOICE_LIMIT").newBuilder().headersDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS).build() }
+        asked.clear(); begin(1); until("the first is asked for") { posts.size == 1 }
+        piece = { some(1) }; begin(2); until("the second was read", 10) { sounds.reading == null }
+        Thread.sleep(400); main.idleFor(java.time.Duration.ofSeconds(5))
+        assertEquals(1, players); assertNull(sounds.unread); assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
         audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         asked.clear(); begin()
         assertEquals("during a call nothing is asked for", 1L to "This reply could not be read aloud.", sounds.unread)
@@ -334,7 +344,7 @@ class ReadAloudTest {
     @Test fun when_the_chat_is_refused_the_chat_says_so_and_nothing_is_read() {
         val no = refusal(403, "DEVICE_CHAT_NOT_ALLOWED")
         chosen()
-        for (refuse in listOf({ piece = { no } }, { piece = { null }; written = no })) {
+        for (refuse in listOf({ piece = { no } }, { piece = { null }; written = no }, { written = answer(200, "{}"); piece = { if (it == 1) no else null } })) {
             graph.chat.onScreen(true); until("the chat") { graph.chat.state == ChatState.LIVE }; graph.chat.onScreen(false)
             sounds.look(); until("the choice") { sounds.chosen != null }   // it went with the chat
             refuse()

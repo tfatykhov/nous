@@ -5,6 +5,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -53,6 +54,8 @@ class OkHttpTransport(
     private val call = plain.newBuilder().readTimeout(200, TimeUnit.SECONDS).build()
     private val news = plain.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
     private val stream = plain.newBuilder().readTimeout(45, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build()
+    /** Each piece of speech has a connection of its own: one that the server has closed meanwhile would lose it, as nothing is asked for twice. */
+    private val speech = call.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
     /** The server looks into the whole file before it answers. */
     private val uploads = plain.newBuilder().readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build()
     @Volatile private var activeStream: Call? = null
@@ -103,7 +106,7 @@ class OkHttpTransport(
             override fun writeTo(sink: BufferedSink) = text.writeTo(sink)
             override fun isOneShot() = true   // each piece costs money, so OkHttp must not ask again by itself
         }
-        return call.newCall(Request.Builder().url(url("/conversation/voice")).post(body).build()).await { res ->
+        return speech.newCall(Request.Builder().url(url("/conversation/voice")).post(body).build()).await { res ->
             val pieces = res.header("X-Voice-Pieces")?.toIntOrNull()
             when {
                 res.code == 200 && pieces != null -> res.use { Speech(it.body.bytes(), more = pieces < 0 || piece + 1 < pieces, running = pieces < 0) }

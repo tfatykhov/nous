@@ -42,8 +42,11 @@ class Sound internal constructor(internal val source: FileSource, val player: Vi
 }
 
 /** The audio files of the chat and the voice that reads a reply, one at a time. Kept here, so that a file plays on while the person scrolls or looks at another screen. On the main thread.
- * [heard] takes an answer that refused something and says whether there is still a chat. */
-class Sounds(private val context: Context, private val copies: FileCopies, private val http: OkHttpTransport, private val scope: CoroutineScope, private val heard: suspend (Http.Response) -> Boolean) {
+ * [heard] takes an answer that refused something, and [hush] is called when it closes the chat. [spoken] gives the texts of a finished reply. */
+class Sounds(
+    private val context: Context, private val copies: FileCopies, private val http: OkHttpTransport, private val scope: CoroutineScope,
+    private val heard: suspend (Http.Response) -> Unit, private val spoken: (Long) -> List<String>?,
+) {
     private val all = HashMap<String, Sound>()
     /** The one that is loading or open. */
     var now by mutableStateOf<Sound?>(null); private set
@@ -105,9 +108,9 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
             .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK && voice === mine) hush() }.build()
         mine = scope.launch {
             try {
-                val trouble = if (chosen?.name == null) speak(texts, focus) else if (!focus.take()) NOT_READ else {   // before anything is asked for: a call can come meanwhile
-                    val left = fromNous(reply, texts, running)
-                    if (left.isEmpty()) null else speak(left, focus)
+                val trouble = if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) NOT_READ else {   // before anything is asked for: a call can come meanwhile
+                    val left = if (chosen?.name == null) texts else fromNous(reply, texts, running)
+                    if (left == null) NOT_READ else if (left.isEmpty()) null else speak(left.flatMap { it.pieces() })
                 }
                 if (trouble != null) unread = reply to trouble
                 reading = null
@@ -116,27 +119,25 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         voice = mine
     }
 
-    /** Plays what Nous sends, piece by piece, each asked for once the one before it is heard. Returns what is left for the voice of this device: nothing after the last piece. */
-    private suspend fun fromNous(reply: Long, texts: List<String>, begunEarly: Boolean): List<String> = coroutineScope {
+    /** Plays what Nous sends, piece by piece, each asked for once the one before it is heard. Returns what is left for the voice of this device: nothing after the last piece, null when that cannot be known. */
+    private suspend fun fromNous(reply: Long, texts: List<String>, begunEarly: Boolean): List<String>? = coroutineScope {
         var running = begunEarly
         fun piece(n: Int) = async {
-            var came: Speech?
-            do came = withTimeoutOrNull(if (running) 45_000 else 15_000) { try { http.speech(reply, n) } catch (_: IOException) { null } }
-            while (came != null && came.sound == null && came.more)   // Nous has not written it yet
+            suspend fun ask() = withTimeoutOrNull(if (running) 45_000 else 15_000) { try { http.speech(reply, n) } catch (_: IOException) { null } }
+            var came = ask()
+            while (came != null && came.sound == null && came.more) { delay(1_000); came = ask() }   // Nous has not written it yet
+            came?.refusal?.let { heard(it); ensureActive() }
             came
         }
         var at = 0
-        var why: String? = null
-        var quiet = false
+        var why: String? = null   // empty: nothing to say
         var written: Deferred<SpokenPieces?>? = null
         try {
             var next = if (chosen?.usable == true) piece(0) else null
             while (next != null) {
                 val came = next?.await() ?: break
                 if (came.refusal != null) {
-                    if (!heard(came.refusal)) return@coroutineScope emptyList()   // the chat says why
-                    ensureActive()
-                    NoSpeech(came.refusal).let { why = it.why; quiet = it.device }
+                    why = NoSpeech(came.refusal).let { if (it.device) "" else it.why }
                     break
                 }
                 running = came.running
@@ -149,32 +150,35 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
                 at++
                 if (next == null) return@coroutineScope emptyList()
             }
-            val said = if (quiet) "" else (why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped.") + " "
-            if (running) unread = reply to said + "The device voice reads on when the reply is finished." else if (!quiet) unread = reply to said + "Using the device voice."
-            val all = withTimeoutOrNull(5_000) { written?.await() }?.words
-            if (!begunEarly) return@coroutineScope all?.takeIf { at in 1 until it.size }?.drop(at) ?: texts
-            (all ?: finished(reply))?.drop(at) ?: emptyList<String>().also { unread = reply to NOT_READ }
+            val said = why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped."
+            if (running) unread = reply to "$said The device voice reads on when the reply is finished.".trim()
+            val all = withTimeoutOrNull(5_000) { written?.await() }?.words ?: if (begunEarly) finished(reply) else null
+            unread = if (said.isEmpty()) null else reply to "$said Using the device voice."
+            all?.drop(at)?.takeIf { begunEarly || it.isNotEmpty() } ?: if (begunEarly) spoken(reply) else texts
         } finally { coroutineContext.cancelChildren() }
     }
 
-    /** All pieces, once Nous has written the reply. Null when it cannot be asked any more. */
+    /** All pieces, once Nous has written the reply. Null when it cannot be asked. */
     private suspend fun finished(reply: Long): List<String>? {
         var missed = 0
         while (missed < 5) {
             val now = words(reply)
-            if (now == null) missed++ else if (now.running) missed = 0 else return now.words
+            when {
+                now == null -> if (spoken(reply) == null) missed++ else return null
+                now.running -> missed = 0
+                else -> return now.words
+            }
             delay(2_000)
         }
         return null
     }
 
-    /** What each piece says, or null. When Nous refuses the chat, the reading ends. */
+    /** What each piece says, or null. */
     private suspend fun words(reply: Long): SpokenPieces? {
         val res = try { http.get("/conversation/voice/$reply/pieces") } catch (_: IOException) { return null }
         if (res.status == 200) return SpokenPieces.of(res.body)
-        val open = heard(res)
+        heard(res)
         currentCoroutineContext().ensureActive()
-        if (!open) hush()
         return null
     }
 
@@ -204,8 +208,6 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         override fun close() {}
     }
 
-    private fun AudioFocusRequest.take() = sound.requestAudioFocus(this) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-
     /** Ends the reading. It never goes on by itself. */
     fun hush() {
         voice?.cancel()
@@ -215,8 +217,7 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
     }
 
     /** Every reading has an engine of its own, so what an ended one still reports reaches nobody. Null when all was read. */
-    private suspend fun speak(texts: List<String>, focus: AudioFocusRequest): String? {
-        val parts = texts.flatMap { it.pieces() }
+    private suspend fun speak(texts: List<String>): String? {
         val installed = context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).map { it.serviceInfo.packageName }
         val chosen = Settings.Secure.getString(context.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
         val names = listOf(null) + installed.filter { it != chosen }   // null: the one chosen in Android's settings
@@ -224,7 +225,7 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         for (name in names) {
             val engine = start(name, 15_000L / names.size) ?: continue   // the button must not say "Stop" for long while nothing is heard
             started = true
-            try { if (engine.takeVoice()) return engine.read(parts, focus) } finally { engine.stop(); engine.shutdown() }
+            try { if (engine.takeVoice()) return engine.read(texts) } finally { engine.stop(); engine.shutdown() }
         }
         return if (started || installed.isEmpty()) NO_VOICE else NOT_READ
     }
@@ -239,9 +240,8 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         return engine.takeIf { works }
     }
 
-    private suspend fun TextToSpeech.read(texts: List<String>, focus: AudioFocusRequest): String? {
+    private suspend fun TextToSpeech.read(texts: List<String>): String? {
         val ended = CompletableDeferred<String?>()
-        if (!focus.take()) return NOT_READ
         setAudioAttributes(SPEECH)
         setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}
