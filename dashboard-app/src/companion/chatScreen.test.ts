@@ -90,6 +90,19 @@ describe('the way to the chat', () => {
     expect(screen.getByRole('link', { name: /Cards.*1 from Nous/ })).toBeTruthy();
   });
 
+  it('keeps the connection warning short when the phone bar also has Menu', async () => {
+    vi.stubGlobal('innerWidth', 390);
+    store.connection = 'error';
+    live('nous:heartbeat:approval_gate:a');
+    live('nous:heartbeat:approval_gate:b');
+    await show();
+    expect(button('Menu, 2 from Nous')).toBeTruthy();
+    expect(screen.getByText('offline')).toBeTruthy();
+    vi.stubGlobal('innerWidth', 1300);
+    await fireEvent.resize(window);
+    expect(screen.getByText('not connected')).toBeTruthy();
+  });
+
   it('is asked for again when the card stream opens, and not while the page is refused', async () => {
     store.connection = 'error';
     await show();
@@ -1454,6 +1467,11 @@ describe('outgoing chat files', () => {
         expect(screen.getByText('This audio cannot be played here.')).toBeTruthy();
         expect(container.querySelector('audio')).toBeNull();
         expect(screen.getByRole('link', { name: 'Save' }).getAttribute('download')).toBe(part.name);
+        await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        const retry = container.querySelector('audio')!;
+        expect(retry.getAttribute('src')).toBe(path + '?retry=1');
+        expect(retry.controls && !retry.autoplay).toBe(true);
+        expect(screen.queryByText('This audio cannot be played here.')).toBeNull();
       } else {
         expect(container.querySelector('.file .name')?.textContent).toBe(part.name);
         expect(screen.getByText(meta)).toBeTruthy();

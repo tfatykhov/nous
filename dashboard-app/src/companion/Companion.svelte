@@ -321,6 +321,7 @@
   const hasList = $derived(feed.length > 1 && !showingUpdates && earlier === undefined);
   // Only the live chat reserves space for Details. Earlier needs both its list and its reader.
   let width = $state(0);
+  const compact = $derived(width <= 480 && hasList && chat.available && store.connection === 'error');
   const roomy = $derived(wide && earlier === undefined && !showingUpdates && width >= (hasList ? 1430 : 1190));
   const barTitle = $derived(
     !wide && hasList && focused ? chipName(focused) || chipLabel(focused) : '',
@@ -414,7 +415,7 @@
 {/snippet}
 <div class="status-fill" aria-hidden="true"></div>
 <div class="app" class:wide class:reading-updates={showingUpdates} class:with-list={wide && hasList}>
-  <header class="rail" inert={drawerUp ? true : undefined}>
+  <header class="rail" class:compact inert={drawerUp ? true : undefined}>
     <div class="rail-inner" use:measureBar>
       {#if hasList && !wide}
         <button
@@ -436,7 +437,7 @@
         <a class="brand" href="#/">Nous <span>Companion</span></a>
         {#if chat.available}{@render places()}{/if}
       {/if}
-      <span class="conn {store.connection}">{store.connection === 'error' ? 'not connected' : store.connection}</span>
+      <span class="conn {store.connection}">{compact ? 'offline' : store.connection === 'error' ? 'not connected' : store.connection}</span>
       <Appearance />
     </div>
   </header>
@@ -734,6 +735,15 @@
   .app:not(.wide) .conn:not(.live) { padding-inline: 0.25rem; }
   .app:not(.wide) .menu ~ .places ~ .conn.live {
     display: none;
+  }
+  /* Keep Menu, the connection warning and Appearance on the same row. */
+  .app:not(.wide) .rail.compact { --inset: 0.25rem; }
+  .app:not(.wide) .compact .rail-inner { gap: 2px; }
+  .app:not(.wide) .rail.compact .rail-inner :is(.menu, .places a, :global(summary)) {
+    font-size: 0.75rem;
+    min-width: 2.25rem;
+    padding-inline: 0.125rem;
+    gap: 2px;
   }
   .places a:hover {
     background: var(--rail-lift);
