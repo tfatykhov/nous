@@ -114,6 +114,8 @@ titles and addresses in order with blank lines. Separate table cells with tabs. 
 and cards. Hide Copy when nothing remains.
 
 **Read aloud** sits beside Copy reply on a finished reply and says Stop while it reads. It starts only by a press.
+With Deepgram available the button also appears as Nous writes, once a sentence is ready. The device voice waits
+for the finished reply. Text before a tool stays in the reply. Thinking, steps and suggestions are never spoken.
 [Examples](../../tests/fixtures/chat/spoken.json) shared by clients give the exact texts, one per paragraph, heading or
 list item.
 
@@ -123,14 +125,26 @@ list item.
   same one twice in a row only once. A code block named `text`, `txt`, `markdown`, `md`, `email` or `mail` is read as
   words. One without a name is code here, whatever its look. Skip files, pictures, web media, steps and next steps.
 - Hide the button when only announcements would remain.
-- Use only an English voice that is installed on the device and needs no network. If there is none, a press says “This
-  device has no English voice installed.” Keep that sentence until the next press or until the reply leaves the screen.
-  Never fall back to a voice from the network, and start no download. A browser
-  on Android does not say for certain which voice it uses, so there a press says “Read aloud works in the Nous app on
-  this device.”
-- One sound at a time: reading pauses audio and video, and playing one, or pressing a video of another site, stops the
-  reading. It also stops at New chat, on leaving the chat or hiding the page, and when access ends, and never resumes by
-  itself. Send nothing about it to the server.
+- Device voice is the default and fallback. It reads locally using an English voice installed on the device.
+  If none is available the reader says so. For local speech on Android, use the Nous app. A browser on Android can
+  use Deepgram but cannot guarantee a local voice.
+- Choose Read aloud voice in Settings under Heartbeat, alerts and companion, then Companion app. The choice applies
+  to every device. When Deepgram is selected and you press Read aloud, Nous sends the speakable reply text to
+  Deepgram with model improvement switched off. Try it sends only a fixed sample. The client sends a reply ID and
+  piece number to Nous. The server checks chat permission and uses the same visible parts as the conversation.
+- The server numbers sentences in order, using the same cuts while writing and after saving, even for stopped or
+  failed replies. A period at the edge of incoming text waits for whitespace or a boundary so a decimal or link
+  can finish. Unfinished tables, fenced blocks and link labels wait too. A complete sentence before the first
+  pipe stays prose even if a later separator turns the rest of its line into a table. A tool ends the current paragraph.
+  Long sentences are cut between words where possible. The first piece is at most 160 characters and later pieces
+  are at most 500. On a live playback failure the web player waits for the final text before using the device voice.
+- The owner can store, replace or remove the key and change the daily character limit. The key is write only and
+  sealed with the host credential file. The limit defaults to 10,000 characters per UTC day across devices. Samples
+  count too. Nous counts a piece when requesting audio, refunds explicit provider refusals and keeps the charge
+  for a cancelled request. Only one piece is requested ahead of playback. Both ends keep audio in memory.
+- Stop, leaving the chat, hiding the page and playing other media end playback and cancel pending work. If a piece
+  fails the web player uses the installed voice from that piece, or from the beginning if it cannot get the remaining
+  words. It never starts cloud speech as a fallback for a missing device voice.
 
 **Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.

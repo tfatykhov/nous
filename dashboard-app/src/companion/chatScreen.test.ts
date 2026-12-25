@@ -157,6 +157,7 @@ describe('the question at the start whether the chat is on', () => {
     vi.mocked(chat.probe).mockRestore();
     const asked: string[] = [];
     vi.stubGlobal('fetch', async (path: string) => {
+      if (path === '/conversation/voice') return Response.json({ provider: 'device' });
       const query = new URL(path, 'http://x').searchParams;
       if (query.has('after')) return new Promise(() => {}); // the read that waits for news
       asked.push(query.has('limit') ? 'limit=1' : 'first page');
@@ -1576,7 +1577,8 @@ describe('outgoing chat files', () => {
 
   it('retries a transient image failure and reports an evicted image or document', async () => {
     const head = vi.fn().mockResolvedValueOnce({status: 503}).mockResolvedValue({status: 404});
-    vi.stubGlobal('fetch', head);
+    vi.stubGlobal('fetch', (path: string) =>
+      path === '/conversation/voice' ? Promise.resolve(Response.json({ provider: 'device' })) : head());
     const {part} = files[0];
     await show([message({ parts: [part] })]);
     await fireEvent.error(screen.getByRole('img'));

@@ -2,6 +2,175 @@
 
 All notable changes to Nous. Release notes for each version also live on the [GitHub releases page](https://github.com/tfatykhov/nous/releases).
 
+# v1.7.0 — Chat on the Web and Android
+
+**768 commits, 137 pull requests, 833 files changed since v1.6.0** (December 17 → December 25, 2026)
+
+Start a conversation on the web, continue on your phone and pick it up in your private Telegram chat. While Nous works, you can follow each step, then find reports and files in Updates. Chat is off by default, and you choose which paired phones can use it.
+
+---
+
+## Highlights
+
+- **One conversation across devices.** Replies appear as Nous writes them. Stop a reply or start a new chat from the companion.
+- **Updates.** Read a report, open the files that came with it and ask Nous a question about the result.
+- **Earlier and Search.** Choose a day or find a phrase and open the conversation at the matching message.
+- **Android companion.** Signed beta releases bring chat, cards, file previews and reply alerts to phones and tablets.
+- **Read aloud and Next steps.** Listen to a reply with a voice on your device or an optional Deepgram voice, or choose one of the follow-ups Nous offers.
+- **Team reviews.** Reviewers check the owner's attachments and the changes to the code. Minor notes can accompany a pass.
+- **Commitments.** See whether Nous is ready to follow up, what it has done today and what is waiting for you.
+- **Internet access by goal.** Give a sandbox access to selected sites or turn off its internet connection.
+
+---
+
+## Companion Chat (F127)
+
+### One conversation *(off by default)*
+- Turn on chat under **Settings → Heartbeat, alerts and companion → Companion app**. For each phone, also allow **Chat with Nous** under **Integrations → Devices**. Pairing or pairing again leaves that permission off. Web chat needs owner or login proxy authentication.
+- **New chat** starts a conversation for the companion and Telegram together. Messages sent in Telegram while the switch is off stay separate. Turning chat off hides the conversation and Updates. A reply already in progress can finish.
+- Chat features below come with the switch. **Details** shows the steps behind a reply, time spent, which service was used and why a step failed. When available, pictures show what Nous sees in a browser or on a computer.
+- Read tables, charts and code in the reply. Answer a short question or form in place. Copy a reply or choose **Read aloud** to use a voice on the device. The web reader needs an installed English voice. On Android, use the app.
+- **A natural voice** is optional. Save a Deepgram key under **Settings → Heartbeat, alerts and companion → Companion app** and pick one of four English voices. With it you can start listening while Nous is still writing. The text being read is sent to Deepgram, with its use for model improvement turned off in each request. The key stays on the server, encrypted with the host's key file. A daily limit (10,000 characters by default) caps the cost. If Deepgram cannot answer, the voice on the device takes over. The Android app gains this in its next beta.
+- The latest finished reply can offer up to two **Next steps**. Choosing one sends its words once, even if the same reply is open on another device. Your draft stays in the message field.
+- **Earlier** opens read-only conversations by local date. **Search** finds words in current and earlier messages, including table cells, file names and captions. It ignores case, keeps accents distinct and opens the match in context. It does not search the contents of attached files.
+
+### Files and Updates
+- **Attachments** are enabled by default. Add images, PDFs, text or code to a message. A failed upload leaves the draft and its other files in place. Open returned documents, preview pictures and videos, and play audio in the conversation. Previews come from Nous. Your device contacts an outside player or site only when you choose to open the item.
+- **Updates** comes with chat. Filter reports, warnings and results by Checks, Tasks or Goals. Read status follows you across devices. **Mark all as read** leaves newer arrivals unread. Ask about a report to bring it into the conversation.
+- **Background files** also need `NOUS_INTENTIONS_ENABLED` (off by default). When Nous can trace the work to the owner, it keeps a copy after Telegram accepts the file. A task or workflow normally lists its files with its result. Work without a report gets one entry for the run. If an expected result never arrives, the files appear about an hour after the run ends.
+- Older schedules qualify when their recorded origin and destination are the owner's same private Telegram chat. A failed copy does not affect delivery to Telegram.
+- **Send updates to Telegram too** is on by default. Turning it off suppresses Telegram copies of reports and results saved in Updates. Warnings still go to Telegram. Questions and approvals keep their usual delivery.
+
+---
+
+## Android Companion (F097)
+
+- **19 signed prereleases** from `0.1.86-beta` through [`0.1.241-beta`](https://github.com/tfatykhov/nous/releases/tag/0.1.241-beta). The Android app has its own version numbers. To follow it in Obtainium, include prereleases and filter titles with `^Android `.
+- On larger screens the app can show chat beside a card. Drag the divider to give one more space. The app follows the device's appearance by default. Choose Light or Dark in Settings. The web companion also remembers its own appearance choice. Cards show when a request is in progress, and you can open reply details without losing your place.
+- **Save** opens Android's file picker. Pick a destination, follow the download and open the saved copy with an app on the device.
+- Push is enabled by default and needs server configuration. With chat and notifications allowed, the phone that asked for a reply can alert you when it finishes. The push contains no reply text. Reports are silent, while warnings and results can sound an alert.
+- **New in 0.1.241-beta ([#1230](https://github.com/tfatykhov/nous/pull/1230)).** Back from Settings returns to the card, message or update you were reading. **Earlier** loads the next page as you scroll. If loading fails, retry without losing the messages already on screen.
+
+---
+
+## Tables and Goals on Cards (F128)
+
+- Available on the web and Android with cards enabled (the default). A table can show a band for the usual range and a dot for the current value beside its text. The text remains readable on clients that omit the strip.
+- A row of three goal scores fits side by side when each has room. On narrower screens all three stack, keeping the same emphasis on each goal.
+
+---
+
+## Settings, Commitments and Tools
+
+- **Commitments (F111)** under **Limits and tools** shows readiness, quiet hours, the daily allowance, the next check and why promises closed in the last 30 days. Change the timing and classifier there. By default, the promise check records possible commitments without adding a warning to your reply (`shadow`). The overdue watcher and automatic follow-up are off by default.
+- **Follow up promises in workflow reports** and **Close leftover promises when their work ends** are separate switches, both off. The first covers new reports and shares the daily allowance with chat (five wake-ups by default). The second closes leftover plan steps when the task or goal session ends.
+- An eligible worker can continue when an action you approved succeeds. It receives confirmation of the action. **Autonomous auto approval** is off by default. Turning it on requires confirmation and can approve pending and new requests, including sending mail or changing files. Tools set to Not allowed still need your attention.
+- **Email and file deletion checks** are off by default. In **Settings → Guards**, choose `watch_only` to record what the check would flag. It leaves calls unchanged, keeps observations for 60 days and works independently of tool-call logging. Run `python -m nous.observability.action_check_report --days 14` to compare totals with and without scripts. The observations omit email text and file names.
+- **Connected tools (F112).** The MCP client is off by default. When enabled, HTTPS remains the usual OAuth callback. Choose **Use localhost paste-back** to finish sign-in from a browser on another computer. Adjust the number of tools per server and the size of their descriptions under **Settings → Models, turns and tools**. Changes take effect immediately and skipped tools show a reason.
+
+---
+
+## Teams and the Sandbox (F124, F125)
+
+Goals and team formation remain off by default. The following changes apply when you use them.
+
+- **Reviews** are on by default. The reviewer and critic see the code changes and the owner's attached specifications, including text from PDFs. A review cannot pass work the reviewers have not read. Changing an attachment invalidates a review that used it. A follow-up review checks the fixes. P3 notes can accompany a pass. Upheld P1 and P2 findings still block completion.
+- **Task budgets.** A task making progress can get more tokens at a checkpoint if there is room in the session and goal budgets. Extensions are automatic by default. Each adds 50% of the original assignment, up to three times the goal's task cap and at most 2,000,000 tokens. Review runs have a separate hard limit and get no extensions.
+- **Retries.** After a failure or partial result at the cap, a retry can move to a stronger model when the team chose by difficulty. A model explicitly selected for the task or member type takes precedence. The lead sees the files and checksums to pass on and why a task is waiting.
+- **Planning and cost.** Adjust tokens per session and planning rounds on a team goal. A finished goal gets a cost summary by role. Supply prices to see dollar amounts. Unpriced models show their token counts and an unknown price.
+- **Internet access** starts at **Open**. Choose **Only these sites** or **Off** for a goal. Check which sites were reached or refused over the last seven days of available logs. The default in **Limits and tools → Sandbox** affects new goals only. Off also disables that goal's repository access, command relays and sandbox service calls. Nous's own web tools are separate.
+
+---
+
+## Recall and Memory
+
+- **Fact extraction and graph recall** are on by default. Nous links facts to their source conversation after extraction, including facts repeated from earlier conversations. During sleep, it fills in missing links. A source link alone does not count as a similarity link.
+- **Corrections** from conversation are kept as facts when correction learning is on (the default). They do not create new rules that can stop an action. Inline and later extraction use the same minimum length for a correction. Checking a card considers only rules that would refuse or abort it. Task creation also considers steering rules.
+- **Sleep** is on by default. If a model gives an unusable answer about a contradiction or a proposed merge, Nous skips that decision and counts it in the sleep report.
+
+---
+
+## Commands and Scripts
+
+- **Separate account** (opt-in). Set `NOUS_COMMAND_USER=nous-shell` to run shell commands, schedule guards, workflow checks, video inspection and Python scripts as the image's command user. Leave it empty to use the application's account. The workspace group lets commands and coding jobs edit shared files. Owner-only entries stay private unless explicitly handed over.
+- **Python scripts** run in a separate process. `run_python` is enabled by default. Scripted data sources for cards remain off unless you enable `NOUS_A2UI_AGENT_SCRIPT_SOURCE_ENABLED`. Both kinds of script start in the workspace with the command environment. The application handles memory calls and preserves dates and identifiers in the results. Card refreshes can read memory and cannot call `learn_fact`. A `run_python` script publishes a card it built with `publish_app(app)`, under the same rules as `compose_surface`. A timeout stops the script and children still in its process group.
+
+---
+
+## Fixes
+
+- Chat restores the conversation after a restart. Repeating a send or a New chat request with the same identifier does not start the work twice.
+- An Update keeps late files and shows a result once. A new file added to a file-only report makes it unread again.
+- Workspace reads and sends check the same open file they use. An unreadable or oversized workflow result is reported to the caller.
+- A later tool call counts toward an overdue promise only when it covers the promised work.
+- Background calls check the shape of a model's answer. An invalid answer is reported by field and rule, without recording its text.
+
+---
+
+## Tests, CI and Docs
+
+- GitHub Actions splits **Tests** and **DB roles** into four groups each. Each check waits for all four groups to pass.
+- **Web** reports on pull requests to main. Changes to the dashboard, shared chat and card examples, catalogs, the shared Android icon or the CI workflow run the web tests, type checks and build. Unrelated changes finish after the path check.
+- The Android workflow runs unit tests, lint and builds. Approved main builds are signed and published separately as prereleases.
+- The [chat reference](docs/reference/companion-chat.md) covers sharing, permissions, history, search and file retention. The [Android guide](docs/features/F097-android-companion.md) covers installation and updates.
+
+---
+
+## By the Numbers
+
+| | v1.6.0 | v1.7.0 |
+|---|---:|---:|
+| Migrations (highest number) | 152 | 167 |
+| Tables | 102 | 107 |
+| Python test files under `tests/` | 959 | 1,006 |
+| Pull requests since the previous release | 87 | 137 |
+
+---
+
+## Upgrade Notes
+
+1. **Before starting the new image**, back up the database and workspace. For a custom Compose file, add the named volume `nous-chat-files` and mount it on the `nous` service at `/var/lib/nous/chat-files`. Keep it with the database when moving or restoring the installation. Set `stop_grace_period: 60s` on that service.
+2. **Existing workspaces.** Run [`scripts/ops/share_workspace.sh`](scripts/ops/share_workspace.sh) once for a volume that does not yet use the shared group. If enabling the command account, stop Nous and all workspace writers first. Run the script in a one-off container on the same volume with the workspace, `claude-runner` and `nous-shell` as its first three arguments. Review any owner-only paths to pass after them and verify the resulting ownership before starting Nous. The script header gives both commands.
+3. **Migrations 153–167** run at startup. They cover review attachments and coverage (153–154), resuming work and approvals (155–156), task budgets, sandbox internet and retries (157–159), chat, phone permission, steps and files (160–164), Updates (165), action observations (166) and the Read aloud voice (167).
+4. **Database roles.** If you use [`db_roles.sql`](scripts/ops/db_roles.sql), rerun it after migrations, then run [`verify_db_roles.sql`](scripts/ops/verify_db_roles.sql). Expect `131 checks passed` with all migrations applied.
+5. **Sandbox deployments.** Run `docker compose --profile box build` and restart the gate with the rebuilt image before restricting a goal's internet access. An older gate keeps its last accepted settings. Check saved site lists against the destinations, including redirects, shown in the [sandbox guide](docs/reference/sandbox.md).
+
+### Connecting the companion
+
+- Keep `NOUS_A2UI_ENABLED` on (the default) for the companion. For the shared Telegram conversation, set the same private `NOUS_TELEGRAM_CHAT_ID` on both services. Pass `NOUS_OWNER_ROUTE_SECRET` only to `telegram` and the matching `NOUS_OWNER_ROUTE_SECRET_SHA256` to `nous`. Without the bot's proof, Telegram messages stay outside the shared conversation.
+- After enabling chat, grant access separately to each phone. Configure [Android push](docs/features/F097-android-companion.md#6-push-notifications) for notifications. Check which phones can receive cards before requiring proof on all card calls.
+
+### New settings and defaults
+
+Pass the variables you use to the `nous` service. If your Compose file lists variables individually, add each line you need, for example `- NOUS_COMPANION_CHAT_ENABLED=${NOUS_COMPANION_CHAT_ENABLED:-false}`. The sample Compose file passes the command user, card proof and extension limits. For the other new variables below, add a line if you want to set them through Compose.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `NOUS_COMPANION_CHAT_ENABLED` | `false` | Shared chat and Updates |
+| `NOUS_COMPANION_PROOF_REQUIRED` | `false` | Require owner, proxy or device proof for card access and push registration. Chat always requires proof. |
+| `NOUS_COMPANION_UPDATES_TELEGRAM` | `true` | Also deliver reports and results to Telegram |
+| `NOUS_ACTION_CHECK_MODE` | `off` | Set to `watch_only` to observe email and deletions |
+| `NOUS_MCP_CLIENT_TOOLS_PER_SERVER` | `60` | Tools in use from each connected server |
+| `NOUS_MCP_CLIENT_SCHEMA_MAX_CHARS` | `20000` | Maximum size of a tool's input description in characters |
+| `NOUS_GOAL_COST_PRICES` | empty | Model prices per million tokens |
+| `NOUS_TEAM_REVIEW_TASK_CAP` | `200000` | Tokens per reviewer or critic run, limited by the goal's task cap |
+| `NOUS_TEAM_TASK_CAP_CEILING_X` | `3` | Maximum task size as a multiple of the goal's cap per task |
+| `NOUS_TEAM_TASK_EXTENSION_PCT` | `50` | Percentage added per extension |
+| `NOUS_COMMAND_USER` | empty | Optional command account |
+
+Under **Limits and tools**, the new dashboard settings are `team_task_extension_mode` (`auto`), `box_net_default` (`open`), `auto_approval_mode`, `promise_reports_mode` and `promise_tidy_mode` (all three `off`). These have no environment variable. Automatic approval requires `NOUS_AUTONOMY_SETTINGS_ENABLED` (off by default).
+
+### Changes to check after upgrading
+
+- **Defaults.** `NOUS_TEAM_TASKS_DEFAULT` rises from 8 to 12. `NOUS_BROWSER_TASK_MODEL` is now `claude-sonnet-5-6`. The supplied Compose file now defaults `NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED` to `true`, matching the application. Set it to `false` for a Telegram follow-up only when no phone accepted a card notification.
+- **Retention.** Chat messages and Updates expire after 365 days. The daily sweep runs even if you turn chat off. Attachment copies also expire after 365 days and can leave sooner at the 2 GiB limit per agent. Copies from background work go first. Unused uploads expire after a day.
+- **Scripts and jobs.** Even with `NOUS_COMMAND_USER` empty, Python scripts run separately and coding jobs run without administrator rights. Put system packages in the image. Python scripts use the image's installed modules. Packages installed in the shell user's own directory are available to shell commands only. Use the provided memory functions or, when the reader account is configured, the `db_query` tool.
+- **Memory and reviews.** Conversation corrections are stored as facts. Team reviews check the attached specification as well as the work. Review the automatic task extensions under **Limits and tools → Team** if your budget is tight.
+- **Files.** Use workspace paths for sending files and loading a local skill. Copy files from elsewhere into the workspace first.
+- `pyproject.toml` and `nous.__version__` now read `1.7.0`.
+
+---
+
 # v1.6.0 — The Reviewed Team
 
 **158 commits, 87 pull requests, 539 files changed since v1.5.0** (December 1 → December 17, 2026)

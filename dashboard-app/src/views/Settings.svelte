@@ -5,6 +5,7 @@
   import { usePoll } from '../lib/poll';
   import { currentSub, routeHref } from '../lib/router';
   import SubNav from '../lib/ui/SubNav.svelte';
+  import ReadAloud from './settings/ReadAloud.svelte';
   import SettingsGroup from './settings/SettingsGroup.svelte';
   import {
     FORBIDDEN_TEXT, OFF_TITLE, READING_TEXT, REFRESH_LABEL, RETRY_LABEL, SWITCH_WORDS, UNSUPPORTED_TEXT,
@@ -273,6 +274,9 @@
                 {@render rowView(row, indentOf(row, group.rows))}
               {/each}
             </ul>
+            {#if !killed && isOpen(group.id) && group.rows.some((row) => row.key === 'companion_chat_enabled' && row.value === true)}
+              <ReadAloud />
+            {/if}
             {#if folded > 0}
               <div class="more">
                 <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={advancedOpen[group.id] === true}

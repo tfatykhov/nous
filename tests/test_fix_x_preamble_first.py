@@ -286,6 +286,12 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "not a request: the body of an incoming request to the tool-loading route (F120), read from Starlette's "
         "stream and refused past 16384 bytes",
     ),
+    ("nous/api/chat_voice.py", "_body", "request.stream"): (
+        1, "Starlette reads a bounded JSON request for read aloud.",
+    ),
+    ("nous/api/chat_voice.py", "Voice._fetch", "client.stream"): (
+        1, "Deepgram returns MP3 speech over HTTP. No chat prompt or completion.",
+    ),
     ("nous/api/owner_chat.py", "build_owner_chat_routes.search", "request.stream"): (
         1,
         "Starlette reads the incoming chat search body with a 4 KiB limit",

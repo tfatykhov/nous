@@ -10,7 +10,8 @@ The helpers must be seen to be read: ``lib/api.ts`` exports exactly the three he
 their own names (no alias, no namespace import, no re-export), a write helper is only ever called (never taken as a
 value), and no source calls ``fetch``, ``navigator.sendBeacon`` or ``XMLHttpRequest`` itself. The web companion
 (``src/companion``) is scanned too: its transport and its chat each have one ``fetch``, the default ``fetchImpl``, and
-the single XMLHttpRequest for upload progress is checked separately. Every write must reach a guarded route."""
+the single XMLHttpRequest for upload progress is checked separately. Read aloud has one ``fetch`` of its own, whose
+answer is sound. Every write must reach a guarded route."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ SRC = Path(__file__).resolve().parents[1] / "dashboard-app" / "src"
 API = SRC / "lib" / "api.ts"
 TRANSPORT = SRC / "companion" / "transport.ts"
 CHAT = SRC / "companion" / "talk.svelte.ts"
+VOICE = SRC / "lib" / "readAloud.ts"
 CHECKED = {OWNER, PROXY_SECRET}
 COMPANION_CHECKED = CHECKED | {CHAT_RULE, COMPANION_PROOF}
 HELPERS = {"apiGet", "apiSend", "apiRequest"}  # every function lib/api.ts exports
@@ -69,6 +71,7 @@ KNOWN_WRITES = {
     ("PUT", "/dashboard/outside-judge/second/key"),
     ("DELETE", "/dashboard/outside-judge/second/key"),
     ("POST", "/dashboard/outside-judge/second/check"),
+    ("PATCH", "/settings/read-aloud"),
     # F119 PR 2: the owner's corrections of entity profiles (Browse, Profiles)
     ("DELETE", "/entity-profiles/{}/lines/{}"),
     ("POST", "/entity-profiles/{}/lines/{}/restore"),
@@ -335,6 +338,10 @@ def _banned_calls(path: Path, text: str) -> list[str]:
         defaults = list(re.finditer(r"\(\.\.\.args\)\s*=>\s*(fetch)\(\.\.\.args\)", text))
         assert len(defaults) == 1, f"{path.name}: the default fetchImpl moved: update this test"
         allowed.add(defaults[0].start(1))
+    if path == VOICE:
+        sound = list(re.finditer(r"\b(fetch)\('/conversation/voice', \{\s*method: 'POST',", text))
+        assert len(sound) == 1 and ROUTE_RULE["POST", "/conversation/voice"] == CHAT_RULE
+        allowed.add(sound[0].start(1))
     return [
         f"{_where(path, text, m.start())}: {m.group(0).strip()}"
         for m in _BANNED.finditer(text)

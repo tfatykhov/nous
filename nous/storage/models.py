@@ -1996,6 +1996,23 @@ class OwnerUpdate(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ReadAloud(Base):
+    """Account voice, sealed provider credential and daily character count (migration 167)."""
+
+    __tablename__ = "read_aloud"
+    __table_args__ = {"schema": "nous_system"}
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider: Mapped[str] = mapped_column(Text, default="device")
+    voice: Mapped[str] = mapped_column(Text, default="aura-2-thalia-en")
+    daily_limit: Mapped[int] = mapped_column(Integer, default=10000)
+    used_day: Mapped[date | None] = mapped_column(Date)
+    used_chars: Mapped[int] = mapped_column(Integer, default=0)
+    key_id: Mapped[str | None] = mapped_column(Text)
+    nonce: Mapped[bytes | None] = mapped_column(LargeBinary)
+    ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+
+
 class ChatMessage(Base):
     """F127: one message of the owner's chat with Nous (migration 160 says what each column holds)."""
 
