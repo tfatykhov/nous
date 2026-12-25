@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.Conversation
@@ -226,7 +226,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
         if (chatOpen) graph.earlier.open(session)
         onPauseOrDispose { }
     }
-    DisposableEffect(graph, session) { onDispose { graph.sounds.hush() } }
+    LifecycleStartEffect(graph, session) { onStopOrDispose { graph.sounds.hush() } }
     val earlier = graph.earlier; val reader = earlier.reader
     val here = earlier.session == session
     val rows = remember(reader.rows, reader.more, here, LocalZone.current) { if (here) pastRows(reader.rows, reader.more) else emptyList() }

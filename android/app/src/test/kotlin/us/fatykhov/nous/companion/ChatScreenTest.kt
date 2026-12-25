@@ -394,6 +394,9 @@ class ChatScreenTest {
         read()[0].assertHeightIsAtLeast(48.dp).performClick(); assertEquals(2L, graph.sounds.reading)
         stop().assertCountEquals(1); read()[0].performClick(); assertEquals("another one", 4L, graph.sounds.reading)
         stop()[0].performClick(); assertNull(graph.sounds.reading); read().assertCountEquals(2)
+        read()[1].performClick(); rule.onNodeWithText("New chat").performClick(); assertNull("a New chat ends it, before the server knows", graph.sounds.reading)
+        read()[1].performClick(); rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED); assertNull("at once with the lock", graph.sounds.reading)
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED); rule.waitForIdle(); assertNull(graph.sounds.reading)
         read()[1].performClick(); rule.runOnIdle { org.robolectric.Shadows.shadowOf(org.robolectric.shadows.ShadowTextToSpeech.getLastTextToSpeechInstance()).onInitListener.onInit(android.speech.tts.TextToSpeech.ERROR) }
         rule.onNodeWithText("This device has no English voice installed.").assertExists(); read().assertCountEquals(2)
     }

@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +47,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
@@ -107,7 +107,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     // The tapped alert can stand for an answer that another conversation has followed since, on any device.
     val lead by rememberUpdatedState(openEarlier)
     val state = rememberShown(chat) { chat().state }
-    DisposableEffect(graph) { onDispose { graph.sounds.hush() } }
+    LifecycleStartEffect(graph) { onStopOrDispose { graph.sounds.hush() } }   // at once, the app itself counts as left only a moment later
     LaunchedEffect(graph, state) {
         if (state == ChatState.LIVE) snapshotFlow { graph.past }.filterNotNull().filter { it.first == null }.collectLatest { (_, id) ->
             val session = graph.earlier.holding(id) ?: return@collectLatest
@@ -131,7 +131,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
                 action = if (state.open) { {
                     // Only a server that says where the conversation begins has a list of those before it.
                     if (rememberShown(chat) { chat().start != null }) BarButton("Earlier") { openEarlier(null) }
-                    BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { chat().newChat() }
+                    BarButton("New chat", enabled = state == ChatState.LIVE && !fresh) { graph.sounds.hush(); chat().newChat() }
                 } } else null,
             )
             if (state.open || !empty) Conversation(graph, chat, place, openCard, Modifier.weight(1f))

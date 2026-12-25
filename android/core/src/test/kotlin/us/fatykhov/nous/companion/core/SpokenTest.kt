@@ -16,7 +16,7 @@ class SpokenTest {
 
     @Test fun every_example_is_read_as_agreed() {
         val cases = Json.parseToJsonElement(File(RepoFiles.chatCases, "spoken.json").readText()).jsonArray.map { it.jsonObject }
-        assertTrue(cases.size >= 25)
+        assertTrue(cases.size >= 26)
         for (case in cases) {
             val parts = case.getValue("parts").jsonArray.map { it.jsonObject }.map { part ->
                 when (val type = part.getValue("type").jsonPrimitive.content) {
@@ -32,6 +32,9 @@ class SpokenTest {
     }
 
     @Test fun equal_items_are_all_read() = assertEquals(listOf("yes", "yes"), reply(text("- yes\n- yes")).spoken())
+
+    @Test fun a_draft_with_an_empty_line_is_one_text() =
+        assertEquals(listOf("Hello Ana,\n\nthe bowls are ready."), reply(text("```mail\nHello Ana,\n\nthe bowls are ready.\n```")).spoken())
 
     @Test fun a_long_text_is_cut_at_the_ends_of_sentences_and_loses_no_word() {
         val long = (1..40).joinToString(" ") { "Sentence number $it has a few words." }

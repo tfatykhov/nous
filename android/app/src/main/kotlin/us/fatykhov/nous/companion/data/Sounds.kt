@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import us.fatykhov.nous.companion.core.pieces
 
 /** An audio file of the chat. It keeps its place while another one plays. */
@@ -84,14 +85,16 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
     /** Every reading has an engine of its own, so what an ended one still reports reaches nobody. Null when all was read or another app took the sound. */
     private suspend fun speak(texts: List<String>): String? {
         val ready = CompletableDeferred<Int>()
-        val engine = TextToSpeech(context) { ready.complete(it) }
+        lateinit var engine: TextToSpeech
+        // One that was given up while it still started connects all the same, and has to be given back then.
+        engine = TextToSpeech(context) { if (!ready.complete(it)) engine.shutdown() }
         val ended = CompletableDeferred<String?>()
         val sound = context.getSystemService(AudioManager::class.java)
         val speech = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(speech)
             .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) ended.complete(null) }.build()
         try {
-            if (ready.await() != TextToSpeech.SUCCESS) return if (engine.engines.isEmpty()) NO_VOICE else NOT_READ
+            if (withTimeoutOrNull(60_000) { ready.await() } != TextToSpeech.SUCCESS) return if (engine.engines.isEmpty()) NO_VOICE else NOT_READ
             if (!engine.takeVoice()) return NO_VOICE
             if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return NOT_READ
             engine.setAudioAttributes(speech)
@@ -101,8 +104,12 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
                 @Deprecated("Deprecated in Java") override fun onError(id: String?) { ended.complete(NOT_READ) }
             })
             for ((i, text) in texts.withIndex()) if (engine.speak(text, TextToSpeech.QUEUE_ADD, null, i.toString()) != TextToSpeech.SUCCESS) return NOT_READ
+            // An engine that dies says nothing. Between two texts it can be silent for a moment, so it is asked twice.
+            var silent = false
+            while (withTimeoutOrNull(5_000) { ended.join() } == null) if (engine.isSpeaking) silent = false else if (silent) return NOT_READ else silent = true
             return ended.await()
         } finally {
+            ready.cancel()
             engine.stop()
             engine.shutdown()
             sound.abandonAudioFocusRequest(focus)

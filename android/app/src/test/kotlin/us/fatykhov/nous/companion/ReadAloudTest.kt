@@ -81,6 +81,17 @@ class ReadAloudTest {
         assertNull(sounds.reading); assertEquals(1L to "This reply could not be read aloud.", sounds.unread)
     }
 
+    @Test fun an_engine_that_falls_silent_does_not_leave_the_button_on_stop() {
+        english(); begin(); speaks()
+        ShadowTextToSpeech.getLastTextToSpeechInstance().setOnUtteranceProgressListener(null)   // so it reports nothing any more
+        main.idleFor(java.time.Duration.ofSeconds(4)); assertEquals("not at once", 1L, sounds.reading)
+        main.idleFor(java.time.Duration.ofSeconds(8))
+        assertNull(sounds.reading); assertEquals(1L to "This reply could not be read aloud.", sounds.unread)
+        assertTrue(engine.isShutdown)
+        begin(2); main.idleFor(java.time.Duration.ofSeconds(61))
+        assertNull("nor one that never starts", sounds.reading); assertEquals(2L, sounds.unread?.first)
+    }
+
     @Test fun another_reply_ends_the_first_whose_late_word_changes_nothing() {
         english(); begin(1); speaks()
         val first = engine

@@ -350,12 +350,13 @@ private fun Inline.said(): String = when (this) {
     is Inline.Link -> children.joinToString("") { it.said() }.let { if (it == href || ADDRESS_NAME.containsMatchIn(it)) "Link" else it }
 }
 
-/** A voice would say the name of every little picture. */
+/** A voice would say the name of every little picture. A gap stays in its place, or two numbers beside it would become one. */
 private fun String.withoutPictures(): String = buildString {
     var i = 0
     while (i < this@withoutPictures.length) {
         val c = this@withoutPictures.codePointAt(i)
-        if (!(c in 0x1F000..0x1FAFF || c in 0x2600..0x27BF || c in 0x2B00..0x2BFF || c in 0x2300..0x23FF || c == 0x200D || c == 0xFE0F || c == 0x20E3)) appendCodePoint(c)
+        val picture = c in 0x1F000..0x1FAFF || c in 0x2600..0x27BF || c in 0x2B00..0x2BFF || c in 0x2300..0x23FF || c == 0x200D || c == 0xFE0F || c == 0x20E3
+        appendCodePoint(if (picture) 32 else c)
         i += Character.charCount(c)
     }
 }.replace(GAPS, " ").trim()
