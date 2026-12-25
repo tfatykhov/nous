@@ -178,6 +178,15 @@
   function quiet(but?: EventTarget | null) {
     root?.querySelectorAll<HTMLMediaElement>('audio, video').forEach((other) => other !== but && other.pause());
   }
+  function mediaPlaying() {
+    return !!root?.querySelector('iframe[src]') ||
+      Array.from(root?.querySelectorAll<HTMLMediaElement>('audio, video') ?? []).some(item => !item.paused && !item.ended);
+  }
+  $effect(() => {
+    if (!visible || reading || unavailable) return;
+    untrack(() => chat.enterReader(mediaPlaying));
+    return () => chat.reader.leave();
+  });
   // The reading ends when its reply leaves the screen, and with the right to read it.
   $effect(() => {
     void earlier;
@@ -550,7 +559,7 @@
       void tick().then(() => scrollTo?.(0, place ?? 0));
     }
     return () => {
-      aloud.close();
+      aloud.close(chat.reader.armed);
       place = atEnd ? null : lastTop; // not scrollY: the list is gone by now, and the page has moved up
     };
   });
@@ -768,6 +777,20 @@
           </div>
         {/if}
         <ChatUploads bind:this={picker} bind:uploads bind:note {field} />
+        {#snippet attach()}
+          <button class="btn" disabled={uploads.length >= MAX_FILES} onclick={() => picker?.choose()}>Attach</button>
+        {/snippet}
+        {#if aloud.cloud}
+          <div class="row voice">
+            {@render attach()}
+            <label>
+              Read replies aloud
+              <input type="checkbox" role="switch" checked={chat.reader.enabled}
+                onchange={(e) => chat.reader.toggle(e.currentTarget.checked)} />
+            </label>
+          </div>
+          {#if chat.reader.enabled && aloud.autoNote}<p class="line" role="status">{aloud.autoNote}</p>{/if}
+        {/if}
         <label class="sr" for="chat-field">Message</label>
         <textarea
           id="chat-field"
@@ -787,7 +810,7 @@
           </div>
           <p id="chat-line" class="line" class:bad={length > MAX || filesTooLong || !!note}>{line}</p>
           <div class="acts">
-            <button class="btn" disabled={uploads.length >= MAX_FILES} onclick={() => picker?.choose()}>Attach</button>
+            {#if !aloud.cloud}{@render attach()}{/if}
             {#if asideDoes}
               <button
                 class="btn"
@@ -1099,6 +1122,37 @@
     outline-offset: 1px;
     border-color: var(--accent);
   }
+  .voice label {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: var(--tap-min);
+    cursor: pointer;
+    font-size: 0.875rem;
+  }
+  .voice input {
+    appearance: none;
+    flex: none;
+    width: 2.5rem;
+    height: 1.5rem;
+    padding: 0.1875rem;
+    margin: 0;
+    border-radius: 9999px;
+    background: var(--muted);
+    cursor: pointer;
+  }
+  .voice input::before {
+    content: '';
+    display: block;
+    width: 1.125rem;
+    height: 1.125rem;
+    border-radius: 50%;
+    background: var(--bg);
+  }
+  .voice input:checked { background: var(--accent); }
+  .voice input:checked::before { margin-left: auto; }
+  .voice input:focus-visible { outline: var(--field-focus); }
   .choices { display: flex; gap: 0.5rem; }
   .row {
     display: flex;

@@ -1,4 +1,4 @@
-// The companion reads only on a press. Its saved account choice defaults to the installed voice.
+// Manual reading defaults to the installed voice. Automatic reading uses Deepgram only.
 import { remaining, VoiceError, VoicePlayer, voiceSettings, type VoiceSettings } from '../lib/readAloud';
 
 const LONGEST = 160; // characters in one go, 14 seconds at most with a voice of Windows: some voices stop after about 15
@@ -7,6 +7,7 @@ const DEAD_MS = 60_000; // a voice that has died tells neither an end nor an err
 
 const NO_VOICE = 'This device has no English voice installed.';
 const ANDROID = 'Read aloud works in the Nous app on this device.';
+const BLOCKED = 'This browser blocked sound. Press Read aloud to try again.';
 const FAILED = 'Reading aloud did not work. Try again.';
 
 /** A browser on Android does not say for certain which voice is used. On a tablet it can call itself Linux. */
@@ -55,9 +56,32 @@ class Aloud {
   private dead = 0;
   private saying: SpeechSynthesisUtterance | undefined; // held, or the browser can drop it before its end
 
+  private audio?: HTMLAudioElement;
+  private blocked = false;
+  autoNote = $state('');
+  automatic = false;
   private choice = $state.raw<VoiceSettings>();
   waiting = $state(0);
   private finish?: (texts: string[]) => void;
+
+  get device() { return this.choice?.provider === 'device'; }
+
+  get cloud() {
+    return this.choice?.provider === 'deepgram';
+  }
+
+  // A gesture unlocks this element for the visit, including a reply that takes minutes.
+  prime() {
+    if (this.id || !this.cloud) return;
+    this.blocked = false;
+    const audio = this.audio ??= new Audio();
+    const run = this.run;
+    void VoicePlayer.unlock(audio).catch((error) => {
+      if (run !== this.run || error?.name !== 'NotAllowedError') return;
+      this.blocked = true;
+      this.autoNote ||= BLOCKED;
+    });
+  }
 
   get live() {
     return this.choice?.provider === 'deepgram' && this.choice.usable;
@@ -74,35 +98,57 @@ class Aloud {
   private resume?: AbortController;
 
   // Load on entering chat so a press can start the audio element inside the user gesture.
+  // The last choice stays until the new one is here, or the switch would vanish on every return.
   open() {
     this.preferences?.abort();
     const controller = this.preferences = new AbortController();
-    this.choice = undefined;
     void voiceSettings(controller.signal).then((settings) => {
       if (!controller.signal.aborted) this.choice = settings;
     }).catch(() => {});
   }
 
-  close() {
+  close(keepAudio = false) {
     this.preferences?.abort();
     this.choice = undefined;
     this.stop();
+    if (!keepAudio) this.audio = undefined;
+    this.autoNote = '';
   }
 
-  async start(id: number, texts: string[]): Promise<void> {
+  async start(id: number, texts: string[], automatic = false): Promise<void> {
+    if (automatic) {
+      if (!this.cloud || this.blocked || this.id) return;
+      if (!this.live) {
+        const choice = this.choice!;
+        this.autoNote ||= choice.used_today >= choice.daily_limit ? "Today's read aloud limit has been reached."
+          : choice.key_stored ? 'Nous cannot open the stored key.' : 'Add a Deepgram key in Settings.';
+        return;
+      }
+    }
     this.stop();
     this.clear();
+    if (!automatic && this.live) this.prime();
+    this.automatic = automatic;
     const run = this.run;
     this.id = id;
     if (this.choice?.provider === 'deepgram') {
       if (this.choice.usable) {
         try {
-          this.player = new VoicePlayer();
+          this.player = new VoicePlayer(this.audio);
           await this.player.play({ reply_id: id });
           if (run === this.run) this.stop();
           return;
         } catch (error) {
           if (run !== this.run) return;
+          if ((error as { name?: string } | null)?.name === 'NotAllowedError') {
+            if (!automatic) return this.end(id, BLOCKED);
+            this.autoNote ||= BLOCKED;
+            return this.stop();
+          }
+          if (automatic) {
+            this.autoNote ||= error instanceof VoiceError ? error.message : 'Deepgram stopped. Press Read aloud to try again.';
+            return this.stop();
+          }
           const from = this.player?.piece ?? 0;
           this.player?.stop();
           this.player = undefined;
@@ -175,6 +221,7 @@ class Aloud {
     clearTimeout(this.dead);
     if (!this.id) return;
     this.id = 0;
+    this.automatic = false;
     this.finished([]);
     this.player?.stop();
     this.player = undefined;

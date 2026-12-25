@@ -113,7 +113,7 @@ Markdown: show it as it was typed.
 titles and addresses in order with blank lines. Separate table cells with tabs. Omit steps, times, files, charts
 and cards. Hide Copy when nothing remains.
 
-**Read aloud** sits beside Copy reply on a finished reply and says Stop while it reads. It starts only by a press.
+**Read aloud** sits beside Copy reply on a finished reply and says Stop while it reads. Press it to read that reply.
 With Deepgram available the button also appears as Nous writes, once a sentence is ready. The device voice waits
 for the finished reply. Text before a tool stays in the reply. Thinking, steps and suggestions are never spoken.
 [Examples](../../tests/fixtures/chat/spoken.json) shared by clients give the exact texts, one per paragraph, heading or
@@ -129,7 +129,7 @@ list item.
   If none is available the reader says so. For local speech on Android, use the Nous app. A browser on Android can
   use Deepgram but cannot guarantee a local voice.
 - Choose Read aloud voice in Settings under Heartbeat, alerts and companion, then Companion app. The choice applies
-  to every device. When Deepgram is selected and you press Read aloud, Nous sends the speakable reply text to
+  to every device. When Deepgram reads a reply manually or automatically, Nous sends the speakable reply text to
   Deepgram with model improvement switched off. Try it sends only a fixed sample. The client sends a reply ID and
   piece number to Nous. The server checks chat permission and uses the same visible parts as the conversation.
 - Under Voice model, browse Flux or Aura-2. Try it previews a voice without changing the selection. Choose a voice
@@ -142,14 +142,31 @@ list item.
   can finish. Unfinished tables, fenced blocks and link labels wait too. A complete sentence before the first
   pipe stays prose even if a later separator turns the rest of its line into a table. A tool ends the current paragraph.
   Long sentences are cut between words where possible. The first piece is at most 160 characters and later pieces
-  are at most 500. On a live playback failure the web player waits for the final text before using the device voice.
+  are at most 500. On manual live playback failure the web player waits for the final text before using the device voice.
 - The owner can store, replace or remove the key and change the daily character limit. The key is write only and
   sealed with the host credential file. The limit defaults to 10,000 characters per UTC day across devices. Samples
   count too. Nous counts a piece when requesting audio, refunds explicit provider refusals and keeps the charge
   for a cancelled request. Only one piece is requested ahead of playback. Both ends keep audio in memory.
-- Stop, leaving the chat, hiding the page and playing other media end playback and cancel pending work. If a piece
-  fails the web player uses the installed voice from that piece, or from the beginning if it cannot get the remaining
+- Stop, leaving the chat, hiding the page and playing other media end playback and cancel pending work. For manual
+  reading, if a piece fails the web player uses the installed voice from that piece, or from the beginning if it cannot get the remaining
   words. It never starts cloud speech as a fallback for a missing device voice.
+
+**Read replies aloud on the web.** With Deepgram selected, the switch above the message field lets you hear
+the answer to your next message without another press. It starts off. The browser remembers the choice on this
+device. Automatic speech counts toward the same daily limit.
+
+- Only the latest send in this tab can start speech. Sending again, pressing a next step or answering a quick card
+  counts as a new send. Regular sends match by client ID and reply relationship or the returned reply ID. Steps
+  and cards require the ID returned by a successful press. Reloading the page forgets every pending reading.
+- Reading starts once on a ready sentence or a finished answer. Stop ends that reading. A new send with the
+  switch on ends any reading. New chat or turning the switch off cancels the wait. Turning the switch off
+  leaves manual reading alone.
+- Changing screens or hiding the page stops playback. If the first fresh chat page back shows that the reply
+  is already ready or finished, it stays silent. If still waiting, the page may read it later. When supported,
+  the browser requests a screen wake lock for up to five minutes while waiting and through playback.
+- Automatic speech never falls back to another voice. The reader skips a reply when the choice has not loaded,
+  other media is playing in chat, or the turn ended unsuccessfully. A blocked or unavailable voice leaves
+  manual Read aloud available. Browser permissions and power settings can still prevent playback.
 
 **Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.

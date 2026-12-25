@@ -52,18 +52,23 @@ async function sound(body: object, signal: AbortSignal): Promise<Response> {
 
 type AudioPiece = { bytes: Blob; count: number };
 
-// Created only inside a press. Unlock one detached element on Safari with a moment of silent PCM.
+// Unlock one detached element during the gesture on Safari with a moment of silent PCM.
 // A play event inside the chat would stop the reader itself.
 export class VoicePlayer {
-  private audio = new Audio();
+  private audio: HTMLAudioElement;
   private cancel = new AbortController();
   private url = '';
   private finish?: () => void;
   piece = 0;
 
-  constructor() {
-    this.audio.src = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA==';
-    void this.audio.play().catch(() => {});
+  constructor(audio?: HTMLAudioElement) {
+    this.audio = audio ?? new Audio();
+    if (!audio) void VoicePlayer.unlock(this.audio).catch(() => {});
+  }
+
+  static unlock(audio: HTMLAudioElement) {
+    audio.src = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA==';
+    return audio.play();
   }
 
   private async fetchPiece(body: object): Promise<AudioPiece | Error | null> {

@@ -105,7 +105,8 @@
   </div>
   {#if settings}
     <p>Use the same choice on all devices. The device voice keeps the text on your device.
-      With Deepgram, Nous sends the reply text to Deepgram when you press Read aloud.</p>
+      With Deepgram, Nous sends the reply text to Deepgram when you ask it to read.
+      On the web, Read replies aloud needs Deepgram. Automatic reading counts toward the daily limit.</p>
     {#if settings.provider === 'deepgram' || settings.key_stored}
       <div class="row">
         <label for="voice-key">Deepgram key</label>
