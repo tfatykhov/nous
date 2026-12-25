@@ -284,3 +284,28 @@ def test_the_script_refuses_an_unknown_command_user(tmp_path: Path) -> None:
         capture_output=True,
     )
     assert done.returncode == 1 and not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix" or os.getuid() != 0, reason="only root gives files away")
+@pytest.mark.parametrize("change", ["shared file", "shared sidecar", "other owner", "interrupted"])
+def test_named_files_and_their_sidecars_are_checked_together(named: Path, change: str) -> None:
+    import pwd
+
+    uid = pwd.getpwnam("daemon").pw_uid
+    database = named / "notes/a.db"
+    sidecar = named / "notes/a.db-wal"
+    if change == "interrupted":
+        done = _run(named, "daemon", "notes/a.db")
+        assert done.returncode == 0
+        assert done.stdout.index("a.db-wal") < done.stdout.rindex("a.db")
+        os.chown(database, 0, -1)  # only the companion file was handed over
+        assert _run(named, "daemon", "notes/a.db").returncode == 0
+        assert database.stat().st_uid == sidecar.stat().st_uid == uid
+        return
+    if change == "other owner":
+        os.chown(sidecar, 4321, -1)
+    else:
+        (database if change == "shared file" else sidecar).chmod(0o664)
+    before = _owners(named)
+    assert _run(named, "daemon", "keys/one", "notes/a.db").returncode == 1
+    assert _owners(named) == before

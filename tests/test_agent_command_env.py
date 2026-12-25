@@ -140,3 +140,11 @@ def test_every_program_start_uses_the_command_user():
         users[name] = text.count("**command_start(")
     assert starts.pop("browser/firewall.py") == 1
     assert starts == {name: users[name] for name in starts} and sum(users.values()) > 3
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX users")
+def test_a_configured_command_user_must_be_unprivileged(monkeypatch):
+    monkeypatch.setenv("NOUS_COMMAND_USER", "root")
+    monkeypatch.setattr("os.geteuid", lambda: 0)
+    with pytest.raises(PermissionError, match="NOUS_COMMAND_USER"):
+        command_start({})

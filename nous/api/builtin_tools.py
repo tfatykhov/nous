@@ -254,7 +254,9 @@ async def bash_tool(
             await outcome.watch.check("deletion", outcome.watch.command, command)
         proc = await asyncio.create_subprocess_shell(
             command,
-            stdin=asyncio.subprocess.DEVNULL if _lineage and (_lineage_build or _goal_commands) else None,
+            stdin=asyncio.subprocess.DEVNULL
+            if (_lineage and (_lineage_build or _goal_commands)) or command_user() is not None
+            else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(workspace),
