@@ -29,6 +29,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -84,6 +89,8 @@ internal data class ChatRow(
     val dayBelow: String? = null,
     /** From an earlier conversation: for reading only. */
     val past: Boolean = false,
+    /** The message that a search led to, until the reader scrolls. */
+    val found: Boolean = false,
 )
 
 /** The messages, then what was tapped here and is not among them yet. */
@@ -138,8 +145,10 @@ private fun withDays(rows: List<ChatRow>, hasOlder: Boolean): List<ChatRow> {
 internal fun dayWords(day: LocalDate, today: LocalDate): String = when (day) {
     today -> "Today"
     today.minusDays(1) -> "Yesterday"
-    else -> day.format(if (day.year == today.year) DAY else DAY_AND_YEAR)
+    else -> dateWords(day, today)
 }
+
+internal fun dateWords(day: LocalDate, today: LocalDate): String = day.format(if (day.year == today.year) DAY else DAY_AND_YEAR)
 
 private val DAY = DateTimeFormatter.ofPattern("d MMMM", Locale.US)
 private val DAY_AND_YEAR = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.US)
@@ -169,13 +178,21 @@ internal fun ChatRowView(row: ChatRow, graph: AppGraph, chat: () -> Chat, place:
     Column(Modifier.widthIn(max = Dimens.line).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(messageGap)) {
         row.dayAbove?.let { Day(it) }
         if (row.entry != null) EntryRow(graph, chat, row.entry)
-        if (row.message != null) when (row.message.role) {
-            "user" -> Question(row, row.message, graph, chat)
-            "new" -> NewChatLine(row.at) { row.status?.let { Quiet(it, align = TextAlign.Center) } }
-            else -> Reply(row, row.message, graph, chat, place, toNewest, openCard)
+        if (row.message != null) Box(if (row.found) Modifier.marked(LocalNousTheme.current) else Modifier) {   // the box is there without the mark too: what stands in it does not begin anew when that goes
+            when (row.message.role) {
+                "user" -> Question(row, row.message, graph, chat)
+                "new" -> NewChatLine(row.at) { row.status?.let { Quiet(it, align = TextAlign.Center) } }
+                else -> Reply(row, row.message, graph, chat, place, toNewest, openCard)
+            }
         }
         row.dayBelow?.let { Day(it) }
     }
+}
+
+/** A line around the message, outside its place, so that nothing moves when it goes. */
+private fun Modifier.marked(t: NousTheme) = drawBehind {
+    val out = 6.dp.toPx()
+    drawRoundRect(t.accent, Offset(-out, -out), Size(size.width + 2 * out, size.height + 2 * out), CornerRadius(Dimens.tile.toPx()), Stroke(2.dp.toPx()))
 }
 
 @Composable

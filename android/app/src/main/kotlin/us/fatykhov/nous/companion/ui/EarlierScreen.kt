@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,9 +34,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -42,17 +46,24 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.Conversation
 import us.fatykhov.nous.companion.core.Days
+import us.fatykhov.nous.companion.core.Hit
 import us.fatykhov.nous.companion.core.Words
 import us.fatykhov.nous.companion.data.AppGraph
+import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -61,6 +72,8 @@ import java.util.Locale
 /** Where the reader is in the list and in the conversation last opened. Kept above the routes, so the place survives a look at a card. */
 class EarlierPlace {
     val list = LazyListState()
+    /** The message that a search led to, until the reader scrolls. */
+    internal var found by mutableStateOf<Long?>(null)
     private var session: String? = null
     private var reader = ChatPlace(first = 0)
     fun reader(session: String): ChatPlace {
@@ -69,9 +82,12 @@ class EarlierPlace {
     }
 }
 
-/** The conversations before the current one, by days, the newest first. [shown] is the one that stands beside the list. */
+/**
+ * The conversations before the current one, by days, the newest first, or the messages with the words that were searched for.
+ * [shown] is the conversation that stands beside the list; [open] with null closes it.
+ */
 @Composable
-internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?, onBack: () -> Unit, openCards: () -> Unit, open: (String) -> Unit) {
+internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?, onBack: () -> Unit, openCards: () -> Unit, open: (String?) -> Unit) {
     val t = LocalNousTheme.current
     val openSettings = LocalOpenSettings.current
     val chatOpen = rememberShown(graph) { graph.chat.state.open }
@@ -84,16 +100,36 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
     val named = mapOf("Today" to Days(today, today), "Yesterday" to today.minusDays(1).let { Days(it, it) }, "Last 7 days" to Days(today.minusDays(6), today))
     var choosing by rememberSaveable { mutableStateOf(false) }
     val earlier = graph.earlier; val list = earlier.list; val rows = list.rows
+    val search = earlier.search; val hits = search.hits
+    /** Other words, or none: the conversations stand there again, and the message that was found goes with its row. */
+    fun type(words: String) {
+        if (words == search.words) return
+        val opened = search.opened
+        graph.earlier.search.type(words)
+        place.list.requestScrollToItem(0)
+        if (opened != null && opened.session == shown) open(null)
+    }
+    fun find() { choosing = false; graph.earlier.search.find() }
+    fun open(hit: Hit) { graph.earlier.search.open(hit); graph.past = hit.session to hit.id; open(hit.session) }
     fun show(days: Days?) { choosing = false; place.list.requestScrollToItem(0); graph.earlier.load(zone, days) }
     Column(Modifier.fillMaxSize()) {
         TopBar("Earlier", onBack = onBack)
         if (!chatOpen) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
-        if (list.failed) Trouble("Could not load earlier conversations.") { graph.earlier.list.again() }
-        val names = rows.map { blockOf(dayOf(it.at), today) }
+        if (search.failed) Trouble("Could not search messages.") { find() }
+        else if (list.failed && !search.on) Trouble("Could not load earlier conversations.") { graph.earlier.list.again() }
+        val names = (if (search.on) hits.map { it.at } else rows.map { it.at }).map { blockOf(dayOf(it), today) }
         LazyColumn(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), place.list,
             PaddingValues(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            item(key = "search") { SearchField(graph, today, ::type, ::find) }
+            if (search.on) {
+                inBlocks(hits, names, { it.id }) { hit -> HitRow(hit, hit.id == search.opened?.id) { open(hit) } }
+                if (hits.isNotEmpty() && search.before != null || search.before != null && !search.loading) item(key = "older") {
+                    TextButton(if (search.loading) "Searching…" else "Show older", enabled = !search.loading && !search.failed) { find() }
+                }
+                return@LazyColumn
+            }
             item(key = "days") {
                 Column(Modifier.widthIn(max = LocalLine.current).fillMaxWidth().padding(bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -116,6 +152,59 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
                 }
             }
         }
+    }
+}
+
+/** The words to search for, and what came of it. The one button searches for them, and afterwards takes them away. */
+@Composable
+private fun SearchField(graph: AppGraph, today: LocalDate, type: (String) -> Unit, find: () -> Unit) {
+    val t = LocalNousTheme.current; val focus = LocalFocusManager.current
+    val search = graph.earlier.search   // asked for here: handed over, it is the same one each time, and a change would not be seen
+    val go = { focus.clearFocus(); find() }   // the keyboard makes room for what is found
+    Column(Modifier.widthIn(max = LocalLine.current).fillMaxWidth().padding(bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            NousField(
+                search.words, type, Modifier.weight(1f).semantics { if (search.words.isEmpty()) contentDescription = "Search messages" }, placeholder = "Search messages",
+                keyboard = KeyboardOptions(imeAction = ImeAction.Search), actions = KeyboardActions(onSearch = { go() }),
+            )
+            if (search.on) NousButton({ type("") }) { Text("Clear") }
+            else NousButton(go, enabled = search.words.isNotBlank(), kind = ButtonKind.Primary) { Text("Search") }
+        }
+        val words = when {
+            !search.on || search.failed -> ""
+            search.tooLong -> "Use up to 120 characters."
+            search.loading -> "Searching…"
+            search.hits.size == 1 -> "1 message found."
+            search.hits.isNotEmpty() -> "${search.hits.size} messages found."
+            search.before != null -> search.back?.let { dayOf(it) }?.let { "Nothing found back to ${dateWords(it, today)}." }.orEmpty()
+            else -> "No messages found."
+        }
+        if (words.isNotEmpty()) Text(words, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = t.muted)
+    }
+}
+
+/** A message with the words, and what stands around them. */
+@Composable
+private fun HitRow(hit: Hit, shown: Boolean, open: () -> Unit) {
+    val t = LocalNousTheme.current
+    Column(
+        Modifier.fillMaxWidth().then(if (shown) Modifier.background(t.mine) else Modifier).clickable(onClickLabel = "read", role = Role.Button, onClick = open)
+            .semantics { if (shown) selected = true }.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val time = ActivityRules.parseIsoMs(hit.at)?.let { Words.clock(it, LocalZone.current) }
+            for (word in listOfNotNull(time, if (hit.mine) "You" else "Nous", "Current conversation".takeIf { hit.current })) Text(word, style = NousType.small, color = t.muted)
+        }
+        Text(
+            buildAnnotatedString {
+                append(when (hit.field) { "name" -> "File: "; "caption" -> "Caption: "; "title" -> "Title: "; else -> "" })
+                append(hit.left)
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(hit.match) }
+                append(hit.right)
+            },
+            style = NousType.body, color = t.text,
+        )
     }
 }
 
@@ -216,7 +305,8 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
     val beside = LocalHead.current == Head.BESIDE   // the list
     val chatOpen = rememberShown(graph) { graph.chat.state.open }
     if (beside && (!chatOpen || session == null)) {   // the list says why there is no chat
-        NothingChosen("Choose a conversation to read.".takeIf { chatOpen })
+        val search = graph.earlier.search
+        NothingChosen((if (search.on) "Choose a message to read.".takeIf { search.hits.isNotEmpty() } else "Choose a conversation to read.").takeIf { chatOpen })
         return
     }
     if (session == null) return
@@ -229,24 +319,42 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
     val here = earlier.session == session
     val rows = remember(reader.rows, reader.more, here, LocalZone.current) { if (here) pastRows(reader.rows, reader.more) else emptyList() }
     val at = remember(session) { place.reader(session) }
-    // To the answer whose alert was tapped, as many pages down as it takes.
+    // To the answer whose alert was tapped or the message that was found, as many pages down as it takes.
+    val hit = earlier.search.opened?.takeIf { it.session == session }
     val sought = graph.past?.takeIf { here && it.first == session }?.second
     val found = if (sought == null) -1 else rows.indexOfFirst { it.message?.id == sought }
     LaunchedEffect(at, sought, found, rows.size, reader.loading, reader.failed) {
         if (sought == null || reader.loading || reader.failed) return@LaunchedEffect
-        if (found < 0 && reader.more) { graph.earlier.reader.loadMore(); return@LaunchedEffect }
-        if (found >= 0) at.list.scrollToItem(found)
+        if (found < 0 && reader.more && reader.rows.last().id < sought) { graph.earlier.reader.loadMore(); return@LaunchedEffect }
+        if (found >= 0) at.list.requestScrollToItem(found)
+        place.found = sought.takeIf { found >= 0 && it == hit?.id }
         graph.past = null
     }
+    LaunchedEffect(at, place.found) {
+        if (place.found == null) return@LaunchedEffect
+        snapshotFlow { at.list.isScrollInProgress }.first { it }
+        place.found = null
+    }
     Column(Modifier.fillMaxSize()) {
-        TopBar(earlier.list.rows.firstOrNull { it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
+        TopBar(if (hit?.current == true) "Current conversation" else earlier.list.rows.firstOrNull { it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
         if (!chatOpen) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
         if (here && reader.failed) Trouble("Could not load this conversation.") { graph.earlier.reader.again() }
+        // Not from its beginning meanwhile: the reader would see that, and then something else.
+        if (sought != null) {
+            if (!reader.failed) Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Text("Loading messages.", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.body, color = t.muted)
+            }
+            return@Column
+        }
+        if (hit != null && rows.isNotEmpty() && rows.none { it.message?.id == hit.id }) Text(
+            "This message is no longer available.",
+            Modifier.padding(horizontal = Dimens.edge, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = t.muted,
+        )
         LazyColumn(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), at.list,
             PaddingValues(Dimens.edge), verticalArrangement = Arrangement.spacedBy(messageGap), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            items(rows, key = { it.key }) { ChatRowView(it, graph, { graph.chat }, at, {}, openCard) }
+            items(rows, key = { it.key }) { ChatRowView(if (hit != null && it.message?.id == hit.id && place.found == hit.id) it.copy(found = true) else it, graph, { graph.chat }, at, {}, openCard) }
             // Another key once there are rows: the list holds on to a key, and would open at its end.
             item(key = if (rows.isEmpty()) "none" else "end") {
                 if (rows.isEmpty() && !reader.failed) Text(

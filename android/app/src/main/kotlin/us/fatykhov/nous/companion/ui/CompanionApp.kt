@@ -74,6 +74,11 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     val atUpdates = route == Route.Updates || (route as? Route.Report)?.from == Route.Updates
     SideEffect { if (!atUpdates) updatesPlace.left() }
     val earlierPlace = remember(configured) { EarlierPlace() }
+    // What was searched for goes when "Earlier" is left, but not for a card that covers a conversation. The way to a message ends when its conversation is left.
+    LaunchedEffect(route) {
+        if (route !is Route.Earlier && (route as? Route.Opened)?.from !is Route.Earlier) graph.earlier.search.clear()
+        graph.past?.first?.let { if (it != (route as? Route.Earlier)?.session) graph.past = null }
+    }
     val bothFit = windowLayout(graph.settings) == WindowLayout.TWO_PANES
     val listBeside = roomFor() == WindowLayout.TWO_PANES
     val chatState = rememberShown(graph) { graph.chat.state }

@@ -412,6 +412,9 @@ By the contract of [Earlier conversations](../reference/companion-chat.md#earlie
 - **A conversation opens at its first message** and loads on with "Show more messages". It is read anew each time it comes back on the screen, as far as it was open, because a card in it can have ended.
 - **For reading only:** no field and no Stop. A quick question without an answer says "Not answered". A card shows its title with "Open in Cards", where it is answered.
 - **Back** leads from a card to the conversation, from there on a phone to the list, and then to the chat with its draft. The places in the list and in the conversation stay.
+- **Search messages** at the top of the list looks for literal words in the messages Nous keeps, by the contract of [Search messages](../reference/companion-chat.md#search-messages). What is found takes the place of the days and the list, 20 messages at a time, with at most four requests for one press; "Show older" goes on.
+- **A message that was found** opens in its conversation, which is read from its beginning until the message is there. Meanwhile the screen says "Loading messages.", and Back ends that. When the message is gone, the screen says so.
+- **The words and what was found** are held in memory only, by `Earlier.Search`. They stay when the tablet is turned and while a message or a card is open. They go with other words, with "Clear", when "Earlier" is left, and with the pairing or the permission.
 - **It goes with the messages:** when the pairing ends or this device may no longer chat.
 
 **What Nous sees**
