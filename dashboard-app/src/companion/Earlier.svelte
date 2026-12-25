@@ -48,13 +48,15 @@
   const outcome = $derived.by(() => {
     if (tooLong) return 'Use up to 120 characters.';
     if (!searching) return '';
-    if (searchFailed) return 'Could not search messages.';
+    // The field may hold other words by now.
+    const what = ' for "' + terms + '"';
+    if (searchFailed) return 'Could not search' + what + '.';
     if (busy) return 'Searching…';
     if (hits.length) {
       const count = hits.length + (hits.length === 1 ? ' message' : ' messages');
-      return count + (cursor ? ' found so far.' : ' found.');
+      return count + (cursor ? ' found so far' : ' found') + what + '.';
     }
-    return cursor ? 'Nothing found back to ' + scanned + '.' : 'No messages found.';
+    return cursor ? 'Nothing found' + what + ' back to ' + scanned + '.' : 'No messages found' + what + '.';
   });
 
   onDestroy(() => searchRequest?.abort());
@@ -87,6 +89,11 @@
     terms = nextTerms;
     calendar = false;
     void find();
+  }
+
+  function edited() {
+    tooLong = false;
+    if (searching && !field.value.trim()) reset();
   }
 
   async function find(continuing = false) {
@@ -257,7 +264,7 @@
     </div>
     <form role="search" onsubmit={submit}>
       <input type="search" aria-label="Search messages" placeholder="Search messages" autocomplete="off"
-        enterkeyhint="search" bind:this={field} bind:value={query} oninput={() => tooLong = false} />
+        enterkeyhint="search" bind:this={field} bind:value={query} oninput={edited} />
       <button type="submit">Search</button>
       {#if query || searching}<button type="button" onclick={clear}>Clear</button>{/if}
     </form>
@@ -389,6 +396,7 @@
   button[type=submit]:hover { background: var(--accent-dim); }
   button[type=submit]:focus-visible { outline-color: var(--on-accent); outline-offset: -4px; }
   [role=status], .hit span { font-size: 0.875rem; color: var(--muted); }
+  [role=status] { overflow-wrap: anywhere; }
   .hit {
     display: grid; gap: 0.25rem; padding: 0.875rem 0.375rem; border-bottom: 1px solid var(--border);
     font-size: 1rem; font-weight: 400; line-height: 1.45; color: var(--text); overflow-wrap: anywhere;
