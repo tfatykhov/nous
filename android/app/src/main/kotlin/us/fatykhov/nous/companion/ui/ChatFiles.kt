@@ -165,9 +165,9 @@ private fun SoundRow(file: ChatFile, saveable: Saveable, graph: AppGraph, mine: 
     if (player.playing) LaunchedEffect(player) { while (true) { player.tell(); delay(200) } }
 }
 
-/** While a sound plays, the screen stays on: with it off the app is left, and the sound ends. */
+/** While a sound plays or a reply is read, the screen stays on: with it off the app is left, and the sound ends. */
 @Composable
-internal fun AwakeForSound(graph: AppGraph) { if (graph.sounds.now?.player?.playing == true) Box(Modifier.keepScreenOn()) }
+internal fun AwakeForSound(graph: AppGraph) { if (graph.sounds.now?.player?.playing == true || graph.sounds.reading != null) Box(Modifier.keepScreenOn()) }
 
 /** The name with its end always in view, what it is, and the ways to save it and to open the saved copy. Neither changes its height. */
 @Composable

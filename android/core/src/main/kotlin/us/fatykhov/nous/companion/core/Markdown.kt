@@ -322,3 +322,56 @@ private fun List<Inline>.words(): String = joinToString("") {
         is Inline.Link -> it.children.words().let { words -> if (words == it.href) words else "$words (${it.href})" }
     }
 }
+
+/** What is read aloud, one text for each paragraph, heading or item of a list. What only the eye can take in is named at its place. The web has the same rule. */
+fun List<Block>.spoken(): List<String> = flatMap { b ->
+    when (b) {
+        is Block.Heading -> listOf(b.children.said())
+        is Block.Paragraph -> listOf(b.children.said())
+        is Block.ListBlock -> b.items.mapIndexedNotNull { i, item -> item.said().ifEmpty { null }?.let { if (b.ordered) "${b.start + i}. $it" else it } }
+        is Block.CodeBlock -> listOf(if (b.lang?.substringBefore(' ')?.lowercase() in SAID) b.value.withoutPictures() else "Code on screen.")
+        is Block.Quote -> b.blocks.spoken()
+        is Block.Table -> listOf("Table on screen.")
+    }
+}
+
+private val SAID = setOf("text", "txt", "markdown", "md", "email", "mail")
+private val ADDRESS_NAME = JsRegex.compile("""^\s*(https?://|www\.)\S+\s*$""", RegexOption.IGNORE_CASE)
+private val SCHEME = JsRegex.compile("""^https?://""", RegexOption.IGNORE_CASE)
+private val GAPS = JsRegex.compile("""[^\S\n]+""")
+private val SENTENCE_END = JsRegex.compile("""[.!?:]\s|\n""")
+
+private fun List<Inline>.said(): String = joinToString("") { it.said() }.withoutPictures()
+
+private fun Inline.said(): String = when (this) {
+    is Inline.Text -> value
+    is Inline.Code -> value
+    is Inline.Strong -> children.joinToString("") { it.said() }
+    is Inline.Em -> children.joinToString("") { it.said() }
+    is Inline.Link -> children.joinToString("") { it.said() }.let { if (ADDRESS_NAME.containsMatchIn(it) || it.bareAddress() == href.bareAddress()) "Link" else it }
+}
+
+private fun String.bareAddress(): String = trim().replace(SCHEME, "").removeSuffix("/")
+
+/** A voice would say the name of every little picture. A gap stays in its place, or two numbers beside it would become one. */
+private fun String.withoutPictures(): String = buildString {
+    var i = 0
+    while (i < this@withoutPictures.length) {
+        val c = this@withoutPictures.codePointAt(i)
+        val picture = c in 0x1F000..0x1FAFF || c in 0x2600..0x27BF || c in 0x2B00..0x2BFF || c in 0x2300..0x23FF || c == 0x200D || c == 0xFE0F || c == 0x20E3
+        appendCodePoint(if (picture) 32 else c)
+        i += Character.charCount(c)
+    }
+}.replace(GAPS, " ").trim()
+
+/** Cut at the ends of sentences, or else between two words: a voice takes only so much at once. */
+fun String.pieces(most: Int = 500): List<String> = buildList {
+    var rest = this@pieces.trim()
+    while (rest.length > most) {
+        val head = rest.take(most + 1)
+        val end = SENTENCE_END.findAll(head).lastOrNull()?.let { it.range.first + 1 } ?: head.indexOfLast { it.isWhitespace() }.takeIf { it > 0 } ?: most
+        add(rest.take(end).trim())
+        rest = rest.drop(end).trim()
+    }
+    if (rest.isNotEmpty()) add(rest)
+}

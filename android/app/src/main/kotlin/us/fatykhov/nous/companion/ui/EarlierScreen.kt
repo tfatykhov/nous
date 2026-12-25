@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import us.fatykhov.nous.companion.core.ActivityRules
 import us.fatykhov.nous.companion.core.ChatPart
 import us.fatykhov.nous.companion.core.Conversation
@@ -225,6 +226,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
         if (chatOpen) graph.earlier.open(session)
         onPauseOrDispose { }
     }
+    LifecycleStartEffect(graph, session) { onStopOrDispose { graph.sounds.hush() } }
     val earlier = graph.earlier; val reader = earlier.reader
     val here = earlier.session == session
     val rows = remember(reader.rows, reader.more, here, LocalZone.current) { if (here) pastRows(reader.rows, reader.more) else emptyList() }
