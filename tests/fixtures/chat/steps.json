@@ -11,6 +11,7 @@
       ]
     },
     "summary": "4 steps, 1 min 44 sec. 1 did not work.",
+    "failed": "1 step did not work: Searched the web.",
     "lines": [
       ["Thought","12 sec"],
       ["Searched the web, 4 times","16 sec"],

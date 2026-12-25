@@ -6,10 +6,10 @@
 
   // The line in the reply and the list in Details share the same clock.
   let { steps, live, word = '', writing = false, elapsed = 0, meta, copy, view, expanded = false,
-    ondetails, list = false, onpictures }: {
+    ondetails, onfailed, list = false, onpictures }: {
     steps: Message['steps']; live: boolean; word?: string; writing?: boolean; elapsed?: number;
     meta?: Snippet; copy?: Snippet; view?: Snippet; expanded?: boolean;
-    ondetails?: () => void; list?: boolean;
+    ondetails?: () => void; onfailed?: () => void; list?: boolean;
     onpictures?: (kept: Picture[], opener: HTMLElement) => void;
   } = $props();
 
@@ -19,7 +19,10 @@
   const total = $derived(steps?.seconds ?? 0);
   const running = $derived(items.findLast((item) => item.state === 'running'));
   const slow = $derived(running && running.seconds + elapsed >= 60);
-  const failures = $derived(items.filter((item) => item.state === 'failed').length);
+  const failures = $derived(items.filter((item) => item.state === 'failed'));
+  const failed = $derived(failures.length === 1
+    ? `1 step did not work: ${(failures[0].detail || failures[0].label).replace(/\.$/, '')}.`
+    : `${failures.length} steps did not work.`);
   // Subtract what the reader sees, so fractional seconds never leave a gap in the total.
   const rest = $derived(Math.max(0,
     Math.floor(total) - items.reduce((sum, item) => sum + Math.floor(item.seconds), 0),
@@ -101,7 +104,7 @@
         {#if slow}<span class="slow">This step is taking long.</span>{/if}
       {:else if items.length}
         <span class="summary">
-          {items.length} {items.length === 1 ? 'step' : 'steps'}, <span>{duration(total)}.</span>{#if failures}{' '}<span>{failures} did not work.</span>{/if}
+          {items.length} {items.length === 1 ? 'step' : 'steps'}, <span>{duration(total)}.</span>
         </span>
         {@render copy?.()}
       {:else}
@@ -111,6 +114,9 @@
       {#if items.length}
         <button aria-expanded={expanded} aria-controls={expanded ? 'reply-details' : undefined}
           onclick={ondetails}>Details</button>
+      {/if}
+      {#if !live && failures.length}
+        <button class="failed" onclick={onfailed}>{failed}</button>
       {/if}
     </div>
     {#if live && view}
@@ -182,6 +188,8 @@
   }
   .time { text-align: right; font-family: var(--font-numeric); font-stretch: var(--figure-stretch); }
   .failed { color: var(--crit); }
+  /* A line of its own, level with the summary beside the still sign: a long reason leaves Copy and Details in place. */
+  .head .failed { flex: 0 1 100%; padding-left: calc(24px + 0.7rem); font-weight: 400; text-align: left; }
   .detail, .kept { grid-column: 1 / -1; font-weight: 400; color: var(--muted); }
   .now :global(.view) { border-color: var(--muted); }
   .now { display: grid; gap: 0.3rem; width: min(100%, 280px); padding-top: 0.35rem; }

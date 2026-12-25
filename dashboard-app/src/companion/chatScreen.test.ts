@@ -788,18 +788,20 @@ describe('the field in a browser without field-sizing', () => {
 
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../tests/fixtures/chat', name), 'utf8'));
 const replies: {
-  steps: NonNullable<Message['steps']>; summary: string; lines: string[][]; time?: string; earlier?: string;
+  steps: NonNullable<Message['steps']>; summary: string; failed?: string; lines: string[][]; time?: string; earlier?: string;
 }[] = fixture('steps.json');
 const tables: {
   name: string; markdown: string; streaming?: boolean; visible?: string; table: Omit<TableBlock, 'type'> | null;
 }[] = fixture('tables.json');
 
 describe('Chat steps', () => {
-  for (const { steps, summary, lines, time } of replies) {
+  for (const { steps, summary, failed, lines, time } of replies) {
     it(summary, async () => {
       const { container } = await show([time ? running('tool', { steps }) : message({ steps })]);
       const region = screen.getByRole('region', { name: 'Reply steps' });
-      expect(region.textContent).toContain(time ? steps.items.at(-1)!.label : summary);
+      // The shared summary still ends with the older words for a failure, for clients without the line of its own.
+      expect(region.textContent).toContain(time ? steps.items.at(-1)!.label : summary.replace(/ \d+ did not work\.$/, ''));
+      expect(region.querySelector('.failed')?.textContent).toBe(failed);
       if (time) {
         expect(region.textContent).toContain(time);
         expect(region.textContent).toContain('This step is taking long.');
@@ -823,6 +825,27 @@ describe('Chat steps', () => {
       });
     });
   }
+
+  it.each([
+    ['its reason', [{ detail: 'To check the opening times.' }], '1 step did not work: To check the opening times.'],
+    ['its label without a reason', [{ detail: '' }], '1 step did not work: Read a web page.'],
+    ['their number', [{ detail: 'To compare two shops' }, {}], '2 steps did not work.'],
+  ])('names failed steps by %s and opens Details at the first', async (_, failures, words) => {
+    const step = { kind: 'page', label: 'Read a web page', detail: null, state: 'done', seconds: 2, count: 1 } as const;
+    const items = [...Array(9).fill(step), ...failures.map((f) => ({ ...step, state: 'failed', ...f })), ...Array(9).fill(step)];
+    await show([message({ steps: { seconds: 60, items } })]);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const row = [...(this.parentElement?.children ?? [])].indexOf(this);
+      return (this.matches('li') ? { top: 100 + 50 * row, height: 50 } : { top: 100, height: 250 }) as DOMRect;
+    });
+    const line = button(words);
+    for (const already of [false, true]) {
+      if (already) document.querySelector('.contents')!.scrollTop = 0;
+      await fireEvent.click(line);
+      await vi.waitFor(() => expect(document.querySelector('.contents')!.scrollTop).toBe(9 * 50 - 100));
+      expect(button('Details').getAttribute('aria-expanded')).toBe('true');
+    }
+  });
 
   it('keeps one line through twelve steps and follows only a reader at the end', async () => {
     const step = replies[0].steps.items[0];

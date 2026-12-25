@@ -176,6 +176,16 @@
     if (!pane || !count || pane.scrollHeight - pane.clientHeight - pane.scrollTop > 2) return;
     void tick().then(() => pane.scrollTop = pane.scrollHeight);
   });
+
+  async function showFailed(reply: Message) {
+    selected = reply;
+    await tick();
+    const row = scroll?.querySelector('li.failed')?.getBoundingClientRect();
+    if (!scroll || !row) return;
+    const pane = scroll.getBoundingClientRect();
+    scroll.scrollTop += row.top - pane.top - (pane.height - row.height) / 2;
+  }
+
   const stepsOf = (id: number) => chat.messages.find((m) => m.id === id)?.steps?.items ?? [];
   const viewed = $derived(stepsOf(watching).findLast(shows));
   const title = $derived(shows(viewed));
@@ -604,6 +614,7 @@
               writing={m.activity?.state === 'writing'} elapsed={current?.id === m.id ? elapsed : 0} {meta} {copy}
               view={!roomy && !details && watching === m.id ? browser : undefined}
               expanded={details?.id === m.id} ondetails={() => selected = details?.id === m.id ? undefined : m}
+              onfailed={() => showFailed(m)}
             />
           {/if}
           {#if m.status !== 'running' && !alone}{@render meta()}{/if}
