@@ -125,11 +125,11 @@ class Earlier(
         /** In the field, as typed. */
         var words = ""; internal set
         /** What was searched for. It stays while other words are typed. */
-        private var asked = ""
+        var asked = ""; private set
         /** Before a search the conversations stand there. */
         val on get() = asked.isNotEmpty()
         /** The field holds no other words than those searched for. */
-        val same get() = on && (words.isBlank() || term == asked)
+        val same get() = on && term == asked
         /** The words were not searched for, because they are more than Nous takes. */
         var tooLong = false; private set
         var hits: List<Hit> = emptyList(); private set
@@ -145,8 +145,10 @@ class Earlier(
 
         private val term get() = Normalizer.normalize(words.trim().replace(SPACES, " "), Normalizer.Form.NFC)
 
+        /** An emptied field ends the search. */
         fun type(words: String) {
             if (words == this.words) return
+            if (words.isBlank()) reset()
             this.words = words; tooLong = false
             changed()
         }

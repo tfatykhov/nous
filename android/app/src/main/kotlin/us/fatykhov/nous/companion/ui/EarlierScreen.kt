@@ -114,14 +114,14 @@ internal fun EarlierScreen(graph: AppGraph, place: EarlierPlace, shown: String?,
     Column(Modifier.fillMaxSize()) {
         TopBar("Earlier", onBack = onBack)
         if (!chatOpen) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
-        if (search.failed) Trouble("Could not search messages.") { graph.earlier.search.more() }
+        if (search.failed) Trouble("Could not search for \"${search.asked}\".") { graph.earlier.search.more() }
         else if (list.failed && !search.on) Trouble("Could not load earlier conversations.") { graph.earlier.list.again() }
         val names = (if (search.on) hits.map { it.at } else rows.map { it.at }).map { blockOf(dayOf(it), today) }
         LazyColumn(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), place.list,
             PaddingValues(Dimens.edge), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            item(key = "search") { SearchField(graph, today, { anew { find() } }) { anew { clear() } } }
+            item(key = "search") { SearchField(graph, today, { if (search.on && it.isBlank()) anew { type(it) } else graph.earlier.search.type(it) }, { anew { find() } }) { anew { clear() } } }
             if (search.on) {
                 inBlocks(hits, names, { it.id }) { hit -> HitRow(hit, hit.inCurrent(start), hit.id == search.opened?.id) { open(hit) } }
                 if (hits.isNotEmpty() && search.before != null || search.before != null && !search.loading) item(key = "older") {
@@ -159,26 +159,27 @@ private fun Hit.inCurrent(start: Long?) = current && (start == null || id >= sta
 
 /** The words to search for, and what came of it. The one button searches for them, and afterwards, until there are others, takes them away. */
 @Composable
-private fun SearchField(graph: AppGraph, today: LocalDate, find: () -> Unit, clear: () -> Unit) {
+private fun SearchField(graph: AppGraph, today: LocalDate, type: (String) -> Unit, find: () -> Unit, clear: () -> Unit) {
     val t = LocalNousTheme.current; val keyboard = LocalSoftwareKeyboardController.current
     val search = graph.earlier.search   // asked for here: handed over, it is the same one each time, and a change would not be seen
     val go = { keyboard?.hide(); find() }   // it makes room for what is found; the focus stays, or a keyboard of the tablet would go on at Back
     Column(Modifier.widthIn(max = LocalLine.current).fillMaxWidth().padding(bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             NousField(
-                search.words, { graph.earlier.search.type(it) }, Modifier.weight(1f).semantics { if (search.words.isEmpty()) contentDescription = "Search messages" }, placeholder = "Search messages",
+                search.words, type, Modifier.weight(1f).semantics { if (search.words.isEmpty()) contentDescription = "Search messages" }, placeholder = "Search messages",
                 keyboard = KeyboardOptions(imeAction = ImeAction.Search), actions = KeyboardActions(onSearch = { go() }),
             )
             if (search.same) NousButton(clear) { Text("Clear") }
             else NousButton(go, enabled = search.words.isNotBlank(), kind = ButtonKind.Primary) { Text("Search") }
         }
+        val what = "for \"${search.asked}\""   // the field may hold other words by now
         val words = when {
             search.tooLong -> "Use up to 120 characters."
             !search.on || search.failed -> ""
             search.loading -> "Searching…"
-            search.hits.isNotEmpty() -> (if (search.hits.size == 1) "1 message" else "${search.hits.size} messages") + if (search.before != null) " found so far." else " found."
-            search.before != null -> search.back?.let { dayOf(it) }?.let { "Nothing found back to ${dateWords(it, today)}." }.orEmpty()
-            else -> "No messages found."
+            search.hits.isNotEmpty() -> (if (search.hits.size == 1) "1 message" else "${search.hits.size} messages") + if (search.before != null) " found so far $what." else " found $what."
+            search.before != null -> search.back?.let { dayOf(it) }?.let { "Nothing found $what back to ${dateWords(it, today)}." }.orEmpty()
+            else -> "No messages found $what."
         }
         if (words.isNotEmpty()) Text(words, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = t.muted)
     }

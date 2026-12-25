@@ -162,7 +162,7 @@ class EarlierTest {
         assertTrue(s.same); s.type("maps"); assertTrue(s.on && !s.same)
         s.type("a".repeat(121)); val asked = http.bodies.size
         s.find(); runCurrent()
-        assertTrue(s.on && s.tooLong && !s.loading && s.hits.size == 20, "what is there stays")
+        assertTrue(s.on && s.asked == "map" && s.tooLong && !s.loading && s.hits.size == 20, "what is there stays")
         assertEquals(asked, http.bodies.size)
         answers[search] = { hits(20 downTo 1, null) }
         s.type("maps"); assertFalse(s.tooLong)
@@ -177,6 +177,8 @@ class EarlierTest {
         assertFalse(s.tooLong, "counted as Nous counts them")
         s.clear(); runCurrent()
         assertEquals(listOf("", false, 0), listOf(s.words, s.on, s.hits.size), "an answer on its way does not come in")
+        s.type("map"); s.find(); s.type("  "); runCurrent()
+        assertEquals(listOf("  ", "", 0, false), listOf(s.words, s.asked, s.hits.size, s.loading), "an emptied field ends it too")
     }
 
     @Test fun what_was_found_goes_with_the_permission() = runTest {
