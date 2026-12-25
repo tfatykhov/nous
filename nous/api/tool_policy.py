@@ -1843,8 +1843,8 @@ def _goal_root_dir(ctx: ExecutionContext, workspace_dir: str) -> Path | None:
 
 def _root_file(root_dir: Path, value: object) -> bool:
     """``value`` names an existing regular file under ``root_dir`` by its full path, with no ``..`` step and no
-    symbolic link anywhere on the way. send_file and send_email open the path as given (a relative one against the
-    process's working directory), so these are the conditions under which the file checked here is the file read."""
+    symbolic link anywhere on the way. send_file and send_email follow a link inside the workspace and take a relative
+    path from there, so these are the conditions under which the file checked here is the file read."""
     if not isinstance(value, str) or not value or "\x00" in value:  # Windows' realpath drops a NUL (gh-106242)
         return False
     given = Path(value)

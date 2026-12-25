@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import select, text
 from test_chat_files import picture, read
 from test_entry_gate_routes import _send
-from test_owner_chat_whole import HEADERS, World
+from test_owner_chat_whole import HEADERS, OWNER_CHAT, World
 
 from nous.api import chat_files, chat_history
 from nous.api.background_files import BackgroundFiles
@@ -35,6 +35,7 @@ async def world(db, tmp_path):
     w = World(db)
     cfg = w.settings
     cfg.telegram_bot_token = "test"
+    cfg.workspace_dir = str(tmp_path)
     cfg.intentions_enabled = cfg.continuation_enabled = True
     cfg.heartbeat_quiet_start = cfg.heartbeat_quiet_end
     w.agent = cfg.agent_id
@@ -63,7 +64,9 @@ async def add(w, *rows):
         await s.commit()
 
 
-def intention(w, *, session=None, root=None, parent=None, kind="subtask", source=None, wake="remember", agent=None):
+def intention(
+    w, *, session=None, root=None, parent=None, kind="subtask", source=None, wake="remember", agent=None, channel=None
+):
     key = uuid.uuid4()
     return Intention(
         id=key,
@@ -75,6 +78,7 @@ def intention(w, *, session=None, root=None, parent=None, kind="subtask", source
         intent="Garden",
         origin_kind="interactive",
         origin_session_id=session,
+        origin_channel=channel,
         wake_policy=wake,
     )
 
@@ -496,6 +500,68 @@ async def test_a_schedule_the_owner_made_in_the_chat_keeps_one(world):
     await add(w, schedule, fire)
     await send(w, ExecutionContext(kind="scheduled", session_id="a", schedule_id="1", root_intention_id=fire.id))
     assert [r.source for r in await table(w, OwnerUpdate)] == ["Scheduled task"]
+
+
+async def fired(w, **given):
+    """A run of a schedule that no session of the shared chat made."""
+    schedule = intention(w, session="old", kind="schedule", **given)
+    fire = intention(w, parent=schedule.id)
+    await add(w, schedule, fire)
+    return ExecutionContext(kind="scheduled", session_id="a", schedule_id="1", root_intention_id=fire.id)
+
+
+async def test_an_older_schedule_from_the_owners_private_chat_keeps_one(world):
+    w = world
+    ctx = await fired(w, channel=f"telegram:{OWNER_CHAT}")
+    await send(w, ctx)
+    (row,) = await table(w, OwnerUpdate)
+    assert (row.source, row.kind) == ("Scheduled task", "report")
+    assert (await detail(w, row.id))["parts"][1]["name"] == "beds.png"
+    # A schedule that a run of this one made has the same first cause.
+    second = intention(w, root=ctx.root_intention_id, kind="schedule")
+    fire = intention(w, parent=second.id)
+    await add(w, second, fire)
+    await send(w, ExecutionContext(kind="scheduled", session_id="b", root_intention_id=fire.id))
+    assert len(await table(w, ChatFile)) == 2
+
+
+async def test_an_older_schedule_needs_the_owners_channel_as_its_first_cause(world):
+    w = world
+    ours = f"telegram:{OWNER_CHAT}"
+    contexts = [await fired(w, channel=c) for c in (None, "", "telegram:999", OWNER_CHAT, f"{ours}0", "slack:1")]
+    contexts.append(await fired(w, channel=ours, agent="another"))
+    for kind in ("subtask", "dag"):  # not a schedule, also when it made one later that names the channel
+        work = intention(w, session="old", kind=kind, channel=ours)
+        await add(w, work)
+        contexts.append(ExecutionContext(kind="subtask", session_id="a", root_intention_id=work.id))
+        contexts.append(await fired(w, root=work.id, parent=work.id, channel=ours))
+    for ctx in contexts:
+        await send(w, ctx)
+    # A group is not the owner's private chat, and no owner's channel is not the same as a schedule without one.
+    w.settings.telegram_chat_id = "-100"
+    for channel in ("telegram:-100", None):
+        await send(w, await fired(w, channel=channel))
+    assert w.http.post.await_count == len(contexts) + 2 and not w.root.exists()
+    assert not await table(w, OwnerUpdate) and not await table(w, ChatFile)
+
+
+async def test_an_older_schedule_keeps_only_what_went_to_the_owners_chat(world):
+    w = world
+    ctx = await fired(w, channel=f"telegram:{OWNER_CHAT}")
+    for chat in ("999", "-100", "", f"{OWNER_CHAT}0"):
+        w.background.keep(ctx, "beds.png", picture(), None, chat)
+    await drain(w)
+    # The owner's chat becomes another one between the send and the copy: the chat of the send counts.
+    ctx = await fired(w, channel="telegram:999")
+    async with w.background._one:
+        path = w.dir / "beds.png"
+        path.write_bytes(picture())
+        assert not (await w.tools.dispatch("send_file", {"file_path": str(path)}, context=ctx))[1]
+        w.settings.telegram_chat_id = "999"
+    await drain(w)
+    assert not w.root.exists() and not await table(w, OwnerUpdate) and not await table(w, ChatFile)
+    await send(w, ctx)
+    assert len(await table(w, ChatFile)) == 1
 
 
 async def test_a_goals_designated_delivery_keeps_one(world):

@@ -694,8 +694,12 @@ Without the option each file is a line of text such as `Picture: beds.png`, so o
 - A task or workflow that ends without the result it should have written gets one row as well, about an hour after
   its end. The title says what was running and the body names the files. The phone gets no alert.
 - Nous keeps a copy only when the work certainly comes from the owner: its first cause is a goal or a session of
-  the owner's chat. A check that was not made inside such work and a schedule made elsewhere record no such
-  cause, so their files go only to Telegram. This needs `NOUS_INTENTIONS_ENABLED`.
+  the owner's chat. This needs `NOUS_INTENTIONS_ENABLED`.
+- A schedule from before the shared chat counts too when its first cause names the configured private Telegram
+  chat (`origin_channel` is `telegram:<NOUS_TELEGRAM_CHAT_ID>`) and the file went to that same chat, so the copy
+  shows only what the owner has there already. A group never counts. Files of a schedule without such a cause, of
+  a check that was not made inside such work, and of tasks and workflows from before the shared chat go only to
+  Telegram.
 - The copy is made after Telegram has accepted the file. A failed copy changes nothing about the send, and the
   log gets the error class only.
 
