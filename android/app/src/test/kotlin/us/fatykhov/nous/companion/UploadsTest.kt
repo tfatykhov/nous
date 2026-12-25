@@ -46,7 +46,7 @@ import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.FileSource
 import java.io.File
 import java.net.InetAddress
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import us.fatykhov.nous.companion.ui.Composer
 import us.fatykhov.nous.companion.ui.NousThemed
@@ -71,7 +71,7 @@ class OtherApp : ContentProvider() {
 class UploadsTest {
     @get:Rule val rule = createComposeRule()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
-    private val asked = Collections.synchronizedList(mutableListOf<RecordedRequest>())
+    private val asked = CopyOnWriteArrayList<RecordedRequest>()
     @Volatile private var upload: (RecordedRequest) -> MockResponse = ::kept
     @Volatile private var chat: MockResponse = json(200, """{"rev":"r1","reset":false,"more":false,"messages":[]}""")
     private val server = MockWebServer().apply {

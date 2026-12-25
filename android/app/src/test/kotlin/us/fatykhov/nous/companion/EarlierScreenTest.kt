@@ -37,7 +37,7 @@ import java.net.InetAddress
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import mockwebserver3.Dispatcher
@@ -69,7 +69,7 @@ import us.fatykhov.nous.companion.ui.Route
 class EarlierScreenTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
-    private val asked = Collections.synchronizedList(mutableListOf<String>())
+    private val asked = CopyOnWriteArrayList<String>()
     private val today = LocalDate.now()
     private fun at(day: LocalDate) = day.atTime(LocalTime.NOON).atZone(ZoneId.systemDefault()).toOffsetDateTime().toString()
 
@@ -98,7 +98,7 @@ class EarlierScreenTest {
     @Volatile private var lost = false
     /** The second page of the long conversation comes when this opens. */
     @Volatile private var gate: CountDownLatch? = null
-    private val searched = Collections.synchronizedList(mutableListOf<String>())
+    private val searched = CopyOnWriteArrayList<String>()
     private fun hit(id: Int, session: String, role: String, left: String, match: String, right: String, field: String = "text") =
         """{"id":$id,"session":"$session","at":"${at(today)}","role":"$role","current":${session == "now"},"field":"$field","left":"$left","match":"$match","right":"$right"}"""
     /** "plan" is found five times, the last time by a second request; "old" once, after four requests without a hit. */
@@ -110,6 +110,7 @@ class EarlierScreenTest {
     }
     /** The reply whose alert is tapped, and its conversation. */
     @Volatile private var tapped = 4 to "now"
+    @Volatile private var late = 0L
     private fun now() = if (fresh) listOf(message(5, "new", null)) else
         listOfNotNull(reply?.let { message(2, "assistant", "old", text("Here is"), status = it, origin = origin) }) + message(3, "user", "now", text("Hello there")) + message(4, "assistant", "now", text("Hi, how can I help?"))
     private fun json(body: String) = MockResponse.Builder().code(200).body(body).build()
@@ -123,7 +124,7 @@ class EarlierScreenTest {
                     off && path.startsWith("/conversation") -> MockResponse.Builder().code(404).body("""{"error":{"code":"CHAT_OFF","message":"The chat is off."}}""").build()
                     signIn && path.startsWith("/conversation") -> MockResponse.Builder().code(302).addHeader("Location", "https://login.invalid/").build()
                     denied && path.startsWith("/conversation") -> MockResponse.Builder().code(403).body("""{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"This device may not chat."}}""").build()
-                    "limit=1&" in path -> tapped.let { (id, session) -> json("""{"rev":"r","start":${if (session == "now") 3 else id + 1},"reset":false,"more":true,"messages":[${message(id, "assistant", session, text("answer $id"))}]}""") }
+                    "limit=1&" in path -> tapped.let { (id, session) -> json("""{"rev":"r","start":${if (session == "now") 3 else id + 1},"reset":false,"more":true,"messages":[${message(id, "assistant", session, text("answer $id"))}]}""") }.newBuilder().headersDelay(late, TimeUnit.MILLISECONDS).build()
                     path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
                     path.startsWith("/conversation/days") -> json("""{"days":{"$today":1}}""")
                     lost && "after=160" in path -> MockResponse.Builder().code(503).build()
@@ -263,7 +264,8 @@ class EarlierScreenTest {
         rule.runOnIdle { route = Route.Chat }; wait("the chat") { there("Hi, how can I help?") }
         assertEquals("then it is over", "", graph.earlier.search.words)
         rule.runOnIdle { route = Route.Earlier() }; look("some"); wait("a search with more to come") { there("4 messages found so far for \"some\".") }
-        rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()
+        val voices = { asked.count { it.endsWith("/conversation/voice") } }; val before = voices()
+        rule.runOnIdle { route = Route.Settings }; wait("Settings know the voice") { voices() > before }   // so that one request alone meets the closed chat
         off = true; rule.runOnIdle { graph.earlier.search.more() }
         wait("a chat that is closed is closed behind Settings too") { graph.chat.state == ChatState.OFF }
         assertTrue(graph.earlier.search.run { words.isEmpty() && hits.isEmpty() && !on && !failed && !loading })
@@ -284,10 +286,19 @@ class EarlierScreenTest {
         rule.waitForIdle(); systemBack(); rule.waitForIdle(); systemBack()
         wait("the chat, which leads nowhere again") { route == Route.Chat && there("Hi, how can I help?") && graph.answer == null }
         tapped = 4 to "now"; rule.runOnIdle { graph.tapped(4) }
-        wait("one of the current conversation") { graph.answer == null && asked.any { "after=3&limit=1&" in it } }
+        wait("one of the current conversation") { graph.answer == null && graph.past == null && asked.any { "after=3&limit=1&" in it } }   // answered, else the next tap changes nothing
         rule.waitForIdle(); assertEquals(Route.Chat, route)
         tapped = 4 to "old"; rule.runOnIdle { graph.tapped(4) }
         wait("one that the chat still holds, but whose conversation is over") { route == Route.Earlier("old") }
+    }
+
+    @Test fun of_two_tapped_answers_the_second_is_shown_also_when_the_first_was_not_found_yet() {
+        start(); wait("the chat") { there("Hi, how can I help?") }
+        late = 500
+        rule.runOnIdle { graph.tapped(4) }; wait("the first is looked for") { asked.any { "after=3&limit=1&" in it } }
+        assertEquals("it is not found yet", null to 4L, graph.past)
+        tapped = 161 to "older"; rule.runOnIdle { graph.tapped(161) }
+        wait("the second") { route == Route.Earlier("older") && there("The last line") }
     }
 
     @Test fun a_tapped_answer_that_the_chat_still_holds_is_shown_in_its_own_conversation_too() {

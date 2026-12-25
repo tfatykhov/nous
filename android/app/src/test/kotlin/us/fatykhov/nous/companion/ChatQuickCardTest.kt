@@ -61,6 +61,7 @@ import us.fatykhov.nous.companion.ui.Themes
 import us.fatykhov.nous.companion.ui.Viewer
 import java.io.File
 import java.net.InetAddress
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /** Small questions, and pictures and videos from the web, in a reply: what a press sends or asks for, and that nothing goes out without one. */
@@ -253,7 +254,7 @@ class ChatQuickCardTest {
 
     @Test fun a_card_asks_for_the_picture_of_a_video_once_it_is_in_view() {
         graph.settings.baseUrl = "http://localhost:${web.port}"
-        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val asked = CopyOnWriteArrayList<String>()
         web.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = MockResponse.Builder().body(jpeg()).build().also { asked += request.target.substringAfterLast('/') }
         }

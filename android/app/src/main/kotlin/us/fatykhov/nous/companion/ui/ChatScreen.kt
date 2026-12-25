@@ -107,6 +107,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     // The tapped alert can stand for an answer that another conversation has followed since, on any device.
     val lead by rememberUpdatedState(openEarlier)
     val state = rememberShown(chat) { chat().state }
+    AskForVoice(graph)
     LifecycleStartEffect(graph) { onStopOrDispose { graph.sounds.hush() } }   // at once, the app itself counts as left only a moment later
     LaunchedEffect(graph, state) {
         if (state == ChatState.LIVE) snapshotFlow { graph.past }.filterNotNull().filter { it.first == null }.collectLatest { (_, id) ->

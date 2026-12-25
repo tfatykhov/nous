@@ -24,6 +24,7 @@ import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -59,10 +60,12 @@ class ChatStartTest {
 
     /** What Nous answers to a read of the chat. */
     @Volatile private var chat = page
+    @Volatile private var voice = none
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) = when {
                 "/conversation/" !in request.target -> json(200, "{}")
+                request.target == "/conversation/voice" -> voice
                 "seen=" in request.target -> json(200, """{"rev":"r1","reset":false,"more":false,"messages":[]}""").newBuilder().headersDelay(20, TimeUnit.SECONDS).build()
                 else -> chat
             }
@@ -206,6 +209,34 @@ class ChatStartTest {
         rule.onNodeWithText("You switch chat on or off in the dashboard: open Integrations, scroll to Devices.").assertExists()
     }
     @Test fun settings_say_that_this_phone_may_chat() = settingsSay(page, ChatState.LIVE, "Allowed")
+    @Test fun a_reply_that_is_still_written_can_be_read_aloud_only_with_the_voice_from_nous_and_once_it_is_ready() {
+        fun running(ready: Boolean) = json(200, """{"rev":"r${ready}","reset":false,"more":false,"messages":[{"id":8,"role":"assistant","origin":"companion","status":"running","reply_to":7,
+            "client_id":null,"session":"s","at":"2026-01-05T09:00:00+00:00","activity":"writing","voice_ready":$ready,"parts":[{"type":"text","text":"The market is open. It"}]}]}""")
+        val read = hasContentDescription("Read aloud"); val chosen = json(200, """{"provider":"deepgram","usable":true}""")
+        voice = chosen; chat = running(false); graph(); show(); waitForChat(ChatState.LIVE)
+        rule.waitUntil(5_000) { rule.waitForIdle(); graph.sounds.chosen != null }
+        rule.onNode(read).assertDoesNotExist()
+        chat = running(true); rule.runOnIdle { graph.chat.retry() }
+        rule.waitUntil(5_000) { rule.onAllNodes(read).fetchSemanticsNodes().size == 1 }
+        assertNull("nothing begins by itself", graph.sounds.reading)
+        rule.onNode(read).performClick(); assertEquals(8L, graph.sounds.reading)
+        rule.onNode(hasContentDescription("Stop reading")).performClick(); assertNull(graph.sounds.reading)
+        voice = json(200, """{"provider":"device","usable":false}"""); open("Settings"); open("Chat")
+        rule.waitUntil(5_000) { rule.onAllNodes(read).fetchSemanticsNodes().isEmpty() }
+    }
+    @Test fun settings_name_the_voice_that_reads_aloud_once_nous_has_said_it() {
+        settingsSay(page, ChatState.LIVE, "Allowed")
+        rule.onNodeWithText("Read aloud", substring = true).assertDoesNotExist()   // a Nous without the choice
+        val change = " You change it in the dashboard: open Settings, then Companion app."
+        for ((said, words) in listOf(
+            "deepgram\",\"usable\":true" to "Read aloud uses the voice Vera and sends the text of the reply to Deepgram.", "device\",\"usable\":false" to "Read aloud uses the voice of this device.",
+            "deepgram\",\"usable\":false" to "Deepgram is unavailable, so Read aloud uses the voice of this device.",
+        )) {
+            voice = json(200, """{"provider":"$said,"voice":"v","voices":[{"id":"v","name":"Vera"}]}""")
+            open("Chat"); open("Settings")
+            rule.waitUntil(5_000) { rule.onAllNodes(hasText(words + change)).fetchSemanticsNodes().size == 1 }
+        }
+    }
     @Test fun settings_say_that_this_phone_may_not_chat() = settingsSay(notAllowed, ChatState.NOT_ALLOWED, "Not allowed")
     @Test fun settings_say_that_the_chat_is_off() = settingsSay(off, ChatState.OFF, "Off")
     @Test fun settings_do_not_guess() = settingsSay(broken, ChatState.NOT_CONNECTED, "Not known yet")

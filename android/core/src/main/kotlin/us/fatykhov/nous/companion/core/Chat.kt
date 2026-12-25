@@ -57,6 +57,8 @@ data class ChatMessage(
     val steps: Steps? = null,
     /** What the owner could say next, as plain text: a finished reply can offer up to two. */
     val next: List<String> = emptyList(),
+    /** Nous has written enough of a running reply to begin reading it aloud. */
+    val voiceReady: Boolean = false,
 ) {
     /** A next step that was pressed: the words are Nous's, and it may do less than a message that the owner writes. */
     val pressed: Boolean get() = role == "user" && clientId?.startsWith(NEXT) == true
@@ -927,6 +929,7 @@ private fun message(o: JsonObject, held: Map<Long, ChatMessage>, at: Long): Chat
         parts = parts.mapIndexed { i, part -> linked(o.text("role"), part.jsonObject) ?: part(part.jsonObject, old?.parts?.getOrNull(i), growing = running && i == parts.lastIndex) },
         steps = Steps.of(o["steps"], at)?.orHeld(old?.steps),
         next = (o["next"] as? JsonArray).orEmpty().mapNotNull { it.stringOrNull }.filter(String::isNotBlank).take(2),
+        voiceReady = (o["voice_ready"] as? JsonPrimitive)?.content == "true",
     ).orHeld(old)
 }
 
