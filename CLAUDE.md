@@ -4,7 +4,7 @@
 
 Nous (Greek: mind/intellect) is a cognitive agent framework built on Minsky's Society of Mind principles. It gives AI agents persistent memory, decision intelligence, and the ability to learn from experience.
 
-**Status: v1.6.0 released 2026-12-17** ([release notes](CHANGELOG.md)). All core architecture is live and deployed.
+**Status: v1.7.0 released 2026-12-25** ([release notes](CHANGELOG.md)). All core architecture is live and deployed.
 
 ## Architecture
 
