@@ -4,10 +4,13 @@ import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -202,6 +205,16 @@ class ChatScreenTest {
         rule.onNodeWithText("Airport transfer").assertIsDisplayed()
         rule.onNodeWithText("one", substring = true).assertIsDisplayed()
         rule.onAllNodesWithText("**", substring = true).assertCountEquals(0)
+    }
+
+    @Test fun a_tapped_answer_is_led_to_also_when_the_first_messages_make_the_chat_narrower() {
+        var wide by mutableStateOf(380.dp)
+        graph.answer = 8
+        rule.setContent { Box(Modifier.width(wide)) { NousThemed(Themes.day) { ChatScreen(graph, chat, place, {}, {}, {}) } } }
+        rule.waitForIdle()
+        rule.runOnIdle { wide = 360.dp; set("messages", talk(1L..7L) + reply(8, lines(48)) + yours(9, "question 9")); set("state", ChatState.LIVE); changes.intValue++ }   // the numbers in the rail come with them
+        rule.waitForIdle()
+        assertEquals("the answer is at the top", 7, place.list.firstVisibleItemIndex)
     }
 
     @Test fun your_own_text_keeps_its_stars() {
