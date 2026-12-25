@@ -30,7 +30,7 @@ class Steps(val seconds: Double, val items: List<Step>, val at: Long) {
         val failed = items.filter { it.state == "failed" }
         return when (failed.size) {
             0 -> null
-            1 -> failed[0].plain.let { if (it.isEmpty()) "1 step did not work." else "1 step did not work: $it." }
+            1 -> failed[0].sentence.let { if (it.isEmpty()) "1 step did not work." else "1 step did not work: $it" }
             else -> "${failed.size} steps did not work."
         }
     }
@@ -65,9 +65,9 @@ data class Step(val kind: String, val label: String, val detail: String?, val st
     )
 
     val running: Boolean get() = state == "running"
-    /** The label without a full stop of its own. */
-    internal val plain: String get() = label.trim().trimEnd('.')
-    val words: String get() = when (state) { "failed" -> "$plain. It did not work."; "stopped" -> "$plain. Stopped."; else -> label }
+    /** The label as a sentence: a full stop only where it has no end of its own. The web has the same rule. */
+    internal val sentence: String get() = label.trim().let { if (it.isEmpty() || it.last() in ".!?…") it else "$it." }
+    val words: String get() = when (state) { "failed" -> "$sentence It did not work.".trim(); "stopped" -> "$sentence Stopped.".trim(); else -> label }
 
     /** What the pictures of this step show, null for a step without any. A browser's place is known before its first picture. */
     val sees: String? get() = if (kind == "browser") BROWSER else if (views.any { it.computer }) COMPUTER else null

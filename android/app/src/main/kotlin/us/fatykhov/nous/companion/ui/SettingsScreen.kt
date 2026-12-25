@@ -3,7 +3,10 @@ package us.fatykhov.nous.companion.ui
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -28,13 +32,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -55,33 +64,77 @@ import us.fatykhov.nous.companion.ui.catalog.Choice
 
 /** This phone, what it may do, and its notifications. What only helps to find a fault is behind "Connection details". */
 @Composable
-fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () -> Unit) {
+fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, chat: Boolean = true, onBack: () -> Unit) {
     var details by rememberSaveable { mutableStateOf(false) }
     var licences by rememberSaveable { mutableStateOf(false) }
     if (details) ConnectionDetails(graph) { details = false } else if (licences) Licences(graph) { licences = false } else {
         BackHandler(onBack = onBack)
-        Column(Modifier.fillMaxSize()) {
+        WidePage { Column(Modifier.fillMaxSize()) {
             TopBar("Settings", graph.store.connection, graph.engine.refused)
             Page {
-                ThisPhone(graph)
-                MayDo(graph)
-                Notifications(graph)
-                Look(graph)
-                if (roomFor() == WindowLayout.TWO_PANES) SideBySide(graph)
-                val large = largeText()
-                val padding = PaddingValues(horizontal = 8.dp, vertical = 14.dp)
-                FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-                    NousButton(onClick = { details = true }, modifier = if (large) Modifier.fillMaxWidth() else Modifier.weight(0.9f), contentPadding = padding) { Text("Connection details") }
-                    // The pairing's public base URL when it gave one, else the configured address.
-                    NousButton(onClick = { UrlOpener.open(graph.appContext, "${graph.webBaseUrl()}/companion") }, modifier = if (large) Modifier.fillMaxWidth() else Modifier.weight(1.1f), contentPadding = padding) { Text("Open web companion") }
-                }
-                NousButton(onClick = { licences = true }, modifier = Modifier.fillMaxWidth(), kind = ButtonKind.Borderless) { Text("Licences") }
-                Text(
-                    "Version " + graph.appContext.appVersion(),
-                    style = NousType.small, color = LocalNousTheme.current.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+                Groups(
+                    twoGroups(),
+                    device = { ThisDevice(graph) },
+                    app = {
+                        Notifications(graph)
+                        Look(graph)
+                        // Without a chat nothing could stand beside the cards.
+                        if (chat && roomFor() == WindowLayout.TWO_PANES) SideBySide(graph)
+                        Help(graph, details = { details = true }, licences = { licences = true })
+                    },
+                    remove = { RemoveThisDevice(graph, onDisconnect) },
                 )
-                RemoveThisDevice(graph, onDisconnect)
             }
+        } }
+    }
+}
+
+/** In one column: the device, the app, and at the end what removes the device. In [two] the app is at the left. One tree for both, so that nothing in it starts anew when the window turns. */
+@Composable
+private fun Groups(two: Boolean, device: @Composable () -> Unit, app: @Composable () -> Unit, remove: @Composable () -> Unit) = Layout(
+    { for (group in listOf(device, app, remove)) Column(Modifier.semantics { isTraversalGroup = true }, Arrangement.spacedBy(8.dp)) { group() } },
+) { parts, room ->
+    val width = if (two) (room.maxWidth - 24.dp.roundToPx()) / 2 else room.maxWidth
+    val (first, second, last) = parts.map { it.measure(Constraints(minWidth = width, maxWidth = width)) }
+    val gap = 20.dp.roundToPx()
+    val end = first.height + gap + if (two) 0 else second.height + gap
+    layout(room.maxWidth, maxOf(end + last.height, second.height)) {
+        val right = room.maxWidth - width
+        first.placeRelative(right, 0)
+        second.placeRelative(0, if (two) 0 else first.height + gap)
+        last.placeRelative(right, end)
+    }
+}
+
+/** What one needs rarely: plain rows. */
+@Composable
+private fun Help(graph: AppGraph, details: () -> Unit, licences: () -> Unit) {
+    GroupHeading("Help", Modifier.padding(top = 12.dp))
+    NousCard(padding = PaddingValues(vertical = 4.dp), gap = 0.dp) {
+        HelpRow("Connection details", onClick = details)
+        Hairline(Modifier.padding(horizontal = 16.dp))
+        // The pairing's public base URL when it gave one, else the configured address.
+        HelpRow("Web companion", "Opens the browser") { UrlOpener.open(graph.appContext, "${graph.webBaseUrl()}/companion") }
+        Hairline(Modifier.padding(horizontal = 16.dp))
+        HelpRow("Licences", onClick = licences)
+        Hairline(Modifier.padding(horizontal = 16.dp))
+        Box(Modifier.padding(horizontal = 16.dp)) { ValueRow("Version", graph.appContext.appVersion().orEmpty()) }
+    }
+}
+
+/** The whole row is pressed. [leads] says where to, when that is not a screen of this app. */
+@Composable
+private fun HelpRow(name: String, leads: String? = null, onClick: () -> Unit) {
+    val muted = LocalNousTheme.current.muted
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        FlowRow(Modifier.weight(1f).heightIn(min = Dimens.touch).padding(vertical = 7.dp), Arrangement.SpaceBetween, Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(name, style = NousType.row, color = LocalNousTheme.current.text, modifier = Modifier.padding(end = 12.dp))
+            if (leads != null) Text(leads, style = NousType.small, color = muted)
+        }
+        if (leads == null) Canvas(Modifier.size(8.dp, 14.dp)) {
+            val rtl = layoutDirection == LayoutDirection.Rtl
+            val from = if (rtl) size.width else 0f; val tip = Offset(size.width - from, size.height / 2)
+            for (y in listOf(0f, size.height)) drawLine(muted, Offset(from, y), tip, 2.dp.toPx(), StrokeCap.Round)
         }
     }
 }
@@ -91,47 +144,16 @@ fun SettingsScreen(graph: AppGraph, onDisconnect: () -> Unit = {}, onBack: () ->
 private fun largeText() = LocalDensity.current.fontScale >= 1.5f
 
 @Composable
-private fun ThisPhone(graph: AppGraph) {
+private fun ThisDevice(graph: AppGraph) {
+    val refused = graph.engine.refused
+    val allowed = mayAnswer(graph)
     GroupHeading("This device")
-    NousCard(padding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), gap = 0.dp) {
+    NousCard(padding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = if (allowed) 4.dp else 16.dp), gap = 0.dp) {
         ValueRow("Name", rememberPaired(graph)?.name ?: graph.settings.deviceName)
         Hairline()
         ValueRow("Address of Nous", graph.settings.baseUrl.removePrefix("https://"))
         if (graph.needsHttps()) { Hairline(); Text(NEEDS_HTTPS, style = NousType.small, color = LocalNousTheme.current.crit, modifier = Modifier.padding(vertical = 12.dp)) }
-    }
-}
-
-/** The last thing on the page, and quiet: red words without a fill. */
-@Composable
-private fun RemoveThisDevice(graph: AppGraph, onDisconnect: () -> Unit) {
-    val work = graph.pairing.state
-    var asking by remember { mutableStateOf(false) }
-    val unsent = rememberShown(graph) { graph.chat.run { draft.isNotBlank() || entries.any { !it.accepted } } }
-    NousCard(Modifier.padding(top = 12.dp), padding = PaddingValues(4.dp), gap = 0.dp) {
-        NousButton(onClick = { asking = true }, modifier = Modifier.fillMaxWidth(), enabled = !work.busy, kind = ButtonKind.Borderless, busy = work.running == PairingActions.Op.DISCONNECT) {
-            Text(if (work.running == PairingActions.Op.DISCONNECT) "Removing…" else "Remove this device", color = LocalNousTheme.current.crit)
-        }
-    }
-    // The work is on the app's scope and after any pairing still running (PairingActions). The push
-    // row goes FIRST, while the installation id exists and the token still works: after
-    // clear() nothing could name the orphaned row, and the server would keep pushing to
-    // a phone that shows the setup screen (codex P1).
-    if (asking) AskFirst(
-        "Remove this device from Nous?", "Cards and chat stop here, and the device forgets the address." + (if (unsent) " What you have not sent is deleted." else "") + " To come back, you need the address and a new code from the dashboard.",
-        confirm = "Remove", keep = "Keep it", onConfirm = { asking = false; graph.pairing.disconnect(onDisconnect) }, onDismiss = { asking = false },
-    )
-}
-
-/** A token is held for the origin of the configured address, and Nous has not refused it. */
-@Composable
-private fun mayAnswer(graph: AppGraph) = rememberPaired(graph) != null && graph.engine.refused == null
-
-@Composable
-private fun MayDo(graph: AppGraph) {
-    val refused = graph.engine.refused
-    val allowed = mayAnswer(graph)
-    GroupHeading("What this device may do", Modifier.padding(top = 12.dp))
-    NousCard(padding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = if (allowed) 4.dp else 16.dp), gap = 0.dp) {
+        Hairline()
         ValueRow("Answer cards") { Pill(if (allowed) "Allowed" else "Not allowed", if (allowed) PillTone.Ok else PillTone.Warn) }
         Hairline()
         val chat = rememberShown(graph) { graph.chat.state }   // what its last answer said
@@ -152,6 +174,31 @@ private fun MayDo(graph: AppGraph) {
     }
 }
 
+/** The last thing on the page, and quiet: red words without a fill. */
+@Composable
+private fun RemoveThisDevice(graph: AppGraph, onDisconnect: () -> Unit) {
+    val work = graph.pairing.state
+    var asking by remember { mutableStateOf(false) }
+    val unsent = rememberShown(graph) { graph.chat.run { draft.isNotBlank() || attached.isNotEmpty() || entries.any { !it.accepted } } }
+    NousCard(padding = PaddingValues(4.dp), gap = 0.dp) {
+        NousButton(onClick = { asking = true }, modifier = Modifier.fillMaxWidth(), enabled = !work.busy, kind = ButtonKind.Borderless, busy = work.running == PairingActions.Op.DISCONNECT) {
+            Text(if (work.running == PairingActions.Op.DISCONNECT) "Removing…" else "Remove this device", color = LocalNousTheme.current.crit)
+        }
+    }
+    // The work is on the app's scope and after any pairing still running (PairingActions). The push
+    // row goes FIRST, while the installation id exists and the token still works: after
+    // clear() nothing could name the orphaned row, and the server would keep pushing to
+    // a phone that shows the setup screen (codex P1).
+    if (asking) AskFirst(
+        "Remove this device from Nous?", "Cards and chat stop here, and the device forgets the address." + (if (unsent) " What you have not sent is deleted." else "") + " To come back, you need the address and a new code from the dashboard.",
+        confirm = "Remove", keep = "Keep it", onConfirm = { asking = false; graph.pairing.disconnect(onDisconnect) }, onDismiss = { asking = false },
+    )
+}
+
+/** A token is held for the origin of the configured address, and Nous has not refused it. */
+@Composable
+private fun mayAnswer(graph: AppGraph) = rememberPaired(graph) != null && graph.engine.refused == null
+
 @Composable
 private fun Notifications(graph: AppGraph) {
     val t = LocalNousTheme.current
@@ -168,7 +215,7 @@ private fun Notifications(graph: AppGraph) {
     val large = largeText()
     val wide = if (large) Modifier.fillMaxWidth() else Modifier
     val edge = if (large) 16.dp else 12.dp   // nearer to a button that stands at the right
-    GroupHeading("Notifications", Modifier.padding(top = 12.dp))
+    GroupHeading("Notifications")
     NousCard(padding = PaddingValues(start = 16.dp, top = 12.dp, end = edge, bottom = edge), gap = 0.dp) {
         FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(

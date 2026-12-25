@@ -121,7 +121,7 @@ class PairingScreenTest {
 
         rule.onNodeWithText("Pixel").assertExists()
         assertEquals(PairingWords.paired("Pixel"), g.pairing.state.note)
-        rule.onNodeWithText("Open web companion").assertExists()
+        rule.onNodeWithText("Web companion").assertExists()
         assertNotNull(g.credential.pairedFor(base))
         assertEquals("a working key is not replaced", 0, box.resets)
         val redeem = seen.first { path(it) == "/a2ui/devices/redeem" }
@@ -298,7 +298,7 @@ class PairingScreenTest {
 
     // ------------------------------------------------------------- web links
 
-    /** Taps "Open web companion" in Settings, then "Open in web" on a card the app cannot render; the URLs they opened. */
+    /** Taps "Web companion" in Settings, then "Open in web" on a card the app cannot render; the URLs they opened. */
     private fun webLinksOpen(g: AppGraph): List<String> {
         val card = """{"version":"v1.0","createSurface":{"surfaceId":"s1","catalogId":"c","metadata":{"extensions":{"com_nous_nonce":"n1"}},"components":[{"id":"root","component":"NoSuchComponent"}]}}"""
         g.store.apply(null, Json.parseToJsonElement(card).jsonObject)
@@ -310,7 +310,7 @@ class PairingScreenTest {
             }
         }
         val app = shadowOf(ctx as Application)
-        rule.onNodeWithText("Open web companion").performScrollTo().performClick()
+        rule.onNodeWithText("Web companion").performScrollTo().performClick()
         rule.waitForIdle()
         val fromSettings = app.nextStartedActivity?.dataString
         rule.runOnIdle { onCard.value = true }

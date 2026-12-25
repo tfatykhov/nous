@@ -95,6 +95,48 @@ class UpdatesTest {
         assertEquals("Could not load this update." to 1, u.trouble to refused)
     }
 
+    @Test fun a_group_is_asked_for_page_by_page_and_all_are_marked_also_from_there() = runTest {
+        fun one(id: Int, group: String) = row(id).dropLast(1) + ",\"group\":\"$group\",\"needs_look\":${id == 7}}"
+        fun of(group: String, ids: Iterable<Int>, more: Boolean, unread: Int) = res(200, """{"updates":[${ids.joinToString { one(it, group) }}],"more":$more,"unread":$unread}""")
+        answers["GET /updates?limit=30"] = { page(40 downTo 11, true, 9) }
+        val u = updates()
+        u.news(9, "a"); u.onScreen(true); runCurrent()
+        assertFalse(u.grouped, "this server does not tell them apart"); assertNull(u.rows[0].group)
+        answers["GET /updates?limit=30"] = { of("tasks", 40 downTo 11, true, 9) }
+        u.load(); runCurrent(); assertTrue(u.grouped)
+        answers["GET /updates?limit=30&group=checks"] = { of("checks", listOf(9, 7), true, 9) }
+        answers["GET /updates?limit=30&before=7&group=checks"] = { of("checks", listOf(3), false, 9) }
+        u.choose("checks")
+        assertEquals(emptyList<Int>() to true, ids(u) to u.loading, "none of what is held is a check")
+        runCurrent(); u.loadOlder(); runCurrent()
+        assertEquals(listOf(9, 7, 3), ids(u)); assertEquals(listOf(false, true, false), u.rows.map { it.needsLook })
+        // The newest of all is 41, a task.
+        answers["GET /updates?limit=1"] = { of("tasks", listOf(41), true, 9) }
+        answers["POST /updates/read"] = { res(200, """{"unread":0}""") }
+        u.readAll(); runCurrent()
+        assertEquals("""{"up_to":41}""", http.bodies.single()); assertFalse(u.rows.any { it.unread })
+        answers["GET /updates?limit=1"] = { throw IOException() }
+        u.readAll(); runCurrent(); assertTrue(u.readFailed)
+        answers["GET /updates/9"] = { res(200, row(9).dropLast(1) + ""","body":"","parts":[]}""") }
+        u.open(9); runCurrent(); assertEquals("""{"ids":[9]}""", http.bodies.last(), "one that is opened does not take all along")
+        answers["GET /updates?limit=1"] = { throw IOException() }
+        u.readAll(); runCurrent(); assertTrue(u.readFailed)
+        answers["GET /updates?limit=1"] = { of("tasks", listOf(42), true, 9) }
+        u.markAgain(); runCurrent(); assertEquals("""{"up_to":42}""", http.bodies.last()); assertFalse(u.readFailed)
+        u.choose(null); assertEquals(listOf(9, 7, 3), ids(u), "they stay until all are here")
+        u.readAll(); runCurrent()
+        assertEquals("""{"up_to":42}""", http.bodies.last(), "not only up to the newest of the group")
+        assertEquals((40 downTo 11).toList(), ids(u))
+        u.choose("goals"); u.clear(); assertNull(u.group)
+    }
+
+    @Test fun without_a_word_of_the_server_a_warning_needs_a_look() {
+        fun one(more: String) = Updates.page("""{"updates":[{"id":1,"kind":"warning","source":"Check","title":"T","preview":"","created_at":"x","read_at":null$more}],"more":false,"unread":1}""").single()
+        assertEquals(null to true, one("").run { group to needsLook })
+        assertEquals("checks" to false, one(""","group":"checks","needs_look":false""").run { group to needsLook })
+        assertNull(one(""","group":"later"""").group)
+    }
+
     @Test fun nothing_comes_back_after_the_end_of_the_pairing() = runTest {
         val late = CompletableDeferred<Unit>()
         val slow = ScriptedHttp { _, _ -> late.await(); page(3 downTo 1, false, 3) }
@@ -139,7 +181,9 @@ class UpdatesTest {
         u.news(2, "b"); runCurrent()
         assertTrue(u.failed)
         answers["GET /updates?limit=30"] = { page(41 downTo 12, true, 2) }
+        answers["GET /updates?limit=30&before=12"] = { page(11 downTo 1, false, 2) }
         u.loadOlder(); runCurrent()
-        assertEquals((41 downTo 12).toList(), ids(u))
+        assertEquals((41 downTo 11).toList(), ids(u), "the last one stays: it can be the one that is open")
+        assertTrue(u.more)
     }
 }

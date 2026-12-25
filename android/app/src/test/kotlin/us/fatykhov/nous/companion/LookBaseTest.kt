@@ -192,7 +192,7 @@ class LookBaseTest {
             }
             val sheets = mapOf("a card" to surface, "the page" to bg, "a tile" to surfaceHover)
             need(4.5f, mapOf("text" to text, "muted" to muted, "link" to link, "ok" to ok, "warn" to warn, "crit" to crit, "wait" to wait, "info" to info), sheets)
-            need(4.5f, mapOf("text" to text, "muted" to muted), mapOf("my own message" to mine))
+            need(4.5f, mapOf("text" to text, "muted" to muted, "unread" to accent, "a warning" to crit), mapOf("my own message, the chosen row" to mine))
             for ((word, ink, tint) in listOf(Triple("ok", ok, okTint), Triple("warn", warn, warnTint), Triple("crit", crit, critTint), Triple("wait", wait, waitTint), Triple("info", info, infoTint)))
                 need(4.5f, mapOf(word to ink), mapOf("its pill" to tint))
             need(3f, mapOf("the outline of the chosen tab" to accent), mapOf("it" to mine, "its track" to surfaceHover, "a card" to surface, "the page" to bg))
@@ -200,7 +200,7 @@ class LookBaseTest {
             need(4.5f, mapOf("the title" to barInk, "the time" to barSoft), mapOf("the navy bar" to bar))
             need(4.5f, mapOf("the state" to bar), mapOf("its pill on the navy bar" to barSoft))
             need(3f, mapOf("a field's edge" to field, "the edge in use" to accent, "the edge of an error" to crit), sheets - "a tile")
-            need(3f, mapOf("series 1" to series1, "series 2" to series2, "series 3" to series3, "series 4" to series4), sheets - "the page")
+            need(3f, mapOf("series 1" to series1, "series 2" to series2, "series 3" to series3, "series 4" to series4), sheets)
         }
     }
 
