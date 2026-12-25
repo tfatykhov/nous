@@ -120,7 +120,7 @@ class Aloud {
       if (!this.cloud || this.blocked || this.id) return;
       if (!this.live) {
         const choice = this.choice!;
-        this.autoNote ||= choice.used_today >= choice.daily_limit ? 'Today’s read aloud limit has been reached.'
+        this.autoNote ||= choice.used_today >= choice.daily_limit ? "Today's read aloud limit has been reached."
           : choice.key_stored ? 'Nous cannot open the stored key.' : 'Add a Deepgram key in Settings.';
         return;
       }
