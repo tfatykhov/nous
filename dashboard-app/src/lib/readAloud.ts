@@ -63,9 +63,10 @@ export class VoicePlayer {
       } while (response.status === 202);
       const total = response.headers.get('X-Voice-Pieces');
       const count = total === '-1' ? Infinity : Number(total);
+      // Fetch checks the transfer. A proxy can remove the length or count compressed bytes.
       const bytes = await response.blob();
       if ((count !== Infinity && !Number.isSafeInteger(count)) || count < 1 || bytes.type !== 'audio/mpeg' ||
-          !bytes.size || bytes.size !== Number(response.headers.get('Content-Length'))) throw new Error();
+          !bytes.size) throw new Error();
       return { bytes, count };
     } catch (error) {
       // A failed lookahead is handled only when the playing piece has ended.

@@ -438,12 +438,36 @@ describe('Deepgram playback', () => {
     expect(words().join(' ')).toBe(long + ' Last.');
   });
 
-  it('treats a device choice as normal and a truncated answer as a failure', async () => {
+  it('uses the server reason for a refused piece', async () => {
+    const message = 'The Deepgram account has no credit left.';
+    get.mockResolvedValueOnce(Response.json({ error: { code: 'VOICE_NO_CREDIT', message } }, { status: 402 }));
+    await aloud.start(4, ['Hello']);
+    expect(aloud.note.text).toBe(message + ' Using the device voice.');
+    expect(words()).toEqual(['Hello']);
+  });
+
+  it('plays a missing or compressed transfer length', async () => {
+    const first = mp3();
+    first.headers.delete('content-length');
+    const second = mp3();
+    second.headers.set('content-length', '50');
+    second.headers.set('X-Voice-Pieces', '2');
+    get.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const playing = aloud.start(10, ['Hello']);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    audio.onended!();
+    await settle();
+    audio.onended!();
+    await playing;
+    expect(words()).toEqual([]);
+  });
+
+  it('treats a device choice as normal and an empty answer as a failure', async () => {
     get.mockResolvedValueOnce(Response.json({ error: { code: 'DEVICE_VOICE', message: 'Local' } }, { status: 409 }));
     await aloud.start(4, ['Hello']);
     expect(words()).toEqual(['Hello']);
     expect(aloud.note.text).toBe('');
-    get.mockResolvedValueOnce(new Response('x', {
+    get.mockResolvedValueOnce(new Response('', {
       headers: { 'content-type': 'audio/mpeg', 'content-length': '5', 'X-Voice-Pieces': '1' },
     }));
     await aloud.start(5, ['Hi']);

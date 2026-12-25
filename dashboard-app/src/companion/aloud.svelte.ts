@@ -110,7 +110,8 @@ class Aloud {
             return this.end(id, error.message);
           }
           if (!(error instanceof VoiceError && error.code === 'DEVICE_VOICE')) {
-            this.note = { of: id, text: 'Deepgram stopped. Using the device voice.' };
+            const reason = error instanceof VoiceError ? error.message : 'Deepgram stopped.';
+            this.note = { of: id, text: reason + ' Using the device voice.' };
           }
           // A press while writing has no final local text. The normal chat feed supplies it.
           if (!texts.length) {

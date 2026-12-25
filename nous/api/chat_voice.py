@@ -21,7 +21,7 @@ from nous.storage.models import ReadAloud
 SPEAK = "https://api.deepgram.com/v1/speak"
 VOICES = {f"aura-2-{name.lower()}-en": name for name in ("Thalia", "Andromeda", "Apollo", "Orion")}
 SAMPLE = "Good morning. This is how I sound when I read a reply aloud."
-_PRIVATE = {"Cache-Control": "no-store"}
+_PRIVATE = {"Cache-Control": "no-store, no-transform"}
 _ERRORS = {
     "BAD_VOICE_REQUEST": (400, "Choose a reply or a voice sample."),
     "REPLY_UNAVAILABLE": (404, "This reply cannot be read aloud."),

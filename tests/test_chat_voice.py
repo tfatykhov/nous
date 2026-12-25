@@ -179,7 +179,7 @@ async def test_pieces_are_complete_in_order_and_every_request_opts_out(voice, ca
         r = await v.client.post(PATH, headers=OWNER, json={"reply_id": reply, "piece": i})
         assert r.content == b"mp3" and int(r.headers["x-voice-pieces"]) == len(expected)
         assert r.headers["content-type"] == "audio/mpeg" and r.headers["content-length"] == "3"
-        assert r.headers["cache-control"] == "no-store"
+        assert r.headers["cache-control"] == "no-store, no-transform"
     sample = await v.client.post(PATH, headers=OWNER, json={"preview": True, "voice": "aura-2-apollo-en"})
     assert sample.headers["x-voice-pieces"] == "1"
     assert [item[2]["text"] for item in v.seen] == [*expected, chat_voice.SAMPLE]

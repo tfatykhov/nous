@@ -6,6 +6,8 @@
   let settings = $state<VoiceSettings>();
   let key = $state('');
   let limit = $state<number>();
+  let provider = $state('');
+  let selected = $state('');
   let busy = $state(false);
   let note = $state('');
   let playing = $state('');
@@ -34,7 +36,16 @@
     } catch (error) {
       note = error instanceof VoiceError ? error.message : 'Could not reach Nous. Try again.';
     } finally {
+      // Restore both radio groups from the last confirmed response on failure.
+      provider = settings?.provider ?? '';
+      selected = settings?.voice ?? '';
       busy = false;
+    }
+  }
+
+  function removeKey() {
+    if (confirm('Remove the Deepgram key? Read aloud will use the device voice on all devices.')) {
+      void save({ key: null });
     }
   }
 
@@ -67,7 +78,7 @@
       <fieldset disabled={busy} aria-label="Voice for all devices" class="choice">
         {#each ['device', 'deepgram'] as option}
           <label class:on={settings.provider === option}>
-            <input type="radio" name="read-aloud" checked={settings.provider === option}
+            <input type="radio" name="read-aloud" value={option} bind:group={provider}
               onchange={() => save({ provider: option })} />
             {option === 'device' ? 'Device voice' : 'Deepgram'}
           </label>
@@ -93,7 +104,7 @@
             </Button>
           {/if}
           {#if settings.key_stored}
-            <Button variant="outline" size="sm" disabled={busy} onclick={() => save({ key: null })}>Remove key</Button>
+            <Button variant="outline" size="sm" disabled={busy} onclick={removeKey}>Remove key</Button>
           {/if}
         </form>
       </div>
@@ -119,7 +130,7 @@
         <legend>English voices</legend>
         {#each settings.voices as voice}
           <div class="row">
-            <label><input type="radio" name="english-voice" checked={settings.voice === voice.id}
+            <label><input type="radio" name="english-voice" value={voice.id} bind:group={selected}
               onchange={() => save({ voice: voice.id })} />{voice.name}</label>
             <Button variant="outline" size="sm" aria-label={(playing === voice.id ? 'Stop ' : 'Try ') + voice.name}
               disabled={!settings.usable} onclick={() => preview(voice.id)}>{playing === voice.id ? 'Stop' : 'Try it'}</Button>
