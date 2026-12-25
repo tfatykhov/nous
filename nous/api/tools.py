@@ -438,7 +438,8 @@ def _origin_args(ctx: ExecutionContext) -> dict[str, Any]:
     # F099 2d (C12): approving one call does not widen what that call starts. A root intention's own authority is
     # owner, so the stamp of an approved action must say internal_only: what the call spawns is a descendant of the
     # lineage that proposed it and is narrowed like one. Every other kind stamps its own authority.
-    authority = AUTHORITY_INTERNAL if ctx.kind == "approved_action" else ctx.authority
+    # A step that Nous suggested and the owner pressed starts a root of its own, internal_only as well.
+    authority = AUTHORITY_INTERNAL if ctx.kind == "approved_action" or ctx.suggested_step else ctx.authority
     out: dict[str, Any] = {"_origin_kind": ctx.kind, "_origin_authority": authority}
     if ctx.session_id is not None:
         out["_origin_session_id"] = ctx.session_id
@@ -449,7 +450,7 @@ def _origin_args(ctx: ExecutionContext) -> dict[str, Any]:
         out["_decision_id"] = ctx.decision_id
     if ctx.intention_id is not None:
         out["_intention_id"] = str(ctx.intention_id)
-    elif authority == AUTHORITY_INTERNAL:
+    elif authority == AUTHORITY_INTERNAL and not ctx.suggested_step:
         # A damaged stamp failed closed in lineage_from_stamp (no id, but
         # internal_only): refuse the spawn rather than make it a root. Keyed on
         # the stamp, so an approved action with no intention id fails closed too.
@@ -855,6 +856,8 @@ class ToolDispatcher:
                 # F099 section 4.2: where the spawn came from, for its intention
                 # row only. _session_id / _channel below stay the routing keys (I5).
                 args = {**args, **_origin_args(ctx)}
+            if name == "heartbeat_check_create":
+                args = {**args, "_internal_only": ctx.suggested_step}
             if name in BOX_TOOLS:
                 # F125: which task's run calls. None for any other turn, which the tool refuses.
                 args = {**args, "_box": ctx.box}
@@ -6590,6 +6593,13 @@ def register_heartbeat_tools(dispatcher: ToolDispatcher, loader: Any) -> None:
                 urgent=kwargs.get("urgent", False),
                 on_complete_prompt=kwargs.get("on_complete_prompt"),
                 on_complete_tools=kwargs.get("on_complete_tools"),
+                # A stamp without ids reads as internal_only (execution_context.lineage_from_stamp), in every run and
+                # in the callback.
+                **(
+                    {"metadata": {"intention": {"authority": AUTHORITY_INTERNAL}}}
+                    if kwargs.get("_internal_only") is True
+                    else {}
+                ),
             )
             return {"content": [{"type": "text", "text": f"Created dynamic check: {json.dumps(result)}"}]}
         except ValueError as e:

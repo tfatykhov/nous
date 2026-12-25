@@ -232,6 +232,33 @@ as for `closed`. For `answered`, show “Answered” followed by the button labe
 can contain only the owner's message. Match its reserved `client_id` of `card:<uuid>` to the held question and use
 the text part's `answer` as the label. This also supersedes local expiry.
 
+## Next steps
+
+A finished reply can offer up to two things to say next, in its own language: "Set a monitor for new updates". With
+`next=1` every message carries `next`, a list of up to two texts of at most 40 characters; it is empty for most replies,
+for one that asks a quick question and for one that did not finish. Draw each text as it is, never as Markdown.
+
+Show the steps as buttons under the newest reply only: its `status` is `done`, no message, result link or New chat
+marker is newer, nothing is being sent, and the reply shows no open card that waits for a yes. Never show them in an
+earlier conversation. Leave the draft alone, and ignore a tap in the first half second after they appear.
+
+```json
+{"next":{"message":12,"text":"Set a monitor for new updates"}}
+```
+
+POST this body to `/conversation/messages`, with no other parameter. It writes an ordinary user message with exactly
+these words, whose `client_id` is `next:<reply id>` (reserved). A 202 returns the reply id, also when the same step is
+sent again. A reply takes one press, whichever device it comes from: 409 `STEP_TAKEN` for its other step, and 409
+`STEP_GONE` once the reply is not the last message of the current conversation. Both are final: remove the buttons and
+show the `message`. Keep them on 429, 5xx or a lost response.
+
+A pressed step has fewer rights than a message the owner writes. It approves nothing: tools that send, buy, delete or
+use a connected service are refused, and a task, schedule or check it starts may only work inside Nous. Nous then
+prepares what it can and asks the owner to say the rest in their own words.
+
+A client that does not ask gets the reply without the steps, and so does Telegram.
+[Examples](../../tests/fixtures/chat/next-steps.json) are shared by clients.
+
 ## Pictures and videos from the web
 
 Request `media=1` on each read for `web_media` parts with `kind` (`picture` or `video`), `title`, `site` and `url`.
@@ -529,7 +556,7 @@ the clocks change. A conversation that crosses midnight belongs to its first day
   month picker and allow a single date or both endpoints. Invalid dates, month, time zone, reversed
   ranges and invalid numeric parameters return 400 `BAD_REQUEST`.
 - `GET /conversation/messages?session=<id>` reads a snapshot of that session. Send the usual part options
-  (`tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1`) and use `before` and `limit` as above
+  (`tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&next=1`) and use `before` and `limit` as above
   for messages. Unknown sessions give an empty page. This read never waits, even with `after` and `seen`.
   Keep it separate from the live loop. Its `start` still describes the current chat, so do not trim this
   snapshot using it or change the live cursor, unread count or pending messages.
@@ -715,6 +742,7 @@ sent at once, also in quiet hours, and FCM holds it for up to an hour.
 | 403 | `DEVICE_TOKEN_REJECTED` | The device token is held by no live device (revoked, unpaired, or not a token). Forget the pairing. |
 | 403 | `DEVICE_CHAT_NOT_ALLOWED` | A paired phone the owner has not allowed to use the chat, or no longer allows. Keep the pairing; show that this phone may not use the chat. Sent before the switch is looked at, so also while the chat is off. |
 | 404 | `CHAT_OFF` | The chat is switched off. |
+| 409 | `STEP_GONE`, `STEP_TAKEN` | A next step that is no longer offered, or whose reply already took the other one. |
 | 409 | `TELEGRAM_REPLY` | Stop: the reply is being written for Telegram. |
 | 413 | `TOO_LONG` | The text is over 32,000 characters (Unicode code points). |
 | 415 | none (`{"error": "Content-Type must be application/json"}`) | A call with only the proxy's secret that is not `application/json`. |

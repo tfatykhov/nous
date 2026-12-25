@@ -52,6 +52,7 @@ from nous.api.chat_steps import Steps, activity_name, interrupted
 from nous.api.execution_context import ChatDelivery
 from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
+from nous.api.next_steps import STEP_MAX_CHARS
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
 from nous.heart.owner_updates import FILES_KEY, plain
 from nous.heart.result_inbox import derive_channel
@@ -109,6 +110,8 @@ class Turn:
     card_shown: bool = False
     media_shown: int = 0
     pending_preview: dict | None = None
+    suggested: bool = False  # the owner pressed a next step of the reply before
+    next: list[str] = field(default_factory=list)  # the next steps this reply offers
     file_shown: bool = False  # the current send already placed a part in the reply
 
     def write(self, text: str) -> None:
@@ -306,14 +309,18 @@ class OwnerChat:
         answer: dict | None = None,
         files: list[UUID] | None = None,
         update_id: int | None = None,
+        step_of: int | None = None,
         device_id: Any = None,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> int:
         """Start a turn for a message written in the app. The id of its reply; a repeated ``client_id`` gives the
-        first one's. ``device_id``: the paired phone it came from (``origin`` ``phone``). ``recheck`` is awaited
-        once the message is kept and before its reply takes a step: what a reply has done cannot be undone. When it
-        raises, a reply this call has made ends without having run, never an earlier one."""
-        turn = await self._begin(origin, text, client_id, device_id, files=files, update_id=update_id, answer=answer)
+        first one's. ``step_of``: the owner pressed a next step of this reply. ``device_id``: the paired phone it came
+        from (``origin`` ``phone``). ``recheck`` is awaited once the message is kept and before its reply takes a step:
+        what a reply has done cannot be undone. When it raises, a reply this call has made ends without having run,
+        never an earlier one."""
+        turn = await self._begin(
+            origin, text, client_id, device_id, files=files, update_id=update_id, answer=answer, step_of=step_of
+        )
         try:
             if recheck is not None:
                 await recheck()
@@ -338,6 +345,7 @@ class OwnerChat:
         telegram: list[Attachment] | None = None,
         answer: dict | None = None,
         update_id: int | None = None,
+        step_of: int | None = None,
     ) -> Turn | int:
         """Keep the message and open its reply. The id of the reply it already has when ``client_id`` is known."""
         self._listen()
@@ -352,6 +360,8 @@ class OwnerChat:
                     ):
                         raise Busy
                     current = await self._current_session(s)
+                    if step_of is not None:
+                        await self._check_step(s, step_of, text, current)
                     session_id = current or str(uuid4())
                     row = {"agent_id": self._settings.agent_id, "origin": origin, "session_id": session_id}
                     parts = [answer] if answer else _text(text) if text else []
@@ -383,6 +393,7 @@ class OwnerChat:
                         device_id=device_id,
                         attachments=attachments,
                         about=about,
+                        suggested=step_of is not None,
                     )
                     await s.commit()
             except (Busy, BadId, CardError, chat_files.UploadError):
@@ -425,6 +436,18 @@ class OwnerChat:
         answer["text"] = _clean(answer["text"])
         return "card:" + card["id"], answer
 
+    async def _check_step(self, s: AsyncSession, reply_id: int, words: str, current: str | None) -> None:
+        """``CardError`` unless ``words`` are a step this reply offers and nothing came after it in this session."""
+        query = select(ChatMessage).where(self._mine, ChatMessage.status != "deleted")
+        last = await s.scalar(query.order_by(ChatMessage.id.desc()).limit(1))
+        if (
+            last is None
+            or (last.id, last.role, last.status) != (reply_id, "assistant", "done")
+            or last.session_id != current
+            or words not in _steps_of(last.parts)
+        ):
+            raise CardError(409, "STEP_GONE", "This step is no longer offered. Write it in the message field instead.")
+
     async def _reply(self, s: AsyncSession, key: str, answer: dict | None) -> int | None:
         asked_id = await self._known(s, key, "user", answer)
         if asked_id is None:
@@ -462,6 +485,8 @@ class OwnerChat:
         if found and found.role != role:
             raise BadId("This client_id was already used for something else.")
         if found and answer and found.parts != [answer]:
+            if client_id.startswith("next:"):
+                raise CardError(409, "STEP_TAKEN", "You already chose the other step.")
             raise CardError(409, "CARD_ANSWERED", "This card was already answered.")
         return found.id if found else None
 
@@ -497,6 +522,7 @@ class OwnerChat:
                 platform="companion",
                 **({"about": turn.about} if turn.about is not None else {}),
                 **({"attachments": turn.attachments} if turn.attachments else {}),
+                **({"suggested_step": True} if turn.suggested else {}),
                 extra_tools=self._tools(turn),
                 chat_delivery=self.delivery(turn),
                 user_id=self._owner_id,
@@ -666,6 +692,8 @@ class OwnerChat:
             turn.write(f"Sent to Telegram: {os.path.basename(str(event.tool_input['file_path']))}")
             turn.new_paragraph = True
             text_ends = True  # saved at once, as the text before a tool is
+        elif event.type == "next_steps":
+            turn.next, changed = event.text.split("\n"), False
         elif event.type in ("work_start", "tool_run"):
             changed = False  # internal events leave the legacy activity alone
         elif event.type in ("thinking_start", "redacted_thinking") or turn.activity == "waiting":
@@ -688,6 +716,10 @@ class OwnerChat:
         turn.finished = True
         turn.steps.finish(broken_off=status != "done")
         turn.write(text)
+        if status == "done":
+            last = next((part for part in reversed(turn.parts) if part["type"] == "text"), None)
+            if turn.next and last and not turn.card_shown:  # a question in the reply comes first
+                last["next"] = turn.next
         if status == "interrupted" and turn.stopped:
             status = "stopped"
         try:
@@ -903,6 +935,7 @@ class OwnerChat:
         updates: bool = False,
         cards: bool = False,
         media: bool = False,
+        next_steps: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -987,6 +1020,7 @@ class OwnerChat:
                     updates,
                     answers if cards else None,
                     media,
+                    next_steps,
                 )
                 for row in rows
             ],
@@ -1059,6 +1093,8 @@ def _shown_part(
         if label:
             return {**part, "state": "answered", "answer": label}
         return {**part, "state": "closed" if chat_card.expired(part) else "open"}
+    if role == "user" and "suggested" in part:
+        return {"type": "text", "text": part["text"]}
     if role == "user" and "answer" in part:
         return {"type": "text", "text": part["text"], **({"answer": part["answer"]} if answers is not None else {})}
     if part["type"] in ("file", "image", "video") and not files:
@@ -1088,6 +1124,7 @@ def _message(
     updates: bool = False,
     answers: dict[str, str] | None = None,
     media: bool = False,
+    next_steps: bool = False,
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -1115,7 +1152,13 @@ def _message(
         "steps": steps,
         "client_id": row.client_key if row.role in ("user", "new") else None,
         "parts": shown,
+        **({"next": _steps_of(row.parts) if status == "done" else []} if next_steps else {}),
     }
+
+
+def _steps_of(parts: list[dict[str, Any]]) -> list[str]:
+    """The next steps a finished reply offers."""
+    return next((part["next"] for part in parts if "next" in part), [])
 
 
 # ---- routes --------------------------------------------------------------------------------------------------------
@@ -1190,7 +1233,7 @@ def _client_id(body: dict[str, Any]) -> str | None:
     client_id = body.get("client_id")
     if client_id is not None and (not isinstance(client_id, str) or not 0 < len(client_id) <= 64):
         raise BadId("client_id must be a text of up to 64 characters.")
-    if client_id is not None and client_id.startswith(("result:", "card:", FILES_KEY)):
+    if client_id is not None and client_id.startswith(("result:", "card:", "next:", FILES_KEY)):
         raise BadId("This client_id is reserved.")
     if client_id is not None and _clean(client_id) != client_id:
         raise BadId("client_id has a character that cannot be stored.")
@@ -1410,6 +1453,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             updates=request.query_params.get("updates") == "1",
             cards=request.query_params.get("cards") == "1",
             media=request.query_params.get("media") == "1",
+            next_steps=request.query_params.get("next") == "1",
             recheck=lambda: recheck(request, "/conversation/messages"),
         )
         return JSONResponse(page)
@@ -1424,6 +1468,16 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 raise BadId("Send only the card answer with its message id.")
             key, answer = await chat.card_answer(card)
             return await submit(request, answer["text"], key, answer=answer)
+        if "next" in body:
+            step = body["next"]
+            if len(body) != 1 or not isinstance(step, dict) or not valid_id(step.get("message")):
+                raise BadId("Send only the next step with its message id.")
+            words = step.get("text")
+            if not isinstance(words, str) or not 0 < len(words) <= STEP_MAX_CHARS:
+                raise BadId("Send the words of the step.")
+            # The server makes the key, so the database lets one press through for each reply.
+            part = {"type": "text", "text": words, "suggested": True}
+            return await submit(request, words, f"next:{step['message']}", answer=part, step_of=step["message"])
         files = chat_files.upload_ids(body, chat._settings)
         text = body.get("text", "")
         if not isinstance(text, str) or not (text.strip() or files):

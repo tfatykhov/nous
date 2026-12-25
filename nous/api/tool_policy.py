@@ -2343,6 +2343,39 @@ def heartbeat_resolve_violation(tool_name: str) -> bool:
     return tool_name in HEARTBEAT_RESOLVE_TOOLS
 
 
+# A next step the owner pressed under a reply (ExecutionContext.suggested_step): Nous wrote its words, so it approves
+# nothing that goes out. Work it starts is stamped internal_only (tools.py _origin_args and heartbeat_check_create).
+SUGGESTED_STEP_TEXT = (
+    "Tool error: the owner pressed a step you suggested, and a press does not approve this call ({why}). Do not retry "
+    "it in another form. Prepare what you can, then ask the owner in one plain sentence to say it in their own words."
+)
+_STAMPED_SPAWN_TOOLS: frozenset[str] = frozenset({"spawn_task", "spawn_sync", "dag_create", "schedule_task"})
+
+
+def suggested_step_violation(
+    ctx: ExecutionContext, tool_name: str, tool_input: Mapping[str, Any], *, stamps: bool
+) -> str | None:
+    """Why a pressed step may not make this call, or None. ``stamps``: started work carries its authority
+    (NOUS_INTENTIONS_ENABLED); without it nothing would hold that work to less than the owner's rights."""
+    # A file that is attached to this very reply reaches nobody else.
+    own_reply = (
+        tool_name == "send_file"
+        and ctx.chat_delivery is not None
+        and ctx.chat_delivery.app
+        and tool_input.get("chat_id") is None
+        and tool_input.get("step_id") is None
+    )
+    if not own_reply and classify_side_effect(tool_name, dict(tool_input)) in ("external", "irreversible"):
+        return "it goes outside or cannot be undone"
+    if tool_name == "heartbeat_check_create" or (stamps and tool_name in _STAMPED_SPAWN_TOOLS):
+        return None
+    if heartbeat_spawn_violation(tool_name, tool_input):
+        return "it starts work with the owner's own rights"
+    if tool_name == "compose_surface" and tool_input.get("agent_actions"):
+        return "agent_actions would run with the owner's own rights"
+    return None
+
+
 # F112 MCP client: which execution kinds may use a tool of an external MCP server (``mcp__<server>__<tool>``). A
 # floor the runner enforces whatever tool_context_policy_mode and tool_offered_set_enforcement_mode say (production
 # runs both in `warn`). "always": a chat with the owner, and one call the owner already approved. "never": an inbound

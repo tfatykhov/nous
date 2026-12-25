@@ -71,6 +71,8 @@ export interface Message {
   activity: { state: string; tool?: string } | null;
   steps?: { seconds: number; items: Step[] } | null;
   parts: Part[];
+  /** What the owner may say next with one press, in the words of the reply. */
+  next?: string[];
 }
 
 /** A message the owner wrote that the list does not show yet. */
@@ -99,7 +101,7 @@ export interface Conversation {
   telegram: boolean;
 }
 
-const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1';
+const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&next=1';
 
 interface Page {
   start?: number;
@@ -544,9 +546,18 @@ export class Chat {
   }
 
   /** An answer has its own idempotency key on the server. Leave the draft and its update alone. */
-  async answerCard(card: CardAnswer): Promise<void> {
+  answerCard(card: CardAnswer): Promise<void> {
+    return this.answer({ card });
+  }
+
+  /** Say a next step of this reply. The server lets one through for each reply, so a repeat is safe. */
+  takeStep(message: number, text: string): Promise<void> {
+    return this.answer({ next: { message, text } });
+  }
+
+  private async answer(body: { card: CardAnswer } | { next: { message: number; text: string } }): Promise<void> {
     try {
-      const reply = await this.call<{ id: number }>('/conversation/messages', 'POST', { card });
+      const reply = await this.call<{ id: number }>('/conversation/messages', 'POST', body);
       if (!reply.id) throw new Error('missing reply');
       if (!this.ctl) this.readAgain();
     } catch (err) {

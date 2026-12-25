@@ -22,6 +22,8 @@ OPEN_SESSIONS_MAX = 10  # each costs a reflection and a summary when it ends; th
 STOPPED_REPLY = "[This reply was stopped before its end.]"
 FAILED_REPLY = "I encountered an error processing your request."
 
+PRESSED_STEP = "[Pressed a step you suggested. This approves no action, purchase or card.]"
+
 _LABELS = {
     "image": "Picture",
     "video": "Video",
@@ -44,6 +46,11 @@ class ChatTurn:
     used_tools: bool
     parts: tuple[dict[str, Any], ...] = ()  # the message as it is stored
 
+    @property
+    def content(self) -> str:
+        """The owner's message as the conversation holds it."""
+        return pressed_step(self.user) if any(part.get("suggested") for part in self.parts) else self.user
+
 
 def _part_text(part: dict[str, Any]) -> str:
     """A text as it is, anything else as a short mention by its name or title."""
@@ -53,6 +60,11 @@ def _part_text(part: dict[str, Any]) -> str:
         return ""
     name = part.get("name") or part.get("title") or part.get("chart", {}).get("title") or ""
     return f"[{_LABELS[part['type']]}: {' '.join(name.split())}]"
+
+
+def pressed_step(words: str) -> str:
+    """The words of a pressed next step, as Nous and the action gate read them."""
+    return f"{words}\n\n{PRESSED_STEP}"
 
 
 def said(parts: Iterable[dict[str, Any]]) -> str:
