@@ -1,7 +1,9 @@
 """Synthetic calls only. SMTP is replaced before the dispatcher is built."""
 
 import asyncio
+import tempfile
 import time
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -30,6 +32,28 @@ CTX = ExecutionContext(kind="interactive", session_id="test")
     "code,expected",
     [
         ("rm 'tmp/has spaces'", ("allow", "temp_folder")),
+        ("rm -f tmp/a 2>/dev/null", ("allow", "temp_folder")),
+        ("rm -rf tmp/a > /dev/null 2>&1", ("allow", "temp_folder")),
+        ("rm tmp/a >> log 2> errors < input", ("allow", "temp_folder")),
+        ("rm 'tmp/a > b' 2>>log", ("allow", "temp_folder")),
+        ("rm tmp/a # x\nls /", ("allow", "temp_folder")),
+        ("cat <<'EOF'\nrm /\nEOF", None),
+        ("cat <<-EOF\nrm /\nEOF\nrm tmp/a", ("allow", "temp_folder")),
+        ("for f in a; do rm tmp/a; done", ("allow", "temp_folder")),
+        ("if ok; then rm tmp/a; fi", ("allow", "temp_folder")),
+        ("if ok; then true; else rm tmp/a; fi", ("allow", "temp_folder")),
+        ("{ rm tmp/a; }", ("allow", "temp_folder")),
+        ("(rm tmp/a)", ("allow", "temp_folder")),
+        ("timeout 5 rm tmp/a", ("allow", "temp_folder")),
+        ("nohup rm tmp/a", ("allow", "temp_folder")),
+        ("env VAR=1 rm tmp/a", ("allow", "temp_folder")),
+        ("sudo -u user rm tmp/a", ("allow", "temp_folder")),
+        ("VAR=1 rm tmp/a", ("allow", "temp_folder")),
+        ("xargs rm", ("cannot_tell", "dynamic_target")),
+        ("xargs -I{} rm tmp/{}", ("cannot_tell", "dynamic_target")),
+        ("rm /tmp/example", ("allow", "system_temp")),
+        ("rm -rf /tmp", ("stop", "protected_folder")),
+        ("rm /tmp/example*", ("stop", "wide_pattern")),
         ("cd tmp && rm a", ("allow", "temp_folder")),
         ("cd tmp; rm a; unlink ../b", ("stop", "outside")),
         ("rmdir tmp/stale", ("allow", "temp_folder")),
@@ -71,12 +95,26 @@ def test_commands(tmp_path, code, expected):
         ("from os import unlink as drop; drop(target)", ("cannot_tell", "dynamic_target")),
         ("import os as x; x.rmdir(path='/')", ("stop", "protected_folder")),
         ("Path('/').unlink()", ("stop", "protected_folder")),
+        ("sys.path.remove('x')", None),
+        ("self.items.remove('a')", None),
+        ("subprocess.run(['rm', '/'])", ("cannot_tell", "dynamic_target")),
+        ("from subprocess import call as go; go(cmd)", ("cannot_tell", "dynamic_target")),
+        ("import subprocess as sub; sub.Popen(cmd)", ("cannot_tell", "dynamic_target")),
         ("things.remove('rm')", None),
         ("print('os.remove(x)')", None),
     ],
 )
 def test_python(tmp_path, code, expected):
     assert deletion(code, tmp_path, CTX, python=True) == expected
+
+
+def test_system_temp_link_out_and_workspace_boundaries():
+    with tempfile.TemporaryDirectory(dir="/tmp") as base:
+        link = Path(base) / "link"
+        link.symlink_to("/")
+        assert deletion(f"rm {link}/example", "/workspace", CTX) == ("stop", "link_outside")
+        assert deletion("rm important", base, CTX) == ("stop", "outside")
+        assert deletion("rm tmp/file", base, CTX) == ("allow", "temp_folder")
 
 
 def test_job_and_box(tmp_path):
@@ -274,6 +312,20 @@ async def test_runner_links_exact_attempt(db, tools, path):
 
 
 @pytest.mark.postgres_only
+async def test_system_temp_reason_is_stored(db, tools):
+    d, settings, _ = tools
+    d.action_watch = watch = ActionWatch(db, settings)
+    with tempfile.TemporaryDirectory(dir="/tmp") as base:
+        target = Path(base) / MARK
+        target.touch()
+        assert not (await d.dispatch("bash", {"command": f"rm {target}"}))[1]
+        assert not target.exists()
+    [note] = await rows(db, watch)
+    assert (note.verdict, note.reason) == ("allow", "system_temp")
+    assert MARK not in str(note)
+
+
+@pytest.mark.postgres_only
 async def test_connected_and_team_calls(db, tools):
     from nous.api.box_tools import BOX_RUN_SCHEMA
     from tests.test_box_tools import Box, Checked, member
@@ -285,15 +337,16 @@ async def test_connected_and_team_calls(db, tools):
     d.register("box_run", Checked(box).run, BOX_RUN_SCHEMA)
     assert not (await d.dispatch("box_run", {"command": f"rm {MARK}"}, context=member()))[1]
     assert len(box.calls) == 1
-    mgr, _, fake = await _manager([_alpha(_tool("alpha", "delete_file"), _tool("alpha", "list"))], dispatcher=d)
+    names = ("list", "delete_file", "delete_profile", "removeFolder", "trash_documents")
+    mgr, _, fake = await _manager([_alpha(*(_tool("alpha", name) for name in names))], dispatcher=d)
     try:
-        for name in ("list", "delete_file"):
+        for name in names:
             assert not (await d.dispatch(f"mcp__alpha__{name}", {"q": MARK}))[1]
-        assert len(fake.calls) == 2
+        assert len(fake.calls) == len(names)
     finally:
         await mgr.close()
     found = await rows(db, watch)
-    assert [r.work_kind for r in found] == ["team_member", "conversation"]
+    assert [r.work_kind for r in found] == ["team_member", "conversation", "conversation", "conversation"]
     assert all(r.reason == "remote_target" and r.verdict == "cannot_tell" for r in found)
     assert MARK not in str(found)
 

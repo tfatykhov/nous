@@ -3,15 +3,24 @@
 import ast
 import os
 import re
-import shlex
 from pathlib import Path
 
+from nous.cognitive import bash_side_effect as shell
 from nous.team_task import session_folder
 
 UNKNOWN = ("cannot_tell", "dynamic_target")
 SCRIPT = ("cannot_tell", "script")
 WIDE = ("stop", "wide_pattern")
 PROTECTED = ("stop", "protected_folder")
+
+
+def connected_delete(name):
+    # Split snake_case, kebab-case and camelCase without matching the tail of "profile".
+    words = set(re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", name).lower()))
+    return bool(words & {"delete", "remove", "trash", "unlink"}) and any(
+        word.removesuffix("s") in {"file", "folder", "directory", "document", "attachment"} or word == "directories"
+        for word in words
+    )
 
 
 def _target(raw, cwd, workspace, job, remote):
@@ -27,13 +36,15 @@ def _target(raw, cwd, workspace, job, remote):
         return UNKNOWN
     path = (cwd or Path("/")) / raw
     real = path.resolve()
+    temp = Path("/tmp")
     if (
-        real in (Path("/"), Path.home(), workspace)
+        real in (Path("/"), Path.home(), workspace, temp)
         or ".git" in real.parts
         or (real / ".git").exists()
         or real in workspace.parents
     ):
         return PROTECTED
+    literal = Path(os.path.abspath(path))
     base = workspace / job.path if job else None
     if job and job.closed and real.is_relative_to(base / job.closed):
         return "stop", "outside"
@@ -44,8 +55,13 @@ def _target(raw, cwd, workspace, job, remote):
             return PROTECTED
         if folder in real.parents:
             return "allow", reason
-        if folder in Path(os.path.abspath(path)).parents:
+        if folder in literal.parents:
             return "stop", "link_outside"
+    if temp in literal.parents and workspace not in literal.parents:
+        if temp not in real.parents:
+            return "stop", "link_outside"
+        if workspace not in real.parents:
+            return "allow", "system_temp"
     return "stop", "outside"
 
 
@@ -58,12 +74,29 @@ def _python(code, cwd, check):
         return
     aliases = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.alias):
-            aliases[node.asname or node.name] = node.name
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for item in node.names:
+                module = node.module if isinstance(node, ast.ImportFrom) else item.name
+                aliases[item.asname or item.name] = (module, item.name)
         if not isinstance(node, ast.Call):
             continue
         fn = node.func
-        name = fn.attr if isinstance(fn, ast.Attribute) else aliases.get(getattr(fn, "id", ""))
+        if isinstance(fn, ast.Attribute):
+            obj = getattr(fn.value, "id", None)
+            module, name = aliases.get(obj, (obj, None))[0], fn.attr
+        else:
+            module, name = aliases.get(getattr(fn, "id", None), (None, None))
+        if module == "subprocess" and name in (
+            "run",
+            "Popen",
+            "call",
+            "check_call",
+            "check_output",
+            "getoutput",
+            "getstatusoutput",
+        ):
+            yield UNKNOWN
+            continue
         if name in ("chdir", "fchdir"):
             path = node.args[0] if node.args else None
             if cwd and isinstance(path, ast.Constant) and isinstance(path.value, str):
@@ -72,10 +105,8 @@ def _python(code, cwd, check):
                 cwd = None
         if name not in ("remove", "unlink", "rmdir", "removedirs", "rmtree"):
             continue
-        if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
-            module = aliases.get(fn.value.id, fn.value.id)
-            if name == "remove" and module != "os":
-                continue
+        if name == "remove" and module != "os":
+            continue
         arg = next((kw.value for kw in node.keywords if kw.arg == "path"), node.args[0] if node.args else None)
         if arg is None and isinstance(fn, ast.Attribute):
             arg = fn.value
@@ -87,24 +118,39 @@ def _python(code, cwd, check):
             yield check(arg.value if isinstance(arg, ast.Constant) else None, cwd)
 
 
+def _commands(command):
+    # Use the existing shell reader but retain the wrapper words. xargs supplies
+    # additional arguments at run time even when the rest of the command is literal.
+    text, _ = shell._split_heredocs(command)
+    tokens = shell._lex(text)
+    if tokens is None:
+        raise ValueError("Unreadable shell input")
+    words = []
+    redirect = False
+    for token, operator in tokens:
+        if not operator:
+            if not redirect:
+                words.append(token)
+            redirect = False
+            continue
+        for op in shell._OPERATOR.findall(token):
+            redirect = op in shell._INPUT_REDIRECTS or op in shell._OUTPUT_REDIRECTS or op == ">&"
+            if not redirect and words:
+                yield words
+                words = []
+    if words:
+        yield words
+
+
 def _shell(command, cwd, check, depth=0):
     if depth > 3:
         yield UNKNOWN
         return
-    lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
-    lex.whitespace = " \t\r"
-    lex.whitespace_split = True
-    parts = []
-    for token in [*lex, ";"]:
-        if not re.fullmatch(r"[;&|()\n]+", token):
-            parts.append(token)
+    for words in _commands(command):
+        start = shell._command_start(words)
+        if start is None:
             continue
-        if not parts:
-            continue
-        program, *args = parts
-        parts = []
-        if program in ("sudo", "command", "exec", "env") and args:
-            program, *args = args
+        program, *args = words[start:]
         name = Path(program).name.lower()
         if name == "git":
             while len(args) >= 2 and args[0] in ("-C", "-c", "--git-dir", "--work-tree"):
@@ -113,6 +159,9 @@ def _shell(command, cwd, check, depth=0):
         if name in ("cd", "set-location"):
             cwd = cwd / paths[0] if cwd and paths and not re.search(r"[$`~*]", paths[0]) else None
         elif name in ("rm", "rmdir", "unlink", "remove-item", "del", "erase", "rd"):
+            if any(Path(word).name == "xargs" for word in words[:start]):
+                yield UNKNOWN
+                continue
             for path in paths or [None]:
                 yield check(path, cwd)
         elif name == "find" and (

@@ -2,14 +2,13 @@
 
 import asyncio
 import hashlib
-import re
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
 
 from sqlalchemy import text
 
-from nous.observability.deletions import deletion
+from nous.observability.deletions import connected_delete, deletion
 from nous.observability.recording import BoundedWriter
 from nous.observability.tool_calls import work_kind_for
 
@@ -140,12 +139,7 @@ class Attempt:
         return await asyncio.to_thread(deletion, code, self.watch.settings.workspace_dir, self.ctx, **options)
 
     async def connected(self, name):
-        if re.search(
-            r"(delete|remove|trash|unlink).*?(file|folder|directory|document|attachment)|"
-            r"(file|folder|directory|document|attachment).*?(delete|remove|trash|unlink)",
-            name,
-            re.I,
-        ):
+        if connected_delete(name):
             return "cannot_tell", "remote_target"
 
     async def check(self, kind, inspect, *args, **kwargs):

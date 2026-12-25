@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS nous_system.action_checks (
     reason TEXT NOT NULL CHECK (reason IN (
         'owner','recipient_list','approved','recipient','changed','duplicate','commitment_closed',
         'schedule_closed','goal_closed','source_unknown','approval_unknown','files_unknown','tool_grant',
-        'temp_folder','job_folder','outside','protected_folder','wide_pattern','link_outside',
+        'temp_folder','system_temp','job_folder','outside','protected_folder','wide_pattern','link_outside',
         'dynamic_target','remote_target','script','timeout','error'
     )),
     work_kind TEXT NOT NULL CHECK (work_kind IN (
