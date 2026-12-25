@@ -799,8 +799,7 @@ describe('Chat steps', () => {
     it(summary, async () => {
       const { container } = await show([time ? running('tool', { steps }) : message({ steps })]);
       const region = screen.getByRole('region', { name: 'Reply steps' });
-      // The shared summary still ends with the older words for a failure, for clients without the line of its own.
-      expect(region.textContent).toContain(time ? steps.items.at(-1)!.label : summary.replace(/ \d+ did not work\.$/, ''));
+      expect(region.textContent).toContain(time ? steps.items.at(-1)!.label : summary);
       expect(region.querySelector('.failed')?.textContent).toBe(failed);
       if (time) {
         expect(region.textContent).toContain(time);
@@ -827,9 +826,9 @@ describe('Chat steps', () => {
   }
 
   it.each([
-    ['its reason', [{ detail: 'To check the opening times.' }], '1 step did not work: To check the opening times.'],
-    ['its label without a reason', [{ detail: '' }], '1 step did not work: Read a web page.'],
-    ['their number', [{ detail: 'To compare two shops' }, {}], '2 steps did not work.'],
+    ['the label', [{ detail: 'To check the opening times' }], '1 step did not work: Read a web page.'],
+    ['nothing without a label', [{ label: ' ' }], '1 step did not work.'],
+    ['their number', [{}, {}], '2 steps did not work.'],
   ])('names failed steps by %s and opens Details at the first', async (_, failures, words) => {
     const step = { kind: 'page', label: 'Read a web page', detail: null, state: 'done', seconds: 2, count: 1 } as const;
     const items = [...Array(9).fill(step), ...failures.map((f) => ({ ...step, state: 'failed', ...f })), ...Array(9).fill(step)];

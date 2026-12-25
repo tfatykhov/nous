@@ -279,7 +279,7 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
         if (row.working || message.running && row.steps != null) Working(
             row.status.orEmpty(), row.at, row.steps, writing = message.activity == "writing", sign,
             LocalLive.current?.takeIf { it.view.now.reply == message.id }, graph, open, details,
-        ) else if (row.steps != null) StepsDone(row.steps, sign, words, open, details)
+        ) else if (row.steps != null) StepsDone(row.steps, sign, words, open, details) { graph.details = Details(message.id, row.past, row.steps.firstFailed) }
         else if (ended == null && (alone != null || copy != null)) End(null, alone, copy)
     }
 }

@@ -168,7 +168,8 @@ def test_the_loop_reaches_the_bracket_only_through_the_shared_helper():
     assert "_open_for_call(" in helper and "_ledger_close(" in helper and "_after_compensable_call(" in helper
     # ``images``: an MCP tool result's image blocks ride beside the text (F112); they are no part of the ledger.
     # ``usage``: a model call the tool made itself (read_file's analysis), added to the turn's usage, not the ledger.
-    assert {"text", "is_error", "suppressed", "send_key", "ledger_entry_id", "images", "usage"} == set(
+    # The optional watch receives the committed call ID from the recorder.
+    assert {"text", "is_error", "suppressed", "send_key", "ledger_entry_id", "images", "usage", "watch"} == set(
         Dispatched._fields
     )
 

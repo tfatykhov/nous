@@ -158,7 +158,7 @@ _COLUMNS: tuple[str, ...] = ("agent_id", *(f.name for f in fields(ToolCallRecord
 _INSERT = text(
     f"INSERT INTO nous_system.tool_call_log ({', '.join(_COLUMNS)}) VALUES ("
     + ", ".join("COALESCE(:started_at, now())" if c == "started_at" else f":{c}" for c in _COLUMNS)
-    + ")"
+    + ") RETURNING id"
 )
 
 
@@ -244,7 +244,7 @@ class ToolCallRecorder:
         """This recorder's own counters (the shared writer's ``stats`` are the totals of every recorder)."""
         return self._stats
 
-    def record(self, rec: ToolCallRecord) -> None:
+    def record(self, rec: ToolCallRecord, *, watch=None) -> None:
         """Redact and clip the record's text, then schedule its INSERT. Synchronous; never raises."""
         try:
             params = {f.name: getattr(rec, f.name) for f in fields(rec)}
@@ -266,7 +266,8 @@ class ToolCallRecorder:
             self._stats.dropped_error += 1
             logger.warning("F108: tool-call record for %s not written: %r", getattr(rec, "tool_name", "?"), exc)
             return
-        self._writer.submit(lambda: self._insert(params), stats=self._stats)
+        if not self._writer.submit(lambda: self._insert(params, watch), stats=self._stats) and watch:
+            watch.flush()
 
     def record_turn(self, rec: TurnRecord) -> None:
         """Redact and clip the turn's text, keep at most ``MEMORY_IDS_PER_KIND`` ids per kind of memory (a record that
@@ -297,10 +298,17 @@ class ToolCallRecorder:
             return
         self._writer.submit(lambda: self._upsert_turn(params), stats=self._stats)
 
-    async def _insert(self, params: dict[str, Any]) -> None:
-        async with self._database.session() as session:
-            await session.execute(_INSERT, params)
-            await session.commit()
+    async def _insert(self, params: dict[str, Any], watch=None) -> None:
+        link = None
+        try:
+            async with self._database.session() as session:
+                result = await session.execute(_INSERT, params)
+                await session.commit()
+                if watch:
+                    link = result.scalar_one()
+        finally:
+            if watch:
+                watch.flush(link)
 
     async def _upsert_turn(self, params: dict[str, Any]) -> None:
         async with self._database.session() as session:

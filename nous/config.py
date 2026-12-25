@@ -3323,6 +3323,11 @@ class Settings(BaseSettings):
     context_log_max_total: int = 50
     context_log_retention_days: int = 30
 
+    action_check_mode: Literal["off", "watch_only"] = Field(
+        default="off",
+        description="Watch email and file deletions without changing them and keep the check results for 60 days.",
+    )
+
     # F108: Agent work view, Phase 1 (recording). The log writes one row per tool call (nous_system.tool_call_log)
     # and one per turn (nous_system.agent_turn_log). The reason field asks the model why it calls a tool; it works
     # with or without the log. The caps bound what a row keeps: the call's input, its result preview and the reason.

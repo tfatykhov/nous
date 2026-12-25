@@ -328,10 +328,10 @@ same running item, add “This step is taking long.” beside the label or on a 
 Announce a new step politely once. A clock tick or a late reason must stay silent.
 
 When the reply ends, keep the still sign and a summary such as “4 steps, 1 min 44 sec.” If steps failed, say so
-in the error colour on a line of its own below it, so that a long reason leaves Copy and Details in place.
-One failed step is named by its `detail`, otherwise its `label`: “1 step did not work: To check the opening
-times.” Several are counted: “2 steps did not work.” Pressing the line opens Details with the first failed step
-in view. In the shared examples `failed` is this line. The end of `summary` that counts failures is the older wording.
+in the error colour on a line of its own below it, so that a long label leaves Copy and Details in place.
+One failed step is named by its `label`: “1 step did not work: Searched the web.” Its `detail` says why Nous took
+the step, not why it failed. Several are counted: “2 steps did not work.” Pressing the line opens Details with the
+first failed step in view.
 Put Copy reply before Details. A reply without steps has no Details. The shared examples above supply
 the data, final summaries and panel rows. Ignore the old live summary and earlier-items prompt.
 
@@ -529,6 +529,12 @@ neither the count nor the reports.
   The limit defaults to 30 and is clamped to 1 through 100. Each row has a positive integer `id`, a `kind`
   of `report`, `warning` or `result`, plain `source`, `title` and `preview` (up to 200 characters), and
   offset timestamps `created_at` and `read_at`. A null `read_at` means unread.
+- Rows include `group` and `needs_look`. A Check belongs to `checks`, a Goal to `goals` and all other sources
+  to `tasks`. Warnings have `needs_look: true`. On older servers, show rows without a group only under All
+  and use `kind == "warning"` when `needs_look` is absent.
+- Pass `group=checks`, `group=tasks` or `group=goals` to filter before paging. Omit the parameter for All.
+  Other values return 400 `BAD_REQUEST`. The cursor and `more` apply to that group. The unread count
+  always includes every group.
 - `GET /updates/{id}` returns the same fields plus the complete `body` string and ordered `parts`.
   Render the text, tables, code and charts with the reply renderer. Treat every string as data, never HTML.
   A fenced block labelled `chart` containing valid chart JSON uses the same validation and table fallback

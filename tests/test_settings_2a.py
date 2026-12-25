@@ -121,6 +121,7 @@ def test_every_row_is_placed_in_a_card_and_a_group():
         registry.HEARTBEAT,
         registry.RECORDS,
         registry.COMMITMENTS,
+        registry.GUARDS,
     }
 
 

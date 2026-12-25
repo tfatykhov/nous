@@ -20,9 +20,9 @@
   const running = $derived(items.findLast((item) => item.state === 'running'));
   const slow = $derived(running && running.seconds + elapsed >= 60);
   const failures = $derived(items.filter((item) => item.state === 'failed'));
-  const failed = $derived(failures.length === 1
-    ? `1 step did not work: ${(failures[0].detail || failures[0].label).replace(/\.$/, '')}.`
-    : `${failures.length} steps did not work.`);
+  // Named by its label: the reason of a step says why Nous took it, not why it failed.
+  const failed = $derived(failures.length > 1 ? `${failures.length} steps did not work.`
+    : `1 step did not work${failures[0]?.label.trim() ? ': ' + failures[0].label.trim() : ''}.`);
   // Subtract what the reader sees, so fractional seconds never leave a gap in the total.
   const rest = $derived(Math.max(0,
     Math.floor(total) - items.reduce((sum, item) => sum + Math.floor(item.seconds), 0),
@@ -188,7 +188,7 @@
   }
   .time { text-align: right; font-family: var(--font-numeric); font-stretch: var(--figure-stretch); }
   .failed { color: var(--crit); }
-  /* A line of its own, level with the summary beside the still sign: a long reason leaves Copy and Details in place. */
+  /* A line of its own, level with the summary beside the still sign: a long label leaves Copy and Details in place. */
   .head .failed { flex: 0 1 100%; padding-left: calc(24px + 0.7rem); font-weight: 400; text-align: left; }
   .detail, .kept { grid-column: 1 / -1; font-weight: 400; color: var(--muted); }
   .now :global(.view) { border-color: var(--muted); }

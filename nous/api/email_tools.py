@@ -872,6 +872,8 @@ def create_send_email_tool(settings: Settings):
         if outcome is not None:
             outcome.external_ref = msg["Message-ID"]  # known before the send
 
+        if outcome and outcome.watch:
+            await outcome.watch.check("email", outcome.watch.email, msg, all_recipients, allowlist)
         try:
             refused = await asyncio.to_thread(_send_email_sync, settings, all_recipients, msg)
         except DeliveryUncertain as exc:

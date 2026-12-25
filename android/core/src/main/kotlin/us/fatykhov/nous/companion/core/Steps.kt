@@ -20,9 +20,19 @@ class Steps(val seconds: Double, val items: List<Step>, val at: Long) {
     override fun hashCode() = 31 * seconds.hashCode() + items.hashCode()
 
     /** The one line of a reply that has ended. */
-    val summary: String get() {
-        val failed = items.count { it.state == "failed" }
-        return "${items.size} ${if (items.size == 1) "step" else "steps"}, ${time(seconds)}." + if (failed > 0) " $failed did not work." else ""
+    val summary: String get() = "${items.size} ${if (items.size == 1) "step" else "steps"}, ${time(seconds)}."
+
+    /** The first step that did not work, -1 without one. */
+    val firstFailed: Int get() = items.indexOfFirst { it.state == "failed" }
+
+    /** The line for what did not work, or null. A single step is named by its label: its reason says why Nous took it, not why it failed. */
+    val failed: String? get() {
+        val failed = items.filter { it.state == "failed" }
+        return when (failed.size) {
+            0 -> null
+            1 -> failed[0].label.trim().let { if (it.isEmpty()) "1 step did not work." else "1 step did not work: $it." }
+            else -> "${failed.size} steps did not work."
+        }
     }
 
     /** What is left for thinking and writing. Counted from the whole seconds that are shown, so that they add up. */

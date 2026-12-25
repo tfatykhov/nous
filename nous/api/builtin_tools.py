@@ -250,6 +250,8 @@ async def bash_tool(
         workspace = Path(_workspace_dir)
         workspace.mkdir(parents=True, exist_ok=True)
 
+        if (outcome := current_outcome()) and outcome.watch:
+            await outcome.watch.check("deletion", outcome.watch.command, command)
         proc = await asyncio.create_subprocess_shell(
             command,
             stdin=asyncio.subprocess.DEVNULL if _lineage and (_lineage_build or _goal_commands) else None,
