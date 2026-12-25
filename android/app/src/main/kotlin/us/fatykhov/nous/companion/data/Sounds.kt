@@ -91,7 +91,8 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(speech)
             .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) ended.complete(null) }.build()
         try {
-            if (ready.await() != TextToSpeech.SUCCESS || !engine.takeVoice()) return NO_VOICE
+            if (ready.await() != TextToSpeech.SUCCESS) return if (engine.engines.isEmpty()) NO_VOICE else NOT_READ
+            if (!engine.takeVoice()) return NO_VOICE
             if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return NOT_READ
             engine.setAudioAttributes(speech)
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {

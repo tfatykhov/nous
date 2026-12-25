@@ -1,5 +1,9 @@
 package us.fatykhov.nous.companion
 
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
+import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -61,6 +65,14 @@ class ReadAloudTest {
         assertNull("another press asks again", sounds.unread)
         engine.onInitListener.onInit(TextToSpeech.ERROR); main.idle()
         assertEquals(1L to "This device has no English voice installed.", sounds.unread)
+    }
+
+    @Test fun an_engine_that_does_not_start_is_not_called_a_missing_voice() {
+        val there = ResolveInfo().apply { serviceInfo = ServiceInfo().apply { packageName = "example.tts"; name = "Voice"; applicationInfo = ApplicationInfo() } }
+        @Suppress("DEPRECATION") shadowOf(graph.appContext.packageManager).addResolveInfoForIntent(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), there)
+        begin()
+        engine.onInitListener.onInit(TextToSpeech.ERROR); main.idle()
+        assertEquals(1L to "This reply could not be read aloud.", sounds.unread)
     }
 
     @Test fun an_error_of_the_voice_ends_it_with_one_sentence() {
