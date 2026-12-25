@@ -19,13 +19,15 @@ _SENTENCE = re.compile(
     rf"|(?:first|next|now|then),? i{_SOON} (?:check|look|search|read))\b(?P<rest>(?: {_WORD})*)",
     re.IGNORECASE,
 )
+# These begin a second thing Nous will do: "check the price and order it".
+_ALSO = {"and", "or", "to"}
 # Any of these can carry a fact, a condition or a promise for later, which must not leave the reply.
-_SAYS_MORE = frozenset(
+_SAYS_MORE = _ALSO | frozenset(
     "i i'll you we it's that's but because since although though however as so then not never no nothing without don't "
     "is are was were has have had can cannot can't will won't should must may might need needs means says "
     "after before until once when while later soon again tomorrow tonight today every daily weekly monthly "
     "minute minutes hour hours day days week weeks month months morning afternoon evening night "
-    "monday tuesday wednesday thursday friday saturday sunday please tell let send write ask call".split()
+    "monday tuesday wednesday thursday friday saturday sunday forward please tell let send write ask call".split()
 )
 _ASKS = {"if", "whether"}  # after these comes a question, which states nothing
 
@@ -44,7 +46,7 @@ def is_note(text: str) -> bool:
             return False
         words = found["rest"].lower().replace("’", "'").split()
         asks = next((i for i, word in enumerate(words) if word in _ASKS), len(words))
-        if _SAYS_MORE.intersection(words[:asks]) or {"i", "i'll", "then", "but"}.intersection(words[asks:]):
+        if _SAYS_MORE.intersection(words[:asks]) or ({"i", "i'll", "then", "but"} | _ALSO).intersection(words[asks:]):
             return False
     return True
 

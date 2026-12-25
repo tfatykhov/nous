@@ -18,6 +18,12 @@
     "I'll check it every morning.",
     "I'll look at it once you have sent the form.",
     "I'll check, but the shop is closed.",
+    "Let me check the calendar and delete the old entry.",
+    "I'll find the cheapest and book it.",
+    "I'll check if it is open or cancel it.",
+    "Let me check whether the table is free and book it.",
+    "I'll look for a way to delete the old entry.",
+    "I'll look forward.",
     "Let me check the 3 hotels.",
     "Let me check this for you?",
     "Let me check whether it is open, then I'll book it.",
@@ -33,7 +39,7 @@
     "Let me check the list.\nLet me check the prices.",
     "Let me check the list. Let me check the prices. Let me check the dates.",
     "Ich schaue kurz im Kalender nach.",
-    "Let me check the long list of every hotel and hostel and guest house and camp site and cabin and cottage and farm and inn and lodge and motel near the old harbour and the new harbour and the river and the lake"
+    "Let me check the long list of all hotels with a garden near the old harbour near the new harbour near the river near the lake near the forest near the station near the market near the church near the bridge near the museum near the park"
   ],
   "reply": {
     "whole": [
