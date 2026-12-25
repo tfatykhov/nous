@@ -218,6 +218,23 @@ describe('Read aloud under a reply', () => {
     expect(aloud.note.text).toContain('device voice');
   });
 
+  it('only offers the device setting with Deepgram and keeps Attach beside it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ provider: 'deepgram', usable: true })));
+    vi.stubGlobal('Audio', vi.fn(function () { return { play: async () => {} }; }));
+    await show(reply({ status: 'running', activity: { state: 'thinking' } }));
+    const control = await screen.findByRole('switch', { name: 'Read replies aloud' }) as HTMLInputElement;
+    expect(control.checked).toBe(false);
+    expect(control.parentElement?.parentElement?.contains(screen.getByRole('button', { name: 'Attach' }))).toBe(true);
+    await fireEvent.click(control);
+    expect(control.checked).toBe(true);
+    expect(aloud.id).toBe(0);
+    await fireEvent.click(control);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ provider: 'device' })));
+    aloud.open();
+    await settle();
+    expect(screen.queryByRole('switch', { name: 'Read replies aloud' })).toBeNull();
+  });
+
   it('stands beside Copy on a finished reply that has something to say', async () => {
     const code: Part[] = [{ type: 'text', text: '```sh\nls\n```' }];
     await show(reply(), reply({ status: 'stopped' }), reply({ parts: code }), reply({ role: 'user' }), reply({ status: 'running', activity: { state: 'writing' } }));

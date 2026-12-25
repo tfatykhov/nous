@@ -1,5 +1,6 @@
 // Owner chat: the reading loop and the sending of messages (docs/reference/companion-chat.md).
 // One read at a time across Cards, Chat and Updates.
+import { ReadReplies } from './readReplies.svelte';
 import type { FilePart } from './ChatFile.svelte';
 import type { Chart } from './chartData';
 import type { ApiAnswerError } from '../lib/api';
@@ -159,6 +160,15 @@ const LATE_MS = 60000;
 const KEEP_MS = 3 * 24 * 3600 * 1000;
 
 export class Chat {
+  readonly reader = new ReadReplies();
+
+  enterReader(media: () => boolean) {
+    if (this.reader.enter(media)) {
+      this.skipSeen = true;
+      this.readAgain();
+    }
+  }
+
   unread = $state(0);
   updatesRev = $state('');
   updateGroup = $state<UpdateGroup>();
@@ -287,6 +297,7 @@ export class Chat {
         }
         this.status = 'live';
         this.available = true;
+        this.reader.update(this.messages);
         fails = 0;
       } catch (err) {
         if (run !== this.run) return;
@@ -315,6 +326,7 @@ export class Chat {
   // A refusal while reading a snapshot or searching ends access just like a refused live read.
   ended(err: unknown): boolean {
     if (!(err instanceof Ended)) return false;
+    this.reader.cancel();
     this.status = err.status;
     if (err.status === 'off') this.available = false;
     this.unread = 0;
@@ -516,6 +528,7 @@ export class Chat {
       p.about = this.about;
       this.about = null;
     }
+    this.reader.sent(p.clientId);
     this.pending.push(p);
     keep(p);
     void this.pump();
@@ -525,6 +538,7 @@ export class Chat {
   retry(clientId: string): void {
     const p = this.pending.find((q) => q.clientId === clientId);
     if (p?.state !== 'failed' || p.final) return;
+    this.reader.sent(clientId);
     p.state = 'sending';
     p.kept = false; // pressed now: those written after it wait for it again
     p.at = Date.now();
@@ -533,6 +547,9 @@ export class Chat {
 
   /** Drop a message that failed for good (for example too long), or one the owner no longer wants to send. */
   discard(clientId: string): void {
+    if (this.pending.some(p => p.clientId === clientId && p.state === 'failed')) {
+      this.reader.accepted(clientId, undefined, this.messages);
+    }
     this.pending = this.pending.filter((p) => p.clientId !== clientId);
     forget(clientId);
     void this.pump(); // those behind it may go now
@@ -559,6 +576,7 @@ export class Chat {
       const answer = await this.call<{ id?: number; new?: boolean }>('/conversation/messages', 'POST', {
         text: p.text, client_id: p.clientId, ...(p.about ? { update: p.about.id } : {}), ...(p.files ? { files: p.files.map((file) => file.id) } : {}),
       });
+      this.reader.accepted(p.clientId, answer?.id, this.messages);
       // No message to wait for: `{"new": true}` (the text was /new), or one that had arrived before what is held. The
       // reply id of a 202 is not kept: it is not a message held.
       if (answer?.new || answer?.id! <= (this.messages.at(-1)?.id ?? 0)) this.discard(p.clientId);
@@ -577,6 +595,7 @@ export class Chat {
         if (typeof said === 'string') p.error = said;
         else p.error = p.final ? 'Nous did not accept this message.' : 'Nous could not take it just now. Send it again.';
       } else p.error = 'No answer. Send it again.'; // it may have arrived: the same client_id makes that safe
+      if (p.final) this.reader.accepted(p.clientId, undefined, this.messages);
       if (this.pending.includes(p)) keep(p); // not one that was removed meanwhile
       this.readAgain();
     }
@@ -593,11 +612,14 @@ export class Chat {
   }
 
   private async answer(body: { card: CardAnswer } | { next: { message: number; text: string } }): Promise<void> {
+    const send = this.reader.sent();
     try {
       const reply = await this.call<{ id: number }>('/conversation/messages', 'POST', body);
       if (!reply.id) throw new Error('missing reply');
+      this.reader.accepted(send, reply.id, this.messages);
       if (!this.ctl) this.readAgain();
     } catch (err) {
+      this.reader.accepted(send, undefined, this.messages);
       this.readAgain();
       throw err;
     }
@@ -605,6 +627,7 @@ export class Chat {
 
   /** Stop a reply. False when it cannot be stopped from here (Telegram) or nothing answered. */
   async stop(id: number): Promise<boolean> {
+    this.reader.stopped(id);
     try {
       await this.call(`/conversation/messages/${id}/stop`, 'POST');
       return true;
@@ -621,6 +644,7 @@ export class Chat {
    */
   async startNew(): Promise<boolean> {
     if (this.pumping) return false;
+    this.reader.cancel();
     this.pumping = this.starting = true;
     const body = { client_id: crypto.randomUUID() };
     const began = Date.now();
