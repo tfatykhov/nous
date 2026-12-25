@@ -172,6 +172,7 @@ def test_web_check_covers_shared_inputs_and_skips_only_known_unrelated_changes(t
         return output.read_text().strip() == "skip=true"
 
     assert not skips("0" * 40)  # a push without a reachable previous tip
+    unrelated = ("nous/other.py", "docs/reference/example.md", "android/app/src/main/Example.kt")
     for name in (
         "dashboard-app/src/lib/new.test.ts",
         "tests/fixtures/chat/case.json",
@@ -179,13 +180,13 @@ def test_web_check_covers_shared_inputs_and_skips_only_known_unrelated_changes(t
         "nous/a2ui/catalogs/basic/catalog.json",
         "android/app/src/main/res/drawable/ic_launcher_foreground.xml",
         ".github/workflows/ci.yml",
-        "nous/other.py",
+        *unrelated,
     ):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
         git("add", name)
-        assert skips(git("write-tree")) == (name == "nous/other.py")
+        assert skips(git("write-tree")) == (name in unrelated)
         git("reset", "-q")
 
 
