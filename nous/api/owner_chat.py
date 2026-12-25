@@ -47,12 +47,14 @@ from starlette.routing import Route
 
 from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media, chat_screens
 from nous.api.anthropic_client import StreamEvent
+from nous.api.chat_notes import is_note, moved
 from nous.api.chat_screens import Screens
-from nous.api.chat_steps import Steps, activity_name, interrupted
+from nous.api.chat_steps import Note, Steps, activity_name, interrupted
 from nous.api.execution_context import ChatDelivery
 from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
+from nous.cognitive.execution_ledger import classify_side_effect
 from nous.heart.owner_updates import FILES_KEY, plain
 from nous.heart.result_inbox import derive_channel
 from nous.storage.models import A2uiSurface, ChatFile, ChatMessage, OwnerUpdate
@@ -100,6 +102,8 @@ class Turn:
     activity: str = "waiting"
     tool: str = ""
     new_paragraph: bool = False
+    paragraph: tuple[int, int] | None = None  # the part and the place where the text since the last tool begins
+    note: Note | None = None  # the text before the tool that runs now
     saved_at: float = field(default_factory=time.monotonic)
     task: asyncio.Task[None] | None = None
     begun: bool = False  # its task has made its first step
@@ -115,10 +119,33 @@ class Turn:
         if not text:
             return
         if self.parts and self.parts[-1]["type"] == "text":
-            self.parts[-1]["text"] += ("\n\n" if self.new_paragraph else "") + text
+            if self.new_paragraph:
+                self.parts[-1]["text"] += "\n\n"
         else:
-            self.parts.append({"type": "text", "text": text})
+            self.parts.append({"type": "text", "text": ""})
+            self.paragraph = None
+        self.paragraph = self.paragraph or (len(self.parts) - 1, len(self.parts[-1]["text"]))
+        self.parts[-1]["text"] += text
         self.new_paragraph = False
+
+    def mark_notes(self) -> None:
+        """Write the place of each working note beside its text, once the reply is whole. The answer must be longer
+        than all of them, else they stay a part of it."""
+        if self.paragraph is None:
+            return
+        part, start = self.paragraph
+        found = []
+        for index, step in enumerate(self.steps.items):
+            for note in step.notes:
+                text = self.parts[note.part]["text"]
+                words = _clean(text[note.start : note.end])
+                at = len(_clean(text[: note.start])) + len(words) - len(words.lstrip())  # as the text is saved
+                words = words.strip()
+                if note.harmless and is_note(words) and _clean(text)[at : at + len(words)] == words:
+                    found.append((note.part, {"at": at, "text": words, "step": index}))
+        if len(self.parts[part]["text"][start:].strip()) > sum(len(mark["text"]) for _, mark in found):
+            for where, mark in sorted(found, key=lambda item: (item[0], item[1]["at"])):
+                self.parts[where].setdefault("notes", []).append(mark)
 
 
 class Entry(NamedTuple):
@@ -630,12 +657,24 @@ class OwnerChat:
         text_ends = event.type == "tool_start" and not turn.new_paragraph
         reason = _clean(event.reason) if event.type == "tool_run" and event.reason else None
         progress = turn.steps.take(event, reason)
+        if event.type == "tool_end" and turn.note:  # the first tool after the words is the one they are about
+            # A failed call comes without its input, so what it would have done is not known.
+            turn.note.harmless = (
+                not event.is_error and classify_side_effect(event.tool_name, event.tool_input) == "none"
+            )
+            turn.note = None
         changed = True
         if event.type in ("text_delta", "text"):  # "text" is a censor's refusal
             turn.write(event.text)
             turn.activity = "writing"
         elif event.type == "tool_start":
             turn.activity, turn.tool, turn.new_paragraph = "tool", activity_name(event.tool_name), True
+            step = turn.steps.running
+            if turn.paragraph and step and step.kind != "think":
+                part, start = turn.paragraph
+                turn.note = Note(part, start, len(turn.parts[part]["text"]))
+                step.notes.append(turn.note)
+            turn.paragraph = None
         elif event.type == "tool_end" and event.tool_name == "show_chart" and not event.is_error:
             turn.parts.append(chat_chart.part(chat_chart.normalize(event.tool_input)))
             turn.new_paragraph = True
@@ -688,6 +727,8 @@ class OwnerChat:
         turn.finished = True
         turn.steps.finish(broken_off=status != "done")
         turn.write(text)
+        if status == "done":
+            turn.mark_notes()
         if status == "interrupted" and turn.stopped:
             status = "stopped"
         try:
@@ -903,6 +944,7 @@ class OwnerChat:
         updates: bool = False,
         cards: bool = False,
         media: bool = False,
+        notes: bool = False,
         recheck: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Messages in order: the newest, those ``before`` an id, or those ``after`` one. With ``after`` and the last
@@ -987,6 +1029,7 @@ class OwnerChat:
                     updates,
                     answers if cards else None,
                     media,
+                    notes,
                 )
                 for row in rows
             ],
@@ -1072,7 +1115,7 @@ def _shown_part(
         return _surface(part, states.get(part["surface_id"]))
     if part["type"] == "text" and role == "assistant":
         text = _clean(part["text"])
-        return {**part, "text": text if tables else tables_to_lists(text)}
+        return {"type": "text", "text": text if tables else tables_to_lists(text)}
     return part
 
 
@@ -1088,6 +1131,7 @@ def _message(
     updates: bool = False,
     answers: dict[str, str] | None = None,
     media: bool = False,
+    notes: bool = False,
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -1096,6 +1140,8 @@ def _message(
         steps = interrupted(steps)
     elif status == "running":
         activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
+    if notes and status == "done":
+        parts, steps = moved(parts, steps)
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
     shown = [_shown_part(row.role, part, states, tables, charts, files, answers, media) for part in parts]
@@ -1408,6 +1454,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             updates=request.query_params.get("updates") == "1",
             cards=request.query_params.get("cards") == "1",
             media=request.query_params.get("media") == "1",
+            notes=request.query_params.get("notes") == "1",
             recheck=lambda: recheck(request, "/conversation/messages"),
         )
         return JSONResponse(page)

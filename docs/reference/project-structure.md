@@ -254,6 +254,7 @@ nous/
 │       ├── background_files.py # F127 keeps a copy of a file that background work sent to Telegram and shows it in Updates, only when the work certainly comes from the owner
 │       ├── chat_files.py # F127 accepts, stores, serves and expires owner chat attachments (heart.chat_files, migrations 163–164)
 │       ├── chat_screens.py # F127 keeps pictures of a computer Nous uses through an external MCP server, for the owner chat
+│       ├── chat_notes.py # F127: which words of a reply are a working note, and the reply without them (`notes=1`)
 │       ├── chat_steps.py # F127: bounded reply timeline, fixed tool labels, the owner's name for a connected service and elapsed time (migration 162)
 │       ├── owner_chat.py # F127: the owner's one chat shared by Telegram and the companion app (heart.chat_messages, migration 160): OwnerChat (turns, session choice, paged and waiting reads) and the five /conversation routes; format in `docs/reference/companion-chat.md`
 │       ├── owner_guard.py # Owner routes require the owner's or the proxy's secret: the check and the route wrapper (OwnerGuard), and which proof grants which capability

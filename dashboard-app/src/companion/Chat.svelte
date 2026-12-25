@@ -375,6 +375,36 @@
     if (lastTop !== top) store.moved(); // the cards moved with it
   }
 
+  // When a reply ends, its working notes leave the text above the line somebody reads further up. That line stays where
+  // it is. The browser cannot do it: each paragraph is drawn into the place of the one before it.
+  let busy: number[] = [];
+  $effect.pre(() => {
+    const ended = chat.messages.some((m) => busy.includes(m.id) && m.steps?.items.some((step) => step.notes));
+    busy = running.map((m) => m.id);
+    if (ended && !reading && !untrack(() => atEnd)) hold();
+  });
+
+  function hold() {
+    const reply = root?.querySelector('.reply[aria-busy="true"]');
+    if (!reply || reply.getBoundingClientRect().top >= 0) return; // the line read is above all that changes
+    const lines = () => [...root!.querySelectorAll('.list :is(p, li, h1, h2, h3, h4, h5, h6, pre, tr)')]
+      .filter((line) => !line.matches('.reply, .mine'));
+    const same = (line: Element) => line.closest('.list > li');
+    const seen = lines().filter((line) => line.getBoundingClientRect().bottom > 0).slice(0, 20)
+      .map((line) => ({ words: line.textContent, message: same(line), top: line.getBoundingClientRect().top }));
+    document.documentElement.style.overflowAnchor = 'none';
+    void tick().then(() => {
+      const now = root ? lines() : [];
+      for (const { words, message, top } of seen) {
+        const found = now.filter((line) => line.textContent === words && same(line) === message);
+        if (found.length !== 1) continue; // gone, or not to be told apart
+        scrollBy(0, found[0].getBoundingClientRect().top - top);
+        break;
+      }
+      requestAnimationFrame(() => document.documentElement.style.overflowAnchor = atEnd ? 'none' : '');
+    });
+  }
+
   // Keep this instance, its draft, and its uploads while reading another conversation.
   let returning = false;
   $effect(() => {
@@ -571,7 +601,9 @@
         <li class="reply" aria-busy={m.status === 'running'}>
           <span class="sr">Nous</span>
           {#each m.parts as part, i (i)}
-            {#if part.type === 'text'}
+            {#if part.type === 'text' && !part.text}
+              <!-- Only a working note stood here. -->
+            {:else if part.type === 'text'}
               <Text surfaceId="" tables streaming={m.status === 'running' && i === m.parts.length - 1} comp={{ id: `m${m.id}-${i}`, component: 'Text', text: part.text ?? '' }} />
             {:else if part.type === 'web_media'}
               {#key part.url}

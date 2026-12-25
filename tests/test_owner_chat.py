@@ -16,6 +16,7 @@ import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -29,9 +30,11 @@ from starlette.requests import Request
 
 from nous.api import owner_chat
 from nous.api.anthropic_client import StreamEvent
+from nous.api.chat_notes import is_note
 from nous.api.owner_chat import NotSaved, OwnerChat, build_owner_chat_routes
 from nous.api.owner_guard import OwnerGuard
 from nous.api.runner import AgentRunner
+from nous.api.tool_loading import LOADER_NAME
 from nous.storage.models import A2uiSurface, ChatMessage
 
 OWNER_SECRET = "o" * 40
@@ -1519,8 +1522,6 @@ async def test_new_route_names_the_door_it_came_through(env, client):
 
 
 async def test_steps_match_client_fixture_and_survive_the_last_save(env, monkeypatch):
-    from pathlib import Path
-
     from nous.api import chat_steps
 
     expected = json.loads((Path(__file__).parent / "fixtures/chat/steps.json").read_text())[0]["steps"]
@@ -1685,3 +1686,127 @@ async def test_chart_is_saved_before_a_stop(env):
     await env.chat.finish(turn, "interrupted")
     after = await row(env, turn.id)
     assert after.status == "stopped" and after.parts == before
+
+
+# ---- working notes ------------------------------------------------------------------------------------------------
+
+NOTES = json.loads((Path(__file__).parent / "fixtures/chat/notes.json").read_text(encoding="utf-8"))
+ANSWER = NOTES["reply"]["parts"][0]["text"]
+
+
+@pytest.mark.parametrize("text", NOTES["notes"])
+def test_a_working_note_is_known(text):
+    assert is_note(text)
+
+
+@pytest.mark.parametrize("text", NOTES["stay"])
+def test_words_that_may_say_more_are_no_working_note(text):
+    assert not is_note(text)
+
+
+async def noted(env: Env, *script) -> ChatMessage:
+    """The saved reply to a script of texts and calls ``(tool, input, failed)``."""
+
+    async def run(sid, text):
+        for item in script:
+            if isinstance(item, StreamEvent):
+                yield item
+                if item.type == "error":
+                    return
+            elif isinstance(item, str):
+                yield ev("text_delta", item)
+            else:
+                tool, given, failed = item
+                yield ev("tool_start", tool=tool)
+                yield ev("tool_run", tool=tool)
+                yield StreamEvent(type="tool_end", tool_name=tool, tool_input={} if failed else given, is_error=failed)
+        yield ev("done")
+
+    env.runner.script = run
+    reply = await env.chat.send("go", None)
+    await settled(env)
+    return await row(env, reply)
+
+
+async def test_working_notes_go_to_their_steps_only_for_a_client_that_asks(env, monkeypatch):
+    from nous.api import chat_steps
+
+    monkeypatch.setattr(chat_steps, "time", SimpleNamespace(monotonic=lambda: 0))
+    expected = NOTES["reply"]
+    saved = await noted(
+        env,
+        "I'll look up the opening times first.",
+        ("web_search", {"query": "a"}, False),
+        "Let me check the second source.",
+        ("web_search", {"query": "b"}, False),
+        "Both sources agree.",
+        ("web_fetch", {"url": "https://example.com"}, False),
+        ANSWER.removeprefix("Both sources agree.\n\n"),
+    )
+    assert [{"type": p["type"], "text": p["text"]} for p in saved.parts] == expected["whole"]
+    old = (await env.chat.page())["messages"][-1]
+    new = (await env.chat.page(notes=True))["messages"][-1]
+    assert old["parts"] == expected["whole"] and all("notes" not in item for item in old["steps"]["items"])
+    assert (new["parts"], new["steps"]) == (expected["parts"], expected["steps"])
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        pytest.param(["Let me check.", ("send_email", {"to": "a@example.com"}, False), ANSWER], id="the tool sends"),
+        pytest.param(["Let me check.", ("bash", {"command": "rm a.txt"}, False), ANSWER], id="the command changes"),
+        pytest.param(["Let me check.", ("bash", {"command": "rm a.txt"}, True), ANSWER], id="the call failed"),
+        pytest.param(["Let me check.", ("mcp__house__state", {}, False), ANSWER], id="a connected service"),
+        pytest.param(["Let me check your calendar.", ("web_search", {}, False), "Free."], id="a short answer"),
+        pytest.param(["Let me check.", ("web_search", {}, False)], id="no answer"),
+        pytest.param(["Let me check.", ("web_search", {}, False), ANSWER, ev("error", "gone")], id="a broken reply"),
+        pytest.param([ANSWER + " Let me check.", ("web_search", {}, False), ANSWER], id="the end of a passage"),
+        pytest.param(["Let me check.", (LOADER_NAME, {}, False), ANSWER], id="a call without a step"),
+    ],
+)
+async def test_a_note_stays_in_the_reply_when(env, script):
+    saved = await noted(env, *script)
+    assert not any("notes" in part for part in saved.parts)
+    page = (await env.chat.page(notes=True))["messages"][-1]
+    assert page["parts"][0]["text"] == saved.parts[0]["text"]
+
+
+async def test_the_place_of_a_note_is_that_in_the_saved_text(env):
+    saved = await noted(
+        env, "One\x00 \ud83d", "\ude00.", ("web_search", {}, False), " Let me check.\n", ("web_search", {}, False),
+        "    code first\n\n" + ANSWER,
+    )  # fmt: skip
+    text = saved.parts[0]["text"]
+    [mark] = saved.parts[0]["notes"]
+    assert text[mark["at"] :].startswith(mark["text"]) and mark["text"] == "Let me check."
+    page = (await env.chat.page(notes=True))["messages"][-1]
+    assert page["parts"][0]["text"] == "One \U0001f600.\n\n    code first\n\n" + ANSWER
+
+
+async def test_a_note_that_does_not_fit_its_text_leaves_the_reply_whole(env):
+    saved = await noted(env, "Let me check.", ("web_search", {}, False), ANSWER)
+    parts = [{**saved.parts[0], "text": "Changed. " + saved.parts[0]["text"]}]
+    async with env.db.inner.session() as s:
+        await s.execute(update(ChatMessage).where(ChatMessage.id == saved.id).values(parts=parts))
+        await s.commit()
+    page = (await env.chat.page(notes=True))["messages"][-1]
+    assert page["parts"] == [{"type": "text", "text": parts[0]["text"]}]
+    assert all("notes" not in item for item in page["steps"]["items"])
+
+
+async def test_a_part_of_only_a_note_keeps_its_place(env):
+    chart = {"kind": "figures", "title": "Orders", "items": [{"label": "Bowls", "value": "3"}]}
+    saved = await noted(
+        env, "Let me check.", ("web_search", {}, False),
+        StreamEvent(type="tool_end", tool_name="show_chart", tool_input=chart), ANSWER,
+    )  # fmt: skip
+    assert [part["type"] for part in saved.parts] == ["text", "chart", "text"]
+    page = (await env.chat.page(notes=True, charts=True))["messages"][-1]
+    assert [part.get("text") for part in page["parts"]] == ["", None, ANSWER]
+
+
+async def test_the_route_gives_notes_on_request(env, client):
+    await noted(env, "Let me check.", ("web_search", {}, False), ANSWER)
+    for query, text in (("", "Let me check.\n\n" + ANSWER), ("?notes=1", ANSWER)):
+        messages = (await client.get("/conversation/messages" + query, headers=OWNER)).json()["messages"]
+        assert messages[-1]["parts"][0]["text"] == text

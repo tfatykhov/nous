@@ -330,7 +330,7 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   line. A tool that no service has registered, and a reply saved before the names, say “a connected service”.
   The optional `detail` is the latest redacted reason, up to 120
   characters. Never infer a reason from a tool name or show an argument.
-- Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
+- Every item carries these six fields; `views` and `notes` are sent on request. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
   alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
   drops thinking under ten seconds when it ends. Writing is part of the total only. The list stops growing at 40 lines.
 - A finished summary counts lines. Subtract the displayed whole seconds from the whole total for thinking and writing.
@@ -379,11 +379,29 @@ the data, final summaries and panel rows. Ignore the old live summary and earlie
   reply. An explicitly opened panel takes priority. Show the picture in only one place and keep access
   to the large viewer and Previous and Next.
 
+### Working notes
+
+While a reply runs, its text shows everything Nous writes, also “Let me check your calendar.” before a step. With
+`notes=1` such a note leaves the text once `status` is `done` and stands in Details, above the label of the step it
+introduced: that step carries `"notes": ["Let me check your calendar."]`, in the order written. Without `notes=1` the
+text stays whole and no step has the field.
+
+- The server decides, once, when the reply ends. A note is one or two short English sentences that only say Nous will
+  look at something now, right before a tool that saves, sends and starts nothing. The text after the last tool must
+  be longer than all notes of the reply together. Everything else stays in the text, and so does every note of a reply
+  that was stopped or failed, or of a call that failed.
+- Replace the streamed text with the text of this read, also in a saved copy. Never add to it. Every part keeps its
+  position; a part that held only a note has an empty `text`: draw nothing for it.
+- Keep the end in view for a reader who is there. For one who has scrolled up, keep the line they read where it is.
+- Copy reply leaves the notes out.
+
+[Examples of notes, of words that stay, and a reply](../../tests/fixtures/chat/notes.json) are shared by clients.
+
 ### Pictures of what Nous sees
 
 **Its browser.** With `views=1` a step of `kind` `browser` whose runs have pictures also carries
 `"views": [{"run": "0123456789ab", "count": 8}]`, one entry a browser run, in order: joined steps can hold several. Every
-step without pictures, and every step without `views=1`, has the six fields only. A new picture raises `count` and wakes a read.
+step without pictures, and every step without `views=1`, has none. A new picture raises `count` and wakes a read.
 
 `GET /conversation/views/{run}/{n}` is picture `n` of a run, from 1 to `count`: a JPEG, a browser's 1280 by 800, with the same
 access as a message. While the step runs, load only the newest one. 404 for a run that no step of this chat names or a
@@ -529,7 +547,7 @@ the clocks change. A conversation that crosses midnight belongs to its first day
   month picker and allow a single date or both endpoints. Invalid dates, month, time zone, reversed
   ranges and invalid numeric parameters return 400 `BAD_REQUEST`.
 - `GET /conversation/messages?session=<id>` reads a snapshot of that session. Send the usual part options
-  (`tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1`) and use `before` and `limit` as above
+  (`tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&notes=1`) and use `before` and `limit` as above
   for messages. Unknown sessions give an empty page. This read never waits, even with `after` and `seen`.
   Keep it separate from the live loop. Its `start` still describes the current chat, so do not trim this
   snapshot using it or change the live cursor, unread count or pending messages.

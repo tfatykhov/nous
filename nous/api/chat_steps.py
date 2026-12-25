@@ -73,6 +73,16 @@ def activity_name(name: str) -> str:
 
 
 @dataclass
+class Note:
+    """The words right before a tool: from ``start`` to ``end`` in the text of the reply's part ``part``."""
+
+    part: int
+    start: int
+    end: int
+    harmless: bool = False  # known when the tool has ended
+
+
+@dataclass
 class _Step:
     kind: str
     start: float
@@ -82,6 +92,7 @@ class _Step:
     seconds: float = 0
     count: int = 1
     views: list[dict[str, Any]] = field(default_factory=list)  # runs and how many pictures each has
+    notes: list[Note] = field(default_factory=list)
 
     def show(self, now: float) -> dict[str, Any]:
         running = self.state == "running"
@@ -131,6 +142,7 @@ class Steps:
                 previous.count += 1
                 previous.detail = step.detail
                 previous.views += step.views
+                previous.notes += step.notes
                 self.items.pop()
 
     def take(self, event: Any, reason: str | None) -> bool:
@@ -160,6 +172,7 @@ class Steps:
 
         name = event.tool_name
         kind, service = tool_kind(name), service_name(name)
+        notes = []
         if thinking:
             self._close(now)
         elif active:
@@ -167,9 +180,11 @@ class Steps:
             if event.type == "tool_start":
                 return False
             if (active.kind, active.service) != (kind, service):
-                self.items.pop()  # the resolved alias supersedes the provisional line
+                notes = self.items.pop().notes  # the resolved alias supersedes the provisional line
         if not self.running:
             self._open(kind, now, service)
+            if self.running:
+                self.running.notes = notes
         if self.running and reason:
             self.running.detail = reason if len(reason) <= 120 else reason[:121].rpartition(" ")[0] or None
         return bool(self.running)

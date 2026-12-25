@@ -17,6 +17,8 @@ export interface Step {
   /** The runs of Nous's browser in this step, or of a computer it uses, and how many pictures each has: 0 until the first
    * one of a computer is there, and then with its size. */
   views?: { run: string; count: number; source?: 'computer'; width?: number; height?: number }[];
+  /** What Nous wrote before it began this step, taken out of the finished reply. */
+  notes?: string[];
 }
 
 export type UpdateGroup = 'checks' | 'tasks' | 'goals';
@@ -99,7 +101,7 @@ export interface Conversation {
   telegram: boolean;
 }
 
-const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1';
+const messagesPath = '/conversation/messages?tables=1&charts=1&files=1&views=1&updates=1&cards=1&media=1&notes=1';
 
 interface Page {
   start?: number;

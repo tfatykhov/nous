@@ -217,6 +217,63 @@ describe('what the screen says', () => {
     window.dispatchEvent(new Event('scroll'));
   });
 
+  describe('working notes', () => {
+    const { whole, parts, steps } = fixture('notes.json').reply;
+    const bare = { ...steps, items: steps.items.map(({ notes: _, ...step }: { notes?: string[] }) => step) };
+
+    it('stand above their step in Details, and not in the reply or its copy', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      const { container } = await show([message({ parts, steps })]);
+      const reply = container.querySelector('.reply')!;
+      for (const note of steps.items[0].notes) expect(reply.textContent).not.toContain(note);
+      await fireEvent.click(button('Copy reply'));
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(parts[0].text);
+      await fireEvent.click(button('Details'));
+      const rows = [...screen.getByRole('list', { name: 'Steps' }).children].map((row) =>
+        [...row.querySelectorAll('.note, .label')].map((line) => line.textContent));
+      expect(rows.slice(0, 2)).toEqual([[...steps.items[0].notes, steps.items[0].label], [steps.items[1].label]]);
+      Reflect.deleteProperty(navigator, 'clipboard');
+    });
+
+    it('draws nothing for a part that held only a note', async () => {
+      const { container } = await show([message({ steps, parts: [{ type: 'text', text: '' }, ...parts] })]);
+      expect(container.querySelector('.reply')!.children[1].textContent).toContain('Both sources agree.');
+    });
+
+    it.each([
+      ['inside the reply', -100, 1],
+      ['above it', 100, 0],
+    ])('leave the line where it is for a reader further up, %s', async (_, top, moves) => {
+      const page = vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockReturnValue(5000);
+      let y = 0;
+      vi.stubGlobal('innerHeight', 600);
+      vi.stubGlobal('scrollTo', () => {});
+      vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => y);
+      const moved = vi.fn();
+      vi.stubGlobal('scrollBy', moved);
+      const scroll = (to: number) => ((y = to), window.dispatchEvent(new Event('scroll')));
+      const live = message({ status: 'running', activity: { state: 'writing' }, parts: whole, steps: bare });
+      const { container } = await show([live]);
+      scroll(4400);
+      scroll(2000);
+      await tick();
+      // Each paragraph is 40 high, one below the other, and the reply begins at `top`.
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const at = [...container.querySelectorAll('.reply p')].indexOf(this);
+        const y = this.matches('.reply') ? top : top + 40 * Math.max(at, 0);
+        return { top: y, bottom: y + 40, height: 40 } as DOMRect;
+      });
+      chat.messages = [{ ...live, status: 'done', activity: null, parts, steps }];
+      await tick();
+      await tick();
+      expect(moved).toHaveBeenCalledTimes(moves);
+      if (moves) expect(moved).toHaveBeenCalledWith(0, -80); // the two notes were 80 high
+      page.mockRestore();
+      scroll(4400); // at the end again: the next test starts there
+    });
+  });
+
   it('comes back to the place where the reader was after a look at the cards', async () => {
     let top = 0;
     vi.stubGlobal('innerHeight', 600);

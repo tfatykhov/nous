@@ -74,7 +74,8 @@
       {@const seconds = step.seconds + (active ? elapsed : 0)}
       {@const kept = pictures([step])}
       <li class:active class:failed={step.state === 'failed'}>
-        <span>{words(step)}</span>
+        {#each step.notes ?? [] as note}<p class="note" dir="auto">{note}</p>{/each}
+        <span class="label">{words(step)}</span>
         {@render bar(seconds)}
         <span class="time">{duration(seconds)}</span>
         {#if active && step.detail}<span class="detail">{step.detail}</span>{/if}
@@ -90,7 +91,7 @@
       </li>
     {/each}
     {#if !live}
-      <li class="rest"><span>Thinking and writing</span>{@render bar(rest)}<span class="time">{duration(rest)}</span></li>
+      <li class="rest"><span class="label">Thinking and writing</span>{@render bar(rest)}<span class="time">{duration(rest)}</span></li>
     {/if}
   </ol>
 {:else}
@@ -185,13 +186,15 @@
   li + li { border-top: 1px solid var(--border); }
   @container (max-width: 18rem) {
     li { grid-template-columns: minmax(0, 1fr) auto; }
-    li > span:first-child { grid-column: 1 / -1; }
+    .label { grid-column: 1 / -1; }
   }
   .time { text-align: right; font-family: var(--font-numeric); font-stretch: var(--figure-stretch); }
   .failed { color: var(--crit); }
   /* A line of its own, level with the summary beside the still sign: a long label leaves Copy and Details in place. */
   .head .failed { flex: 0 1 100%; padding-left: calc(24px + 0.7rem); font-weight: 400; text-align: left; }
-  .detail, .kept { grid-column: 1 / -1; font-weight: 400; color: var(--muted); }
+  .note { margin: 0; color: var(--text); font-weight: 400; }
+  .note, .detail, .kept { grid-column: 1 / -1; }
+  .detail, .kept { font-weight: 400; color: var(--muted); }
   .now :global(.view) { border-color: var(--muted); }
   .now { display: grid; gap: 0.3rem; width: min(100%, 280px); padding-top: 0.35rem; }
   .kept { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; }

@@ -1,0 +1,54 @@
+{
+  "notes": [
+    "Let me check your calendar.",
+    "Let me check your calendar:",
+    "I'll look up the opening times first.",
+    "I’ll look up the opening times…",
+    "I will search for a quieter hotel",
+    "Now I read the second page.",
+    "Okay, let me take a quick look at the logs...",
+    "Let me check whether the shop is open.",
+    "Let me check the list. Then I'll look at the prices."
+  ],
+  "stay": [
+    "",
+    "The shop is closed today.",
+    "Let me check. The shop is closed today.",
+    "I'll check it again tomorrow.",
+    "I'll check it every morning.",
+    "I'll look at it once you have sent the form.",
+    "I'll check, but the shop is closed.",
+    "Let me check the 3 hotels.",
+    "Let me check this for you?",
+    "Let me check whether it is open, then I'll book it.",
+    "Let me know what you think.",
+    "I'll send the letter now.",
+    "I'll find out why, because the first answer was wrong.",
+    "Let me check https://example.com now.",
+    "Let me check [the page](https://example.com).",
+    "Let me check `notes.txt` first.",
+    "- Let me check the list.",
+    "> Let me check the list.",
+    "Let me check **the list**.",
+    "Let me check the list.\nLet me check the prices.",
+    "Let me check the list. Let me check the prices. Let me check the dates.",
+    "Ich schaue kurz im Kalender nach.",
+    "Let me check the long list of every hotel and hostel and guest house and camp site and cabin and cottage and farm and inn and lodge and motel near the old harbour and the new harbour and the river and the lake"
+  ],
+  "reply": {
+    "whole": [
+      {"type": "text", "text": "I'll look up the opening times first.\n\nLet me check the second source.\n\nBoth sources agree.\n\nThe museum opens at ten on Monday. The walk from the station takes a quarter of an hour, so a train at nine is early enough."}
+    ],
+    "parts": [
+      {"type": "text", "text": "Both sources agree.\n\nThe museum opens at ten on Monday. The walk from the station takes a quarter of an hour, so a train at nine is early enough."}
+    ],
+    "steps": {
+      "seconds": 0,
+      "items": [
+        {"kind": "search", "label": "Searched the web, 2 times", "detail": null, "state": "done", "seconds": 0, "count": 2,
+         "notes": ["I'll look up the opening times first.", "Let me check the second source."]},
+        {"kind": "page", "label": "Read a web page", "detail": null, "state": "done", "seconds": 0, "count": 1}
+      ]
+    }
+  }
+}
