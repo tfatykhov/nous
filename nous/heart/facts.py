@@ -2295,7 +2295,10 @@ class FactManager:
 
         # F023: Admission gate — score candidate before storage
         admission_result: AdmissionResult | None = None
-        if self._admission_controller is not None:
+        # The review of a listed sender's mail keeps every topic: the score would refuse the later ones as too
+        # like the first, and one refusal drops the whole mail. A chat answer (#0) is scored as any report.
+        reviewed_mail = mail_key is not None and not mail_key.endswith("#0")
+        if self._admission_controller is not None and not reviewed_mail:
             # Codex r2: the routed dupe (Gate-1 D2) must NOT feed this
             # candidate's novelty term — it is definitionally near-identical
             # (that's why it hit the >= fact_native_cosine_threshold dedup

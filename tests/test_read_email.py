@@ -1061,6 +1061,29 @@ async def test_fifth_entry_rolls_back_all_then_retries(review, db, failure):
 
 
 @pytest.mark.postgres_only
+async def test_the_usefulness_score_refuses_no_topic_of_a_reviewed_mail(review, db):
+    from nous.heart.admission import AdmissionConfig, AdmissionController
+    from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactInput, FactRejected
+    from nous.integrations.mail_privacy import account_key, mail_source
+
+    b = review
+    heart = b.beat._heart
+    heart.facts._admission_controller = AdmissionController(
+        AdmissionConfig(threshold=1.1, utility_llm_enabled=False, shadow_mode=False)
+    )
+    answer = FactInput(
+        content="An email about a violet kettle says that delivery is on Friday.",
+        category="concept",
+        source=OUTSIDE_REPORT_SOURCE,
+        tags=["email", mail_source(account_key(b.settings), "inbox", MID, 0)],
+    )
+    assert isinstance(await heart.learn(answer), FactRejected)
+    review_answer(b, memories=[entry for _, entry in TOPICS])
+    await b.restart().run()
+    assert len(await saved_mail(db, b)) == len(TOPICS) and b.server.seen == {"7"}
+
+
+@pytest.mark.postgres_only
 async def test_equal_entries_limits_and_screening(review, db):
     b = review
     entry = "Evening class starts on Friday. Verification code 458231. " + "details " * 80
