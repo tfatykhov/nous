@@ -9,6 +9,8 @@ STATIC array (``DataTable.columns``) is closed by its own item schema.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -222,6 +224,78 @@ def test_compose_surface_tool_offers_the_report_archetype_and_records_shape() ->
     assert "report" in arch["enum"] and "report (" in arch["description"]
     params = _COMPOSE_SURFACE_SCHEMA["properties"]["data_sources"]["items"]["properties"]["params"]
     assert "TOP-LEVEL" in params["description"] and "embed a `trend` series" in params["description"]
+
+
+# ---------------------------------------------------------------------------
+# F128: the usual-range strip of a DataTable column. The numbers are the ones
+# the web and the Android app draw.
+# ---------------------------------------------------------------------------
+
+_STRIPS = json.loads((Path(__file__).parent / "fixtures/a2ui/range-strip.json").read_text(encoding="utf-8"))
+_GOOD_ROW = {"label": "Reading", "usual": "40 to 65 ms", **_STRIPS["strips"][0]["row"]}
+
+
+def _strip_errors(rows: list[dict], *columns: dict) -> list[str]:
+    """What the composer, and Nous's own publishing script, say of a table with these rows."""
+    cols = [{"key": "label", "label": "Reading"}, *columns]
+    if not columns:
+        cols.append({"key": "usual", "label": "Usual range", "secondary": True, "range": _STRIPS["field"]})
+    parsed = {
+        "components": [
+            {"id": "root", "component": "Column", "children": ["header", "night", "footer"]},
+            {"id": "header", "component": "AppHeader", "title": "Night", "composedAt": {"path": "/meta/composedAt"}},
+            {"id": "night", "component": "Section", "title": "Latest night", "child": "t", "provenance": "source"},
+            {"id": "t", "component": "DataTable", "columns": cols, "rows": {"path": "/night"}},
+            {"id": "footer", "component": "AppFooter"},
+        ],
+    }
+    return _composer()._validate(parsed, {"night": rows})
+
+
+@pytest.mark.parametrize("case", _STRIPS["strips"], ids=lambda c: c["name"])
+def test_a_strip_that_can_be_drawn_is_accepted(case: dict) -> None:
+    assert _strip_errors([{**_GOOD_ROW, **case["row"]}]) == []
+
+
+@pytest.mark.parametrize("case", _STRIPS["no_strip"], ids=lambda c: c["name"])
+def test_only_a_row_without_numbers_may_have_no_strip(case: dict) -> None:
+    row = {"label": "Reading", "usual": "40 to 65 ms", **case["row"]}
+    errors = _strip_errors([_GOOD_ROW, row])
+    if case["row"].get("band") is None:
+        assert errors == []
+    else:
+        assert len(errors) == 1 and errors[0].startswith("DataTable 't' row 1 of /night: 'band' ")
+
+
+def test_a_number_that_is_not_finite_makes_no_strip() -> None:
+    for bad in (float("nan"), float("inf"), 10**400):
+        [error] = _strip_errors([{**_GOOD_ROW, "band": {"value": bad, "low": 1}}])
+        assert "value must be a finite number" in error
+
+
+def test_the_range_field_must_be_in_a_row_and_null_counts() -> None:
+    bare = {"label": "Reading", "usual": "40 to 65 ms"}
+    [error] = _strip_errors([bare])
+    assert "range 'band' is absent from every row of /night" in error
+    assert _strip_errors([{**bare, "band": None}]) == []
+
+
+@pytest.mark.parametrize(
+    ("columns", "words"),
+    [
+        ([{"range": "band"}, {"range": "other"}], "2 columns with a range"),
+        ([{"range": "band", "align": "end"}], "a range and align end"),
+        ([{"range": "label"}], "also the key of a column"),
+        ([{"range": " "}], "range must be a non-empty string"),
+        ([{"range": 5}], "range must be a non-empty string"),
+        ([{"range": ["band"]}], "range must be a non-empty string"),
+        ([{"range": "band", "colour": "red"}], "colour"),
+    ],
+)
+def test_a_range_column_keeps_its_rules(columns: list[dict], words: str) -> None:
+    row = {**_GOOD_ROW, "k0": "a", "k1": "b", "other": None}
+    errors = _strip_errors([row], *({"key": f"k{i}", "label": "K", **c} for i, c in enumerate(columns)))
+    assert any(words in e for e in errors), errors
 
 
 # ---------------------------------------------------------------------------
