@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import signal
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +20,8 @@ _KILL_WAIT_SECONDS = 5.0
 # The only variables a command the agent runs (bash, a DAG completion check, a run guard) inherits. The process holds
 # every API key and the app's database login, which owns the memory and settings tables. GITHUB_TOKEN stays: gh and
 # git authenticate through it, and runner.sh hands it to Claude Code jobs (which read their own login from a file),
-# as it does CSTP_TOKEN and CSTP_MCP_URL, the decisions server's login and address for the jobs' forge plugin. A
-# command still runs as this process's user, so this keeps secrets out of what it inherits, not out of its reach.
+# as it does CSTP_TOKEN and CSTP_MCP_URL, the decisions server's login and address for the jobs' forge plugin.
+# The user a command runs as is NOUS_COMMAND_USER (command_start).
 AGENT_COMMAND_ENV = frozenset(
     {
         "PATH",
@@ -77,6 +78,27 @@ def agent_command_env() -> dict[str, str]:
             PGPASSWORD=reader_password,
         )
     return env
+
+
+def command_start(env: dict[str, str]) -> dict[str, Any]:
+    """The arguments that start a command the agent runs, with ``env``, as the user NOUS_COMMAND_USER names: that
+    user's ids and home, no other groups, and files its group may write (the workspace is shared by group). Empty:
+    this process's own user. An unknown user, or a process that may not change its user, is an error at the start
+    of the command, never a start as another user."""
+    name = os.environ.get("NOUS_COMMAND_USER", "").strip()
+    if not name:
+        return {"env": env}
+    import pwd  # POSIX only
+
+    user = pwd.getpwnam(name)
+    env = {k: v for k, v in env.items() if k != "HF_HOME"}  # this process's own cache folder
+    return {
+        "env": {**env, "HOME": user.pw_dir, "USER": name, "LOGNAME": name},
+        "user": user.pw_uid,
+        "group": user.pw_gid,
+        "extra_groups": [],
+        "umask": 0o002,
+    }
 
 
 def text_overlap(a: str, b: str) -> float:

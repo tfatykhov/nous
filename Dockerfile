@@ -107,8 +107,15 @@ RUN groupadd --gid 1000 claude-runner \
     && chmod 3775 /tmp/nous-workspace \
     && install -d -m 0755 -o root -g root /tmp/nous-workspace/attachments /tmp/nous-workspace/goals \
         /tmp/nous-workspace/browser-task \
-    && chmod -R a+rX "$(npm root -g)" \
-    && echo "claude-runner ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+    && chmod -R a+rX "$(npm root -g)"
+
+# The agent's commands run as nous-shell when NOUS_COMMAND_USER names it (nous/utils.py, command_start). It may start
+# the job runner as claude-runner, with the environment of the command that starts it, as a start by root does.
+RUN printf '%s\n' 'Defaults:nous-shell !env_reset' \
+      'nous-shell ALL=(claude-runner) NOPASSWD: /tmp/nous-workspace/claude-jobs/runner.sh' \
+      > /etc/sudoers.d/nous-shell \
+    && chmod 0440 /etc/sudoers.d/nous-shell \
+    && visudo -cq
 
 # browser_task (F100) runs Chromium as nous-browser: a system user with no sudo, no login shell and no
 # groups beyond its own, so a renderer exploit does not get root in the container that holds the

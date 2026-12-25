@@ -36,7 +36,7 @@ from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
 from nous.observability.model_calls import CallContext, context_kwargs
 from nous.team_task import PathRefused, WriteFolder, check_room, file_in_folders
-from nous.utils import agent_command_env, kill_process_group
+from nous.utils import agent_command_env, command_start, kill_process_group
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +258,9 @@ async def bash_tool(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(workspace),
-            env=_lineage_env(_lineage_build, "" if _lineage_runner else _gh_repo) if _lineage else agent_command_env(),
+            **command_start(
+                _lineage_env(_lineage_build, "" if _lineage_runner else _gh_repo) if _lineage else agent_command_env()
+            ),
             # Own process group, so a timeout or a cancelled turn can stop the
             # whole command (``a; b``, pipelines), not only the /bin/sh parent.
             start_new_session=True,

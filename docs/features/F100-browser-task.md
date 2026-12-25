@@ -164,7 +164,7 @@ result does not mention them, and `read_file` refuses them like the screenshots.
    Chromium does not: when Nous runs as root, Playwright launches `nous/browser/chromium-as-user.sh` as the
    browser executable. The wrapper chowns the fresh profile directory to `nous-browser` (a system user the
    Dockerfile creates: no sudo, no login shell, no groups but its own; the existing `claude-runner` user has
-   passwordless sudo, so it would not help) and `exec`s `setpriv --reuid=nous-browser --regid=nous-browser
+   Claude Code's login, so it would not help) and `exec`s `setpriv --reuid=nous-browser --regid=nous-browser
    --clear-groups --reset-env --no-new-privs` into the same headless shell Playwright would run. `exec` keeps
    the pid (so Playwright's process-group kill still works) and the CDP pipe on fds 3 and 4.
    `--reset-env` leaves Chromium only `HOME`, `PATH`, `SHELL`, `USER` and `LOGNAME`, never the agent's

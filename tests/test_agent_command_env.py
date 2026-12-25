@@ -4,10 +4,11 @@ API key (nous.utils.agent_command_env)."""
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
-from nous.utils import AGENT_COMMAND_ENV, agent_command_env
+from nous.utils import AGENT_COMMAND_ENV, agent_command_env, command_start
 
 _SECRETS = {
     "DB_PASSWORD": "app-db-password",
@@ -79,3 +80,42 @@ async def test_the_agents_bash_sees_no_app_login_or_api_key(env, tmp_path):
     text = out["content"][0]["text"]
     assert "[absent] [absent] [absent] [absent] [nous_reader] [gh-token]" in text
 
+
+def test_without_a_command_user_a_command_keeps_the_process_user(monkeypatch):
+    monkeypatch.setenv("NOUS_COMMAND_USER", " ")
+    env = {"HOME": "/root", "HF_HOME": "/root/cache"}
+    assert command_start(env) == {"env": env}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX users")
+def test_a_command_user_gets_its_own_ids_and_home(monkeypatch):
+    import pwd
+
+    user = pwd.getpwall()[-1]
+    monkeypatch.setenv("NOUS_COMMAND_USER", user.pw_name)
+    assert command_start({"HOME": "/root", "HF_HOME": "/root/cache", "GITHUB_TOKEN": "t"}) == {
+        "env": {"HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name, "GITHUB_TOKEN": "t"},
+        "user": user.pw_uid,
+        "group": user.pw_gid,
+        "extra_groups": [],
+        "umask": 0o002,
+    }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX users")
+async def test_an_unknown_command_user_starts_nothing(monkeypatch, tmp_path):
+    from nous.api.builtin_tools import bash_tool
+
+    monkeypatch.setenv("NOUS_COMMAND_USER", "no-such-user")
+    out = await bash_tool("touch made", _workspace_dir=str(tmp_path))
+    assert "no-such-user" in out["content"][0]["text"] and not (tmp_path / "made").exists()
+
+
+def test_every_async_command_start_uses_the_command_user():
+    root = Path(__file__).resolve().parents[1] / "nous"
+    starts, users = 0, 0
+    for path in root.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        starts += text.count("await asyncio.create_subprocess_")
+        users += text.count("**command_start(")
+    assert starts == users > 0
