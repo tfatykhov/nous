@@ -20,7 +20,7 @@ from nous.api.execution_context import ExecutionContext
 from nous.api.owner_chat import _clean
 from nous.brain import continuation, intentions
 from nous.heart.owner_updates import FILES_KEY
-from nous.storage.models import ChatMessage, GoalSession, Intention, OwnerUpdate, Subtask
+from nous.storage.models import ChatMessage, ExecutionDAG, GoalSession, Intention, OwnerUpdate, Subtask
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,13 @@ class BackgroundFiles:
                     root = await self._owners_root(s, ctx.root_intention_id)
                     if root is None:
                         return
+                    if ctx.dag_id:  # each retry of a workflow has a result of its own
+                        generation = await s.scalar(
+                            select(ExecutionDAG.delivery_generation).where(
+                                ExecutionDAG.agent_id == self._agent, ExecutionDAG.id == ctx.dag_id
+                            )
+                        )
+                        run = f"{run}:g{generation or 0}"
                     has_result = await self._has_result(s, ctx)
                 file = await asyncio.to_thread(
                     files.prepare, None, _clean(name), data, _clean(caption) if caption else None

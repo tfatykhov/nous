@@ -492,7 +492,12 @@ class ChatFiles:
             if rows and not present and not previews:
                 logger.warning("Skipping chat file cleanup because the storage directory is empty but records exist")
                 return
-            rows.sort(key=lambda row: row.origin != "background")  # when space is short, files of the chat go last
+
+            def expired(row: Any) -> bool:
+                return row.created_at < (yesterday if row.message_id is None else before)
+
+            # Expired files go anyway. When space is still short, files of the chat go last.
+            rows.sort(key=lambda row: (not expired(row), row.origin != "background"))
             total = sum(row.size + previews.get(row.id, 0) for row in rows if row.id in present)
             removed = []
             for row in rows:
@@ -501,7 +506,7 @@ class ChatFiles:
                 if row.id not in present:
                     if row.created_at < yesterday:
                         removed.append(row.id)
-                elif row.created_at < (yesterday if row.message_id is None else before) or total > self.max_bytes:
+                elif expired(row) or total > self.max_bytes:
                     removed.append(row.id)
                     total -= row.size + previews.get(row.id, 0)
             if removed:

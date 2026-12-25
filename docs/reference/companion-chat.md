@@ -589,7 +589,7 @@ Without the option each file is a line of text such as `Picture: beds.png`, so o
   log gets the error class only.
 
 The copies of a run hang on one hidden row of `heart.chat_messages` (role `result`, origin `background`, status
-`deleted`, `client_key` `files:<run>`). The chat, its history and the model never read it.
+`deleted`, `client_key` `files:<run>`, for a workflow one per retry). The chat, its history and the model never read it.
 
 ### Reading updates on the web
 

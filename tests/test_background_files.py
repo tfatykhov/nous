@@ -24,7 +24,7 @@ from nous.api.tools import ToolDispatcher
 from nous.goals.store import GoalStore
 from nous.heart.chat_transcript import ChatTranscript
 from nous.heart.owner_updates import OwnerUpdates
-from nous.storage.models import ChatFile, ChatMessage, GoalSession, Intention, OwnerUpdate, Subtask
+from nous.storage.models import ChatFile, ChatMessage, ExecutionDAG, GoalSession, Intention, OwnerUpdate, Subtask
 
 pytestmark = pytest.mark.postgres_only
 SHARED = json.loads((Path(__file__).parent / "fixtures/chat/updates.json").read_text(encoding="utf-8"))["files"]
@@ -171,7 +171,7 @@ async def test_a_workflow_shows_it_with_its_result_unless_that_goes_elsewhere(wo
     w.settings.dag_delivery_telegram_enabled = telegram
     dag = uuid.uuid4()
     work = intention(w, session=w.session, kind="dag", source=dag, wake=wake)
-    await add(w, work)
+    await add(w, ExecutionDAG(id=dag, agent_id=w.agent, name="Week", status="running", delivery_generation=2), work)
     await send(w, ExecutionContext(kind="dag_node", session_id="s", dag_id=dag, root_intention_id=work.id))
     rows = await table(w, OwnerUpdate)
     assert [r.source for r in rows] == (["Workflow"] if own else [])
@@ -186,9 +186,18 @@ async def test_a_workflow_shows_it_with_its_result_unless_that_goes_elsewhere(wo
                 title="Week",
                 body="Done.",
             ),
+            OwnerUpdate(
+                agent_id=w.agent,
+                kind="warning",
+                source="Workflow",
+                source_key=f"dag:{dag}:g1",
+                title="Week",
+                body="Stopped.",
+            ),
         )
-        (row,) = await table(w, OwnerUpdate)
-        assert (await detail(w, row.id))["parts"][1]["name"] == "beds.png"
+        rows = {row.kind: row.id for row in await table(w, OwnerUpdate)}
+        assert (await detail(w, rows["report"]))["parts"][1]["name"] == "beds.png"
+        assert len((await detail(w, rows["warning"]))["parts"]) == 1  # the outcome before the retry
 
 
 async def test_only_work_that_is_certainly_the_owners_keeps_a_copy(world):
@@ -368,6 +377,14 @@ async def test_the_sweep_keeps_a_copy_a_year_and_gives_up_copies_before_chat_fil
     await w.chat.sweep()
     assert [f.name for f in await table(w, ChatFile)] == ["chat.png"]
     assert not [m for m in await table(w, ChatMessage) if m.client_key and m.client_key.startswith("files:")][1:]
+    # What has expired makes room first: a fresh copy that then fits stays.
+    async with w.db.session() as s:
+        (await s.get(ChatFile, old.id)).created_at = now - timedelta(days=366)
+        await s.commit()
+    await send(w, await task(w, notify=False), "new.png")
+    w.chat.files.max_bytes = len(picture())
+    await w.chat.sweep()
+    assert [f.name for f in await table(w, ChatFile)] == ["new.png"]
 
 
 @pytest.mark.parametrize("which", ["result", "own"])

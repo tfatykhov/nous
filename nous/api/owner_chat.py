@@ -1140,8 +1140,10 @@ def _update_parts(body: str) -> list[dict[str, Any]]:
 def _files_key(source_key: str) -> str | None:
     """The ``client_key`` of the message that holds the files of the run behind an update (background_files.py)."""
     kind, _, rest = source_key.partition(":")
-    if kind in ("subtask", "dag"):  # subtask:<id>:<status>, dag:<id>:g<generation>
+    if kind == "subtask":  # subtask:<id>:<status>
         return f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"
+    if kind == "dag":  # dag:<id>:g<generation>
+        return FILES_KEY + source_key
     return source_key if source_key.startswith(FILES_KEY) else None
 
 
