@@ -1771,6 +1771,34 @@ async def test_a_note_stays_in_the_reply_when(env, script):
     assert page["parts"][0]["text"] == saved.parts[0]["text"]
 
 
+@pytest.mark.parametrize(
+    ("tools", "moves"),
+    [
+        (["web_search", "web_fetch"], True),
+        (["web_search", "send_email"], False),
+        (["send_email", "web_search"], False),
+    ],
+)
+@pytest.mark.parametrize("later", [[], ["send_email"]], ids=["", "and a sending one in the next answer"])
+async def test_a_note_before_tools_that_start_together_moves_only_when_all_are_harmless(env, tools, moves, later):
+    async def run(sid, text):
+        yield ev("text_delta", "Let me check.")
+        for answer in (tools, later):
+            for tool in answer:
+                yield ev("tool_start", tool=tool)
+            for tool in answer:
+                yield ev("tool_run", tool=tool)
+                yield StreamEvent(type="tool_end", tool_name=tool, tool_input={"x": "y"})
+        yield ev("text_delta", ANSWER)
+        yield ev("done")
+
+    env.runner.script = run
+    await env.chat.send("go", None)
+    await settled(env)
+    page = (await env.chat.page(notes=True))["messages"][-1]
+    assert page["parts"][0]["text"] == (ANSWER if moves else "Let me check.\n\n" + ANSWER)
+
+
 async def test_the_place_of_a_note_is_that_in_the_saved_text(env):
     saved = await noted(
         env, "One\x00 \ud83d", "\ude00.", ("web_search", {}, False), " Let me check.\n", ("web_search", {}, False),

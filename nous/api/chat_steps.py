@@ -79,7 +79,7 @@ class Note:
     part: int
     start: int
     end: int
-    harmless: bool = False  # known when the tool has ended
+    harmless: bool | None = None  # known when a tool has ended: whether all that have were
 
 
 @dataclass

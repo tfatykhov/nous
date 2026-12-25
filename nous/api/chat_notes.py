@@ -20,7 +20,7 @@ _SENTENCE = re.compile(
     re.IGNORECASE,
 )
 # These begin a second thing Nous will do: "check the price and order it".
-_ALSO = {"and", "or", "to"}
+_ALSO = {"and", "or", "plus", "to", "by", "off"}
 # Any of these can carry a fact, a condition or a promise for later, which must not leave the reply.
 _SAYS_MORE = _ALSO | frozenset(
     "i i'll you we it's that's but because since although though however as so then not never no nothing without don't "

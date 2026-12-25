@@ -657,12 +657,10 @@ class OwnerChat:
         text_ends = event.type == "tool_start" and not turn.new_paragraph
         reason = _clean(event.reason) if event.type == "tool_run" and event.reason else None
         progress = turn.steps.take(event, reason)
-        if event.type == "tool_end" and turn.note:  # the first tool after the words is the one they are about
+        if event.type == "tool_end" and turn.note:  # the words can be about any tool of the same model answer
             # A failed call comes without its input, so what it would have done is not known.
-            turn.note.harmless = (
-                not event.is_error and classify_side_effect(event.tool_name, event.tool_input) == "none"
-            )
-            turn.note = None
+            harmless = not event.is_error and classify_side_effect(event.tool_name, event.tool_input) == "none"
+            turn.note.harmless = harmless and turn.note.harmless is not False
         changed = True
         if event.type in ("text_delta", "text"):  # "text" is a censor's refusal
             turn.write(event.text)
@@ -670,6 +668,8 @@ class OwnerChat:
         elif event.type == "tool_start":
             turn.activity, turn.tool, turn.new_paragraph = "tool", activity_name(event.tool_name), True
             step = turn.steps.running
+            if turn.note and turn.note.harmless is not None:
+                turn.note = None  # all starts of an answer come before its first end, so this is the next answer
             if turn.paragraph and step and step.kind != "think":
                 part, start = turn.paragraph
                 turn.note = Note(part, start, len(turn.parts[part]["text"]))
