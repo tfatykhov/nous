@@ -139,37 +139,39 @@ class Sounds(
         voice = mine
     }
 
-    /** Plays what Nous sends, piece by piece, each asked for once the one before it is heard. Returns what is left for the voice of this device: nothing after the last piece, null when that cannot be known. */
+    /** Plays what Nous sends, piece by piece. While one is heard, the next three are asked for: a long one can take longer to make than a short one before it lasts. Returns what is left for the voice of this device: nothing after the last piece, null when that cannot be known. */
     private suspend fun fromNous(reply: Long, texts: List<String>, begunEarly: Boolean): List<String>? = coroutineScope {
         var running = begunEarly
         fun piece(n: Int) = async {
-            suspend fun ask() = withTimeoutOrNull(if (running) 45_000 else 15_000) { try { http.speech(reply, n) } catch (_: IOException) { null } }
+            suspend fun ask() = withTimeoutOrNull(if (running || n > 0) 45_000 else 15_000) { try { http.speech(reply, n) } catch (_: IOException) { null } }
             var came = ask()
-            while (came != null && came.sound == null && came.more) { delay(1_000); came = ask() }   // Nous has not written it yet
-            came?.refusal?.let { heard(it); ensureActive() }
+            while (came != null && came.sound == null && came.running) { delay(1_000); came = ask() }   // Nous has not written it yet
             came
         }
         var at = 0
         var why: String? = null   // empty: nothing to say
         var written: Deferred<SpokenPieces?>? = null
         try {
-            var next = if (chosen?.usable == true) piece(0) else null
-            while (next != null) {
-                val came = next?.await() ?: break
-                if (came.refusal != null) {
+            val ahead = ArrayDeque<Deferred<Speech?>>()
+            if (chosen?.usable == true) ahead += piece(0)
+            while (true) {
+                val came = ahead.removeFirstOrNull()?.await() ?: break
+                if (came.refusal != null) {   // it counts only now that it is its turn
+                    heard(came.refusal)
+                    ensureActive()
                     why = NoSpeech(came.refusal).let { if (it.device) "" else it.why }
                     break
                 }
                 running = came.running
-                next = null
                 val played = play(came.sound ?: return@coroutineScope emptyList()) {
-                    if (came.more) next = piece(at + 1)
-                    if (came.more && !running && written == null) written = async { words(reply) }   // now, because a lost connection is the likeliest reason to need them
+                    while (ahead.size < 3 && (running || at + 1 + ahead.size < came.pieces)) ahead += piece(at + 1 + ahead.size)
+                    if (ahead.isNotEmpty() && !running && written == null) written = async { words(reply) }   // now, because a lost connection is the likeliest reason to need them
                 }
-                if (!played) { next?.cancel(); break }   // it costs money and would not be heard
+                if (!played) break
                 at++
-                if (next == null) return@coroutineScope emptyList()
+                if (!running && at >= came.pieces) return@coroutineScope emptyList()
             }
+            ahead.forEach { it.cancel() }   // they cost money and would not be heard
             val said = why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped."
             val all = withTimeoutOrNull(5_000) { written?.await() }?.words ?: if (begunEarly) finished(reply) { unread = reply to "$said The device voice reads on when the reply is finished.".trim() } else null
             val rest = all?.drop(at)?.takeIf { at > 0 || begunEarly || it.isNotEmpty() } ?: if (begunEarly) spoken(reply) else texts

@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -54,8 +55,9 @@ class OkHttpTransport(
     private val call = plain.newBuilder().readTimeout(200, TimeUnit.SECONDS).build()
     private val news = plain.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
     private val stream = plain.newBuilder().readTimeout(45, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build()
-    /** Each piece of speech has a connection of its own: one that the server has closed meanwhile would lose it, as nothing is asked for twice. */
-    private val speech = call.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+    /** Each piece of speech has a connection of its own: one that the server has closed meanwhile would lose it, as nothing is asked for twice.
+     * And a queue of its own, so that several at once hold up nothing else. */
+    private val speech = call.newBuilder().dispatcher(Dispatcher()).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
     /** The server looks into the whole file before it answers. */
     private val uploads = plain.newBuilder().readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build()
     @Volatile private var activeStream: Call? = null
@@ -109,9 +111,9 @@ class OkHttpTransport(
         return speech.newCall(Request.Builder().url(url("/conversation/voice")).post(body).build()).await { res ->
             val pieces = res.header("X-Voice-Pieces")?.toIntOrNull()
             when {
-                res.code == 200 && pieces != null -> res.use { Speech(it.body.bytes(), more = pieces < 0 || piece + 1 < pieces, running = pieces < 0) }
-                res.code == 202 || res.code == 204 -> res.use { Speech(null, more = it.code == 202, running = it.code == 202) }
-                else -> Speech(null, refusal = res.toCore())
+                res.code == 200 && pieces != null -> res.use { Speech(it.body.bytes(), pieces) }
+                res.code == 202 || res.code == 204 -> res.use { Speech(null, if (it.code == 202) -1 else 0) }
+                else -> Speech(null, 0, res.toCore())
             }
         }
     }
@@ -187,7 +189,9 @@ class OkHttpTransport(
 }
 
 /**
- * The [sound] of one piece and whether [more] can follow, or the [refusal] in its place. With neither, there is no such piece: not yet when
- * [more] can follow, or never. [running]: Nous still writes the reply.
+ * The [sound] of one piece, or the [refusal] in its place. With neither, there is no such piece: not yet while Nous writes the reply, or never.
+ * [pieces]: how many the reply has; below zero while Nous still writes it.
  */
-class Speech(val sound: ByteArray?, val more: Boolean = false, val running: Boolean = false, val refusal: Http.Response? = null)
+class Speech(val sound: ByteArray?, val pieces: Int, val refusal: Http.Response? = null) {
+    val running get() = pieces < 0
+}

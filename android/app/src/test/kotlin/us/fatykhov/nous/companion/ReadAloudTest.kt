@@ -13,6 +13,7 @@ import androidx.test.core.app.ApplicationProvider
 import java.net.InetAddress
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -193,19 +194,47 @@ class ReadAloudTest {
     }
     private val byDevice get() = if (ShadowTextToSpeech.getLastTextToSpeechInstance() == null) emptyList() else engine.spokenTextList
 
-    @Test fun a_chosen_voice_reads_the_pieces_in_order_and_asks_for_one_ahead() {
+    @Test fun a_chosen_voice_reads_the_pieces_in_order() {
         chosen()
         assertEquals("Vera", sounds.chosen?.name)
         begin()
-        until("the first plays") { players == 1 && posts.size == 2 }
-        assertEquals("not a third before the second plays", listOf(0, 1), posts)
+        until("the first is asked for") { posts.isNotEmpty() }; assertEquals("the others only once it plays", listOf(0), posts)
+        until("the first plays") { players == 1 && posts.size == 3 }
         assertEquals("the press did not ask again which voice", 1, asked.count { it == "GET /conversation/voice" })
         until("the second plays", 100) { players == 2 }
-        until("the third is asked for") { posts.size == 3 }
         assertEquals(1L, sounds.reading)
         until("all was read", 100) { sounds.reading == null }
-        assertEquals(listOf(0, 1, 2), posts); assertEquals(3, players); assertNull(sounds.unread)
+        assertEquals(listOf(0, 1, 2), posts.sorted()); assertEquals(3, players); assertNull(sounds.unread)
         assertNull("the device said nothing", ShadowTextToSpeech.getLastTextToSpeechInstance())
+    }
+
+    /** Holds back the piece [nth] until it is let go. */
+    private fun held(nth: Int, rest: (Int) -> MockResponse) = CountDownLatch(1).also { go -> piece = { if (it == nth) go.await(20, java.util.concurrent.TimeUnit.SECONDS); rest(it) } }
+
+    @Test fun a_slow_piece_after_a_short_one_is_there_in_time() {
+        chosen()
+        ShadowMediaPlayer.setMediaInfoProvider { players++; ShadowMediaPlayer.MediaInfo(if (players == 2) 100 else 5_000, 0) }
+        val slow = held(2) { some(9) }
+        begin(); until("three more are asked for") { posts.size == 4 }
+        Thread.sleep(200); main.idle()
+        assertEquals("three and no more", listOf(0, 1, 2, 3), posts.sorted()); assertEquals("the slow one is made while the first is heard", 1, players)
+        slow.countDown(); Thread.sleep(300)
+        main.idleFor(java.time.Duration.ofMillis(5_000)); assertEquals(2, players)
+        main.idleFor(java.time.Duration.ofMillis(100)); assertEquals("without a gap", 3, players)
+        until("two more are asked for") { posts.size == 6 }; assertEquals(listOf(0, 1, 2, 3, 4, 5), posts.sorted())
+        sounds.hush()
+    }
+
+    @Test fun pieces_are_heard_in_order_and_a_refusal_counts_only_at_its_turn() {
+        chosen()
+        written = answer(200, """{"pieces":["One.","Two.","Three.","Four."]}""")
+        val second = held(1) { if (it == 2) refusal(429, "VOICE_LIMIT") else some(4) }
+        begin(); until("three more are asked for") { posts.size == 4 }
+        Thread.sleep(200); main.idleFor(java.time.Duration.ofSeconds(3))
+        assertEquals("the fourth is there, and waits for the second", 1, players); assertNull(sounds.unread); assertEquals(1L, sounds.reading)
+        second.countDown(); until("the second plays") { players == 2 }; assertNull(sounds.unread)
+        until("the device goes on", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
+        speaks(); assertEquals(listOf("Three.", "Four."), byDevice); assertEquals(2, players)
     }
 
     @Test fun what_does_not_come_is_read_by_the_device_from_there_with_one_sentence() {
@@ -232,7 +261,7 @@ class ReadAloudTest {
             begin(); until("the device reads", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() !== before }
             speaks()
             assertEquals(listOf("Saturday", "The market is open."), byDevice); assertEquals(1L to (if (nth == 0) "Deepgram is unavailable." else "Deepgram stopped.") + " Using the device voice.", sounds.unread)
-            assertEquals("no piece is paid for twice", (0..nth).toList(), posts)
+            assertEquals("no piece is paid for twice", (0..nth).toList(), posts.sorted())
             main.idle()
         }
     }
@@ -250,9 +279,9 @@ class ReadAloudTest {
         ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(1_000, 0).apply { scheduleErrorAtOffset(500, 1, 0) } }
         piece = { if (it == 0) some(-1) else answer(202, "") }
         written = answer(200, """{"pieces":["One."],"running":true}""")
-        beginEarly(); until("the next one is asked for") { posts.size == 2 }
+        beginEarly(); until("the next ones are asked for") { posts.size == 4 }
         until("it waits for the rest", 100) { asked.count { it.endsWith("/pieces") } >= 5 }
-        assertEquals("not again", listOf(0, 1), posts)
+        assertEquals("not again", listOf(0, 1, 2, 3), posts.sorted())
     }
 
     @Test fun the_device_reads_without_a_word_where_its_voice_is_the_choice() {
@@ -278,11 +307,11 @@ class ReadAloudTest {
         val call = { audio.lastAudioFocusRequest.heardBy.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS) }
         for (end in listOf({ sounds.hush() }, call)) {
             asked.clear(); players = 0
-            begin(); until("it plays") { players == 1 && posts.size == 2 }
+            begin(); until("it plays") { players == 1 && posts.size == 3 }
             end()
             main.idleFor(java.time.Duration.ofSeconds(30)); Thread.sleep(100); main.idle()
             assertNull(sounds.reading); assertNull(sounds.unread)
-            assertEquals(listOf(0, 1), posts); assertEquals(1, players)
+            assertEquals(listOf(0, 1, 2), posts.sorted()); assertEquals(1, players)
             assertNull("the device does not take over", ShadowTextToSpeech.getLastTextToSpeechInstance())
         }
     }
@@ -294,10 +323,10 @@ class ReadAloudTest {
 
     @Test fun a_reply_that_is_still_written_is_read_as_it_comes_to_its_end() {
         chosen()
-        val answers = ArrayDeque(listOf(some(-1), some(-1), answer(202, ""), answer(202, ""), some(-1), answer(204, "")))
-        piece = { answers.removeFirst() }
+        val third = ArrayDeque(listOf(answer(202, ""), answer(202, ""), some(-1)))
+        piece = { if (it < 2) some(-1) else if (it == 2) third.removeFirst() else if (it == 3) answer(204, "") else refusal(400, "BAD_VOICE_REQUEST") }
         beginEarly(); until("it was read", 100) { sounds.reading == null }
-        assertEquals("what is not written yet is asked for again", listOf(0, 1, 2, 2, 2, 3), posts)
+        assertEquals("what is not written yet is asked for again", listOf(0, 1, 2, 2, 2, 3, 4, 5), posts.sorted())
         assertEquals(3, players); assertNull(sounds.unread); assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
     }
 
@@ -314,7 +343,7 @@ class ReadAloudTest {
         piece = { if (it < 3) some(-1) else answer(502, "") }
         written = written.newBuilder().headersDelay(200, java.util.concurrent.TimeUnit.MILLISECONDS).build()
         beginEarly(); until("it is finished", 100) { assertNull("not for a moment", sounds.unread); sounds.reading == null }
-        assertEquals(listOf(0, 1, 2, 3), posts); assertEquals(3, players)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), posts.sorted()); assertEquals(3, players)
         assertNull(sounds.unread); assertNull("not read again", ShadowTextToSpeech.getLastTextToSpeechInstance())
     }
 
