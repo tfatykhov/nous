@@ -334,6 +334,6 @@ class OpenScreensTest {
         rule.runOnIdle { route = Route.Settings }
         rule.onNodeWithText("Live").assertExists()
         rule.runOnIdle { graph.store.connection = Connection.ERROR }
-        rule.onNodeWithText("Not connected").assertExists()
+        rule.onNodeWithText("Offline").assertExists()
     }
 }
