@@ -328,3 +328,28 @@ async def test_script_diagnostics_do_not_go_to_the_application_log(capfd):
     answer = await _tools()["run_python"]("import sys\nprint('ok')\nsys.stderr.write('script-only')")
     assert _text(answer) == "ok\n"
     assert "script-only" not in capfd.readouterr().err
+
+
+async def test_script_modules_get_only_this_runs_functions():
+    code = """
+import nous_tools
+names = {name for name in vars(nous_tools) if not name.startswith('_')}
+assert all(getattr(nous_tools, name) is globals()[name] for name in names)
+result = sorted(names)
+"""
+    tools = _tools()
+    result = await tools["run_python"](code)
+    assert _text(result) == str(sorted(["recall_deep", "recall_recent", "list_tasks", "learn_fact", "publish_app"]))
+    for writes in (False, True):
+        source = await tools["run_script_structured"](code, allow_writes=writes)
+        assert source["ok"] and "publish_app" not in source["result"]
+        forged = await tools["run_script_structured"](
+            "result = list_tasks.func('publish_app', {})", allow_writes=writes
+        )
+        assert not forged["ok"] and "KeyError" in forged["error"]
+
+
+async def test_publish_requires_a_turn_and_plain_bounded_json():
+    for value, issue in (("{}", "unavailable"), ("{'x': object()}", "JSON"), ("{'x':'a'*262144}", "256 KiB")):
+        answer = await _tools()["run_python"](f"result = publish_app({value})")
+        assert "'published': False" in _text(answer) and issue in _text(answer)

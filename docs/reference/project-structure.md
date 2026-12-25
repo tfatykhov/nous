@@ -275,7 +275,7 @@ nous/
 │       ├── preamble.py         # CLAUDE_CODE_PREAMBLE: system block 0 of every Messages request (one definition)
 │       ├── model_caps.py       # What a model accepts, by version: legacy Haiku, Haiku 5+ thinking disabled by default
 │       ├── thinking_prefix.py  # bind: on Opus/Sonnet 5.6, leaves out thinking sent back after a prefix no request sent (pruning, a system warning), which those models are documented to refuse
-│       ├── script_process.py   # The process of one run_python script: standard library only, started by run_python (tools.py); the memory functions are calls to Nous over its pipes
+│       ├── script_process.py   # The process of one run_python script: standard library only, started by run_python (tools.py); memory functions and publish_app call Nous over pipes and are importable from nous_tools in the script
 │       ├── tools.py            # Tool dispatcher + registration; `get_procedure` renders the "Tool notes" procedure from `tool_note` and hides it while inactive or a flag is off
 │       ├── retrieval_pipeline.py # F051: run_recall_pipeline (shared by recall_deep + eval)
 │       ├── execution_context.py # Harness 1a: who is calling (interactive, dag_node, …)

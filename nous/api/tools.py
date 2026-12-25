@@ -38,7 +38,7 @@ from nous import judge as outside_judge  # F118: the running judge's accessor on
 from nous.api.call_outcome import CallOutcome, ReceivedCall
 from nous.api.call_outcome import _current as _outcome_var  # the one setter (harness 2b)
 from nous.api.execution_context import ExecutionContext, resolve_context
-from nous.api.script_process import HEADER
+from nous.api.script_process import HEADER, MAX_APP_BYTES
 from nous.api.tool_classes import (
     BOX_TOOLS,
     MCP_TOOL_PREFIX,
@@ -503,6 +503,7 @@ class ToolDispatcher:
     ) -> None:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
+        self.publish_app: Callable[..., Any] | None = None
         self.action_watch = None
         self.background_files: Callable[[ExecutionContext, str, bytes, str | None, str], None] | None = None
         self.action_step: Callable[[str, str, dict[str, str] | None], None] | None = None
@@ -5387,6 +5388,8 @@ async def _script_message(proc: asyncio.subprocess.Process) -> dict[str, Any] | 
         "call" not in message and not all(message.get(k) is None or isinstance(message[k], str) for k in _OUTCOME)
     ):
         return {"error": "the script's process sent an answer that is not one"}
+    if message.get("name") == "publish_app" and size > MAX_APP_BYTES + 128:
+        return {"error": "app exceeds 256 KiB"}
     return message
 
 
@@ -5866,6 +5869,13 @@ def create_programmatic_tools(
                 "unattended. Read memory freely; write from a normal turn."
             )
 
+        async def _publish_app(app: dict) -> dict:
+            if not isinstance(app, dict):
+                return {"published": False, "error": "app must be a JSON object"}
+            if not outcome or not outcome.publish_app:
+                return {"published": False, "error": "compose_surface is unavailable in this turn"}
+            return await outcome.publish_app(app)
+
         functions = {
             "recall_deep": _recall_deep,
             "recall_recent": _recall_recent,
@@ -5873,10 +5883,14 @@ def create_programmatic_tools(
             "learn_fact": _learn_fact if _allow_writes else _writes_disabled,
         }
 
+        # The parent allowlist is authoritative even if a source crafts its own pipe message.
+        if not _structured and _allow_writes:
+            functions["publish_app"] = _publish_app
+
         room = asyncio.Semaphore(_MAX_SCRIPT_CALLS)
 
         async def _answer(proc: asyncio.subprocess.Process, message: dict[str, Any]) -> None:
-            """Run one memory call of the script and send its result, or its error, back."""
+            """Run one call of the script and send its result, or its error, back."""
             call = message.get("call")
             try:
                 function = functions[message["name"]]
@@ -5936,7 +5950,7 @@ def create_programmatic_tools(
                     start_new_session=True,
                     **command_start(agent_command_env()),
                 )
-                job = pickle.dumps({"code": code, "structured": _structured})
+                job = pickle.dumps({"code": code, "structured": _structured, "functions": tuple(functions)})
                 proc.stdin.write(HEADER.pack(len(job)) + job)
                 while (message := await _script_message(proc)) is not None and "call" in message:
                     task = asyncio.create_task(_answer(proc, message))
@@ -6029,6 +6043,7 @@ _RUN_PYTHON_SCHEMA: dict[str, Any] = {
         "conversations (a script function: the tool for that is recall_deep with hours); also "
         f"list_tasks(status=None) and learn_fact(content, category, subject, confidence), at most {_MAX_WRITES} "
         "per run. json, re, math, datetime, collections, itertools, functools and statistics are pre-imported. "
+        "publish_app(app) publishes a finished card with a dedup_key when compose_surface is allowed. "
         "Set result = <value> or print(). The run is stopped after "
         f"{Settings.model_fields['programmatic_tools_timeout'].default} s by default: use bash for long work."
     ),

@@ -647,6 +647,10 @@ def _is_valid_series(value: Any) -> bool:
     return all(isinstance(p, dict) for p in value["points"])
 
 
+class BusyRecords(list):
+    """Still [] on the wire. A publisher can tell a refused fetch from a genuinely empty list."""
+
+
 def _script_failure(reason: str, shape: str) -> Any:
     """A failed script's value, in the SHAPE the app was built against.
 
@@ -668,7 +672,7 @@ def _script_failure(reason: str, shape: str) -> Any:
     if shape == "series":
         return empty_series(reason)
     logger.warning("agent_script (records) failed: %s", reason)
-    return []
+    return BusyRecords() if "slots already in use" in reason or "cannot reserve" in reason else []
 
 
 def build_default_registry(
