@@ -72,21 +72,22 @@ internal class TableWidths(val above: Int, val widths: List<Dp>, val words: Dp? 
  * if not, the table scrolls inside its own box, like `.scroll`. In large text the name goes above its figures
  * first, and only the rest has to fit. The first of [rows] holds the names of the columns. [wide] is the width of
  * a text on one line and is asked only for one that is not [known]: a reply that grows brings its whole table again.
- * Strips stand beside their texts when the whole table fits like that, else under them: in one table all alike.
+ * Strips stand beside their texts when the whole table fits like that with no text broken, else under them: in one table all alike.
  */
 internal fun tableWidths(columns: Int, rows: List<List<Cell>>, available: Dp, most: Dp, largeText: Boolean, known: MutableMap<Pair<Boolean, AnnotatedString>, Dp>, wide: (isName: Boolean, AnnotatedString) -> Dp): TableWidths {
-    val raw = Array(columns) { 0.dp }; val least = Array(columns) { 0.dp }; val strips = mutableSetOf<Int>()
+    val raw = Array(columns) { 0.dp }; val least = Array(columns) { 0.dp }; val whole = Array(columns) { 0.dp }; var words = 0.dp; val strips = mutableSetOf<Int>()
     rows.forEachIndexed { r, row -> row.forEachIndexed { i, cell ->
         val w = known.getOrPut((r == 0) to cell.text) { wide(r == 0, cell.text) }
+        whole[i] = maxOf(whole[i], w)
         raw[i] = maxOf(raw[i], minOf(w, if (cell.single) CELL_MAX else PROSE_MAX))
         least[i] = maxOf(least[i], minOf(w, if (cell.single) CELL_MAX else PROSE_MIN))
-        if (cell.strip != null) strips += i
+        if (cell.strip != null) { strips += i; words = maxOf(words, w) }
     } }
     fun List<Dp>.total() = fold(0.dp) { a, b -> a + b }
     strips.singleOrNull()?.let { at ->
-        val beside = raw.mapIndexed { i, w -> w + CELL_PAD * 2 + if (i == at) STRIP_GAP + STRIP_LEAST else 0.dp }
+        val beside = whole.mapIndexed { i, w -> CELL_PAD * 2 + if (i == at) maxOf(w, words + STRIP_GAP + STRIP_LEAST) else w }
         val total = beside.total()
-        if (total <= available) return TableWidths(0, beside.map { it * (available / total) }, raw[at])
+        if (total <= available) return TableWidths(0, beside.map { it * (available / total) }, words)
         raw[at] = maxOf(raw[at], STRIP_LEAST); least[at] = maxOf(least[at], STRIP_LEAST)
     }
     var all = raw.map { it + CELL_PAD * 2 }

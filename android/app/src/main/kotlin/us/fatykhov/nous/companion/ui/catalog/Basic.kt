@@ -110,6 +110,7 @@ import us.fatykhov.nous.companion.ui.LocalButtonInk
 import us.fatykhov.nous.companion.ui.LocalCardList
 import us.fatykhov.nous.companion.ui.LocalNousTheme
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
+import us.fatykhov.nous.companion.ui.NO_END
 import us.fatykhov.nous.companion.ui.NousButton
 import us.fatykhov.nous.companion.ui.NousTheme
 import us.fatykhov.nous.companion.ui.NousType
@@ -320,7 +321,7 @@ internal fun Tile(modifier: Modifier = Modifier, gap: Dp = 4.dp, content: @Compo
 )
 
 @Composable
-fun CardView(node: Node.Render) = Tile { ChildSlot(node.props["child"], node) }
+fun CardView(node: Node.Render) = Tile { CompositionLocalProvider(LocalRoom provides roomInCard() - 24.dp) { ChildSlot(node.props["child"], node) } }
 
 @Composable
 fun DividerView(node: Node.Render) {
@@ -352,9 +353,10 @@ private val GOAL = 160.dp
 internal fun BesideOrBelow(content: @Composable () -> Unit) = Layout(content) { parts, room ->
     val gap = 8.dp.roundToPx()
     val columns = parts.size.coerceIn(1, 3)
-    val width = (room.maxWidth - gap * (columns - 1)) / columns
+    val whole = if (room.hasBoundedWidth) room.maxWidth else NO_END.roundToPx()   // inside a list that moves sideways
+    val width = (whole - gap * (columns - 1)) / columns
     val fits = width >= (GOAL * fontScale.coerceAtLeast(1f)).roundToPx()
-    placeRows(parts, parts.indices.chunked(if (fits) columns else 1), room.maxWidth, gap) { if (fits) width else room.maxWidth }
+    placeRows(parts, parts.indices.chunked(if (fits) columns else 1), whole, gap) { if (fits) width else whole }
 }
 
 /** [rows] of parts one below another. The parts of a row have the [width] for that many, and one height. */

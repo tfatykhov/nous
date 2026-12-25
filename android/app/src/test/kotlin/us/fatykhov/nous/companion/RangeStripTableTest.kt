@@ -9,21 +9,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -31,13 +36,17 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import us.fatykhov.nous.companion.core.RangeStrip
+import us.fatykhov.nous.companion.core.Tone
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.ui.LocalSurfaceHost
 import us.fatykhov.nous.companion.ui.NousThemed
 import us.fatykhov.nous.companion.ui.Render
 import us.fatykhov.nous.companion.ui.SurfaceHost
 import us.fatykhov.nous.companion.ui.Themes
+import us.fatykhov.nous.companion.ui.catalog.Cell
 import us.fatykhov.nous.companion.ui.catalog.LocalRoom
+import us.fatykhov.nous.companion.ui.catalog.tableWidths
 
 /** F128: the strip of a usual range in a table, and goals beside each other. A pixel is a dp here, and every number is made up. */
 @RunWith(RobolectricTestRunner::class)
@@ -109,9 +118,32 @@ class RangeStripTableTest {
         }
     }
 
+    @Test fun a_strip_stands_under_its_words_where_another_text_would_have_to_break() {
+        fun cell(text: String, strip: RangeStrip? = null) = Cell(AnnotatedString(text), false, Color.Black, strip)
+        // Words without a strip may use the place of one.
+        val rows = listOf(listOf(cell("a sentence with several words"), cell("1 to 2", RangeStrip(0.1, 0.9, 0.5, Tone.OK))), listOf(cell("other"), cell("not known yet")))
+        fun words(room: Int) = tableWidths(2, rows, room.dp, 2_000.dp, false, HashMap()) { _, text -> (text.length * 10).dp }.words   // a character is 10 wide
+        assertEquals(60.dp, words(290 + 60 + 80 + 24))
+        assertNull(words(290 + 60 + 80 + 23))
+    }
+
+    @Test fun a_table_inside_a_card_does_not_move_sideways_for_its_strip() {
+        show("a" to """{"id":"root","component":"Card","child":"table"},""" + table(ranged, """{"value":90,"low":60,"high":80,"tone":"warn"}""", """{"value":50,"low":40,"high":65,"tone":"ok"}""").replace(""""id":"root"""", """"id":"table""""))
+        for (width in 420..520 step 4) {
+            at(width)
+            assertEquals("at $width", 0f, rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)).fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].maxValue())
+        }
+    }
+
     private fun goal(id: String, note: String) = """{"id":"$id","component":"ScoreCard","title":"Goal $id","status":"on track","tone":"ok","value":"7","items":[{"label":"Now","value":"12"}],"note":"$note"}"""
     private val goals = """{"id":"root","component":"Section","title":"Goals","layout":"grid-3","child":"r"},{"id":"r","component":"Row","children":["A","B","C"]},
         ${goal("A", "Short.")},${goal("B", "A note that is a good deal longer than the others and so needs several lines in a narrow card.")}"""
+
+    @Test fun goals_inside_a_list_that_moves_sideways_stand_one_below_another() {
+        val parts = "$goals,${goal("C", "Short too.")}".replace(""""id":"root"""", """"id":"goals"""")
+        show("a" to """{"id":"root","component":"List","direction":"horizontal","children":["goals"]},$parts""")
+        assertTrue(bounds("Goal C").top > bounds("Goal B").bottom)
+    }
 
     @Test fun three_goals_stand_beside_each_other_or_one_below_another() {
         show("a" to "$goals,${goal("C", "Short too.")}", "mixed" to """$goals,{"id":"C","component":"Text","text":"Goal C"}""")
