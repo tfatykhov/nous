@@ -124,7 +124,8 @@ list item.
   words. One without a name is code here, whatever its look. Skip files, pictures, web media, steps and next steps.
 - Hide the button when only announcements would remain.
 - Use only an English voice that is installed on the device and needs no network. If there is none, a press says “This
-  device has no English voice installed.” Never fall back to a voice from the network, and start no download. A browser
+  device has no English voice installed.” Keep that sentence until the next press or until the reply leaves the screen.
+  Never fall back to a voice from the network, and start no download. A browser
   on Android does not say for certain which voice it uses, so there a press says “Read aloud works in the Nous app on
   this device.”
 - One sound at a time: reading pauses audio and video, and playing one, or pressing a video of another site, stops the
@@ -639,11 +640,13 @@ Use no prefix for `text`. Label a `current` result and its read-only view “Cur
 
 Each request examines up to 2,000 messages or about 2 MiB. A non-null `before` is the last examined
 ID. Request the remaining count until 20 hits, exhaustion or four requests per press. Offer “Show older”
-while a cursor remains. With no hits yet use “Nothing found back to 3 November.” using the local day of
-`scanned_to`, the last timestamp examined (null for no rows). Only exhaustion means “No messages found.”
-Keep results on failure and offer “Could not search messages. Try again.”
+while a cursor remains. Name the submitted words in the status line, since the field may hold other words by
+then: “3 messages found for "peas".”, or “3 messages found so far for "peas".” while a cursor remains. With no
+hits yet use “Nothing found for "peas" back to 3 November.” using the local day of `scanned_to`, the last timestamp
+examined (null for no rows). Only exhaustion means “No messages found for "peas".” Keep results on failure and
+offer “Could not search for "peas".” with Try again.
 
-Search replaces the dates until cleared. Open a result with the usual session snapshot, paging until the ID
+Search replaces the dates until cleared. Emptying the field clears it too, typing other words does not. Open a result with the usual session snapshot, paging until the ID
 is present or passed. Focus and mark that message until scrolling or leaving. If gone, show “This message
 is no longer available.” Back restores the link, list position and cursor. Cancel obsolete requests and
 discard search state on leaving Earlier, sign-out, loss of permission or chat switch-off.

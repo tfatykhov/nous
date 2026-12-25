@@ -182,11 +182,16 @@
   $effect(() => {
     void earlier;
     void unavailable;
-    return () => aloud.stop();
+    return leave;
   });
   $effect(() => {
-    if (!reading && aloud.id && !chat.messages.some((m) => m.id === aloud.id)) aloud.stop();
+    const id = aloud.id || aloud.note.of;
+    if (!reading && id && !chat.messages.some((m) => m.id === id)) leave();
   });
+  function leave() {
+    aloud.stop();
+    aloud.clear();
+  }
 
   let scroll = $state<HTMLElement>();
   $effect.pre(() => {
@@ -514,6 +519,9 @@
     if (!reading && (spoken !== TELEGRAM || !current?.steps?.items.length)) say(spoken, 'line');
   });
 
+  // Here and not at the button, which can be drawn again in another place while the sentence stands.
+  $effect(() => say(aloud.note.text, 'aloud'));
+
   /** Says a sentence, and takes it back when it no longer holds, so that it is said again the next time. */
   const last: Record<string, string> = {};
   function say(words: string, about: string) {
@@ -660,7 +668,7 @@
           {#if !reading && offering === m.id}<NextSteps message={m.id} words={m.next!} onpress={refocus} ongone={toField} />{/if}
           {#snippet copy()}
             {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
-            {#if texts.length}<ReadAloud id={m.id} {texts} onstart={quiet} announce={message => say(message, 'aloud')} />{/if}
+            {#if texts.length}<ReadAloud id={m.id} {texts} onstart={() => (quiet(), say('', 'aloud'))} />{/if}
           {/snippet}
           {#snippet meta()}
             <div class="meta">

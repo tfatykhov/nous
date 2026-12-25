@@ -1,22 +1,14 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { aloud } from './aloud.svelte';
 
   // Chat.svelte ends the reading: this button can be drawn again elsewhere while its reply is read.
-  let { id, texts, onstart, announce }: {
-    id: number; texts: string[]; onstart: () => void; announce: (message: string) => void;
-  } = $props();
+  let { id, texts, onstart }: { id: number; texts: string[]; onstart: () => void } = $props();
 
   const on = $derived(aloud.id === id);
   const note = $derived(aloud.note.of === id ? aloud.note.text : '');
-  $effect(() => {
-    const words = note;
-    if (words) untrack(() => announce(words));
-  });
 
   function press() {
     if (on) return aloud.stop();
-    announce('');
     onstart();
     void aloud.start(id, texts);
   }
