@@ -110,6 +110,7 @@ class EarlierScreenTest {
     }
     /** The reply whose alert is tapped, and its conversation. */
     @Volatile private var tapped = 4 to "now"
+    @Volatile private var late = 0L
     private fun now() = if (fresh) listOf(message(5, "new", null)) else
         listOfNotNull(reply?.let { message(2, "assistant", "old", text("Here is"), status = it, origin = origin) }) + message(3, "user", "now", text("Hello there")) + message(4, "assistant", "now", text("Hi, how can I help?"))
     private fun json(body: String) = MockResponse.Builder().code(200).body(body).build()
@@ -123,7 +124,7 @@ class EarlierScreenTest {
                     off && path.startsWith("/conversation") -> MockResponse.Builder().code(404).body("""{"error":{"code":"CHAT_OFF","message":"The chat is off."}}""").build()
                     signIn && path.startsWith("/conversation") -> MockResponse.Builder().code(302).addHeader("Location", "https://login.invalid/").build()
                     denied && path.startsWith("/conversation") -> MockResponse.Builder().code(403).body("""{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"This device may not chat."}}""").build()
-                    "limit=1&" in path -> tapped.let { (id, session) -> json("""{"rev":"r","start":${if (session == "now") 3 else id + 1},"reset":false,"more":true,"messages":[${message(id, "assistant", session, text("answer $id"))}]}""") }
+                    "limit=1&" in path -> tapped.let { (id, session) -> json("""{"rev":"r","start":${if (session == "now") 3 else id + 1},"reset":false,"more":true,"messages":[${message(id, "assistant", session, text("answer $id"))}]}""") }.newBuilder().headersDelay(late, TimeUnit.MILLISECONDS).build()
                     path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
                     path.startsWith("/conversation/days") -> json("""{"days":{"$today":1}}""")
                     lost && "after=160" in path -> MockResponse.Builder().code(503).build()
@@ -289,6 +290,15 @@ class EarlierScreenTest {
         rule.waitForIdle(); assertEquals(Route.Chat, route)
         tapped = 4 to "old"; rule.runOnIdle { graph.tapped(4) }
         wait("one that the chat still holds, but whose conversation is over") { route == Route.Earlier("old") }
+    }
+
+    @Test fun of_two_tapped_answers_the_second_is_shown_also_when_the_first_was_not_found_yet() {
+        start(); wait("the chat") { there("Hi, how can I help?") }
+        late = 500
+        rule.runOnIdle { graph.tapped(4) }; wait("the first is looked for") { asked.any { "after=3&limit=1&" in it } }
+        assertEquals("it is not found yet", null to 4L, graph.past)
+        tapped = 161 to "older"; rule.runOnIdle { graph.tapped(161) }
+        wait("the second") { route == Route.Earlier("older") && there("The last line") }
     }
 
     @Test fun a_tapped_answer_that_the_chat_still_holds_is_shown_in_its_own_conversation_too() {
