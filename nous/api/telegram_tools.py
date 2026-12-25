@@ -224,7 +224,10 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
                 outcome.external_ref = str(message_id) if message_id not in (None, "") else None
             filename = os.path.basename(file_path)
             if _keep is not None:
-                _keep(filename, content, caption)
+                try:
+                    _keep(filename, content, caption)
+                except Exception as exc:
+                    logger.warning("Cannot keep a delivered file (%s)", type(exc).__name__)
             copied = _chat_delivery is None
             if _chat_delivery is not None:
                 try:

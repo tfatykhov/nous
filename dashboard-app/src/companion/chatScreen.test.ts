@@ -1758,6 +1758,26 @@ describe('updates', () => {
     expect(container.querySelector('.reader video')?.getAttribute('src')).toBe(walk);
   });
 
+  it('shows a file that arrives while its report is open', async () => {
+    // jsdom sends this event late, and it loads the report again.
+    const moved = new Promise(done => addEventListener('hashchange', done, { once: true }));
+    location.hash = '#/updates/20';
+    await moved;
+    const now = new Date().toISOString();
+    const own = { ...sample.files.own, read_at: now };
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    vi.spyOn(chat, 'fileStatus').mockResolvedValue(200);
+    const mark = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    const report = vi.spyOn(chat, 'report').mockResolvedValue({ ...own, parts: own.parts.slice(0, 1) });
+    const { container } = await show();
+    await screen.findByText('Sent to Telegram: plan.pdf, beds.png, walk.mp4');
+    expect(container.querySelector('.reader a[download]')).toBeNull();
+    report.mockResolvedValue({ ...own, read_at: null });
+    chat.updatesRev = 'late-file';
+    await vi.waitFor(() => expect(container.querySelector('.reader a[download]')).toBeTruthy());
+    expect(mark).toHaveBeenCalledWith({ ids: [own.id] });
+  });
+
   it('keeps the chosen filter for the page and offers Mark all only under All', async () => {
     location.hash = '#/updates';
     const newest = { ...sample.detail, id: 30, group: 'tasks' as const, title: 'Newest task' };

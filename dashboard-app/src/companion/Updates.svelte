@@ -66,6 +66,13 @@
     void group;
     untrack(() => void load());
   });
+  $effect(() => {
+    // A file of background work can arrive while its report is open.
+    void chat.updatesRev;
+    const request = new AbortController();
+    untrack(() => void refresh(request.signal));
+    return () => request.abort();
+  });
   onDestroy(() => controller?.abort());
 
   async function load(older = false) {
@@ -148,6 +155,19 @@
       heading?.focus({ preventScroll: true });
     } catch {
       if (!signal.aborted) detailFailed = true;
+    }
+  }
+
+  async function refresh(signal: AbortSignal) {
+    const key = report?.id;
+    if (key == null) return;
+    try {
+      const detail = await chat.report(key, signal);
+      if (signal.aborted || report?.id !== key || detail.parts.length === report.parts.length) return;
+      report = detail;
+      if (!detail.read_at) void mark(key);
+    } catch {
+      // The open report stays as it is.
     }
   }
 
