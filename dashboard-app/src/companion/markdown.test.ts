@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { ALIGNED, parseInline, parseMarkdown, replyText, type BlockNode, type InlineNode } from './markdown';
+import { ALIGNED, parseInline, parseMarkdown, replyText, spokenText, type BlockNode, type InlineNode } from './markdown';
+import type { Part } from './talk.svelte';
 
 // Inlined rather than imported across the repo root: this is the exact `text`
 // value of the `markdown_content` component in
@@ -496,6 +497,24 @@ describe('reading time stays in step with the length of the text', () => {
       { type: 'list', ordered: false, items: [[text('x')]] },
     ]);
     expect(parseMarkdown('#   a')).toEqual([{ type: 'heading', level: 1, children: [text('a')] }]);
+  });
+});
+
+describe('spokenText', () => {
+  const cases = JSON.parse(readFileSync(join(__dirname, '../../../tests/fixtures/chat/spoken.json'), 'utf8')) as
+    { name: string; parts: Part[]; spoken: string[] }[];
+  it.each(cases)('$name', ({ parts, spoken }) => expect(spokenText(parts)).toEqual(spoken));
+
+  it('says Link for a name that is the address in short, and keeps any other name', () => {
+    const said = (text: string) => spokenText([{ type: 'text', text }]);
+    expect(said('[example.com/a](https://example.com/a) and [www.example.com](https://example.com/b)')).toEqual(['Link and Link']);
+    expect(said('[**Opening** times](https://example.com/a)')).toEqual(['Opening times']);
+  });
+
+  it('announces again after words, and one card after another only once', () => {
+    const code = '```sh\nls\n```';
+    expect(spokenText([{ type: 'text', text: `${code}\n\n${code}\n\nThen\n\n${code}` }, { type: 'surface' }, { type: 'file' }, { type: 'card' }]))
+      .toEqual(['Code on screen.', 'Then', 'Code on screen.', 'Card on screen.']);
   });
 });
 

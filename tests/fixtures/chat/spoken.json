@@ -1,0 +1,353 @@
+[
+ {
+  "name": "plain prose and marks",
+  "parts": [
+   {
+    "type": "text",
+    "text": "The shop opens at **nine**, not at *ten*."
+   }
+  ],
+  "spoken": [
+   "The shop opens at nine, not at ten."
+  ]
+ },
+ {
+  "name": "paragraphs",
+  "parts": [
+   {
+    "type": "text",
+    "text": "Rain is likely.\n\nTake a coat."
+   }
+  ],
+  "spoken": [
+   "Rain is likely.",
+   "Take a coat."
+  ]
+ },
+ {
+  "name": "heading",
+  "parts": [
+   {
+    "type": "text",
+    "text": "## Saturday\nThe market is open until two."
+   }
+  ],
+  "spoken": [
+   "Saturday",
+   "The market is open until two."
+  ]
+ },
+ {
+  "name": "list",
+  "parts": [
+   {
+    "type": "text",
+    "text": "Bring:\n- two bowls\n- a **sharp** knife"
+   }
+  ],
+  "spoken": [
+   "Bring:",
+   "two bowls",
+   "a sharp knife"
+  ]
+ },
+ {
+  "name": "numbered list keeps its numbers",
+  "parts": [
+   {
+    "type": "text",
+    "text": "3. Soak the beans.\n4. Rinse them."
+   }
+  ],
+  "spoken": [
+   "3. Soak the beans.",
+   "4. Rinse them."
+  ]
+ },
+ {
+  "name": "table",
+  "parts": [
+   {
+    "type": "text",
+    "text": "Here are the prices.\n\n| Bowl | Price |\n|---|---|\n| Blue | 12 |\n| Red | 15 |\n\nThe blue one is cheaper."
+   }
+  ],
+  "spoken": [
+   "Here are the prices.",
+   "Table on screen.",
+   "The blue one is cheaper."
+  ]
+ },
+ {
+  "name": "two charts are announced once",
+  "parts": [
+   {
+    "type": "text",
+    "text": "Orders went up."
+   },
+   {
+    "type": "chart"
+   },
+   {
+    "type": "chart"
+   },
+   {
+    "type": "text",
+    "text": "May was best."
+   }
+  ],
+  "spoken": [
+   "Orders went up.",
+   "Chart on screen.",
+   "May was best."
+  ]
+ },
+ {
+  "name": "card and quick question",
+  "parts": [
+   {
+    "type": "text",
+    "text": "I need one answer."
+   },
+   {
+    "type": "card"
+   }
+  ],
+  "spoken": [
+   "I need one answer.",
+   "Card on screen."
+  ]
+ },
+ {
+  "name": "code block is announced, code in a sentence is read",
+  "parts": [
+   {
+    "type": "text",
+    "text": "Run `make test` first.\n\n```bash\nmake test && make lint\n```\n\nThen look at the last line."
+   }
+  ],
+  "spoken": [
+   "Run make test first.",
+   "Code on screen.",
+   "Then look at the last line."
+  ]
+ },
+ {
+  "name": "a draft is words, not code",
+  "parts": [
+   {
+    "type": "text",
+    "text": "Here is the draft.\n\n```text\nHello Ana,\nthe bowls are ready.\n```"
+   }
+  ],
+  "spoken": [
+   "Here is the draft.",
+   "Hello Ana,\nthe bowls are ready."
+  ]
+ },
+ {
+  "name": "link with a name",
+  "parts": [
+   {
+    "type": "text",
+    "text": "See [the opening times](https://example.com/a/b?c=1)."
+   }
+  ],
+  "spoken": [
+   "See the opening times."
+  ]
+ },
+ {
+  "name": "bare link",
+  "parts": [
+   {
+    "type": "text",
+    "text": "The form is at https://example.com/forms/2041?x=9."
+   }
+  ],
+  "spoken": [
+   "The form is at Link."
+  ]
+ },
+ {
+  "name": "link whose name is its address",
+  "parts": [
+   {
+    "type": "text",
+    "text": "[https://example.com/a](https://example.com/a) has the plan."
+   }
+  ],
+  "spoken": [
+   "Link has the plan."
+  ]
+ },
+ {
+  "name": "quote",
+  "parts": [
+   {
+    "type": "text",
+    "text": "She wrote:\n\n> We meet at noon."
+   }
+  ],
+  "spoken": [
+   "She wrote:",
+   "We meet at noon."
+  ]
+ },
+ {
+  "name": "numbers and units stay as written",
+  "parts": [
+   {
+    "type": "text",
+    "text": "It was 21.5 °C, 3-4 km away, at 14:30, and cost $1,250.00 (+8%)."
+   }
+  ],
+  "spoken": [
+   "It was 21.5 °C, 3-4 km away, at 14:30, and cost $1,250.00 (+8%)."
+  ]
+ },
+ {
+  "name": "little pictures are not read",
+  "parts": [
+   {
+    "type": "text",
+    "text": "✅ Done 🎉\n\n🎉"
+   }
+  ],
+  "spoken": [
+   "Done"
+  ]
+ },
+ {
+  "name": "two languages, one voice",
+  "parts": [
+   {
+    "type": "text",
+    "text": "The sign says \"Heute geschlossen\", so it is closed today."
+   }
+  ],
+  "spoken": [
+   "The sign says \"Heute geschlossen\", so it is closed today."
+  ]
+ },
+ {
+  "name": "files, pictures and web media are skipped",
+  "parts": [
+   {
+    "type": "text",
+    "text": "The plan is attached."
+   },
+   {
+    "type": "file",
+    "name": "plan.pdf"
+   },
+   {
+    "type": "web_media",
+    "title": "A video"
+   }
+  ],
+  "spoken": [
+   "The plan is attached."
+  ]
+ },
+ {
+  "name": "nothing to read, so no button",
+  "parts": [
+   {
+    "type": "text",
+    "text": "```python\nprint(3)\n```"
+   },
+   {
+    "type": "card"
+   }
+  ],
+  "spoken": []
+ },
+ {
+  "name": "a little picture inside a sentence leaves one space",
+  "parts": [
+   {
+    "type": "text",
+    "text": "The bus 🚌 leaves at nine."
+   }
+  ],
+  "spoken": [
+   "The bus leaves at nine."
+  ]
+ },
+ {
+  "name": "joined pictures and a flag are left out",
+  "parts": [
+   {
+    "type": "text",
+    "text": "Ana 👩‍🍳 cooks for 🇵🇹 guests."
+   }
+  ],
+  "spoken": [
+   "Ana cooks for guests."
+  ]
+ },
+ {
+  "name": "a keycap keeps its number",
+  "parts": [
+   {
+    "type": "text",
+    "text": "1️⃣ Wash the rice."
+   }
+  ],
+  "spoken": [
+   "1 Wash the rice."
+  ]
+ },
+ {
+  "name": "a long line without a language is code when read aloud",
+  "parts": [
+   {
+    "type": "text",
+    "text": "Run this:\n\n```\nrsync --archive --delete --exclude cache /srv/example/data/ backup.example:/srv/example/data/\n```"
+   }
+  ],
+  "spoken": [
+   "Run this:",
+   "Code on screen."
+  ]
+ },
+ {
+  "name": "a list inside a quote",
+  "parts": [
+   {
+    "type": "text",
+    "text": "> Bring:\n>\n> - bowls\n> - salt"
+   }
+  ],
+  "spoken": [
+   "Bring:",
+   "bowls",
+   "salt"
+  ]
+ },
+ {
+  "name": "only a link still has the button",
+  "parts": [
+   {
+    "type": "text",
+    "text": "https://example.com/plan"
+   }
+  ],
+  "spoken": [
+   "Link"
+  ]
+ },
+ {
+  "name": "a sign between two numbers leaves a gap",
+  "parts": [
+   {
+    "type": "text",
+    "text": "Mix 5➕3 cups."
+   }
+  ],
+  "spoken": [
+   "Mix 5 3 cups."
+  ]
+ }
+]
