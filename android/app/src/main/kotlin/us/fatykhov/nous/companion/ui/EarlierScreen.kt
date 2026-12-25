@@ -316,7 +316,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
     val answering = rememberShown(graph, session) { graph.chat.previous.any { it.session == session } }   // its end is read once it is there
     LifecycleResumeEffect(graph, session, answering, chatOpen) {
         if (chatOpen) graph.earlier.open(session)
-        onPauseOrDispose { }
+        onPauseOrDispose { graph.earlier.reader.stop() }
     }
     LifecycleStartEffect(graph, session) { onStopOrDispose { graph.sounds.hush() } }
     val earlier = graph.earlier; val reader = earlier.reader
@@ -372,7 +372,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
                     if (!here || reader.loading) "Loading messages." else "This conversation is no longer kept.",
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.body, color = t.muted,
                 )
-                else if (lostMore) Column(horizontalAlignment = Alignment.CenterHorizontally) {   // at the top it would push down what is being read
+                else if (lostMore) FlowRow(horizontalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {   // here and as high as the button, so that it moves nothing
                     Text("Could not load more messages.", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = NousType.small, color = t.crit)
                     TextButton("Try again") { graph.earlier.reader.again() }
                 }

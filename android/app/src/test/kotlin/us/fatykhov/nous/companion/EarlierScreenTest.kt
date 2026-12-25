@@ -209,9 +209,10 @@ class EarlierScreenTest {
         swipe(); rule.waitForIdle()
         assertEquals("it is not asked for again and again", 1, further())
         lost = false; gate = CountDownLatch(1)
+        val before = rule.onNodeWithText("Line 160").getUnclippedBoundsInRoot().top
         press("Try again")
         wait("it is on its way") { further() == 2 }
-        val before = rule.onNodeWithText("Line 160").getUnclippedBoundsInRoot().top
+        rule.waitForIdle(); assertEquals("nothing moves", before.value, rule.onNodeWithText("Line 160").getUnclippedBoundsInRoot().top.value, 0.5f)
         gate!!.countDown()
         wait("the rest") { graph.earlier.reader.rows.size == 61 }
         rule.waitForIdle(); assertEquals("nothing moves", before.value, rule.onNodeWithText("Line 160").getUnclippedBoundsInRoot().top.value, 0.5f)
@@ -232,6 +233,19 @@ class EarlierScreenTest {
         wait("the rest") { graph.earlier.reader.rows.size == 61 }
         rule.waitForIdle(); assertEquals("nothing moves", before.value, rule.onNodeWithText("Line $read").getUnclippedBoundsInRoot().top.value, 0.5f)
     }
+    @Test fun a_page_on_its_way_is_not_waited_for_after_leaving() {
+        gate = CountDownLatch(1)
+        start(Route.Earlier("older"))
+        wait("its first message") { there("Line 101") }
+        for (i in 1..20) if (asked.none { "after=160" in it }) swipe()
+        wait("the page is asked for") { asked.any { "after=160" in it } }
+        rule.runOnIdle { route = Route.Chat }; wait("the chat") { there("Hi, how can I help?") }
+        gate!!.countDown()
+        for (i in 1..10) { Thread.sleep(50); shadowOf(Looper.getMainLooper()).idle() }
+        assertEquals(60, graph.earlier.reader.rows.size); assertFalse(graph.earlier.reader.failed)
+        rule.runOnIdle { route = Route.Earlier("older") }
+        wait("it is read again") { asked.count { "session=older" in it && "after=0" in it } == 2 && !graph.earlier.reader.loading }
+    }
     private fun swipe(by: Float = 600f) { rule.onNode(hasScrollToNodeAction()).performTouchInput { swipeUp(startY = height * 0.9f, endY = height * 0.9f - by, durationMillis = 400) }; rule.waitForIdle() }
 
     /** Settings cover a search and what it found, as a card does. */
@@ -246,6 +260,11 @@ class EarlierScreenTest {
         rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()
         rule.runOnIdle { route = Route.Chat }; wait("the chat") { there("Hi, how can I help?") }
         assertEquals("then it is over", "", graph.earlier.search.words)
+        rule.runOnIdle { route = Route.Earlier() }; look("some"); wait("a search with more to come") { there("4 messages found so far for \"some\".") }
+        rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()
+        off = true; rule.runOnIdle { graph.earlier.search.more() }
+        wait("an answer without messages ends it") { graph.earlier.search.run { words.isEmpty() && hits.isEmpty() && !on && !failed && !loading } }
+        off = false
         rule.runOnIdle { route = Route.Earlier("old") }; wait("a conversation") { there("Here is a plan.") }
         rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()
         rule.runOnIdle { graph.chat.forget() }

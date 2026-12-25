@@ -192,7 +192,7 @@ class Earlier(
                     val body = buildJsonObject { put("q", asked); before?.let { put("before", it) }; put("limit", most - hits.size) }.toString()
                     val page = askJson(parsing, { if (it == 401 || it == 403) drop(); refused() }) { http.postJson("/conversation/search", body) }
                         ?.let { withContext(parsing) { try { found(it) } catch (_: Exception) { null } } }
-                    if (page == null) { failed = true; break }
+                    if (page == null) { failed = on; break }   // a refusal can have ended the search
                     hits = (hits + page.first).distinctBy { it.id }
                     before = page.second
                     back = page.third ?: back
@@ -234,6 +234,9 @@ class Earlier(
         }
 
         fun loadMore() { if (more && !loading) read(anew = false) }
+
+        /** Its screen is left: nothing more is asked for, and [load] begins anew. */
+        fun stop() { job?.cancel() }
 
         /** After [failed]. */
         fun again() = read(anew)

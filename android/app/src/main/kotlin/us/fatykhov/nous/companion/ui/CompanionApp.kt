@@ -72,9 +72,17 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
     // Above the screens, so that a look at the cards changes nothing in the chat. A new connection begins at its end.
     val place = remember(configured) { ChatPlace() }
     val updatesPlace = remember(configured) { UpdatesPlace() }
-    // Settings only cover what was there: it stays as it was, and Back leads to it.
+    // Settings only cover what was there: it stays as it was, and Back leads to it. A card that ends meanwhile, and what this device may not see any more, is forgotten at once.
     val covered = remember(configured) { arrayOf<Route>(Route.Chat) }
     if (route != Route.Settings) covered[0] = route
+    val holds = rememberShown(graph, covered[0]) {
+        when (val it = covered[0]) {
+            Route.Chat, Route.Inbox -> true
+            is Route.Surface -> graph.engine.refused == null && (graph.store.surfaces[it.id] != null || graph.store.connection != Connection.LIVE)
+            else -> graph.chat.state.open
+        }
+    }
+    if (route == Route.Settings && !holds) covered[0] = Route.Chat
     val there = covered[0]
     val atUpdates = there == Route.Updates || (there as? Route.Report)?.from == Route.Updates
     SideEffect { if (!atUpdates) updatesPlace.left() }
@@ -102,16 +110,6 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
         opened = true
         if (route == Route.Chat && noChat && graph.chat.run { messages.isEmpty() && entries.isEmpty() && draft.isEmpty() && attached.isEmpty() }) navigate(Route.Inbox)
     }
-    // Not to a card that has ended, nor to what this device may not see any more.
-    val uncover = {
-        val stays = when (there) {
-            Route.Chat -> false
-            is Route.Surface -> graph.engine.refused == null && (graph.store.surfaces[there.id] != null || graph.store.connection != Connection.LIVE)
-            Route.Inbox -> true
-            else -> chat && said[0] != ChatState.NOT_PAIRED
-        }
-        navigate(if (stays) there else home)
-    }
     // Draws the screen of any route, not only of the app's own: two can stand side by side.
     val screen: @Composable (Route) -> Unit = { shown ->
         when (shown) {
@@ -124,7 +122,7 @@ fun CompanionApp(graph: AppGraph, route: Route, navigate: (Route) -> Unit) {
                 val byList = atUpdates && listBeside && chat
                 ReportScreen(graph, shown.id, byList, { navigate(if (byList) Route.Chat else shown.from) }, openCards = { navigate(Route.Inbox) }) { about -> graph.chat.about = about; place.write = true; if (!bothFit || byList) navigate(Route.Chat) }
             }
-            Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }, chat, uncover)
+            Route.Settings -> SettingsScreen(graph, onDisconnect = { configured = false; navigate(Route.Chat) }, chat) { navigate(if (there == Route.Chat) home else there) }
             is Route.Earlier -> if (shown.session == null && LocalHead.current != Head.BESIDE) EarlierScreen(graph, earlierPlace, (route as? Route.Earlier)?.session, { navigate(Route.Chat) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Earlier(it)) }
                 else ConversationScreen(graph, shown.session, earlierPlace, { navigate(Route.Earlier()) }, openCards = { navigate(Route.Inbox) }) { navigate(Route.Surface(it, shown)) }
             is Route.Surface -> key(shown.id) { SurfaceScreen(graph, shown.id) { navigate(shown.from) } }

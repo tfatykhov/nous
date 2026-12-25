@@ -92,8 +92,8 @@ class AppGraph(
         .apply { onChange { updateChanges.intValue++ } }
         get() = field.also { updateChanges.intValue }
     private val earlierChanges = mutableIntStateOf(0)
-    /** Read like the chat. In memory only. */
-    val earlier: Earlier = Earlier(http, mainScope, steadyMs = SystemClock::elapsedRealtime) { chat.retry() }
+    /** Read like the chat. In memory only. Behind Settings the chat does not ask why there was no answer, so what was searched for goes. */
+    val earlier: Earlier = Earlier(http, mainScope, steadyMs = SystemClock::elapsedRealtime) { if (chat.visible) chat.retry() else earlier.search.clear() }
         .apply { onChange { earlierChanges.intValue++ } }
         get() = field.also { earlierChanges.intValue }
 

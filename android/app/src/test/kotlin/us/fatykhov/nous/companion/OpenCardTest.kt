@@ -198,6 +198,14 @@ class OpenCardTest {
         assertEquals(Route.Chat, route)
     }
 
+    @Test fun a_device_that_nous_refuses_does_not_come_back_to_the_card() {
+        openApp()
+        rule.runOnIdle { route = Route.Settings }
+        rule.runOnIdle { graph.engine.connect(); graph.engine.tokenRejected() }
+        systemBack()
+        assertEquals(Route.Chat, route)
+    }
+
     @Test fun a_section_is_dim_until_the_wait_is_over_and_not_longer() {
         openApp()
         fun look() = rule.onNodeWithText("By category").captureToImage().toPixelMap().run { (0 until width * height).map { this[it % width, it / width] } }
