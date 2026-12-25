@@ -1,6 +1,7 @@
 """Long text checks should cost about as much per character at both sizes."""
 
 from time import thread_time
+from timeit import Timer
 from types import SimpleNamespace
 
 import pytest
@@ -12,12 +13,9 @@ from nous.security.secrets import scan_secrets
 
 def _cost(check, part, length):
     text = (part * (length // len(part) + 1))[:length]
-    samples = []
-    for _ in range(3):
-        start = thread_time()
-        check(text)
-        samples.append(thread_time() - start)
-    return min(samples)
+    # Measure a batch because the Windows thread clock can round one call to zero.
+    calls, elapsed = Timer(lambda: check(text), timer=thread_time).autorange()
+    return elapsed / calls
 
 
 @pytest.mark.parametrize("part", ["ab.", "eyJ-"])
