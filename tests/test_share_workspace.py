@@ -243,7 +243,7 @@ def test_a_path_that_cannot_be_handed_over_stops_the_script_first(named: Path, p
     if os.getuid() != 0 and why in ("name its files", "second name", "is not a folder"):
         pytest.skip("only root gives files away")
     before = _owners(named)
-    user = "daemon" if os.getuid() == 0 else pwd.getpwall()[0].pw_name
+    user = "daemon" if os.getuid() == 0 else pwd.getpwuid(os.getuid()).pw_name
     done = _run(named, user, "keys", path) if os.getuid() == 0 else _run(named, user, path)
     assert done.returncode == 1 and why in done.stderr and "nothing was changed" in done.stderr
     assert _owners(named) == before
@@ -309,3 +309,9 @@ def test_named_files_and_their_sidecars_are_checked_together(named: Path, change
     before = _owners(named)
     assert _run(named, "daemon", "keys/one", "notes/a.db").returncode == 1
     assert _owners(named) == before
+
+
+@posix
+def test_the_script_requires_a_non_root_recipient(tmp_path: Path) -> None:
+    done = _run(tmp_path, "root")
+    assert done.returncode == 1 and "non-root" in done.stderr and not list(tmp_path.iterdir())
