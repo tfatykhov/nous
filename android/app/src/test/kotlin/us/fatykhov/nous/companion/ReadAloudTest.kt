@@ -373,6 +373,32 @@ class ReadAloudTest {
         assertEquals(emptyList<Int>(), posts); assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
     }
 
+    @Test fun by_itself_it_begins_only_where_nothing_else_is_heard() {
+        val audio = shadowOf(graph.appContext.getSystemService(AudioManager::class.java))
+        fun itself(reply: Long = 1, vararg texts: String = arrayOf("One.")) { sounds.begin(reply, texts.toList(), running = false); main.idle() }
+        itself(); assertNull("the choice is not known yet", sounds.reading)
+        chosen(); asked.clear()
+        audio.setIsMusicActive(true); itself(); assertNull("music", sounds.reading); audio.setIsMusicActive(false)
+        graph.appContext.getSystemService(AudioManager::class.java).mode = AudioManager.MODE_IN_COMMUNICATION; itself(); assertNull("a call", sounds.reading)
+        graph.appContext.getSystemService(AudioManager::class.java).mode = AudioManager.MODE_NORMAL
+        itself(1, *emptyArray()); assertNull("nothing to say", sounds.reading)
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED); itself()
+        assertNull(sounds.reading); assertNull("not a word about it", sounds.unread); assertEquals(emptyList<Int>(), posts)
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        begin(2); itself(); assertEquals("not over another reply", 2L, sounds.reading); assertFalse(sounds.byItself); sounds.hush()
+        itself(); assertEquals(1L, sounds.reading); assertTrue(sounds.byItself)
+        until("it was read", 100) { sounds.reading == null }; assertFalse(sounds.byItself)
+    }
+
+    @Test fun by_itself_it_says_once_that_there_is_no_english_voice() {
+        chosen(); ShadowTextToSpeech.reset(); choice = """{"provider":"device","voice":"v","usable":false}"""
+        val last = sounds.chosen; sounds.look(); until("the choice") { sounds.chosen !== last }
+        fun ends(read: () -> Unit) { val before = ShadowTextToSpeech.getLastTextToSpeechInstance(); read(); until("an engine") { ShadowTextToSpeech.getLastTextToSpeechInstance() !== before }; engine.onInitListener.onInit(TextToSpeech.SUCCESS); main.idle(); assertNull(sounds.reading) }
+        ends { sounds.begin(1, listOf("One."), false) }; assertEquals(1L to "This device has no English voice installed.", sounds.unread)
+        ends { sounds.begin(2, listOf("One."), false) }; assertNull(sounds.unread)
+        ends { sounds.read(3, listOf("One.")) }; assertEquals("a press gets its answer", 3L, sounds.unread?.first)
+    }
+
     @Test fun a_late_word_about_the_voice_changes_nothing_after_the_chat_has_closed() {
         chosen()
         late = 300; asked.clear(); sounds.look(); until("it is asked") { asked.size == 1 }

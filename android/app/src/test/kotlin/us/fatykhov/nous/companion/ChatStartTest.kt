@@ -234,7 +234,8 @@ class ChatStartTest {
         )) {
             voice = json(200, """{"provider":"$said,"voice":"v","voices":[{"id":"v","name":"Vera"}]}""")
             open("Chat"); open("Settings")
-            rule.waitUntil(5_000) { rule.onAllNodes(hasText(words + change)).fetchSemanticsNodes().size == 1 }
+            val costs = if ("Vera" in words) " Replies read by themselves count toward the daily limit too." else ""
+            rule.waitUntil(5_000) { rule.onAllNodes(hasText(words + change + costs)).fetchSemanticsNodes().size == 1 }
         }
     }
     @Test fun settings_say_that_this_phone_may_not_chat() = settingsSay(notAllowed, ChatState.NOT_ALLOWED, "Not allowed")

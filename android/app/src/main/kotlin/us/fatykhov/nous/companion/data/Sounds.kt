@@ -32,6 +32,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.NoSpeech
 import us.fatykhov.nous.companion.core.ReadVoice
+import us.fatykhov.nous.companion.core.ReplyReader
 import us.fatykhov.nous.companion.core.SpokenPieces
 import us.fatykhov.nous.companion.core.pieces
 
@@ -46,19 +47,25 @@ class Sound internal constructor(internal val source: FileSource, val player: Vi
 class Sounds(
     private val context: Context, private val copies: FileCopies, private val http: OkHttpTransport, private val scope: CoroutineScope,
     private val heard: suspend (Http.Response) -> Unit, private val spoken: (Long) -> List<String>?,
-) {
+) : ReplyReader {
     private val all = HashMap<String, Sound>()
     /** The one that is loading or open. */
     var now by mutableStateOf<Sound?>(null); private set
     private var job: Job? = null
     /** The id of the reply that is read aloud. */
-    var reading by mutableStateOf<Long?>(null); private set
+    override var reading by mutableStateOf<Long?>(null); private set
+    override var byItself = false; private set
     /** The reply that could not be read, or not with the chosen voice, and why. */
     var unread by mutableStateOf<Pair<Long, String>?>(null); private set
     private var voice: Job? = null
+    /** Once is enough for replies that are read by themselves. */
+    private var noVoiceSaid = false
     /** Which voice is chosen on the web; null while that is not known, or where Nous has no such choice. */
     var chosen by mutableStateOf<ReadVoice?>(null); private set
     private var asking: Job? = null
+    override val readsRunning get() = chosen?.usable == true
+    /** Whether anything could read a reply, as far as that is known without starting a voice. */
+    val canRead get() = chosen?.let { it.usable || installed().isNotEmpty() } == true
     private val sound = context.getSystemService(AudioManager::class.java)
 
     fun of(source: FileSource): Sound = all.getOrPut(source.key) { Sound(source, VideoPlayer(context, music = true)) }
@@ -100,23 +107,33 @@ class Sounds(
         }
     }
 
+    /** What plays already is not interrupted: a sound or a reading here, music of another app, a call. */
+    override fun begin(reply: Long, texts: List<String>, running: Boolean) {
+        val file = now?.player
+        if (chosen == null || !running && texts.isEmpty() || reading != null || file != null && (file.playing || file.state == VideoPlayer.State.WAITING)) return
+        if (sound.isMusicActive || sound.mode != AudioManager.MODE_NORMAL) return
+        read(reply, texts, running, byItself = true)
+    }
+
     /** Reads [texts], a whole reply, aloud with the chosen voice. What does not come from Nous is read by a voice of this device that works without a network.
      * [running]: Nous still writes the reply, so its texts are not known yet. */
-    fun read(reply: Long, texts: List<String>, running: Boolean = false) {
+    fun read(reply: Long, texts: List<String>, running: Boolean = false, byItself: Boolean = false) {
         pause()
         unread = null
+        this.byItself = byItself
         reading = reply
         lateinit var mine: Job
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(SPEECH)
             .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK && voice === mine) hush() }.build()
         mine = scope.launch {
             try {
-                val trouble = if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) NOT_READ else {   // before anything is asked for: a call can come meanwhile
+                val trouble = if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) NOT_READ.takeIf { !byItself } else {   // before anything is asked for: a call can come meanwhile
                     val left = if (chosen?.name == null) texts else fromNous(reply, texts, running)
                     if (left == null) NOT_READ else if (left.isEmpty()) null else speak(left.flatMap { it.pieces() })
                 }
-                if (trouble != null) unread = reply to trouble
-                reading = null
+                if (trouble != null && !(byItself && trouble == NO_VOICE && noVoiceSaid)) unread = reply to trouble
+                if (trouble == NO_VOICE) noVoiceSaid = true
+                reading = null; this@Sounds.byItself = false
             } finally { sound.abandonAudioFocusRequest(focus) }
         }
         voice = mine
@@ -212,16 +229,19 @@ class Sounds(
     }
 
     /** Ends the reading. It never goes on by itself. */
-    fun hush() {
+    override fun hush() {
         voice?.cancel()
         voice = null
         reading = null
+        byItself = false
         unread = null
     }
 
+    private fun installed() = context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).map { it.serviceInfo.packageName }
+
     /** Every reading has an engine of its own, so what an ended one still reports reaches nobody. Null when all was read. */
     private suspend fun speak(texts: List<String>): String? {
-        val installed = context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).map { it.serviceInfo.packageName }
+        val installed = installed()
         val chosen = Settings.Secure.getString(context.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
         val names = listOf(null) + installed.filter { it != chosen }   // null: the one chosen in Android's settings
         var started = false
