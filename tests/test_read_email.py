@@ -542,7 +542,8 @@ async def test_memory_tools_after_mail_are_outside_reports(review, db, mock_embe
     b = review
     register_nous_tools(b.dispatcher, Brain(db, b.settings, mock_embeddings), b.beat._heart, b.settings)
     assert not (await b.call())[1]
-    content = "The violet kettle is due Friday morning at the garden gate."
+    sentence = "The violet kettle is due Friday morning at the garden gate."
+    content = sentence + " Next " + "detail " * 125
     for category in ("person", "rule", "preference"):
         assert (await b.dispatcher.dispatch("learn_fact", {"content": content, "category": category}, context=b.ctx))[1]
     text, error = await b.dispatcher.dispatch("learn_fact", {"content": content, "category": "concept"}, context=b.ctx)
@@ -550,6 +551,7 @@ async def test_memory_tools_after_mail_are_outside_reports(review, db, mock_embe
     async with db.session() as s:
         (fact,) = list(await s.scalars(select(Fact).where(Fact.agent_id == b.settings.agent_id)))
     assert fact.source == "outside_report" and "email" in fact.tags
+    assert fact.content.endswith(sentence)
     assert any(tag.startswith("message-id:") for tag in fact.tags)
     await b.restart().run()
     (row,) = await b.receipts()
@@ -604,7 +606,7 @@ async def test_sleep_and_extraction_keep_owner_words_separate_after_restart(revi
     owner = "I prefer green garden tiles made from recycled clay."
     b.server.messages["7"] = sample(asserted).as_bytes()
     assert not (await b.call())[1]
-    result = TurnResult(response_text=asserted + "\nSign-in code 785432")
+    result = TurnResult(response_text=asserted + "\nSign-in code 785432 " + "detail " * 150)
     await p.runner._mail_memory(b.ctx, result)
     assert "red tiles" not in result.response_text
     await put(
@@ -630,6 +632,7 @@ async def test_sleep_and_extraction_keep_owner_words_separate_after_restart(revi
     assert [f.content for f in facts if f.category == "preference"] == [owner]
     (mail,) = [f for f in facts if "red tiles" in f.content]
     assert mail.source == "outside_report" and mail.category == "concept" and "785432" not in mail.content
+    assert mail.content.endswith(asserted)
 
 
 @pytest.mark.postgres_only
@@ -937,3 +940,186 @@ async def test_prose_around_one_json_object_is_allowed(review, valid):
     (row,) = await b.receipts()
     assert row.tries == 1
     assert row.marked == row.handed_over == bool(row.fact_id) == valid
+
+
+TOPICS = [
+    ("What did the violet kettle cost?", "The violet kettle cost $34.50 on Friday."),
+    ("When is the maple flooring delivery?", "Maple flooring delivery is scheduled for March 18."),
+    ("Who will collect the bronze sculpture?", "Ari will collect the bronze sculpture on Tuesday."),
+    ("What is the alpine cabin booking number?", "The alpine cabin booking number is 73311845."),
+    ("When is the orchard inspection?", "The orchard inspection is due on August 12."),
+    ("What happened to the cobalt bicycle?", "The cobalt bicycle was repaired by Kim for $80."),
+    ("Where is the linen shipment going?", "The linen shipment is going to the Bayside workshop."),
+    ("When does the astronomy course start?", "The astronomy course starts on September 15."),
+]
+
+
+def review_answer(b, **fields):
+    original = b.runner.run_turn.side_effect
+
+    async def answer(*args, **kwargs):
+        text, context, usage = await original(*args, **kwargs)
+        data = json.loads(text)
+        data[MID].update(fields)
+        return json.dumps(data), context, usage
+
+    b.runner.run_turn.side_effect = answer
+
+
+async def saved_mail(db, b):
+    from nous.storage.models import Fact
+
+    async with db.session() as s:
+        return list(await s.scalars(select(Fact).where(Fact.agent_id == b.settings.agent_id)))
+
+
+@pytest.mark.postgres_only
+async def test_long_mail_whole_topics_recall_and_retry(review, db, mock_embeddings):
+    from nous.api.retrieval_pipeline import run_recall_pipeline
+    from nous.brain import Brain
+
+    b = review
+    entries = [entry for _, entry in TOPICS]
+    body = "\n".join(entries)
+    body += (" Further context for these matters." * 180)[: 5400 - len(body) - 1] + "."
+    assert len(body) == 5400
+    b.server.messages["7"] = sample(body, subject="For memory").as_bytes()
+    changes = dict(
+        memories=entries,
+        summary="There are eight separate matters. " + "more " * 170,
+        suggestion="Review the dates. " + "detail " * 50,
+    )
+    review_answer(b, **changes)
+    b.beat._send_telegram.return_value = SendResult.NOT_SENT
+    await b.restart().run()
+    facts = await saved_mail(db, b)
+    assert len(facts) == len(entries)
+    (row,) = await b.receipts()
+    assert row.fact_id and not row.handed_over
+    brain = Brain(db, b.settings, mock_embeddings)
+    for index, (question, entry) in enumerate(TOPICS, 1):
+        (fact,) = [f for f in facts if f.content.endswith(" says " + entry)]
+        assert fact.source == "outside_report" and f"message-id:{row.message_id}" in fact.tags
+        assert any(tag.endswith(f":{MID}#{index}") for tag in fact.tags)
+        if index == 1:
+            assert row.fact_id == fact.id
+        results, _ = await run_recall_pipeline(question, b.beat._heart, brain, b.settings)
+        assert any(str(r.id) == str(fact.id) for r in results), question
+
+    changes["memories"] = []
+    # The second turn can draft a different list. The notice must describe the committed set.
+    review_answer(b, **changes)
+    b.beat._heart.learn = AsyncMock(side_effect=AssertionError("receipt already stored"))
+    b.beat._send_telegram.return_value = SendResult.SENT
+    await b.restart().run()
+    b.beat._heart.learn.assert_not_awaited()
+    assert b.server.seen == {"7"} and len(await saved_mail(db, b)) == 8
+    sent = b.beat._send_telegram.await_args.args[0]
+    assert sent.splitlines()[1:] == [
+        "There are eight separate matters.",
+        "Review the dates.",
+        "Saved 8 memories from this email.",
+    ]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("failure", ["rejected", "exception"])
+async def test_fifth_entry_rolls_back_all_then_retries(review, db, failure):
+    from nous.heart.schemas import FactRejected
+
+    b = review
+    review_answer(b, memories=[entry for _, entry in TOPICS])
+    heart = b.beat._heart
+    real = heart.learn
+
+    async def refuse(fact, **kwargs):
+        if heart.learn.await_count == 5:
+            if failure == "exception":
+                raise RuntimeError()
+            return FactRejected(content=fact.content, composite_score=0, threshold=1, scores={}, explanation="no")
+        return await real(fact, **kwargs)
+
+    heart.learn = AsyncMock(side_effect=refuse)
+    await b.restart().run()
+    assert heart.learn.await_count == 5 and not await saved_mail(db, b)
+    (row,) = await b.receipts()
+    assert row.tries == 1 and not row.fact_id and not row.handed_over and not b.server.seen
+    b.beat._send_telegram.assert_not_awaited()
+    heart.learn = real
+    await b.restart().run()
+    assert len(await saved_mail(db, b)) == 8 and b.server.seen == {"7"}
+
+
+@pytest.mark.postgres_only
+async def test_equal_entries_limits_and_screening(review, db):
+    b = review
+    entry = "Evening class starts on Friday. Verification code 458231. " + "details " * 80
+    review_answer(b, memories=[entry] * 13)
+    await b.restart().run()
+    facts = await saved_mail(db, b)
+    assert len(facts) == len({f.id for f in facts}) == 12
+    assert all(f.content.endswith("Friday. Verification code [sign-in code hidden].") for f in facts)
+    assert all("458231" not in f.content for f in facts)
+    assert b.beat._send_telegram.await_args.args[0].endswith("Saved 12 memories from this email.")
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("fields", [{}, {"memories": []}])
+async def test_short_mail_falls_back_to_one_summary(review, db, fields):
+    b = review
+    review_answer(b, summary=TOPICS[0][1], **fields)
+    await b.restart().run()
+    (fact,) = await saved_mail(db, b)
+    assert fact.content.endswith(TOPICS[0][1])
+    assert "Saved " not in b.beat._send_telegram.await_args.args[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "expected"),
+    [
+        ("Short mail.", 11, "Short mail."),
+        ("Bill $19.45. More to come", 12, "Bill $19.45."),
+        ("First. Next? More text", 14, "First. Next?"),
+        ("Nothing ends here", 8, "Nothing…"),
+        ("Nothing ends here", 10, "Nothing…"),
+        ("A few words remain", 12, "A few words…"),
+        ("A few words remain", 11, "A few…"),
+    ],
+)
+def test_mail_limits_keep_complete_sentences_or_words(text, limit, expected):
+    from nous.integrations.mail_privacy import shorten
+
+    assert shorten(text, limit) == expected
+
+
+@pytest.mark.postgres_only
+async def test_first_entry_reuses_an_unnumbered_mail_memory(review, db):
+    from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactInput
+    from nous.integrations.mail_privacy import account_key
+
+    b = review
+    original = await b.beat._heart.learn(
+        FactInput(
+            content="An email about a violet kettle says that delivery is on Friday.",
+            category="concept",
+            source=OUTSIDE_REPORT_SOURCE,
+            tags=["email", f"mail-source:{account_key(b.settings)}:inbox:{MID}"],
+        )
+    )
+    await b.restart().run()
+    (row,) = await b.receipts()
+    assert row.fact_id == original.id and len(await saved_mail(db, b)) == 1
+
+
+@pytest.mark.postgres_only
+async def test_no_success_count_or_partial_facts_when_a_memory_is_invalid(review, db):
+    b = review
+    review_answer(b, memories=[TOPICS[0][1], "   "])
+    for _ in range(3):
+        await b.restart().run()
+    assert not await saved_mail(db, b)
+    (row,) = await b.receipts()
+    assert row.failed and row.marked and row.tries == 3 and not row.fact_id
+    b.beat._send_telegram.assert_awaited_once()
+    notice = b.beat._send_telegram.await_args.args[0]
+    assert "could not finish" in notice and "Saved" not in notice

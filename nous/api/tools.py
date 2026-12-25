@@ -863,19 +863,19 @@ class ToolDispatcher:
                 # Scripts otherwise have a separate user_direct writer, outside the tool's source checks.
                 args["_allow_writes"] = False
             if name == "learn_fact" and (ctx.mail.opened or ctx.mail.allowed is not None):
-                from nous.integrations.mail_privacy import chat_summary, screened
+                from nous.integrations.mail_privacy import chat_summary, screened, shorten
 
                 if str(args.get("category", "")).strip().lower() in PROFILE_CATEGORIES:
                     return "Mail cannot change the owner's profile.", True
-                args["content"] = screened(args["content"])
+                args["content"] = shorten(screened(args["content"]), 750)
                 if ctx.mail.allowed is not None:
                     # A proposed fact joins the one atomic memory checkpoint, never an independent insert.
                     mid = args.get("subject")
                     if not isinstance(mid, str) or mid not in ctx.mail.offsets:
                         return "Use a message id already read as the subject.", True
-                    ctx.mail.notes[mid] = args["content"][:750]
+                    ctx.mail.notes[mid] = args["content"]
                     return "Noted for the email summary.", False
-                args["content"], args["tags"] = chat_summary(ctx.mail.sources, args["content"][:750])
+                args["content"], args["tags"] = chat_summary(ctx.mail.sources, args["content"])
                 args["subject"] = "Email"
             if (ctx.outside or ctx.mail.opened) and name in OUTSIDE_MARKED_TOOLS:
                 args = {**args, "_outside_report": True}

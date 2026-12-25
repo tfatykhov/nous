@@ -2166,9 +2166,11 @@ class FactManager:
         elif mail_key:
             # Under the source lock, a reread finds its original report. Similar invoices with different
             # UIDs must never collapse into one memory, even when their text is identical.
+            # The first entry also matches a single report saved before entries were numbered.
+            keys = [mail_key, mail_key[:-2]] if mail_key.endswith("#1") else [mail_key]
             existing = await session.scalar(select(Fact).where(
                 Fact.agent_id == self.agent_id, Fact.active.is_(True),
-                Fact.source == OUTSIDE_REPORT_SOURCE, Fact.tags.contains([mail_key]),
+                Fact.source == OUTSIDE_REPORT_SOURCE, Fact.tags.overlap(keys),
             ).limit(1))
             if existing is not None:
                 return self._to_detail(existing)

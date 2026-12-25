@@ -7605,9 +7605,9 @@ Rules:
     async def _mail_memory(self, ctx, result):
         """Keep this reply out of generic extraction. The user's own messages stay in the ordinary transcript."""
         from nous.heart.schemas import OUTSIDE_REPORT_SOURCE
-        from nous.integrations.mail_privacy import chat_summary, screened
+        from nous.integrations.mail_privacy import chat_summary, screened, shorten
 
-        answer = screened(result.response_text)[:900]
+        answer = shorten(screened(result.response_text), 900)
         result.response_text = result.full_reply = MAIL_REPLY
         result.thinking_blocks = []
         for tool in result.tool_results:

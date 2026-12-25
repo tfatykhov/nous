@@ -17,8 +17,22 @@ def account_key(settings):
     return hashlib.sha256(account.encode()).hexdigest()
 
 
-def mail_source(account, folder, mid):
-    return f"mail-source:{account}:{folder}:{mid}"
+def mail_source(account, folder, mid, number=1):
+    return f"mail-source:{account}:{folder}:{mid}#{number}"
+
+
+def shorten(text: str, limit: int) -> str:
+    """Keep complete sentences when possible, otherwise end at a word boundary."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    ends = [m.end() for m in re.finditer(r'[.!?…。！？]["”’\x27)\]]*(?=\s|$)', text[: limit + 1]) if m.end() <= limit]
+    if ends:
+        return text[: ends[-1]]
+    for i in range(limit - 1, -1, -1):
+        if text[i].isspace():
+            return text[:i].rstrip() + "…"
+    return "…"
 
 
 def chat_summary(sources, answer):
