@@ -1,6 +1,9 @@
 package us.fatykhov.nous.companion
 
 import android.app.NotificationManager
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.net.Uri
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.Lifecycle
@@ -11,6 +14,8 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -21,6 +26,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.fatykhov.nous.companion.core.Connection
+import us.fatykhov.nous.companion.core.Paired
+import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Details
 import us.fatykhov.nous.companion.push.NousMessagingService
 
 /** The real app as a phone runs it: its messaging service gets the pushes, its activity the taps. */
@@ -63,5 +71,25 @@ class PushAndTapTest {
         assertEquals(listOf("s"), shown())
         push("dismiss", "s")   // what Nous sends once the card is answered
         assertEquals(emptyList<String>(), shown())
+    }
+
+    @Test fun a_tap_on_a_replys_alert_uncovers_the_chat_and_says_which_reply() {
+        app.graph.details = Details(7)
+        Robolectric.buildActivity(MainActivity::class.java, Intent(app, MainActivity::class.java).setData(Uri.parse("nouscompanion://c/42"))).setup()
+        assertEquals(42L, app.graph.answer)
+        assertNull(app.graph.details)
+        // Without a pairing nothing is fetched and nothing is said.
+        Robolectric.buildService(NousMessagingService::class.java).get().onMessageReceived(RemoteMessage.Builder("x").setData(mapOf("type" to "reply", "id" to "42", "status" to "done")).build())
+        assertEquals(emptyList<String>(), shown())
+    }
+
+    @Test fun a_push_about_a_reply_brings_its_alert() {
+        app.applicationInfo.flags = app.applicationInfo.flags or ApplicationInfo.FLAG_DEBUGGABLE
+        val graph = AppGraph(app, FakeBox(), cleartextPermitted = { true })
+        graph.settings.baseUrl = "http://localhost:9"   // nobody answers there
+        assertTrue(graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), "http://localhost:9"))
+        NousApp::class.java.getDeclaredField("graph").apply { isAccessible = true }.set(app, graph)
+        Robolectric.buildService(NousMessagingService::class.java).get().onMessageReceived(RemoteMessage.Builder("x").setData(mapOf("type" to "reply", "id" to "160", "status" to "done")).build())
+        assertEquals("Nous answered", nm.activeNotifications.single().notification.extras.getCharSequence("android.title").toString())
     }
 }

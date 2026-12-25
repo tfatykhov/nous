@@ -60,6 +60,7 @@ import us.fatykhov.nous.companion.core.Inline
 import us.fatykhov.nous.companion.core.Refusal
 import us.fatykhov.nous.companion.data.AppGraph
 import us.fatykhov.nous.companion.data.PairingActions
+import us.fatykhov.nous.companion.push.ReplyAlerts
 import java.time.ZoneId
 import kotlin.math.roundToInt
 
@@ -95,7 +96,7 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     // While the phone is being removed its token may still work, and what was deleted must not come back.
     val removing = graph.pairing.state.running.let { it == PairingActions.Op.UNPAIR || it == PairingActions.Op.DISCONNECT }
     LifecycleResumeEffect(chat, removing) {
-        if (!removing) chat().onScreen(true)
+        if (!removing) { chat().onScreen(true); ReplyAlerts.forget(graph.appContext) }
         onPauseOrDispose { chat().onScreen(false) }
     }
     val state = rememberShown(chat) { chat().state }
@@ -170,7 +171,7 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
     val reader = remember(place) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (consumed.y != 0f || available.y != 0f) place.following = !list.canScrollForward
+                if (consumed.y != 0f || available.y != 0f) { place.following = !list.canScrollForward; graph.answer = null }
                 return Offset.Zero
             }
         }
@@ -186,6 +187,17 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
     // Near the top, and again with each scroll there: the chat does not ask for a lost page by itself.
     LaunchedEffect(place) {
         snapshotFlow { (list.firstVisibleItemIndex < 10) to list.isScrollInProgress }.collect { (near, _) -> if (near) chat().loadOlder() }
+    }
+    // The tapped alert of a reply leads to where that begins, once all of it is here: what is held may still be its first words.
+    val at = graph.answer?.let { id -> rows.indexOfFirst { it.message?.id == id && !it.message.running } } ?: -1
+    LaunchedEffect(place, graph.answer, at >= 0) {
+        if (at < 0) return@LaunchedEffect
+        place.start = chat().start   // or a conversation just read would go to its end
+        place.following = false
+        list.scrollToItem(at)
+        cards.movedAt = SystemClock.uptimeMillis()
+        place.following = !list.canScrollForward
+        graph.answer = null
     }
     val scope = rememberCoroutineScope()
     cards.opens = {

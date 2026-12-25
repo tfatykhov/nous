@@ -227,7 +227,7 @@ Telegram and FCM both fire by default; `NOUS_A2UI_TELEGRAM_NOTIFY_ENABLED=false`
 
 - **App in the foreground** (`ProcessLifecycleOwner` STARTED): priority 0 and 1 post no system notification, because the live UI already shows the surface. Priority 2 and above always posts one: the app may have no connection, or have just been left.
 - **`surface`:** ignored if tombstoned, or if the same message came within the last minute. Otherwise `notify(tag = surface_id, id = 1)`:
-  - on versioned channels `approvals_v1` (priority 2 and above, high), `updates_v1` (1, default, shown as "Cards"), `general_v1` (0, low), and for Updates (§7.6) `results_v1` ("Warnings and results", default) and `reports_v1` ("Reports", low);
+  - on versioned channels `approvals_v1` (priority 2 and above, high), `updates_v1` (1, default, shown as "Cards"), `general_v1` (0, low), and for Updates (§7.6) `results_v1` ("Warnings and results", default) and `reports_v1` ("Reports", low), for an answer in the chat (§7.6) `answers_v1` ("Answers in the chat", default);
   - with `setTimeoutAfter(expires_at − now)` when present;
   - the tap is an **explicit** `PendingIntent` to `MainActivity` (`FLAG_IMMUTABLE`), whose data URI `nouscompanion://s/<id>` exists only to make each intent distinct. It is not an exported intent filter; there is no public scheme.
   - `MainActivity` is `singleTop` and handles `onNewIntent`.
@@ -396,6 +396,14 @@ The owner's private Telegram chat and the app are one conversation (F127). The s
 - **One button beside the field:** Send with text in it, also while Nous writes; Stop with an empty field, while a reply is being written that was not asked for in Telegram.
 - **Stop means the reply that is being written at the moment of the tap,** never one that waits its turn. Without an answer it goes to the same reply again while the chat is on screen. The button pauses until the list shows the end, so a second tap does not stop the next reply. For half a second after Send a tap on Stop does nothing, so a double tap on Send does not stop the reply.
 
+**An alert when Nous has answered** (`ReplyAlerts.kt`)
+
+- For a question asked in this app, on the device that asked: the server sends it there alone. While the app is in front it says nothing.
+- The push carries the id of the reply and `done` or `failed`. The app asks our own server for that one reply: "Nous answered" with the first line of the answer, "Nous sent a file" or "Nous sent a chart" for one without words, "Nous could not finish the answer" for a failed one. Without a reply within eight seconds it says "Nous answered" alone. A reply that was stopped, or after which a new chat has begun, brings nothing.
+- There is one, and a newer answer takes its place. It goes when the chat is opened, with the pairing and with the right to chat. The locked screen follows the rule of Updates: the title alone where the owner hides private content.
+- A tap opens the chat where that answer begins.
+- It has a category of its own in Android's settings, "Answers in the chat". When a reply brings a card that asks for a decision, only the card's alert comes: with the category of the cards switched off, such a reply makes no sound.
+
 **Earlier**
 
 By the contract of [Earlier conversations](../reference/companion-chat.md#earlier-conversations). `Earlier.kt` in the core holds the list and the open conversation in memory only, apart from the chat: what the chat shows, where it reads on and what waits to be sent stay as they are.
@@ -488,7 +496,7 @@ A card stands in the reply that brought it. It is the same live card as under "C
 - When the tablet is turned, the chat, the open card and Settings keep what was typed, their scroll position and the keyboard, as long as they stay on the screen. The chat keeps draft and place also behind a card. The list of cards starts at its top again.
 - While the chat is off or not allowed for this device there is one column, so that the cards have the whole window. The app asks for the chat again on each return and once a minute; once it answers, its column appears, and what is open beside it stays as it is.
 
-**Left out on purpose:** a notification that Nous has answered, search, taking a picture, voice, and deleting messages. A micro-app appears when it is finished, not part by part.
+**Left out on purpose:** search, taking a picture, voice, and deleting messages. A micro-app appears when it is finished, not part by part.
 
 ## 8. Rendering parity
 

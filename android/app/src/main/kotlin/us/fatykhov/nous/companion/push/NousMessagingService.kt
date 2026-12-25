@@ -18,7 +18,7 @@ import us.fatykhov.nous.companion.R
 /**
  * Spec §6.6. Data-only messages: `surface` (post, unless tombstoned, or the
  * app is in front and the priority is below 2), `dismiss` (cancel by tag +
- * tombstone), `test`.
+ * tombstone), `test`. Beside them `update` and `reply`, whose words the app fetches itself.
  * The SSE `deleteSurface` event NEVER cancels a notification. A dismiss, the
  * reconcile, its timeout or a Disconnect does; below priority 2 a tap does too.
  */
@@ -29,6 +29,7 @@ class NousMessagingService : FirebaseMessagingService() {
         val d = message.data
         val graph = (application as NousApp).graph
         if (d["type"] == "update") { UpdateAlerts.received(graph, d); return }   // it has no version
+        if (d["type"] == "reply") { ReplyAlerts.received(graph, d); return }   // nor has this
         if (d["v"] != "1") return
         // A disconnected phone still has an initialised FirebaseApp until the
         // process dies; a push that races the deregistration must not post.

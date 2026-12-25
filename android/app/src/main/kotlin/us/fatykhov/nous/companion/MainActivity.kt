@@ -82,7 +82,7 @@ class MainActivity : ComponentActivity() {
         else -> Route.Chat
     }
 
-    /** A notification tap carries `nouscompanion://s/<id>` for a card, `nouscompanion://u/<id>` for an update and `nouscompanion://u` for their list. */
+    /** A notification tap carries `nouscompanion://s/<id>` for a card, `nouscompanion://u/<id>` for an update, `nouscompanion://u` for their list and `nouscompanion://c/<id>` for a reply in the chat. */
     private fun routeFor(intent: Intent?, from: Route): Route {
         if (isShare(intent)) return Route.Chat
         val data = intent?.data ?: return route
@@ -93,6 +93,11 @@ class MainActivity : ComponentActivity() {
         if (data.scheme == "nouscompanion" && data.host == "u") {
             val id = data.pathSegments.firstOrNull()?.toLongOrNull() ?: return Route.Updates
             return Route.Report(id, if (from == Route.Chat) from else Route.Updates)
+        }
+        if (data.scheme == "nouscompanion" && data.host == "c") {
+            // Nothing that covers the chat stays over it.
+            (application as NousApp).graph.run { answer = data.pathSegments.firstOrNull()?.toLongOrNull(); details = null; seeing = null; view(null) }
+            return Route.Chat
         }
         return route
     }
