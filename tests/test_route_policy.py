@@ -143,6 +143,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("GET", "/conversation/days"): CHAT,
     ("GET", "/conversation/messages"): CHAT,
     ("POST", "/conversation/files"): CHAT,
+    ("POST", "/conversation/search"): CHAT,
     ("POST", "/conversation/messages"): CHAT,
     ("POST", "/conversation/messages/{id}/stop"): CHAT,
     ("POST", "/conversation/new"): CHAT,

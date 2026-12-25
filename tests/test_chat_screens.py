@@ -366,7 +366,7 @@ async def test_another_tool_between_starts_a_new_row(make):
 
 
 def _event(kind, name="", error=False):
-    return SimpleNamespace(type=kind, tool_name=name, is_error=error)
+    return SimpleNamespace(type=kind, tool_name=name, is_error=error, failure=None)
 
 
 def test_the_row_moves_on_with_the_steps_of_the_computer():

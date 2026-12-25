@@ -1,0 +1,49 @@
+[
+  {
+    "name": "A reply after midnight and the same word in the current chat",
+    "messages": [
+      {"id": 10, "session": "garden", "at": "2026-11-02T23:59:00+00:00", "role": "user", "status": "done", "parts": [{"type": "text", "text": "What to plant?"}]},
+      {"id": 11, "session": "garden", "at": "2026-11-03T00:01:00+00:00", "role": "assistant", "status": "done", "parts": [{"type": "text", "text": "## Plant [**Peas**](https://hidden.example/a_(b)) now."}]},
+      {"id": 15, "session": "kitchen", "at": "2026-11-03T14:20:00+00:00", "role": "user", "status": "done", "parts": [{"type": "text", "text": "Use **peas** or split peas?"}]}
+    ],
+    "request": {"q": "pEaS"},
+    "response": {"hits": [
+      {"id": 15, "session": "kitchen", "at": "2026-11-03T14:20:00+00:00", "role": "user", "current": true, "field": "text", "left": "Use **", "match": "peas", "right": "** or split peas?"},
+      {"id": 11, "session": "garden", "at": "2026-11-03T00:01:00+00:00", "role": "assistant", "current": false, "field": "text", "left": "Plant ", "match": "Peas", "right": " now."}
+    ], "before": null, "scanned_to": "2026-11-02T23:59:00+00:00"}
+  },
+  {
+    "name": "Picture name and caption keep their spelling",
+    "messages": [
+      {"id": 21, "session": "walk", "at": "2026-11-03T09:00:00+00:00", "role": "user", "status": "done", "parts": [{"type": "image", "id": "00000000-0000-4000-8000-000000000001", "name": "Straße.png", "media_type": "image/png", "width": 32, "height": 40, "size": 512}]},
+      {"id": 22, "session": "walk", "at": "2026-11-03T09:01:00+00:00", "role": "assistant", "status": "stopped", "parts": [{"type": "image", "id": "00000000-0000-4000-8000-000000000002", "name": "view.png", "caption": "Am Straßenrand", "media_type": "image/png", "width": 32, "height": 40, "size": 512}]}
+    ],
+    "request": {"q": "STRASSE", "limit": 2},
+    "response": {"hits": [
+      {"id": 22, "session": "walk", "at": "2026-11-03T09:01:00+00:00", "role": "assistant", "current": true, "field": "caption", "left": "Am ", "match": "Straße", "right": "nrand"},
+      {"id": 21, "session": "walk", "at": "2026-11-03T09:00:00+00:00", "role": "user", "current": true, "field": "name", "left": "", "match": "Straße", "right": ".png"}
+    ], "before": null, "scanned_to": "2026-11-03T09:00:00+00:00"}
+  },
+  {
+    "name": "No visible match",
+    "messages": [
+      {"id": 30, "session": "plans", "at": "2026-11-03T14:00:00+00:00", "role": "assistant", "status": "done", "parts": [{"type": "text", "text": "![Plans](https://hidden.example/print)"}, {"type": "web_media", "title": "Map", "url": "https://hidden.example/map"}]},
+      {"id": 31, "session": "plans", "at": "2026-11-03T14:01:00+00:00", "role": "assistant", "status": "running", "parts": [{"type": "text", "text": "hidden"}]},
+      {"id": 32, "session": "plans", "at": "2026-11-03T14:02:00+00:00", "role": "user", "status": "deleted", "parts": [{"type": "text", "text": "hidden"}]},
+      {"id": 33, "session": null, "at": "2026-11-03T14:03:00+00:00", "role": "result", "status": "done", "parts": [{"type": "text", "text": "hidden"}]}
+    ],
+    "request": {"q": "hidden"},
+    "response": {"hits": [], "before": null, "scanned_to": "2026-11-03T14:00:00+00:00"}
+  },
+  {
+    "name": "No matches yet when the scan stops after three messages",
+    "messages": [
+      {"id": 40, "session": "plans", "at": "2026-11-02T13:00:00+00:00", "role": "user", "status": "done", "parts": [{"type": "text", "text": "Find the map"}]},
+      {"id": 41, "session": "plans", "at": "2026-11-03T14:00:00+00:00", "role": "assistant", "status": "done", "parts": [{"type": "text", "text": "Here it is"}]},
+      {"id": 42, "session": "plans", "at": "2026-11-03T14:01:00+00:00", "role": "user", "status": "done", "parts": [{"type": "text", "text": "Thank you"}]},
+      {"id": 43, "session": "plans", "at": "2026-11-03T14:02:00+00:00", "role": "assistant", "status": "done", "parts": [{"type": "text", "text": "You're welcome"}]}
+    ],
+    "request": {"q": "map"},
+    "response": {"hits": [], "before": 41, "scanned_to": "2026-11-03T14:00:00+00:00"}
+  }
+]

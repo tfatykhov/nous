@@ -45,6 +45,7 @@ from nous.api.cache_optimizer import CacheBreakDetector
 from nous.api.cache_optimizer import _hash as cache_hash
 from nous.api.call_outcome import ArtifactAccess, CallOutcome, ReceivedCall, TelegramDelivery
 from nous.api.execution_context import ChatDelivery, DeliveryRefused
+from nous.api.chat_steps import failure_code
 from nous.api.compaction import ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext, is_background_session, resolve_context
@@ -4349,7 +4350,7 @@ class AgentRunner:
                                     session_id=session_id,
                                     started_at=call_started,
                                 )
-                            yield StreamEvent(type="tool_end", tool_name=tc["name"], is_error=True)
+                            yield StreamEvent(type="tool_end", tool_name=tc["name"], is_error=True, failure="mistake")
                             continue
 
                         # An old tool name becomes the call to its target before any check (tc is left as
@@ -4385,7 +4386,7 @@ class AgentRunner:
                                     session_id=session_id,
                                     started_at=call_started,
                                 )
-                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True)
+                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True, failure="mistake")
                             continue
 
                         received = self._receive(tool_name, tool_input)
@@ -4451,7 +4452,7 @@ class AgentRunner:
                                     session_id=session_id,
                                     started_at=call_started,
                                 )
-                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True)
+                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True, failure="mistake")
                             continue
 
                         # Harness: was this tool offered this turn, and may this context use it?
@@ -4509,7 +4510,9 @@ class AgentRunner:
                                 ledger.current_turn if ledger else None,
                                 refusal.code,
                             )
-                            yield StreamEvent(type="tool_end", tool_name=tool_name, is_error=True)
+                            yield StreamEvent(
+                                type="tool_end", tool_name=tool_name, is_error=True, failure="not_allowed"
+                            )
                             continue
 
                         # F022: Auto-inject source_episode_id into learn_fact.
@@ -4719,6 +4722,11 @@ class AgentRunner:
                             duration_ms = int((time.monotonic() - start_time) * 1000)
                         else:
                             duration_ms = 0
+                        failure = None
+                        if is_error:
+                            failure = (
+                                "not_allowed" if gated else failure_code(tool_name, result_text, outcome.uncertain)
+                            )
                         # After the in-memory ledger, which keeps the head of the tool's own output.
                         result_text = _with_alias_note(alias_note, result_text)
 
@@ -4801,6 +4809,7 @@ class AgentRunner:
                             tool_name=tool_name,
                             tool_input={} if is_error else dispatch_input,
                             is_error=is_error,
+                            failure=failure,
                         )
 
                     # F120 On: the loads' words after the results, in a block of their own
