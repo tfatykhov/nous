@@ -198,6 +198,12 @@ async def test_a_workflow_shows_it_with_its_result_unless_that_goes_elsewhere(wo
         rows = {row.kind: row.id for row in await table(w, OwnerUpdate)}
         assert (await detail(w, rows["report"]))["parts"][1]["name"] == "beds.png"
         assert len((await detail(w, rows["warning"]))["parts"]) == 1  # the outcome before the retry
+        # A copy from before the key had the generation is still found.
+        async with w.db.session() as s:
+            held = await s.scalar(select(ChatMessage).where(ChatMessage.client_key == f"files:dag:{dag}:g2"))
+            held.client_key = f"files:dag:{dag}"
+            await s.commit()
+        assert (await detail(w, rows["report"]))["parts"][1]["name"] == "beds.png"
 
 
 async def test_only_work_that_is_certainly_the_owners_keeps_a_copy(world):

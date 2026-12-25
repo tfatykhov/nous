@@ -1137,14 +1137,14 @@ def _update_parts(body: str) -> list[dict[str, Any]]:
     return parts + _text(body[start:]) if start < len(body) else parts
 
 
-def _files_key(source_key: str) -> str | None:
-    """The ``client_key`` of the message that holds the files of the run behind an update (background_files.py)."""
+def _files_keys(source_key: str) -> list[str]:
+    """The ``client_key`` of each message that holds the files of the run behind an update (background_files.py)."""
     kind, _, rest = source_key.partition(":")
     if kind == "subtask":  # subtask:<id>:<status>
-        return f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"
-    if kind == "dag":  # dag:<id>:g<generation>
-        return FILES_KEY + source_key
-    return source_key if source_key.startswith(FILES_KEY) else None
+        return [f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
+    if kind == "dag":  # dag:<id>:g<generation>; the first files kept, on 2026-12-25, have no generation
+        return [FILES_KEY + source_key, f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
+    return [source_key] if source_key.startswith(FILES_KEY) else []
 
 
 _UPDATE_GROUPS = {"Check": "checks", "Goal": "goals"}
@@ -1270,13 +1270,13 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                     select(OwnerUpdate).where(OwnerUpdate.agent_id == chat._settings.agent_id, OwnerUpdate.id == key)
                 )
                 if row is not None:
-                    kept = None
-                    if files_key := _files_key(row.source_key):
-                        kept = await s.scalar(
-                            select(ChatMessage.parts).where(chat._mine, ChatMessage.client_key == files_key)
-                        )
+                    kept = await s.scalars(
+                        select(ChatMessage.parts)
+                        .where(chat._mine, ChatMessage.client_key.in_(_files_keys(row.source_key)))
+                        .order_by(ChatMessage.id)
+                    )
                     files = request.query_params.get("files") == "1"
-                    parts = [_shown_part("assistant", part, {}, True, True, files) for part in kept or []]
+                    parts = [_shown_part("assistant", part, {}, True, True, files) for held in kept for part in held]
                     return JSONResponse(
                         {**_update_item(row), "body": row.body, "parts": _update_parts(row.body) + parts}
                     )
