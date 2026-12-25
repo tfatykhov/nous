@@ -177,13 +177,15 @@ class UpdatesScreenTest {
         rule.onNodeWithText("Checks").performClick()
         wait("only checks") { !there("A goal waits") && !graph.updates.loading }
         rule.onNodeWithText("Checks").assertIsSelected(); inOrder("Needs a look", "Disk is full", "Today", "Fine again")
+        assertFalse("it covers every group", there("Mark all as read"))
         rule.onNodeWithText("Tasks").performClick()
-        wait("none") { there("No updates of this kind.") }
+        wait("none") { there("No updates in this group.") }
         rule.runOnIdle { route = Route.Inbox }; rule.waitForIdle()
         rule.runOnIdle { route = Route.Updates }; rule.waitForIdle()
         rule.onNodeWithText("Tasks").assertIsSelected()
         rule.onNodeWithText("All").performClick()
         wait("all") { there("A goal waits") }
+        assertTrue(there("Mark all as read"))
         inOrder("Needs a look", "A goal waits", "Today", "Yesterday", "Disk is full")
     }
 
@@ -191,7 +193,7 @@ class UpdatesScreenTest {
         list = ::some
         start(Route.Updates)
         wait("the list") { there("Disk is full") }
-        assertTrue(there("Choose an update to read.")); assertTrue("the rail leads back to the chat", named("Chat"))
+        assertTrue(there("Choose an update to read it here.")); assertTrue("the rail leads back to the chat", named("Chat"))
         rule.onNodeWithText("Disk is full").performClick()
         wait("the report") { there("Next steps") && read && there("Disk is full") }
         rule.onNode(hasText("Disk is full") and hasClickAction()).assertIsSelected()
