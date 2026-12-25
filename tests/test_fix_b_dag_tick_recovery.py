@@ -1148,8 +1148,14 @@ async def test_a_hung_tick_is_reported_on_telegram_once(caplog):
             await _stop(runner)
 
     (critical,) = _criticals(caplog)
+    assert "Waiting at: " in critical, "the log lost where the tick is waiting"
     assert telegram.posts == [
-        {"url": "https://api.telegram.org/bottoken/sendMessage", "chat_id": "chat", "text": f"[Heartbeat] {critical}"}
+        {
+            "url": "https://api.telegram.org/bottoken/sendMessage",
+            "chat_id": "chat",
+            "text": "Workflows are stuck: none has moved on for 1 minute. If they do not go on by themselves, "
+            "restart Nous. The details are in its log.",
+        }
     ]
 
 
@@ -1199,22 +1205,6 @@ async def test_nothing_is_sent_when_telegram_is_not_configured(caplog, configure
             await _stop(runner)
 
     assert telegram.posts == []
-
-
-async def test_the_telegram_text_is_cut_to_what_telegram_accepts(caplog, monkeypatch):
-    monkeypatch.setattr("nous.heartbeat.runner._await_chain", lambda task: " > ".join(["hop (file.py:1)"] * 400))
-    telegram = _TelegramRecorder()
-    runner = _hung_tick_runner(telegram, telegram_bot_token="token", telegram_chat_id="chat")
-    with caplog.at_level(logging.DEBUG, logger="nous.heartbeat.runner"):
-        async with _started(runner):
-            await _until(lambda: telegram.posts, "a hung tick was never reported on Telegram")
-            await _stop(runner)
-
-    (critical,) = _criticals(caplog)
-    text = telegram.posts[0]["text"]
-    assert len(critical) > 4096, "the scripted await chain is too short to need cutting"
-    assert len(text) <= 4096, "Telegram rejects a text over 4096 characters"
-    assert f"[Heartbeat] {critical}".startswith(text)
 
 
 async def test_a_report_that_telegram_rejects_is_logged_once_and_never_with_the_bot_token(caplog):
