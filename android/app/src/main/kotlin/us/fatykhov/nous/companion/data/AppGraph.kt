@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.os.Looper
 import android.os.SystemClock
 import android.security.NetworkSecurityPolicy
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -24,6 +25,7 @@ import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.Earlier
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Http
+import us.fatykhov.nous.companion.core.ReadReplies
 import us.fatykhov.nous.companion.core.SecretBox
 import us.fatykhov.nous.companion.core.SurfaceStore
 import us.fatykhov.nous.companion.core.SyncEngine
@@ -63,6 +65,12 @@ class AppGraph(
     val copies = FileCopies(File(appContext.cacheDir, "chat-files"), { settings.baseUrl }, http.files, http.elsewhere, mainScope)
     val downloads = Downloads(appContext, copies, mainScope)
     val sounds: Sounds = Sounds(appContext, copies, http, mainScope, heard = { chat.heard(it) }) { id -> (chat.messages + earlier.reader.rows).find { it.id == id && !it.running }?.spoken() }
+    /** With a screen reader two voices would speak. */
+    val replies = ReadReplies({ chat }, mainScope, sounds, on = { settings.readReplies && !screenReader }) { awaited = it }
+    /** A screen reader is on. */
+    var screenReader by mutableStateOf(false); private set
+    /** A reply that is to be read by itself is waited for. */
+    var awaited by mutableStateOf(false); private set
     val pictures = Pictures()
     /** What the person attaches, on its way to Nous. */
     val uploads: Uploads = Uploads(appContext, http, copies, mainScope) { chat }
@@ -84,7 +92,7 @@ class AppGraph(
     val withoutPreview = mutableStateSetOf<String>()
     private val chatChanges = mutableIntStateOf(0)
     /** Read like the store, with a count of its own: a typed character draws no card again. */
-    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime, onCleared = ::forgetShown, onUpdates = { unread, rev -> updates.news(unread, rev) })
+    val chat: Chat = Chat(http, File(appContext.noBackupFilesDir, "chat.json"), mainScope, hasDeviceToken = ::tokenSent, steadyMs = SystemClock::elapsedRealtime, onCleared = ::forgetShown, onUpdates = { unread, rev -> updates.news(unread, rev) }, onPressed = { replies.pressed(it) })
         .apply { onChange { chatChanges.intValue++ } }
         get() = field.also { chatChanges.intValue }
     private val updateChanges = mutableIntStateOf(0)
@@ -102,16 +110,21 @@ class AppGraph(
     private suspend fun refused(answer: Http.Response) { chat.heard(answer); if (chat.state.open) chat.retry() }
 
     init {
+        appContext.getSystemService(AccessibilityManager::class.java).run {
+            screenReader = isTouchExplorationEnabled
+            addTouchExplorationStateChangeListener { screenReader = it; if (it) replies.off() }
+        }
         var told: Pair<Int?, List<Update>>? = null
         updates.onChange {
             val now = updates.unread to updates.rows
             if (now != told) { told = now; UpdateAlerts.read(appContext) { id -> now.first == 0 || now.second.any { it.id == id && !it.unread } } }
         }
         // Of a chat that is closed nothing earlier is kept, also not for when the connection is lost next, and it leads nowhere. Without a connection both stay.
-        chat.onChange { if (!chat.state.open) { earlier.clear(); past = null; sounds.closed() } }
+        chat.onChange { if (!chat.state.open) { earlier.clear(); past = null; replies.off(); sounds.closed() } }
         // Another conversation: what plays has no button on the screen any more.
         var talk: Long? = null
         chat.onChange { chat.start?.let { if (talk != null && talk != it) { sounds.stop(); ReplyAlerts.forget(appContext) }; talk = it } }
+        chat.onChange { replies.look() }   // after what another conversation ends
         // A refused token is dropped on a network thread, what goes with it belongs to the main one; whether a pairing is left is asked
         // here, so that one made before the main thread gets to it does not keep the old chat. On the main thread it is done at once,
         // because Unpair starts the card loop again right after.

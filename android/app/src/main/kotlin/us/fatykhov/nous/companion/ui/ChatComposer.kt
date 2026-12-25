@@ -12,25 +12,33 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +51,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -52,6 +61,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -68,6 +78,7 @@ import us.fatykhov.nous.companion.data.Room
 import us.fatykhov.nous.companion.data.Uploads
 
 /** The text field and its one button, and what goes with the message. The chat holds the text; the field adds only the cursor and the word that the keyboard is still at. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Modifier, place: ChatPlace? = null, showEarlier: (String) -> Unit = {}) {
     val t = LocalNousTheme.current
@@ -103,9 +114,17 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
         val room = now.attached.size < MOST_FILES
         // On a small screen or with large text the field needs the whole line.
         val above = LocalWindowInfo.current.containerDpSize.width / LocalDensity.current.fontScale < 330.dp
-        if (above) AttachButton(uploads, room)
+        // Sideways, over the keyboard, there is no room for another line.
+        val low = WindowInsets.isImeVisible && LocalWindowInfo.current.containerDpSize.height < 480.dp
+        val switch = graph.sounds.canRead && !low
+        // It may change its place while a page to pick from is open, and what is picked there has to find it.
+        val attach = remember(uploads) { movableContentOf<Boolean> { AttachButton(uploads, it) } }
+        if (above || switch) FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+            attach(room)
+            if (switch) ReadRepliesSwitch(graph, narrow = above)
+        }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!above) AttachButton(uploads, room)
+            if (!above && !switch) attach(room)
             BasicTextField(
                 value = shown,
                 onValueChange = {
@@ -141,6 +160,24 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
                 Text(if (stop) "Stop" else "Send", Modifier.semantics { if (stop) contentDescription = "Stop the reply" })
             }
         }
+    }
+}
+
+/** Reads each reply to what is sent from here as soon as it can be. [narrow]: its words take two lines, so that it still fits beside something. */
+@Composable
+private fun ReadRepliesSwitch(graph: AppGraph, narrow: Boolean) {
+    val t = LocalNousTheme.current
+    val speaks = graph.screenReader
+    val on = graph.settings.readReplies && !speaks
+    Row(
+        Modifier.heightIn(min = Dimens.touch).toggleable(on, enabled = !speaks, role = Role.Switch) { graph.settings.readReplies = it; if (!it) graph.replies.off() },
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f, fill = false).then(if (narrow) Modifier.widthIn(max = 100.dp * LocalDensity.current.fontScale) else Modifier), horizontalAlignment = Alignment.End) {
+            Text("Read replies aloud", style = NousType.label, color = t.text, textAlign = TextAlign.End)
+            if (speaks) Text("Off while the screen reader is on", style = NousType.small, color = t.muted, textAlign = TextAlign.End)
+        }
+        Switch(on, onCheckedChange = null, Modifier.testTag("switch"), enabled = !speaks)
     }
 }
 

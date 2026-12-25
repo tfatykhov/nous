@@ -176,7 +176,8 @@ private fun ThisDevice(graph: AppGraph) {
                         it.name == null -> "Read aloud uses the voice of this device."
                         it.usable -> "Read aloud uses the voice ${it.name} and sends the text of the reply to Deepgram."
                         else -> "Deepgram is unavailable, so Read aloud uses the voice of this device."
-                    } + " You change it in the dashboard: open Settings, then Companion app.",
+                    } + " You change it in the dashboard: open Settings, then Companion app." +
+                        if (it.usable) " Replies read by themselves count toward the daily limit too." else "",
                     style = NousType.small, color = LocalNousTheme.current.muted, modifier = Modifier.padding(vertical = 12.dp),
                 )
             }

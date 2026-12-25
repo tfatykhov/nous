@@ -47,6 +47,7 @@ class Settings(private val context: Context) {
 
     // What a screen reads while it stands there is state too, so that a change shows at once.
     private var beside by mutableStateOf(props.getProperty("sideBySide") != "false")
+    private var aloud by mutableStateOf(props.getProperty("readReplies") == "true")
     private var share by mutableStateOf(props.getProperty("chatShare")?.toFloatOrNull())
     private var look by mutableStateOf(Appearance.entries.find { it.name == props.getProperty("appearance") } ?: Appearance.DEVICE)
 
@@ -54,6 +55,11 @@ class Settings(private val context: Context) {
     var sideBySide: Boolean
         get() = beside
         set(v) { beside = v; props.setProperty("sideBySide", "$v"); save() }
+
+    /** Whether the reply to what is sent from this device is read aloud by itself. */
+    var readReplies: Boolean
+        get() = aloud
+        set(v) { aloud = v; props.setProperty("readReplies", "$v"); save() }
 
     /** How much of the room beside the rail the chat gets, as the owner dragged it; null: the usual width. A share, because the window can change. */
     var chatShare: Float?
@@ -73,7 +79,7 @@ class Settings(private val context: Context) {
     val configured: Boolean get() = baseUrl.isNotEmpty()
 
     /** All that belongs to the pairing. The look is the person's own and stays. */
-    fun clear() { props.clear(); beside = true; share = null; props.setProperty("appearance", look.name); save() }
+    fun clear() { props.clear(); beside = true; aloud = false; share = null; props.setProperty("appearance", look.name); save() }
 
     @Synchronized private fun save() { file.outputStream().use { props.store(it, null) } }
 

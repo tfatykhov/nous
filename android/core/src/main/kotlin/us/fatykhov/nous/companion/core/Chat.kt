@@ -208,6 +208,8 @@ class Chat(
     private val onCleared: () -> Unit = {},
     /** How many updates are unread, and a mark that changes with any of them. Only from a server that has updates. */
     private val onUpdates: (unread: Int, rev: String) -> Unit = { _, _ -> },
+    /** The owner sends something: see [ReadReplies.pressed]. */
+    private val onPressed: (clientId: String?) -> (reply: Long) -> Unit = { {} },
 ) {
     /** By rising id, and only what a read has brought. What a read leaves as it was stays the same object. From [start] on. */
     var messages: List<ChatMessage> = emptyList(); private set
@@ -260,6 +262,8 @@ class Chat(
 
     /** Its screen is there, so it is read. */
     @Volatile var visible = false; private set
+    /** The list was read to its end since the reading last began anew. */
+    var fresh = false; private set
     private var loop: Job? = null
     private var older: Job? = null
     private var sender: Job? = null
@@ -299,11 +303,14 @@ class Chat(
     fun onChange(l: () -> Unit) { listeners += l }
 
     init { giveUp() }   // what an earlier run of the app left unsent is old by now
-    private fun changed() { listeners.forEach { it() } }
+    /** An answer is being taken in: whoever listens hears of it when all of it is there. */
+    private var taking = false
+    private fun changed() { if (!taking) listeners.forEach { it() } }
 
     /** Reads only while [visible]: leaving ends the waiting read, and no other follows. */
     fun onScreen(visible: Boolean) {
         this.visible = visible
+        fresh = false
         loop?.cancel()
         // It may have been paired since: until the answer says so again, nothing is known.
         if (visible && state == ChatState.NOT_PAIRED) say(ChatState.LOADING)
@@ -444,13 +451,14 @@ class Chat(
         when {
             same == null -> tap(text, draft, about = about)
             same.setAside -> retry(same.clientId)
-            else -> sendWaiting()
+            else -> { onPressed(same.clientId); sendWaiting() }
         }
     }
 
     /** A tap on a message that was set aside: it is sent for a minute from now. Nothing else sends such a message. */
     fun retry(clientId: String) {
         replace(clientId) { if (it.setAside) it.copy(setAside = false, at = nowMs()) else it }
+        onPressed(clientId)
         retry()
         sendWaiting()
     }
@@ -480,9 +488,10 @@ class Chat(
         val body = buildJsonObject {
             put("card", buildJsonObject { put("message", message); put("id", card.id); put("button", button.id); put("values", JsonObject(form.values)) })
         }.toString()
+        val taken = onPressed(null)
         answerJob = scope.launch {
             val answer = ask { http.postJson("/conversation/messages", body) }
-            if (answer?.status == 202) answeredAt = nowMs()
+            if (answer?.status == 202) { answeredAt = nowMs(); answer.id?.let(taken) }
             if (card.id in forms) when {   // else the messages have gone, or a read has already shown how it ended
                 answer?.status == 202 -> end(card.id, "answered", button.label)
                 answer?.code == "CARD_ANSWERED" -> { end(card.id, "answered", null); reread(message) }   // that read brings the button
@@ -509,9 +518,10 @@ class Chat(
         step = StepPress(message, sending = true)
         changed()
         val body = buildJsonObject { put("next", buildJsonObject { put("message", message); put("text", text) }) }.toString()
+        val taken = onPressed(null)
         stepJob = scope.launch {
             val answer = ask { http.postJson("/conversation/messages", body) }
-            if (answer?.status == 202) answeredAt = nowMs()
+            if (answer?.status == 202) { answeredAt = nowMs(); answer.id?.let(taken) }
             else step = StepPress(message, sending = false, answer?.refusal ?: "No answer from Nous. Try again.", over = answer?.status == 409)
             if (answer?.code == "STEP_GONE") { draft = if (draft.isBlank()) text else "$draft\n$text"; toField() }
             changed()
@@ -543,6 +553,7 @@ class Chat(
         val entry = ChatEntry(UUID.randomUUID().toString(), text, nowMs(), files = files.mapNotNull { it.file }, about = about).takeUnless { text == null && newAlready }
         newChatLost = false
         kept = Kept(draft, entries + listOfNotNull(entry), attached - files.toSet(), left)
+        onPressed(entry?.clientId.takeIf { text != null })
         sendWaiting()
     }
 
@@ -586,7 +597,7 @@ class Chat(
         val answer = ask { http.postJson(path, body) }
         busy = answer?.status == 429
         val taken = answer?.body?.takeIf { answer.status == 202 }
-        val reply = (taken?.get("id") as? JsonPrimitive)?.longOrNull
+        val reply = answer?.id?.takeIf { taken != null }
         when {
             taken != null && entry.text == null -> {
                 replace(entry.clientId) { it.copy(accepted = true) }
@@ -707,6 +718,7 @@ class Chat(
         if (since.isNotEmpty() && page.messages.isEmpty() && !page.reset) delay((start + ROUND_MS - nowMs()).coerceIn(0, ROUND_MS))
         while (!page.reset) {
             hold(page.messages, page.start, complete = !page.more)
+            fresh = !page.more
             say(ChatState.LIVE)
             if (!page.more) { seen = rev; seenAfter = after; return true }
             page = fetch("?after=${page.messages.last().id}") ?: return false
@@ -715,7 +727,9 @@ class Chat(
         return true
     }
 
+    /** Whoever calls it says [changed] afterwards. */
     private fun hold(new: List<ChatMessage>, start: Long? = null, complete: Boolean = false) {
+        taking = true
         val held = messages.associateBy { it.id }
         val written = beingWritten()?.id; val before = previous.firstOrNull()?.id
         for (m in new) {
@@ -729,6 +743,7 @@ class Chat(
         // Stop now means another reply than a moment ago: a tap that was on its way was not meant for this one.
         if (written != null && beingWritten()?.id != written || before != null && previous.firstOrNull()?.id != before) stopFrom = nowMs() + SECOND_TAP_MS
         if ((previous + messages).none { it.id == stopping && it.running }) endStop()
+        taking = false
     }
 
     /** Lets go of what lies before the current conversation, but for the news of its running replies. */
@@ -761,6 +776,7 @@ class Chat(
         hold(page.messages, page.start, complete = true)
         seen = page.rev
         seenAfter = (page.messages.firstOrNull()?.id ?: 1) - 1
+        fresh = true
         say(ChatState.LIVE)
     }
 
@@ -846,6 +862,8 @@ private const val MOST_TEXT_FILES = 2L * 1024 * 1024
 private class Answer(res: Http.Response, val at: Long) {
     val status = res.status
     val body = try { Json.parseToJsonElement(res.body) as? JsonObject } catch (_: Exception) { null }
+    /** The reply that is being made. */
+    val id = (body?.get("id") as? JsonPrimitive)?.longOrNull
     private val error = body?.get("error") as? JsonObject
     val code = error?.get("code")?.stringOrNull
     /** The server's sentence. */

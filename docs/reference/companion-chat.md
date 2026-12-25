@@ -170,6 +170,10 @@ device. Automatic speech counts toward the same daily limit.
   other media is playing in chat, or the turn ended unsuccessfully. A blocked or unavailable voice leaves
   manual Read aloud available. Browser permissions and power settings can still prevent playback.
 
+**In the Android app** the switch "Read replies aloud" stands above the message field too. It follows the same rules,
+except that the app may also use the device voice: when Deepgram is not chosen, once the reply has finished, and when
+Deepgram fails or its daily limit is reached.
+
 **Quotes.** A line of a quote has up to three spaces, `>`, and at most one space that belongs to the mark. Lines in a
 row are one quote, a bare `>` separates its paragraphs, and a line without `>` ends it, and with it a code block inside.
 A quote holds all of the above and further quotes, four deep; beyond that the mark is text. Not a quote: `>=` at the

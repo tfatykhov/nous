@@ -32,6 +32,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.NoSpeech
 import us.fatykhov.nous.companion.core.ReadVoice
+import us.fatykhov.nous.companion.core.ReplyReader
 import us.fatykhov.nous.companion.core.SpokenPieces
 import us.fatykhov.nous.companion.core.pieces
 
@@ -46,19 +47,25 @@ class Sound internal constructor(internal val source: FileSource, val player: Vi
 class Sounds(
     private val context: Context, private val copies: FileCopies, private val http: OkHttpTransport, private val scope: CoroutineScope,
     private val heard: suspend (Http.Response) -> Unit, private val spoken: (Long) -> List<String>?,
-) {
+) : ReplyReader {
     private val all = HashMap<String, Sound>()
     /** The one that is loading or open. */
     var now by mutableStateOf<Sound?>(null); private set
     private var job: Job? = null
     /** The id of the reply that is read aloud. */
-    var reading by mutableStateOf<Long?>(null); private set
+    override var reading by mutableStateOf<Long?>(null); private set
+    override var byItself = false; private set
     /** The reply that could not be read, or not with the chosen voice, and why. */
     var unread by mutableStateOf<Pair<Long, String>?>(null); private set
     private var voice: Job? = null
+    /** Once is enough for replies that are read by themselves. */
+    private var noVoiceSaid = false
     /** Which voice is chosen on the web; null while that is not known, or where Nous has no such choice. */
     var chosen by mutableStateOf<ReadVoice?>(null); private set
     private var asking: Job? = null
+    override val readsRunning get() = chosen?.usable
+    /** Whether anything could read a reply, as far as that is known without starting a voice. */
+    val canRead get() = chosen?.let { it.usable || installed().isNotEmpty() } == true
     private val sound = context.getSystemService(AudioManager::class.java)
 
     fun of(source: FileSource): Sound = all.getOrPut(source.key) { Sound(source, VideoPlayer(context, music = true)) }
@@ -100,59 +107,75 @@ class Sounds(
         }
     }
 
+    /** What plays already is not interrupted: a sound or a reading here, music of another app, a call. */
+    override fun begin(reply: Long, texts: List<String>, running: Boolean) {
+        val file = now?.player
+        if (chosen == null || !running && texts.isEmpty() || reading != null || file != null && (file.playing || file.state == VideoPlayer.State.WAITING)) return
+        if (sound.isMusicActive || sound.mode != AudioManager.MODE_NORMAL) return
+        read(reply, texts, running, byItself = true)
+    }
+
     /** Reads [texts], a whole reply, aloud with the chosen voice. What does not come from Nous is read by a voice of this device that works without a network.
      * [running]: Nous still writes the reply, so its texts are not known yet. */
-    fun read(reply: Long, texts: List<String>, running: Boolean = false) {
+    fun read(reply: Long, texts: List<String>, running: Boolean = false, byItself: Boolean = false) {
         pause()
         unread = null
+        this.byItself = byItself
         reading = reply
         lateinit var mine: Job
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(SPEECH)
             .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK && voice === mine) hush() }.build()
         mine = scope.launch {
             try {
-                val trouble = if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) NOT_READ else {   // before anything is asked for: a call can come meanwhile
+                val trouble = if (sound.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) NOT_READ.takeIf { !byItself } else {   // before anything is asked for: a call can come meanwhile
                     val left = if (chosen?.name == null) texts else fromNous(reply, texts, running)
                     if (left == null) NOT_READ else if (left.isEmpty()) null else speak(left.flatMap { it.pieces() })
                 }
-                if (trouble != null) unread = reply to trouble
-                reading = null
+                if (trouble != null && !(byItself && trouble == NO_VOICE && noVoiceSaid)) unread = reply to trouble
+                if (trouble == NO_VOICE) noVoiceSaid = true
+                reading = null; this@Sounds.byItself = false
             } finally { sound.abandonAudioFocusRequest(focus) }
         }
         voice = mine
     }
 
-    /** Plays what Nous sends, piece by piece, each asked for once the one before it is heard. Returns what is left for the voice of this device: nothing after the last piece, null when that cannot be known. */
+    /** Plays what Nous sends, piece by piece. While one is heard, the next three are asked for: a long one can take longer to make than a short one before it lasts. Returns what is left for the voice of this device: nothing after the last piece, null when that cannot be known. */
     private suspend fun fromNous(reply: Long, texts: List<String>, begunEarly: Boolean): List<String>? = coroutineScope {
         var running = begunEarly
+        var short = false   // a piece did not come, so what follows it is not needed
         fun piece(n: Int) = async {
-            suspend fun ask() = withTimeoutOrNull(if (running) 45_000 else 15_000) { try { http.speech(reply, n) } catch (_: IOException) { null } }
+            suspend fun ask() = withTimeoutOrNull(if (running || n > 0) 45_000 else 15_000) { try { http.speech(reply, n) } catch (_: IOException) { null } }
             var came = ask()
-            while (came != null && came.sound == null && came.more) { delay(1_000); came = ask() }   // Nous has not written it yet
-            came?.refusal?.let { heard(it); ensureActive() }
+            while (came != null && came.sound == null && came.running) { delay(1_000); came = ask() }   // Nous has not written it yet
+            if (came?.sound == null) short = true
             came
         }
         var at = 0
+        var count = -1   // the first one told is right: a piece that was made before the reply ended does not know it
         var why: String? = null   // empty: nothing to say
         var written: Deferred<SpokenPieces?>? = null
         try {
-            var next = if (chosen?.usable == true) piece(0) else null
-            while (next != null) {
-                val came = next?.await() ?: break
-                if (came.refusal != null) {
+            val ahead = ArrayDeque<Deferred<Speech?>>()
+            if (chosen?.usable == true) ahead += piece(0)
+            while (true) {
+                val came = ahead.removeFirstOrNull()?.await() ?: break
+                if (came.refusal != null) {   // it counts only now that it is its turn
+                    heard(came.refusal)
+                    ensureActive()
                     why = NoSpeech(came.refusal).let { if (it.device) "" else it.why }
                     break
                 }
-                running = came.running
-                next = null
+                if (count < 0) count = came.pieces
+                running = count < 0
                 val played = play(came.sound ?: return@coroutineScope emptyList()) {
-                    if (came.more) next = piece(at + 1)
-                    if (came.more && !running && written == null) written = async { words(reply) }   // now, because a lost connection is the likeliest reason to need them
+                    while (ahead.size < 3 && !short && (running || at + 1 + ahead.size < count)) ahead += piece(at + 1 + ahead.size)
+                    if (ahead.isNotEmpty() && !running && written == null) written = async { words(reply) }   // now, because a lost connection is the likeliest reason to need them
                 }
-                if (!played) { next?.cancel(); break }   // it costs money and would not be heard
+                if (!played) break
                 at++
-                if (next == null) return@coroutineScope emptyList()
+                if (!running && at >= count) return@coroutineScope emptyList()
             }
+            ahead.forEach { it.cancel() }   // they cost money and would not be heard
             val said = why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped."
             val all = withTimeoutOrNull(5_000) { written?.await() }?.words ?: if (begunEarly) finished(reply) { unread = reply to "$said The device voice reads on when the reply is finished.".trim() } else null
             val rest = all?.drop(at)?.takeIf { at > 0 || begunEarly || it.isNotEmpty() } ?: if (begunEarly) spoken(reply) else texts
@@ -212,16 +235,19 @@ class Sounds(
     }
 
     /** Ends the reading. It never goes on by itself. */
-    fun hush() {
+    override fun hush() {
         voice?.cancel()
         voice = null
         reading = null
+        byItself = false
         unread = null
     }
 
+    private fun installed() = context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).map { it.serviceInfo.packageName }
+
     /** Every reading has an engine of its own, so what an ended one still reports reaches nobody. Null when all was read. */
     private suspend fun speak(texts: List<String>): String? {
-        val installed = context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).map { it.serviceInfo.packageName }
+        val installed = installed()
         val chosen = Settings.Secure.getString(context.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
         val names = listOf(null) + installed.filter { it != chosen }   // null: the one chosen in Android's settings
         var started = false

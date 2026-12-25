@@ -35,6 +35,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -108,7 +109,8 @@ internal fun ChatScreen(graph: AppGraph, chat: () -> Chat, place: ChatPlace, ope
     val lead by rememberUpdatedState(openEarlier)
     val state = rememberShown(chat) { chat().state }
     AskForVoice(graph)
-    LifecycleStartEffect(graph) { onStopOrDispose { graph.sounds.hush() } }   // at once, the app itself counts as left only a moment later
+    if (graph.awaited) Box(Modifier.keepScreenOn())   // with the screen off the chat is left, and the reply would stay silent
+    LifecycleStartEffect(graph) { graph.replies.back(); onStopOrDispose { graph.replies.left(); graph.sounds.hush() } }   // at once, the app itself counts as left only a moment later
     LaunchedEffect(graph, state) {
         if (state == ChatState.LIVE) snapshotFlow { graph.past }.filterNotNull().filter { it.first == null }.collectLatest { (_, id) ->
             val session = graph.earlier.holding(id) ?: return@collectLatest
