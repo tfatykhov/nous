@@ -274,7 +274,7 @@ class ChatTest {
     @Test fun a_refusal_of_another_request_counts_at_once_also_off_the_screen() = runTest {
         for ((answer, state) in listOf(
             error(403, "DEVICE_CHAT_NOT_ALLOWED") to ChatState.NOT_ALLOWED, error(404, "CHAT_OFF") to ChatState.OFF, res(401, "") to ChatState.SIGN_IN,
-            error(403, "DEVICE_TOKEN_REJECTED") to ChatState.NOT_PAIRED, res(403, "Forbidden") to ChatState.LIVE, res(200, "<html></html>") to ChatState.LIVE,
+            error(403, "DEVICE_TOKEN_REJECTED") to ChatState.NOT_PAIRED, res(403, """{"detail":"CHAT_OFF"}""") to ChatState.LIVE, error(403, "CHAT_OFF") to ChatState.LIVE, res(200, "<html></html>") to ChatState.LIVE,
             res(404, "Not Found") to ChatState.LIVE, res(400, "") to ChatState.LIVE, res(503, "") to ChatState.LIVE,
         )) {
             val chat = chat(ChatServer(LIST to page("first-page")), token = true)
