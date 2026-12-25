@@ -2,7 +2,7 @@
 
 Run by path, with the standard library only, so that it starts fast. stdin and stdout carry the messages between the
 script and Nous, each a 4-byte length and its bytes: JSON from here, pickle to here, because the results of the memory
-functions keep their Python types (UUID, date). A script that prints past its ``print`` writes to stderr.
+functions keep their Python types (UUID, date). Only the captured ``print`` output is returned.
 """
 
 import builtins
@@ -120,7 +120,8 @@ def _run(job: dict[str, Any], memory: _Memory) -> dict[str, Any]:
 
 def main() -> None:
     if sys.platform == "linux":
-        ctypes.CDLL(None).prctl(4, 0)  # PR_SET_DUMPABLE: another process of this user cannot open its pipes
+        if ctypes.CDLL(None).prctl(4, 0) != 0:  # PR_SET_DUMPABLE protects the pipes from other scripts
+            sys.exit(1)
     source, sink = os.fdopen(os.dup(0), "rb"), os.fdopen(os.dup(1), "wb")
     os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     os.dup2(2, 1)

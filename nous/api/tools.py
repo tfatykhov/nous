@@ -49,6 +49,7 @@ from nous.brain import continuation, intentions
 from nous.brain.brain import Brain
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.brain.schemas import GRADED_OUTCOMES, NON_PREDICTION_OUTCOMES, ReasonInput, RecordInput
+from nous.cognitive.execution_ledger import redact_error_text
 from nous.config import Settings
 from nous.handlers.tool_notes import ToolNoteStore, is_tool_notes_procedure, render_notes
 from nous.heart.exemplars import parse_label
@@ -5881,7 +5882,13 @@ def create_programmatic_tools(
                     value = await function(*message["args"], **message["kwargs"])
                 answer = pickle.dumps((call, True, pickle.dumps(value)))
             except Exception as e:
-                answer = pickle.dumps((call, False, (type(e).__name__, str(e))))
+                # The script gets a diagnostic, without the connection details or SQL parameters.
+                detail = str(e)
+                password = settings.db_password
+                if isinstance(password, str) and password:
+                    detail = detail.replace(password, "[REDACTED]")
+                detail = redact_error_text(detail.partition("\n")[0])[:200]
+                answer = pickle.dumps((call, False, (type(e).__name__, detail)))
             with contextlib.suppress(ConnectionError):  # the script has ended
                 proc.stdin.write(HEADER.pack(len(answer)) + answer)
                 await proc.stdin.drain()
@@ -5918,6 +5925,7 @@ def create_programmatic_tools(
                     cwd=str(workspace),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
                     # Own process group, so that the time limit stops what the script started too.
                     start_new_session=True,
                     **command_start(agent_command_env()),

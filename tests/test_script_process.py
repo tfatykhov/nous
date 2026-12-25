@@ -303,3 +303,21 @@ async def test_a_copy_the_script_makes_of_itself_does_not_hold_the_answer(tmp_pa
         "import os, time\nif os.fork() == 0:\n    os.setsid()\n    time.sleep(20)\n    os._exit(0)\nresult = 'answered'"
     )
     assert _text(answer) == "answered" and time.monotonic() - started < 8
+
+
+@pytest.mark.parametrize("structured", [True, False])
+async def test_memory_errors_keep_private_details_in_the_parent(monkeypatch, structured):
+    monkeypatch.setenv("DB_PASSWORD", "synthetic-private")
+    heart = AsyncMock()
+    heart.list_episodes.side_effect = ValueError("request failed synthetic-private\n[parameters: hidden-input]")
+    run = _tools(heart)["run_script_structured" if structured else "run_python"]
+    answer = await run("recall_recent()")
+    message = answer["error"] if structured else _text(answer)
+    assert "ValueError" in message and "request failed" in message
+    assert "synthetic-private" not in message and "hidden-input" not in message
+
+
+async def test_script_diagnostics_do_not_go_to_the_application_log(capfd):
+    answer = await _tools()["run_python"]("import sys\nprint('ok')\nsys.stderr.write('script-only')")
+    assert _text(answer) == "ok\n"
+    assert "script-only" not in capfd.readouterr().err
