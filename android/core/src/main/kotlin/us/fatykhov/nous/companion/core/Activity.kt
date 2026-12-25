@@ -85,11 +85,10 @@ object ActivityRules {
         )
     }
 
-    fun pendingIsFresh(p: PendingAction?, nowMs: Long): Boolean {
-        if (p == null) return false
-        val at = parseIsoMs(p.at) ?: return false
-        return nowMs - at < p.staleMs
-    }
+    /** When the wait for [p] ends, with or without an update. */
+    fun pendingUntil(p: PendingAction?): Long? = p?.let { parseIsoMs(it.at)?.plus(it.staleMs) }
+
+    fun pendingIsFresh(p: PendingAction?, nowMs: Long): Boolean = pendingUntil(p).let { it != null && nowMs < it }
 
     fun pendingActivity(meta: JsonElement?, nowMs: Long): Activity? {
         val p = pendingActionOf(meta)

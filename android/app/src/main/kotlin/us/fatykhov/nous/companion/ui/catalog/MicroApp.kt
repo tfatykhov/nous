@@ -84,6 +84,19 @@ internal fun rememberNow(fast: Boolean): Long {
     return now
 }
 
+/** Whether [until] is still to come: one wake at that moment, and a look on every return to the app, as the wait does not count the phone's sleep. */
+@Composable
+private fun rememberBefore(until: Long?): Boolean {
+    var before by remember(until) { mutableStateOf(until != null && System.currentTimeMillis() < until) }
+    val life = LocalLifecycleOwner.current
+    LaunchedEffect(until, life) { if (until != null) life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        val left = until - System.currentTimeMillis()
+        before = left > 0
+        if (left > 0) { delay(left); before = false }
+    } }
+    return before
+}
+
 private fun metaOf(host: SurfaceHost) = (host.surface?.dataModel as? JsonObject)?.get("meta")
 
 // -------------------------------------------------------------- AppHeader
@@ -271,10 +284,10 @@ fun SectionView(node: Node.Render) {
     val model = rememberShown(host, node) { node.props.str("provenance") == "model" && !figuresFromNous(host) }
     val title = node.props.str("title").orEmpty()
     val caption = host.text(node.props["caption"], node.scope)
-    val now = rememberNow(fast = false)
+    val waits = rememberBefore(rememberShown(host) { ActivityRules.pendingUntil(ActivityRules.pendingActionOf(metaOf(host))) })
     // Read through rememberShown: a Section that reads the store itself is built again with every change, and Compose then
     // builds its child again too, with the chart or table in it, although nothing in them changed.
-    val dimmed = rememberShown(host, now) { host.store.activity[host.surfaceId].let { it != null && it.kind != ActivityKind.SEND } || ActivityRules.pendingActivity(metaOf(host), now) != null }
+    val dimmed = waits || rememberShown(host) { host.store.activity[host.surfaceId].let { it != null && it.kind != ActivityKind.SEND } }
     val first = rememberShown(host, node.componentId) { startsCard(host, node.componentId) }
     var open by rememberSaveable { mutableStateOf(false) }
     val collapsible = layout == "accordion"

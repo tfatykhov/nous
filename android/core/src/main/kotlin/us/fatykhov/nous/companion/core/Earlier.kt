@@ -223,7 +223,8 @@ class Earlier(
         /** The last read did not bring all that it should. */
         var failed = false; private set
         private var path = ""
-        private var anew = true
+        /** The last read began at the first row, not after the last one held. */
+        var anew = true; private set
         private var job: Job? = null
 
         /** As far down as it was held, and what is held stays until then. Another [path] is another list. */

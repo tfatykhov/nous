@@ -3,6 +3,8 @@ package us.fatykhov.nous.companion
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -107,7 +109,9 @@ class OpenCardTest {
     private fun connection(c: Connection) = rule.runOnIdle { graph.store.connection = c }
 
     private fun show(look: DeviceConfigurationOverride = DeviceConfigurationOverride.DarkMode(false)) =
-        rule.setContent { DeviceConfigurationOverride(look) { CompanionApp(graph, route) { route = it } } }
+        rule.setContent { back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher; DeviceConfigurationOverride(look) { CompanionApp(graph, route) { route = it } } }
+    private lateinit var back: OnBackPressedDispatcher
+    private fun systemBack() { rule.runOnIdle { back.onBackPressed() }; rule.waitForIdle() }
 
     /** An app as the server builds it. The first three parameters are what the header and the two sections have besides their title. */
     private fun openApp(
@@ -177,6 +181,31 @@ class OpenCardTest {
         assertTrue("the head has the time as before", textOf("stamp").startsWith("Updated Dec 1 07:00, "))
         button("Refresh").performScrollTo().performClick()
         rule.onNodeWithText("Update failed").assertDoesNotExist()
+    }
+
+    @Test fun back_from_the_settings_leads_to_the_card_at_its_place_unless_it_has_ended() {
+        openApp(help = ""","caption":"${"One more thing. ".repeat(200)}"""")
+        rule.onNodeWithText(CLOSE).performScrollTo()
+        val place = box(CLOSE).top
+        rule.runOnIdle { route = Route.Settings }
+        rule.onNodeWithText("Appearance").assertExists()
+        systemBack()
+        assertEquals(Route.Surface(APP), route)
+        assertEquals("where it was scrolled to", place, box(CLOSE).top)
+        rule.runOnIdle { route = Route.Settings }
+        gone()
+        systemBack()
+        assertEquals(Route.Chat, route)
+    }
+
+    @Test fun a_section_is_dim_until_the_wait_is_over_and_not_longer() {
+        openApp()
+        fun look() = rule.onNodeWithText("By category").captureToImage().toPixelMap().run { (0 until width * height).map { this[it % width, it / width] } }
+        val clear = look()
+        change("/meta/pendingAction", """{"id":"day","label":"Show by day","at":"${Instant.now().minusSeconds(290)}","timeout_s":300}""")
+        assertTrue("dim", look() != clear)
+        rule.mainClock.advanceTimeBy(5_000); assertTrue("still", look() != clear)
+        rule.mainClock.advanceTimeBy(5_500); assertTrue("clear again", look() == clear)
     }
 
     /** An action of Nous that began just now, as the server stamps it. */

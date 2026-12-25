@@ -60,6 +60,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -179,14 +180,14 @@ private fun AskForTheChat(graph: AppGraph, again: Boolean = true) {
  * What stands around the screens: on a phone the bar below them; in a wider window the rail at their side, and where there is room
  * for it the chat at the left with the rest beside it: the steps of a reply, the open card, Settings, what Nous sees now, else the cards. Without a [chat] there is one pane.
  * The list of earlier conversations and that of the updates take the chat's place there, with the one that is read beside it.
- * [screen] draws the screen of a route. [alone]: Connect and Pair lead nowhere else and stand as on a phone.
+ * [screen] draws the screen of a route. [alone]: Connect and Pair lead nowhere else and stand as on a phone. [under]: what Settings cover, else [route].
  *
  * All of it is one tree whose parts come and go, so that the chat and the card have a single place each in the code. They keep what was
  * typed, their scroll position, the open tab and the keyboard when the window changes. Drawn in a branch for each layout they would start anew.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navigate: (Route) -> Unit, live: LiveView? = null, screen: @Composable (Route) -> Unit) {
+internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boolean, navigate: (Route) -> Unit, live: LiveView? = null, under: Route = route, screen: @Composable (Route) -> Unit) {
     val t = LocalNousTheme.current
     val layout = windowLayout(graph.settings)
     val bothFit = roomFor() == WindowLayout.TWO_PANES   // asked each time: a call that comes and goes would shift what stands after it, and `kept` finds nothing again
@@ -221,11 +222,13 @@ internal fun AppShell(graph: AppGraph, route: Route, alone: Boolean, chat: Boole
     }
     val two = own || lent != null || reading || stepsBeside
     val opened = if (alone) null else route as? Route.Opened
-    val beside = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
-    // While the steps or what Nous sees stand in its place, that pane keeps where it was scrolled to and what was open in it. No longer: another screen leaves nothing behind.
+    fun paneOf(route: Route) = if (two && route == Route.Chat) Route.Inbox else route   // the pane beside the chat is never empty
+    val beside = paneOf(route)
+    // While the steps or what Nous sees stand in its place, that pane keeps where it was scrolled to and what was open in it. So does the screen that Settings cover. No longer: another one leaves nothing behind.
     val kept = rememberSaveableStateHolder()
-    val place = (beside as? Route.Surface)?.id ?: beside.javaClass.name
-    DisposableEffect(place) { onDispose { kept.removeState(place) } }
+    fun placeOf(route: Route) = (route as? Route.Surface)?.id ?: route.javaClass.name
+    val place = placeOf(beside)
+    for (one in setOf(place, placeOf(paneOf(under)))) key(one) { DisposableEffect(Unit) { onDispose { kept.removeState(one) } } }
     val busy = remember { Busy() }
     LaunchedEffect(busy) { snapshotFlow { busy.touched }.collectLatest { if (it > 0) { delay(BUSY_MS); busy.recent = false } } }
     var beheld by remember { mutableStateOf(false) }   // what stands there already is not sent away by a touch on it
