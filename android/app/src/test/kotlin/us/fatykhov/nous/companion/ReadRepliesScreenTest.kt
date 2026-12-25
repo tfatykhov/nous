@@ -4,6 +4,9 @@ import android.content.Context
 import android.media.AudioManager
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.ForcedSize
@@ -16,10 +19,12 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.then
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
@@ -87,14 +92,15 @@ class ReadRepliesScreenTest {
 
     @After fun close() { graph.chat.onScreen(false); graph.sounds.clear(); server.close() }
 
-    private fun open(fontScale: Float = 1f, size: DpSize = DpSize(390.dp, 844.dp)) {
+    private fun open(fontScale: Float = 1f, size: DpSize = DpSize(390.dp, 844.dp), window: Int? = null) {
         graph.settings.baseUrl = "http://localhost:${server.port}"
         assertTrue(graph.credential.save(Paired(SAMPLE_TOKEN, "d-1", "Pixel", null), graph.settings.baseUrl))
         rule.setContent { DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size) then DeviceConfigurationOverride.FontScale(fontScale)) {
-            NousThemed(Themes.day) { ChatScreen(graph, { graph.chat }, ChatPlace(), openCard = {}, openCards = {}, openSettings = {}) }
+            NousThemed(Themes.day) { CompositionLocalProvider(LocalWindowInfo provides (window?.let { wide(it) } ?: LocalWindowInfo.current)) { ChatScreen(graph, { graph.chat }, ChatPlace(), openCard = {}, openCards = {}, openSettings = {}) } }
         } }
         wait("the voice") { graph.chat.state == ChatState.LIVE && graph.sounds.chosen != null }
     }
+    private fun wide(width: Int) = object : WindowInfo { override val isWindowFocused = true; override val containerSize = IntSize(width, 800); override val containerDpSize = DpSize(width.dp, 800.dp) }
     private fun wait(what: String, true_: () -> Boolean) {
         val end = System.currentTimeMillis() + 10_000
         while (true) { rule.waitForIdle(); if (true_()) return; assertTrue("never: $what", System.currentTimeMillis() < end); Thread.sleep(10) }
@@ -154,17 +160,19 @@ class ReadRepliesScreenTest {
     private val attach get() = rule.onNodeWithText("Attach").getUnclippedBoundsInRoot()
     private val field get() = rule.onNodeWithContentDescription("Message to Nous").getUnclippedBoundsInRoot()
 
-    private fun stands(fontScale: Float, width: Int, beside: Boolean) {
-        open(fontScale, DpSize(width.dp, 760.dp))
+    private fun stands(fontScale: Float, width: Int, beside: Boolean, window: Int? = null) {
+        open(fontScale, DpSize(width.dp, 760.dp), window)
         val at = switch.getUnclippedBoundsInRoot()
         assertTrue("above the field", at.bottom <= field.top && attach.bottom <= field.top)
         assertTrue("inside, $at", at.left >= 0.dp && at.right <= width.dp)
         assertEquals("beside Attach: $at, $attach", beside, at.top < attach.bottom && at.left >= attach.right)
+        rule.onNodeWithTag("switch", useUnmergedTree = true).getUnclippedBoundsInRoot().let { assertTrue("whole, $it", it.right - it.left >= 50.dp && it.right <= width.dp) }
         if (beside) assertTrue("at the right edge, $at", at.right >= (width - 20).dp)
     }
     @Test fun it_stands_beside_attach() = stands(1f, 390, beside = true)
     @Test fun it_stands_beside_attach_on_a_small_phone() = stands(1.15f, 360, beside = true)
     @Test fun it_stands_beside_attach_with_large_letters() = stands(1.5f, 360, beside = true)
+    @Test fun in_a_narrow_pane_of_a_tablet_the_switch_keeps_its_room() = stands(2f, 360, beside = false, window = 1280)
     @Test fun with_the_largest_letters_it_stands_below() = stands(2f, 360, beside = false)
 
     private companion object {

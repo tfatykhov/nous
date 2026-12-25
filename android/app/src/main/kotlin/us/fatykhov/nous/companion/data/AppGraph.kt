@@ -66,8 +66,9 @@ class AppGraph(
     val downloads = Downloads(appContext, copies, mainScope)
     val sounds: Sounds = Sounds(appContext, copies, http, mainScope, heard = { chat.heard(it) }) { id -> (chat.messages + earlier.reader.rows).find { it.id == id && !it.running }?.spoken() }
     /** With a screen reader two voices would speak. */
-    val replies = ReadReplies({ chat }, mainScope, sounds, on = { settings.readReplies && !screenReader.isTouchExplorationEnabled }) { awaited = it }
-    val screenReader: AccessibilityManager = appContext.getSystemService(AccessibilityManager::class.java)
+    val replies = ReadReplies({ chat }, mainScope, sounds, on = { settings.readReplies && !screenReader }) { awaited = it }
+    /** A screen reader is on. */
+    var screenReader by mutableStateOf(false); private set
     /** A reply that is to be read by itself is waited for. */
     var awaited by mutableStateOf(false); private set
     val pictures = Pictures()
@@ -109,6 +110,10 @@ class AppGraph(
     private suspend fun refused(answer: Http.Response) { chat.heard(answer); if (chat.state.open) chat.retry() }
 
     init {
+        appContext.getSystemService(AccessibilityManager::class.java).run {
+            screenReader = isTouchExplorationEnabled
+            addTouchExplorationStateChangeListener { screenReader = it; if (it) replies.off() }
+        }
         var told: Pair<Int?, List<Update>>? = null
         updates.onChange {
             val now = updates.unread to updates.rows

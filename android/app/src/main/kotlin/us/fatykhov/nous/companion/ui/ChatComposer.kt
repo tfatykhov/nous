@@ -1,7 +1,6 @@
 package us.fatykhov.nous.companion.ui
 
 import android.content.ActivityNotFoundException
-import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,7 +34,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +50,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -165,22 +164,17 @@ internal fun Composer(graph: AppGraph, chat: () -> Chat, modifier: Modifier = Mo
 @Composable
 private fun ReadRepliesSwitch(graph: AppGraph, narrow: Boolean) {
     val t = LocalNousTheme.current
-    var speaks by remember { mutableStateOf(graph.screenReader.isTouchExplorationEnabled) }
-    DisposableEffect(graph) {
-        val listener = AccessibilityManager.TouchExplorationStateChangeListener { speaks = it; if (it) graph.replies.off() }
-        graph.screenReader.addTouchExplorationStateChangeListener(listener)
-        onDispose { graph.screenReader.removeTouchExplorationStateChangeListener(listener) }
-    }
+    val speaks = graph.screenReader
     val on = graph.settings.readReplies && !speaks
     Row(
         Modifier.heightIn(min = Dimens.touch).toggleable(on, enabled = !speaks, role = Role.Switch) { graph.settings.readReplies = it; if (!it) graph.replies.off() },
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
-        Column(if (narrow) Modifier.widthIn(max = 100.dp * LocalDensity.current.fontScale) else Modifier, horizontalAlignment = Alignment.End) {
+        Column(Modifier.weight(1f, fill = false).then(if (narrow) Modifier.widthIn(max = 100.dp * LocalDensity.current.fontScale) else Modifier), horizontalAlignment = Alignment.End) {
             Text("Read replies aloud", style = NousType.label, color = t.text, textAlign = TextAlign.End)
             if (speaks) Text("Off while the screen reader is on", style = NousType.small, color = t.muted, textAlign = TextAlign.End)
         }
-        Switch(on, onCheckedChange = null, enabled = !speaks)
+        Switch(on, onCheckedChange = null, Modifier.testTag("switch"), enabled = !speaks)
     }
 }
 

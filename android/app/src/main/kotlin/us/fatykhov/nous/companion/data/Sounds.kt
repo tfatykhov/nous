@@ -63,7 +63,7 @@ class Sounds(
     /** Which voice is chosen on the web; null while that is not known, or where Nous has no such choice. */
     var chosen by mutableStateOf<ReadVoice?>(null); private set
     private var asking: Job? = null
-    override val readsRunning get() = chosen?.usable == true
+    override val readsRunning get() = chosen?.usable
     /** Whether anything could read a reply, as far as that is known without starting a voice. */
     val canRead get() = chosen?.let { it.usable || installed().isNotEmpty() } == true
     private val sound = context.getSystemService(AudioManager::class.java)

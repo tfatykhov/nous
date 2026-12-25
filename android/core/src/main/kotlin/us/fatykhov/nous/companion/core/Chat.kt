@@ -303,7 +303,9 @@ class Chat(
     fun onChange(l: () -> Unit) { listeners += l }
 
     init { giveUp() }   // what an earlier run of the app left unsent is old by now
-    private fun changed() { listeners.forEach { it() } }
+    /** An answer is being taken in: whoever listens hears of it when all of it is there. */
+    private var taking = false
+    private fun changed() { if (!taking) listeners.forEach { it() } }
 
     /** Reads only while [visible]: leaving ends the waiting read, and no other follows. */
     fun onScreen(visible: Boolean) {
@@ -725,7 +727,9 @@ class Chat(
         return true
     }
 
+    /** Whoever calls it says [changed] afterwards. */
     private fun hold(new: List<ChatMessage>, start: Long? = null, complete: Boolean = false) {
+        taking = true
         val held = messages.associateBy { it.id }
         val written = beingWritten()?.id; val before = previous.firstOrNull()?.id
         for (m in new) {
@@ -739,6 +743,7 @@ class Chat(
         // Stop now means another reply than a moment ago: a tap that was on its way was not meant for this one.
         if (written != null && beingWritten()?.id != written || before != null && previous.firstOrNull()?.id != before) stopFrom = nowMs() + SECOND_TAP_MS
         if ((previous + messages).none { it.id == stopping && it.running }) endStop()
+        taking = false
     }
 
     /** Lets go of what lies before the current conversation, but for the news of its running replies. */

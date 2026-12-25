@@ -99,7 +99,7 @@ class ReadRepliesTest {
     private class Voice : ReplyReader {
         override var reading: Long? = null
         override var byItself = false
-        override var readsRunning = true
+        override var readsRunning: Boolean? = true
         val begun = mutableListOf<Pair<Long, Boolean>>()
         var hushed = 0
         var onBegin: (Long, List<String>, Boolean) -> Unit = { _, _, _ -> }
@@ -197,6 +197,11 @@ class ReadRepliesTest {
         ready(); end(); assertEquals(1, begun.size)
     }
 
+    @Test fun a_question_whose_reply_failed_is_read_when_it_is_sent_again() = on {
+        send(); end(status = "failed"); nous.press++; chat.sendAgain("What is open?"); settle()
+        ready(); assertEquals(listOf(nous.writes!!.id to true), begun)
+    }
+
     @Test fun a_refused_message_is_not_waited_for() = on {
         nous.refusals += Http.Response(413, """{"error":{"code":"TOO_LONG","message":"Too long."}}""", emptyMap())
         send(); assertNotNull(chat.entries.single().refusal); assertFalse(waits)
@@ -233,7 +238,9 @@ class ReadRepliesTest {
 
     @Test fun stopping_the_reply_ends_its_reading() = on {
         send(); ready(); assertTrue(voice.byItself); chat.stop(); assertEquals(null, voice.reading)
-        settle(); send(); chat.stop(); settle(1_000); assertEquals(1, begun.size)
+        settle(); send(); settle(1_000); val second = nous.writes!!
+        chat.stop(); settle(0); second.ready = true; nous.changed(); settle(1_000)
+        assertEquals("stopped", second.status); assertEquals(1, begun.size)
     }
 
     @Test fun what_got_ready_while_the_chat_was_left_is_silent_and_what_did_not_is_read() = on {
@@ -242,6 +249,23 @@ class ReadRepliesTest {
         send(); leave(); settle(30_000); open(); assertTrue(waits); assertEquals(emptyList(), begun)
         ready(); assertEquals(1, begun.size, "the first answer after coming back does not wait for news")
     }
+
+    @Test fun nothing_is_said_behind_another_screen_that_reads_the_list_too() = on {
+        send(); leave(); chat.onScreen(true); settle(2_000); ready(); assertEquals(emptyList(), begun)
+        chat.onScreen(false); open(); end(); assertEquals(emptyList(), begun, "it was ready before")
+    }
+
+    @Test fun a_step_whose_answer_comes_after_the_return_is_silent_when_its_reply_was_ready_by_then() = on {
+        send(); end(); voice.hush(); nous.slow = 20_000
+        chat.takeStep(nous.rows.last().id, "Go on") {}; settle(); leave(); nous.end(nous.writes!!); settle(1_000); open()
+        settle(30_000); assertEquals(1, begun.size); assertFalse(waits)
+    }
+
+    @Test fun while_the_voice_is_not_known_it_stays_silent_for_good() = on {
+        voice.readsRunning = null; send(); ready(); voice.readsRunning = true; end(); assertEquals(emptyList(), begun)
+    }
+
+    @Test fun a_switch_that_went_off_unseen_counts() = on { send(); on = false; ready(); assertEquals(emptyList(), begun); assertFalse(waits) }
 
     @Test fun the_screen_waits_five_minutes_and_the_reply_longer() = on {
         send(); settle(299_000); assertTrue(waits); settle(2_000); assertFalse(waits)
@@ -261,7 +285,7 @@ class ReadRepliesTest {
                 assertTrue(wanted && d.on, "sent with the switch off, ${note()}")
                 assertTrue(left == null, "the chat is not there, ${note()}")
                 assertTrue(d.begun.none { it.first == reply }, "a second time, ${note()}")
-                assertTrue(row.readyAt != null && row.status in setOf("running", "done") && (d.voice.readsRunning || !running) && (running || texts.isNotEmpty()), "not ready, ${note()}")
+                assertTrue(row.readyAt != null && row.status in setOf("running", "done") && (d.voice.readsRunning == true || !running) && (running || texts.isNotEmpty()), "not ready, ${note()}")
                 assertTrue(away.none { row.readyAt!! in it }, "it got ready while away, ${note()}")
             }
             d.voice.readsRunning = chance.nextInt(4) > 0

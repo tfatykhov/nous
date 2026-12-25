@@ -1718,6 +1718,17 @@ class ChatTest {
         assertNull(chat.start)
     }
 
+    @Test fun whoever_listens_hears_of_an_answer_when_all_of_it_is_there() = runTest {
+        val server = ChatServer(LIST to from(1, "a", row(1, "user", "s1"), row(2, "assistant", "s1")))
+        val chat = chat(server)
+        chat.onScreen(true); runCurrent()
+        chat.send("Hi"); runCurrent()
+        val heard = mutableListOf<Pair<Long?, List<Long>>>(); chat.onChange { heard += chat.start to chat.ids }
+        server.answer("$LIST?after=2&seen=a", from(3, "b", row(3, "user", "s2", clientId = chat.entries.single().clientId), row(4, "assistant", "s2"))); runCurrent()
+        assertEquals(emptyList(), chat.entries)
+        assertEquals(setOf(3L to listOf(3L, 4L)), heard.toSet())
+    }
+
     @Test fun a_long_way_to_the_current_conversation_is_taken_up_where_it_broke_off() = runTest {
         val server = ChatServer(LIST to from(1, "a", row(1, "user", "s1"), row(2, "assistant", "s1")))
         val chat = chat(server)

@@ -11,8 +11,8 @@ interface ReplyReader {
     val reading: Long?
     /** It was begun by [begin] and not by a press. */
     val byItself: Boolean
-    /** It can read a reply that Nous still writes. */
-    val readsRunning: Boolean
+    /** Whether it can read a reply that Nous still writes; null while that is not known. */
+    val readsRunning: Boolean?
     /** Reads the reply, or stays silent where something else is heard or the voice is not known. */
     fun begin(reply: Long, texts: List<String>, running: Boolean)
     fun hush()
@@ -28,8 +28,12 @@ class ReadReplies(private val chat: () -> Chat, private val scope: CoroutineScop
 
     private var armed: Armed? = null
     private var presses = 0
-    /** The chat was left, and what became of the reply meanwhile is not known yet. */
-    private var away = false
+    /** The chat is on the screen. Its list is read behind other screens too, but nothing is said there. */
+    private var here = false
+    /** It was opened, and what had become ready until then is not known yet. */
+    private var returned = false
+    /** The replies that were ready then. They stay silent, also when it is learnt only later that they were asked for here. */
+    private var missed = emptySet<Long>()
     private var limit: Job? = null
 
     private fun arm(next: Armed?) {
@@ -56,25 +60,30 @@ class ReadReplies(private val chat: () -> Chat, private val scope: CoroutineScop
         if (reader.byItself) reader.hush()
     }
 
-    fun left() { away = true }
+    fun left() { here = false }
 
     /** The first answer from now on decides, so it must not be one that waits for news. */
-    fun back() { if (away && on()) chat().retry() }
+    fun back() {
+        here = true
+        returned = true
+        if (on()) chat().retry()
+    }
 
     fun look() {
         val chat = chat()
         if (reader.byItself && chat.messages.any { it.id == reader.reading && stopped(it) }) reader.hush()
-        if (away && !chat.fresh) return
-        val back = away
-        away = false
+        if (!here || returned && !chat.fresh) return
+        if (returned) missed = chat.messages.filter(::ready).mapTo(HashSet()) { it.id }
+        returned = false
         val reply = reply(armed ?: return) ?: return
-        val ready = !reply.running || reply.voiceReady
+        val unknown = reply.running && reply.voiceReady && reader.readsRunning == null
         when {
-            back && ready || stopped(reply) || !reply.running && reply.status != "done" -> arm(null)
-            !reply.running || reply.voiceReady && reader.readsRunning -> { arm(null); reader.begin(reply.id, if (reply.running) emptyList() else reply.spoken(), reply.running) }
+            !on() || reply.id in missed || unknown || stopped(reply) || !reply.running && reply.status != "done" -> arm(null)
+            !reply.running || reply.voiceReady && reader.readsRunning == true -> { arm(null); reader.begin(reply.id, if (reply.running) emptyList() else reply.spoken(), reply.running) }
         }
     }
 
+    private fun ready(reply: ChatMessage) = !reply.running || reply.voiceReady
     private fun stopped(reply: ChatMessage) = reply.status == "stopped" || chat().isStopping(reply)
 
     /** The reply to what is armed, once the list has it. What was not sent, or was no message, is not waited for. */
