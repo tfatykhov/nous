@@ -171,6 +171,9 @@ export class Chat {
   private loadingOlder = false;
   private start = 0;
   private pumping = false;
+  private asking: Promise<void> | undefined; // one question at a time
+  /** The last probe got an answer, also when that was no. */
+  answered = false;
 
   constructor(opts: ChatOptions = {}) {
     this.fetchImpl = opts.fetchImpl ?? ((...args) => fetch(...args));
@@ -182,11 +185,16 @@ export class Chat {
   /** Is the chat switched on? Asked until it is known to be; an answer that says neither changes nothing. */
   async probe(): Promise<void> {
     if (this.available || this.ctl) return;
+    await (this.asking ??= this.ask().finally(() => (this.asking = undefined)));
+  }
+
+  private async ask(): Promise<void> {
     try {
       await this.read('limit=1', new AbortController().signal);
-      this.available = true;
-    } catch {
+      this.available = this.answered = true;
+    } catch (err) {
       // off, signed out or no connection: nothing is shown, and the page asks again later
+      this.answered = err instanceof Ended;
     }
   }
 
