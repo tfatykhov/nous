@@ -2068,7 +2068,10 @@ class FactManager:
         # the legacy subject-supersession, band classifier, contradiction scan, and
         # F047 classifier would otherwise destroy pairs or fire per-fact LLM calls.
         is_exemplar = input.source == "exemplar_extractor"
+        mail_key = None
         if input.source == OUTSIDE_REPORT_SOURCE:
+            if "email" in input.tags:
+                mail_key = next((tag for tag in input.tags if tag.startswith("mail-source:")), None)
             # Stored beside what is known, never instead of it: it supersedes and contradicts nothing.
             check_contradictions = False
         min_chars = self._min_content_chars(input.source)
@@ -2107,7 +2110,7 @@ class FactManager:
                 await session.execute(text("SET LOCAL lock_timeout = 0"))
             await session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-                {"k": f"fact_learn:{self.agent_id}:{input.content}"},
+                {"k": f"fact_learn:{self.agent_id}:{mail_key or input.content}"},
             )
             if lifted:
                 await session.execute(text("SET LOCAL lock_timeout = DEFAULT"))
@@ -2160,6 +2163,15 @@ class FactManager:
             exact_dupe = await self._find_exemplar_exact_dupe(input.content, session)
             if exact_dupe is not None:
                 return await self._confirm_duplicate(exact_dupe, input, session)
+        elif mail_key:
+            # Under the source lock, a reread finds its original report. Similar invoices with different
+            # UIDs must never collapse into one memory, even when their text is identical.
+            existing = await session.scalar(select(Fact).where(
+                Fact.agent_id == self.agent_id, Fact.active.is_(True),
+                Fact.source == OUTSIDE_REPORT_SOURCE, Fact.tags.contains([mail_key]),
+            ).limit(1))
+            if existing is not None:
+                return self._to_detail(existing)
         elif embedding is not None:
             # Codex r7: tell the selector which slot the D2 guard cares about
             # so a cross-slot near-duplicate (closer in embedding space, but

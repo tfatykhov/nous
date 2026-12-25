@@ -70,6 +70,7 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     "read_file": _reach(_READ, private=True, out=False),  # a file of the workspace
     "get_procedure": _reach(_READ, private=True, out=False),  # a stored procedure, learned ones included
     "web_search": _reach(_READ_OUT, private=False, out=True),
+    "read_email": _reach(_WRITE_OUT, private=True, out=True),  # IMAP queries and optional workspace files
     "web_fetch": _reach(_READ_OUT, private=False, out=True),
     "list_tasks": _reach(_READ, private=True, out=False),  # other tasks' results
     "cache_retrieve": _reach(_READ_OUT, private=False, out=False),  # a result this session's own tools returned

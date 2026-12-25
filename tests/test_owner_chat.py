@@ -1560,6 +1560,27 @@ async def test_steps_match_client_fixture_and_survive_the_last_save(env, monkeyp
     assert answer["parts"][0]["text"] == "Before\n\nAfter"
 
 
+@pytest.mark.parametrize("action", ["read", "search"])
+async def test_mail_reply_is_saved_as_streamed_and_marked_only_after_opening(env, action):
+    reply_text = "Call +1 (555) 123-4567 about $84.10. See https://example.invalid/login for your bill."
+
+    async def script(sid, text):
+        yield ev("work_start")
+        yield StreamEvent(type="tool_run", tool_name="read_email", reason="PrivateContent")
+        yield StreamEvent(type="tool_end", tool_name="read_email", tool_input={"action": action})
+        yield ev("text_delta", reply_text[:23])
+        yield ev("text_delta", reply_text[23:])
+        yield ev("done")
+
+    env.runner.script = script
+    reply = await env.chat.send("go", None)
+    await settled(env)
+    saved = await row(env, reply)
+    assert "PrivateContent" not in str(saved.steps)
+    assert bool(saved.steps.get("mail")) == (action == "read")
+    assert saved.parts == [{"type": "text", "text": reply_text}]
+
+
 async def test_a_failed_step_says_why_in_a_sentence_of_its_own(env):
     from pathlib import Path
 

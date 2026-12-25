@@ -90,6 +90,8 @@ def why_not_offered(
     with ``CHAIN_TOOLS_COMMANDS_CLAUSE``. With ``owner_sends`` (the owner's switch) a chain is offered the two send
     tools."""
     ctx = context_for(place)
+    if tool == "read_email" and not tool_policy.mail_available(ctx):
+        return "Only the owner's chat and the dedicated mailbox check may read mail."
     if tool in BOX_TOOLS:
         return "Only a team member whose task has the sandbox gets it."
     if tool in MEMBER_ONLY_TOOLS:

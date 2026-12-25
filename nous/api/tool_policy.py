@@ -562,7 +562,7 @@ def internal_only_allowed(
     if (
         name in INTERNAL_ONLY_DENYLIST
         or name in INTERNAL_ONLY_EXTRA_TOOLS
-        or name in ("show_chart", "ask_with_card", "show_web_media")
+        or name in ("show_chart", "ask_with_card", "show_web_media", "read_email")
     ):
         return False
     if name in INTERNAL_ONLY_SPAWN_TOOLS:
@@ -2598,4 +2598,47 @@ def evaluate(
             (tool_name == "heartbeat_check_manage" and action == "enable") or tool_name == "heartbeat_check_create"
         ):
             return "reenable"
+    return None
+
+
+MAIL_TOOLS = frozenset({"read_email", "recall_deep", "get_procedure", "list_decisions", "learn_fact"})
+
+
+def mail_available(ctx: ExecutionContext) -> bool:
+    return (ctx.kind == "interactive" and not ctx.suggested_step and ctx.box is None) or (
+        ctx.kind == "heartbeat_triage" and ctx.mail.allowed is not None
+    )
+
+
+def mail_refusal(ctx, name, args, settings):
+    """A hard limit even when the general offered-set policy only warns."""
+    if name == "read_email" and not mail_available(ctx):
+        return "Only the owner's chat and the mailbox check may read mail."
+    if ctx.mail.allowed is not None:
+        if name not in MAIL_TOOLS:
+            return "The mailbox check can only read its mail and consult or record memory."
+        if name == "read_email":
+            mid = args.get("id")
+            if (args.get("action") != "read" or args.get("folder", "inbox") != "inbox"
+                    or not isinstance(mid, str) or mid not in ctx.mail.allowed or args.get("save_attachments")
+                    or args.get("offset", 0) != ctx.mail.offsets.get(mid, 0)):
+                return "Only the next page of a message in this check is available."
+    if name == "read_email" or not ctx.mail.opened:
+        return None
+    if name in {"create_censor", "store_identity", "learn_skill", "record_decision", "resolve_decisions"}:
+        return "Mail cannot change identity, rules, procedures or decisions. Ask again in a new message."
+    if ctx.mail.unknown:
+        if name in OWNER_SEND_TOOLS:
+            blocked = owner_send_violation(name, args, workspace_dir=settings.workspace_dir,
+                                           owner_addresses=settings.owner_addresses)
+        elif name in {"bash", "run_python"}:
+            blocked = classify_side_effect(name, args) in ("external", "irreversible") or heartbeat_outward_violation(
+                name, args
+            )
+        else:
+            cls = tool_class(name)
+            blocked = (name in {"show_web_media", "commit", "commitment_close", "dag_manage", "heartbeat_check_manage"}
+                       or (cls and (cls.spawns or cls.sends_out)))
+        if blocked:
+            return "I opened mail from an unverified sender. Ask in a new message before I send or start work."
     return None

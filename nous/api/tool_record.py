@@ -7,6 +7,7 @@ first line.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -28,6 +29,8 @@ def _cut(value: Any, limit: int) -> Any:
 
 def recorded(name: str, tool_input: Any, result_text: str | None) -> tuple[Any, str | None]:
     """``(input, result)`` of a call as its record keeps them: unchanged for any other tool."""
+    if name == "read_email":
+        return {}, mail_preview(result_text)
     if name != "task_assign":
         return tool_input, result_text
     given = tool_input if isinstance(tool_input, Mapping) else {}
@@ -36,3 +39,17 @@ def recorded(name: str, tool_input: Any, result_text: str | None) -> tuple[Any, 
     if isinstance(given.get("inputs"), list):
         kept["inputs"] = len(given["inputs"])
     return kept, None if result_text is None else result_text.split("\n", 1)[0]
+
+
+def mail_preview(result: str | None) -> str:
+    """Only the explicitly selected header fields. A malformed, refused or changed result retains nothing."""
+    try:
+        from nous.api.tool_data import OPEN
+        from nous.team_task import LINE_PREFIX
+
+        if result and result.startswith(OPEN + "\n" + LINE_PREFIX):
+            rows = json.loads(result.split("\n", 2)[1].removeprefix(LINE_PREFIX))
+            return json.dumps([{key: row[key] for key in ("sender", "subject", "size")} for row in rows])
+    except (ValueError, IndexError, KeyError, TypeError):
+        pass
+    return ""

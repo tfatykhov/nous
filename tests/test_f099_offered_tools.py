@@ -136,6 +136,8 @@ def test_owner_contexts_are_offered_exactly_what_they_were_before_f099():  # PIN
             want = _legacy_offered(d, frame_id, **kwargs)
             if kind == "heartbeat_triage":  # Codex P1 on PR #773: no spawn tools in triage, nor the resolve tools
                 want = [t for t in want if t["name"] not in HEARTBEAT_TRIAGE_UNOFFERED]
+            if kind != "interactive":  # only the chat reads mail (the mailbox check carries its own MailTurn)
+                want = [t for t in want if t["name"] != "read_email"]
             assert json.dumps(got) == json.dumps(want), (kind, frame_id, kwargs)
             checked += 1
     assert checked == len(OWNER_KINDS) * 48

@@ -325,6 +325,10 @@ class ExecutionLedger:
         status: str,
     ) -> ExecutedAction:
         """Record a completed (or blocked) tool execution and return it."""
+        if tool_name == "read_email":
+            from nous.api.tool_record import mail_preview
+
+            tool_input, result = {}, mail_preview(result)
         side_effect = self._classify_side_effect(tool_name, tool_input)
         action = ExecutedAction(
             turn=self._current_turn,

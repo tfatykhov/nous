@@ -402,6 +402,8 @@ def make_propose_action_executor(
             if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
                 why = f"{tool} is a tool you may call yourself, so call it yourself; it is not a proposal"
             return f"Error: {why}.", True
+        if tool == "read_email":
+            return "Error: mailbox reads cannot be proposed for background work.", True
         if tool in BOX_TOOLS:  # F125: no approved call has the box
             return f"Error: {tool} cannot be proposed: only a task that was given the sandbox may call it.", True
         if tool in MEMBER_ONLY_TOOLS:  # F124: no approved call is a team task's run

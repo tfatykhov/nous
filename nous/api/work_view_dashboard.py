@@ -90,7 +90,7 @@ _REPEAT_KEY = REPEAT_KEY
 # A tool to what it touches (the mockups' map). Any other tool is lane ``other``. The colours live in the UI.
 TOOL_LANES: dict[str, str] = {
     **dict.fromkeys(("recall_deep", "learn_fact", "record_decision", "resolve_decisions", "get_procedure"), "memory"),
-    **dict.fromkeys(("db_query", "list_decisions", "list_tasks", "dag_manage"), "live"),
+    **dict.fromkeys(("db_query", "read_email", "list_decisions", "list_tasks", "dag_manage"), "live"),
     **dict.fromkeys(("bash", "read_file", "write_file", "run_python"), "workspace"),
     **dict.fromkeys(
         (

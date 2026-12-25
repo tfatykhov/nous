@@ -1996,6 +1996,25 @@ class OwnerUpdate(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class MailReceipt(Base):
+    """Independent checkpoints for each message. No body, login or model response."""
+
+    __tablename__ = "mail_receipts"
+    __table_args__ = {"schema": "nous_system"}
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    account: Mapped[str] = mapped_column(Text, primary_key=True)
+    folder: Mapped[str] = mapped_column(Text, primary_key=True)
+    uidvalidity: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    uid: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    message_id: Mapped[str] = mapped_column(Text)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    fact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    handed_over: Mapped[bool] = mapped_column(Boolean, default=False)
+    failed: Mapped[bool] = mapped_column(Boolean, default=False)
+    marked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class ReadAloud(Base):
     """Account voice, sealed provider credential and daily character count (migration 167)."""
 

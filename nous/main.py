@@ -1680,8 +1680,10 @@ async def create_components(settings: Settings) -> dict:
     # Additive — the agent-authored bash+smtplib path stays available (BC).
     if settings.email_user:
         from nous.api.email_tools import register_email_tools
+        from nous.api.read_email import register_read_email
 
         register_email_tools(dispatcher, settings)
+        register_read_email(dispatcher, settings)
         logger.info("Guarded email tool registered (send_email)")
 
     # F100: isolated browser-use loop (ships off)
@@ -2173,10 +2175,13 @@ async def create_components(settings: Settings) -> dict:
             # mail could burst Haiku calls with no accounting. The registry is
             # read live by the tick loop, so registering before start() is fine.
             if settings.heartbeat_email_enabled and settings.email_user:
+                from nous.heartbeat.mail import MailReview
+
                 registry.register(
                     EmailCheck(
                         settings,
                         llm_callable=_email_llm_classify,
+                        review=MailReview(settings, heartbeat_runner),
                         budget_check=heartbeat_runner._has_budget,
                     )
                 )

@@ -16,6 +16,7 @@ from test_goal_teams_log import copy, end_run, lines
 from test_goal_teams_work import run_row, world
 
 from nous.api import runner as runner_module
+from nous.api.execution_context import MailTurn
 from nous.api.runner import AgentRunner
 from nous.handlers.subtask_executor import execute_hardened
 from nous.resource_link_privacy import (
@@ -67,7 +68,7 @@ async def test_the_turn_record_masks_a_link_in_what_the_turn_was_given():
         **dict.fromkeys(("recalled_decision_ids", "recalled_fact_ids", "recalled_procedure_ids"), []),
         recalled_episode_ids=[],
     )
-    ctx = SimpleNamespace(kind="continuation", parent_session_id=None)
+    ctx = SimpleNamespace(kind="continuation", parent_session_id=None, mail=MailTurn())
     async with resource_link_scope():
         remember_resource_links({LINK})
         runner._note_turn(

@@ -22,6 +22,7 @@ _WORDS = {
         ("recall_deep", "get_procedure", "list_decisions", "read_skill"),
     ),
     "search": ("Searching the web", "Searched the web", ("web_search",)),
+    "mail": ("Reading mail", "Read mail", ("read_email",)),
     "page": ("Reading a web page", "Read a web page", ("web_fetch",)),
     "browser": ("Using the browser", "Used the browser", ("browser_task",)),
     "command": ("Running a command", "Ran a command", ("bash", "run_python", "box_run", "db_query")),
@@ -172,6 +173,7 @@ class Steps:
     items: list[_Step] = field(default_factory=list)
     start: float | None = None
     end: float | None = None
+    mail: bool = False  # survives the timeline limit
 
     @property
     def running(self) -> _Step | None:
@@ -218,6 +220,12 @@ class Steps:
         if event.type not in ("tool_start", "tool_run", "tool_end") or event.tool_name == LOADER_NAME:
             return started
         if event.type == "tool_end":
+            if (
+                event.tool_name == "read_email"
+                and not event.is_error
+                and (event.tool_input or {}).get("action") == "read"
+            ):
+                self.mail = True
             if not active or thinking:
                 return False
             if event.is_error:
@@ -238,7 +246,7 @@ class Steps:
                 self.items.pop()  # the resolved alias supersedes the provisional line
         if not self.running:
             self._open(kind, now, service)
-        if self.running and reason:
+        if self.running and reason and name != "read_email" and not self.mail:
             reason = _PATH.sub(lambda path: re.split(r"[/\\]", path[0].rstrip("/\\"))[-1], reason)  # only the name
             self.running.detail = reason if len(reason) <= 120 else reason[:121].rpartition(" ")[0] or None
         return bool(self.running)
@@ -293,7 +301,11 @@ class Steps:
         if not self.items or self.start is None:
             return None
         now = self.end if self.end is not None else time.monotonic()
-        return {"seconds": round(now - self.start, 1), "items": [step.show(now) for step in self.items]}
+        return {
+            "seconds": round(now - self.start, 1),
+            "items": [step.show(now) for step in self.items],
+            **({"mail": True} if self.mail else {}),
+        }
 
 
 def interrupted(steps: dict[str, Any] | None) -> dict[str, Any] | None:

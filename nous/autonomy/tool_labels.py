@@ -45,6 +45,7 @@ TOOL_LABELS: Mapping[str, str] = MappingProxyType(
         "resolve_intention": "End a decision turn",
         "run_python": "Run Python",
         "schedule_task": "Schedule a task",
+        "read_email": "Read mail",
         "send_email": "Send mail",
         "send_file": "Send a file to chat",
         "spawn_sync": "Start a task and wait",

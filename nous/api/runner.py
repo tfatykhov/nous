@@ -44,11 +44,19 @@ from nous.api.builtin_tools import ABSENT, bash_waits, drop_write_fence, registe
 from nous.api.cache_optimizer import CacheBreakDetector
 from nous.api.cache_optimizer import _hash as cache_hash
 from nous.api.call_outcome import ArtifactAccess, CallOutcome, ReceivedCall, TelegramDelivery
-from nous.api.execution_context import ChatDelivery, DeliveryRefused
 from nous.api.chat_steps import failure_code
 from nous.api.compaction import ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
-from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext, is_background_session, resolve_context
+from nous.api.execution_context import (
+    FOREGROUND_KINDS,
+    ChatDelivery,
+    DeliveryRefused,
+    ExecutionContext,
+    MailTurn,
+    OutsideMark,
+    is_background_session,
+    resolve_context,
+)
 from nous.api.idempotency import idempotency_key
 from nous.api.model_caps import checks_thinking_prefix, default_effort, is_legacy_haiku
 from nous.api.models import (  # noqa: F401 — re-exported for backward compat
@@ -98,10 +106,9 @@ from nous.cognitive.ledger_store import (
 )
 from nous.cognitive.promise_gate import PromiseGate
 from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
-from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.config import Settings, owner_sends_on
 from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
-from nous.heart.chat_transcript import FAILED_REPLY, PRESSED_STEP_GATE, ChatTurn, pressed_step, whole_reply
+from nous.heart.chat_transcript import FAILED_REPLY, MAIL_REPLY, PRESSED_STEP_GATE, ChatTurn, pressed_step, whole_reply
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -125,6 +132,7 @@ from nous.observability.tool_calls import (
     split_reason,
     work_kind_for,
 )
+from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.runtime_config import RuntimeConfig
 from nous.storage.models import OwnerUpdate
 from nous.tool_names import CHANGED_TOOLS, canonical_tool_names
@@ -466,6 +474,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
         "web_fetch",
         "browser_task",  # F100; registered only when NOUS_BROWSER_TASK_ENABLED
         "cache_retrieve",
+        "read_email",
         "db_query",  # registered only with NOUS_READER_DB_PASSWORD
         "spawn_task",
         "spawn_sync",
@@ -500,6 +509,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
         "web_search",
         "web_fetch",
         "cache_retrieve",
+        "read_email",
         "db_query",  # registered only with NOUS_READER_DB_PASSWORD
         "list_tasks",
         "cancel_task",
@@ -521,6 +531,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
         "web_search",
         "web_fetch",
         "cache_retrieve",
+        "read_email",
         "db_query",  # registered only with NOUS_READER_DB_PASSWORD
         "list_tasks",
         "cancel_task",
@@ -551,6 +562,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
         "web_search",
         "web_fetch",
         "cache_retrieve",
+        "read_email",
         "db_query",  # registered only with NOUS_READER_DB_PASSWORD
         "spawn_task",
         "spawn_sync",
@@ -823,6 +835,10 @@ class AgentRunner:
         keeps it: the result preview of a call that worked, the error text of one that did not. Never raises:
         recording must not change a turn. The caller checks ``self._tool_call_recorder`` first."""
         try:
+            if name == "read_email" or ctx.mail.opened or ctx.mail.allowed is not None:
+                reason = None
+                if name != "read_email":
+                    tool_input, result_text = {}, ""
             tool_input, result_text = recorded(name, diagnostic_copy(tool_input), diagnostic_copy(result_text))
             self._tool_call_recorder.record(
                 ToolCallRecord(
@@ -881,6 +897,13 @@ class AgentRunner:
         given (the user's message, or a background turn's trigger). Never raises: recording must not change a turn.
         The caller checks ``self._tool_call_recorder`` first."""
         try:
+            if ctx.mail.opened:
+                reply = MAIL_REPLY
+                claim_check = None
+            if ctx.mail.allowed is not None:
+                trigger = reply = "Mailbox check"
+                error = "Mailbox check failed" if error else None
+                claim_check = None
             self._tool_call_recorder.record_turn(
                 TurnRecord(
                     id=turn_id,
@@ -951,6 +974,10 @@ class AgentRunner:
         its goal lifts the two sends for it and no other tool (``_lifted``).
         """
         tools = self._dispatcher.available_tools(frame_id, **({"owner_chat": True} if ctx.chat_delivery else {}))
+        if not tool_policy.mail_available(ctx):
+            tools = [t for t in tools if t["name"] != "read_email"]
+        if ctx.mail.allowed is not None:
+            tools = [t for t in tools if t["name"] in tool_policy.MAIL_TOOLS]
         if ctx.box is None:  # F125: for no other turn do the tools of the separate box exist
             tools = [
                 t for t in tools if t["name"] not in BOX_TOOLS and not t["name"].startswith(SANDBOX_SERVICE_PREFIX)
@@ -1352,6 +1379,8 @@ class AgentRunner:
                 session_id=session_id,
             )
             return Refusal(worker_options.refusal_text(tool_name, ctx.worker_tools), "worker_tools")
+        if why := tool_policy.mail_refusal(ctx, tool_name, tool_input, self._settings):
+            return Refusal("Tool error: " + why, "context_policy")
         if (
             (tool_name in BOX_TOOLS or tool_name.startswith(SANDBOX_SERVICE_PREFIX)) and ctx.box is None
         ) or (tool_name in MEMBER_ONLY_TOOLS and ctx.team_task is None):
@@ -2330,6 +2359,7 @@ class AgentRunner:
             dag_id=ctx.dag_id,
             trace_id=trace_id,
             cache_ttl="1h" if ctx.box is not None else None,
+            private_mail=ctx.mail.allowed is not None,
         )
 
     @staticmethod
@@ -2530,6 +2560,8 @@ class AgentRunner:
         """
         _agent_id = agent_id or self._settings.agent_id
         _ctx = resolve_context(context, is_background=is_background, session_id=session_id)
+        if _ctx.kind == "interactive":
+            _ctx = dataclasses.replace(_ctx, outside=OutsideMark(bool(_ctx.outside)), mail=MailTurn())
         is_background = _ctx.is_background
 
         # Refresh session activity synchronously BEFORE any long-running
@@ -2793,6 +2825,7 @@ class AgentRunner:
                                     messages, self._settings.effective_keep_recent
                                 )
                                 if cut_point > 0:
+                                    self._isolate_mail(conversation, messages, cut_point)
                                     snapshot = messages[:cut_point]
                                     await self._cognitive.pre_compaction(
                                         agent_id=_agent_id,
@@ -2869,7 +2902,7 @@ class AgentRunner:
                             if conversation.messages[i].role == "user":
                                 conversation.messages[i] = compact_message_for_history(conversation.messages[i])
                                 break
-                conversation.messages.append(Message(role="assistant", content=response_text))
+                conversation.messages.append(Message(role="assistant", content=response_text, mail=_ctx.mail.opened))
             except Exception as e:
                 logger.error("API call error: %s", e)
                 error = str(e)
@@ -2959,6 +2992,8 @@ class AgentRunner:
                 error=error,
                 thinking_blocks=thinking_blocks,
             )
+            if _ctx.mail.opened:
+                await self._mail_memory(_ctx, turn_result)
             await self._cognitive.post_turn(
                 _agent_id,
                 session_id,
@@ -3371,7 +3406,14 @@ class AgentRunner:
 
         # F035.4: Log context metadata (entry_id stored locally, NOT in payload). A failed estimate is not tried again
         # here: the call gets no ring entry, as when the entry itself failed.
-        if self._context_logger and stats is not None:
+        private_mail = (isinstance(call_context, CallContext) and call_context.private_mail) or any(
+            block.get("type") == "tool_use" and block.get("name") == "read_email"
+            for msg in messages if isinstance(msg.get("content"), list)
+            for block in msg["content"] if isinstance(block, dict)
+        )
+        if private_mail:
+            call_context = dataclasses.replace(call_context or CallContext(), private_mail=True)
+        if self._context_logger and stats is not None and not private_mail:
             try:
                 # The call's own session, turn and frame when it carries them: the shared fields belong to whichever
                 # concurrent turn set them last, so they fill a gap only for a call of that same session (or none).
@@ -3741,6 +3783,7 @@ class AgentRunner:
             session_id=session_id,
             channel=channel,
             chat_delivery=chat_delivery,
+            outside=OutsideMark(),
             suggested_step=suggested_step,
         )
         asked = pressed_step(user_message) if suggested_step else user_message  # for the model
@@ -3970,6 +4013,7 @@ class AgentRunner:
                             cut_point = self._compactor.find_cut_point(messages, self._settings.effective_keep_recent)
                             if cut_point > 0:
                                 # 008.1 Phase 3: Snapshot for event handlers (decoupled from mutation)
+                                self._isolate_mail(conversation, messages, cut_point)
                                 snapshot = messages[:cut_point]
                                 await self._cognitive.pre_compaction(
                                     agent_id=_agent_id,
@@ -4030,7 +4074,7 @@ class AgentRunner:
                 nonlocal full_reply
                 if full_reply is None:
                     full_reply = whole_reply("\n\n".join(shown), status)
-                    conversation.messages.append(Message(role="assistant", content=full_reply))
+                    conversation.messages.append(Message(role="assistant", content=full_reply, mail=_ctx.mail.opened))
 
             # F071: scope the per-turn exclusion set to the streaming tool
             # loop — recall_deep can be dispatched inside the for-turn
@@ -4837,7 +4881,7 @@ class AgentRunner:
                     # Prune old tool results before next API call (Spec 008.1 Layer 1); a review role's run keeps all
                     if self._compactor and not _ctx.review:
                         extracted_facts = self._compactor.prune_tool_results(messages)
-                        if extracted_facts:
+                        if extracted_facts and not _ctx.mail.opened:
                             for fact_text in extracted_facts:
                                 try:
                                     await self._heart.learn(
@@ -4968,6 +5012,8 @@ class AgentRunner:
                     error=error,
                     thinking_blocks=all_thinking_blocks,
                 )
+                if _ctx.mail.opened:
+                    await self._mail_memory(_ctx, turn_result)
                 _post = asyncio.ensure_future(
                     self._cognitive.post_turn(_agent_id, session_id, turn_result, turn_context)
                 )
@@ -5302,7 +5348,7 @@ class AgentRunner:
                 await self._ledger_close(
                     entry_id,
                     _status2,
-                    diagnostic_copy(result_text),
+                    "" if ctx.mail.allowed is not None and tool_name != "read_email" else diagnostic_copy(result_text),
                     output_of=tool_name,
                     external_ref=outcome.external_ref,
                     keyed=keyed,
@@ -6405,7 +6451,7 @@ class AgentRunner:
                     # lines it is served, and a page compressed loses some of them.
                     compress_result = (
                         None
-                        if ctx.review
+                        if ctx.review or tool_name == "read_email"
                         else await smart_compress(
                             tool_name,
                             tool_input,
@@ -6562,7 +6608,7 @@ class AgentRunner:
             # whole: it judges what it read, and its token cap bounds it.
             if self._compactor and not ctx.review:
                 extracted_facts = self._compactor.prune_tool_results(messages)
-                if extracted_facts and not ctx.writes_no_memory:
+                if extracted_facts and not ctx.writes_no_memory and not ctx.mail.opened:
                     for fact_text in extracted_facts:
                         try:
                             await self._heart.learn(
@@ -7128,7 +7174,7 @@ Rules:
         WARNING (with a best-effort ``outcome='error'`` row) and the reply goes out unchanged. Never raises, never
         sends, never creates a schedule, DAG or spawn. A cancellation of the turn still propagates."""
         gate = self._promise_gate
-        if gate is None:
+        if gate is None or ctx.mail.unknown or ctx.mail.allowed is not None:
             return None
         mode = gate.mode
         if mode == "off":
@@ -7556,6 +7602,36 @@ Rules:
                 except (asyncio.CancelledError, Exception):
                     pass
 
+    async def _mail_memory(self, ctx, result):
+        """Keep this reply out of generic extraction. The user's own messages stay in the ordinary transcript."""
+        from nous.heart.schemas import OUTSIDE_REPORT_SOURCE
+        from nous.integrations.mail_privacy import chat_summary, screened
+
+        answer = screened(result.response_text)[:900]
+        result.response_text = result.full_reply = MAIL_REPLY
+        result.thinking_blocks = []
+        for tool in result.tool_results:
+            if tool.tool_name == "read_email":
+                tool.arguments, tool.result = recorded(tool.tool_name, tool.arguments, tool.result)
+        if ctx.kind != "interactive" or not answer or result.error:
+            return  # the mailbox check owns its own atomic checkpoint
+        content, tags = chat_summary(ctx.mail.sources, answer)
+        try:
+            await self._heart.learn(FactInput(
+                content=content, category="concept", tags=tags, source=OUTSIDE_REPORT_SOURCE,
+            ))
+        except Exception as exc:
+            logger.warning("Could not remember the chat's mail summary (%s)", type(exc).__name__)
+
+    @staticmethod
+    def _isolate_mail(conversation, messages, cut_point):
+        # Separate while the original turn boundaries still exist, before compaction or extraction.
+        for index, message in enumerate(conversation.messages):
+            if message.mail:
+                messages[index] = {**messages[index], "content": MAIL_REPLY}
+                if index < cut_point:
+                    message.content = MAIL_REPLY
+
     def _format_messages(self, conversation: Conversation) -> list[dict[str, Any]]:
         """Format conversation history for API calls. Pure, sync, no side effects.
 
@@ -7582,7 +7658,7 @@ Rules:
                 if getattr(msg, "text_content", "")
                 else (msg.content if isinstance(msg.content, str) else "[multimodal message]")
             )
-            lines.append(f"{role_label}: {text}")
+            lines.append(f"{role_label}: {MAIL_REPLY if msg.mail else text}")
         return "\n\n".join(lines)
 
     # ------------------------------------------------------------------
@@ -7597,7 +7673,10 @@ Rules:
             # heart.conversation_state — even if compaction hasn't compacted the
             # live message yet (this runs inside the start-of-turn gate).
             messages_json = [
-                {"role": m.role, "content": sanitize_blocks_for_storage(m.content, m.attachments)}
+                {
+                    "role": m.role,
+                    "content": MAIL_REPLY if m.mail else sanitize_blocks_for_storage(m.content, m.attachments),
+                }
                 for m in conversation.messages
             ]
             await self._heart.save_conversation_state(
@@ -7661,11 +7740,11 @@ Rules:
                 # no later save of the reply exists; save the message's id with the state if that ever goes wrong.
                 elif first and (first == len(turns) or turns[first].asked_at > saved_at):
                     first -= 1
-                messages.append(Message(role="assistant", content=turns[first].assistant))
+                messages.append(Message(role="assistant", content=turns[first].assistant, mail=turns[first].mail))
                 first += 1
         for turn in turns[first:]:
             messages.append(Message(role="user", content=turn.content, text_content=turn.user))
-            messages.append(Message(role="assistant", content=turn.assistant))
+            messages.append(Message(role="assistant", content=turn.assistant, mail=turn.mail))
 
     async def _load_saved_conversation(self, session_id: str) -> tuple[Conversation | None, datetime | None]:
         """The state a compaction saved in Heart and when, or nothing."""
