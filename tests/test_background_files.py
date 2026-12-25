@@ -310,6 +310,15 @@ async def test_a_copy_neither_delays_nor_fails_a_send(world, caplog):
     await send(w, ctx)
     assert set(w.root.iterdir()) == kept and len(await table(w, ChatFile)) == 1
     assert "RuntimeError" in caplog.text and "private words" not in caplog.text
+    w.tools.background_files = MagicMock(side_effect=RuntimeError("private words"))
+    # A `_keep` in the model's own input never reaches the tool.
+    await send(w, ctx, _keep="private words")
+    w.tools.background_files.assert_called_once()
+    assert "private words" not in caplog.text
+    w.tools.background_files = None
+    await send(w, ctx, _keep="private words")
+    assert "TypeError" not in caplog.text
+    w.tools.background_files = w.background.keep
     w.http.post.return_value = httpx.Response(400, json={"ok": False, "description": "no"})
     assert (await w.tools.dispatch("send_file", {"file_path": str(path)}, context=ctx))[1]
     w.settings.companion_chat_enabled = False
