@@ -39,7 +39,7 @@ def _inline(match: re.Match) -> str:
 _STOP = re.compile(r"""[.!?]["’”']?(?=\s)""")
 
 
-def _complete(line: str) -> str:
+def _complete(line: str, *, first: bool = False) -> str:
     """Never commit an unfinished token, link label, inline code span or numbered-list marker."""
     # Complete inline spans can contain punctuation that is not a sentence boundary.
     cut = 0
@@ -53,10 +53,12 @@ def _complete(line: str) -> str:
             if match[0] == "." and _clean(before).isdigit():
                 continue  # "### 1. Setup": pieces() keeps the number with its title
             cut = match.end()
+            if first and _clean(before) + match[0] not in _SCREEN.values():
+                break
     return line[:cut]
 
 
-def _blocks(text: str, growing: bool = False) -> Iterator[str]:
+def _blocks(text: str, growing: bool = False, *, first: bool = False) -> Iterator[str]:
     lines = [re.sub(r"^(?: {0,3}>(?!=) ?)+", "", line) for line in text.splitlines()]
     if growing and text.endswith(("\n", "\r")):
         lines.append("")
@@ -71,12 +73,12 @@ def _blocks(text: str, growing: bool = False) -> Iterator[str]:
         if (table or maybe_table) and not _is_fence(line):
             # An unpiped opening like "Here are prices. Item | Cost" can become a table
             # after its first sentence was heard. Keep that prose on both sides of save.
-            if lead := _complete(line.partition("|")[0]):
+            if lead := _complete(line.partition("|")[0], first=first):
                 yield from _blocks(lead)
             if maybe_table:
                 return
         if growing and i == len(lines):
-            line = _complete(line)
+            line = _complete(line, first=first)
         item = _LIST.match(line)
         if not item:
             previous_mark = None
@@ -85,13 +87,13 @@ def _blocks(text: str, growing: bool = False) -> Iterator[str]:
             mark = start[0]
             lang = start.lstrip(mark)
             width = len(start) - len(lang)
-            first = i
+            body_start = i
             while i < len(lines) and not (len(lines[i].strip()) >= width and not lines[i].strip().strip(mark)):
                 i += 1
             if growing and i >= len(lines) - 1:
                 return
             if lang.strip().lower() in {"text", "txt", "markdown", "md", "email", "mail"}:
-                yield _clean("\n".join(lines[first:i]))
+                yield _clean("\n".join(lines[body_start:i]))
             else:
                 yield _SCREEN["code"]
             i += 1
@@ -115,6 +117,17 @@ def _blocks(text: str, growing: bool = False) -> Iterator[str]:
             yield words
         else:
             yield _clean(_INLINE.sub(_inline, re.sub(r"^#{1,6}\s+", "", line)))
+
+
+def ready(parts: list[dict]) -> bool:
+    """Only prose can make a running reply readable. Skip announcements and never build an audio queue."""
+    for i, part in enumerate(parts):
+        if part["type"] != "text":
+            continue
+        for block in _blocks(part["text"], i == len(parts) - 1, first=True):
+            if block and block not in _SCREEN.values():
+                return True
+    return False
 
 
 def spoken(parts: list[dict], *, growing: bool = False) -> list[str]:

@@ -56,10 +56,26 @@ async def voice(db, tmp_path, monkeypatch):
         closed=closed,
         slow=False,
         cut=False,
+        keep=False,
+        connections=0,
         chat=chat,
     )
 
     async def answer(reader, writer):
+        state.connections += 1
+        try:
+            while True:
+                await respond(reader, writer)
+                if not state.keep or state.slow or state.cut:
+                    break
+        except asyncio.IncompleteReadError:
+            pass
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            closed.set()
+
+    async def respond(reader, writer):
         head = (await reader.readuntil(b"\r\n\r\n")).decode()
         method, url, _ = head.splitlines()[0].split()
         size = int(next(h.split(":")[1] for h in head.splitlines() if h.lower().startswith("content-length:")))
@@ -74,11 +90,9 @@ async def voice(db, tmp_path, monkeypatch):
         await writer.drain()
         if state.slow:
             await reader.read()
-            closed.set()
         elif not state.cut:
             writer.write(data[1:])
-        writer.close()
-        await writer.wait_closed()
+            await writer.drain()
 
     server = await asyncio.start_server(answer, "127.0.0.1", 0)
     monkeypatch.setattr(chat_voice, "SPEAK", f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1/speak")
@@ -93,7 +107,10 @@ async def voice(db, tmp_path, monkeypatch):
 
     async with server, httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         state.client, state.message = client, message
-        yield state
+        try:
+            yield state
+        finally:
+            await chat.voice.close()
     async with db.session() as session:
         for model in (ReadAloud, ChatMessage):
             await session.execute(delete(model).where(model.agent_id == settings.agent_id))
@@ -251,7 +268,9 @@ def test_live_cuts_are_prefixes_of_final_cuts(case):
     for i, part in enumerate(case["parts"]):
         if part["type"] == "text":
             for end in range(len(part["text"]) + 1):
-                live = pieces([*case["parts"][:i], dict(part, text=part["text"][:end])], growing=True)
+                prefix = [*case["parts"][:i], dict(part, text=part["text"][:end])]
+                live = pieces(prefix, growing=True)
+                assert owner_chat.ready(prefix) == bool(live)
                 assert live == final[: len(live)]
 
 
@@ -408,3 +427,106 @@ async def test_stop_at_end_without_a_tail_returns_no_extra_piece(voice):
     await until(lambda: bool(v.chat.voice.active))
     await v.chat.finish(turn, "stopped")
     assert (await asyncio.wait_for(call, 3)).status_code == 204 and len(v.seen) == 1
+
+
+async def test_reuses_the_connection_but_not_the_credential_and_closes_on_shutdown(voice):
+    v = voice
+    v.keep = True
+    await save(v, provider="deepgram", key=KEY)
+    reply = await v.message([{"type": "text", "text": "First. Second."}])
+    for index in (0, 1):
+        if index:
+            await save(v, key="replacement-for-test")
+        result = await v.client.post(PATH, headers=OWNER, json={"reply_id": reply, "piece": index})
+        assert result.content == b"mp3"
+    assert v.connections == 1 and [item[3] for item in v.seen] == [True, False]
+    assert "authorization" not in v.chat.voice._client.headers
+    assert not v.closed.is_set()
+    await v.chat.close()
+    await asyncio.wait_for(v.closed.wait(), 2)
+    assert v.chat.voice._client.is_closed
+
+
+async def test_idle_peer_close_reconnects_without_replaying_or_charging_twice(voice):
+    v = voice
+    await save(v, provider="deepgram", key=KEY)
+    reply = await v.message([{"type": "text", "text": "First. Second."}])
+    for index in (0, 1):
+        result = await v.client.post(PATH, headers=OWNER, json={"reply_id": reply, "piece": index})
+        assert result.content == b"mp3"
+        await asyncio.wait_for(v.closed.wait(), 2)
+        v.closed.clear()
+    assert v.connections == 2
+    assert [item[2]["text"] for item in v.seen] == ["First.", "Second."]
+    assert (await v.client.get(PATH, headers=OWNER)).json()["used_today"] == len("First.Second.")
+
+
+async def test_stop_during_reuse_discards_only_that_connection(voice):
+    v = voice
+    await save(v, key=KEY)
+    v.keep = True
+
+    async def play():
+        return await v.client.post(PATH, headers=OWNER, json={"preview": True})
+
+    assert (await play()).content == b"mp3"
+    v.entered.clear()
+    v.slow = True
+    call = asyncio.create_task(play())
+    await asyncio.wait_for(v.entered.wait(), 2)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await asyncio.wait_for(v.closed.wait(), 2)
+    assert v.connections == 1
+    v.slow = False
+    assert (await play()).content == b"mp3"
+    assert v.connections == 2 and len(v.seen) == 3
+
+
+async def test_page_only_looks_for_a_first_piece_when_cloud_is_available(voice, monkeypatch):
+    v = voice
+    turn = await v.chat._begin("companion", "Question")
+    turn.write("First. Second. Third. ")
+    calls = []
+    original = owner_chat.ready
+
+    def check(parts):
+        calls.append(True)
+        return original(parts)
+
+    monkeypatch.setattr(owner_chat, "ready", check)
+    monkeypatch.setattr(owner_chat, "pieces", lambda *a, **kw: pytest.fail("built all pieces"))
+
+    async def ready():
+        return (await v.chat.page())["messages"][-1].get("voice_ready", False)
+
+    assert not await ready()
+    await save(v, provider="device", key=KEY)
+    assert not await ready()
+    await save(v, provider="deepgram", daily_limit=0)
+    assert not await ready()
+    await save(v, daily_limit=100, key=None)
+    assert not await ready()
+    assert not calls
+    await save(v, key=KEY)
+    assert await ready() and len(calls) == 1
+    await v.chat.finish(turn, "done")
+    assert not await ready() and len(calls) == 1
+
+
+def test_readiness_stops_as_soon_as_prose_is_ready(monkeypatch):
+    from nous.api import chat_spoken
+
+    clean = chat_spoken._clean
+
+    def checked(words):
+        assert "Unneeded" not in words
+        return clean(words)
+
+    monkeypatch.setattr(chat_spoken, "_clean", checked)
+    assert chat_spoken.ready([{"type": "text", "text": "First. Unneeded. More. "}])
+    assert chat_spoken.ready([{"type": "text", "text": "First. Unneeded. A | B"}])
+    assert chat_spoken.ready([{"type": "text", "text": "Code on screen. Now read this. "}])
+    assert chat_spoken.ready([{"type": "text", "text": "First.\nUnneeded.\n"}])
+    assert not chat_spoken.ready([{"type": "chart"}, {"type": "text", "text": "### 1. Setup"}])

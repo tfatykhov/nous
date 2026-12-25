@@ -69,6 +69,15 @@ class Voice:
         self.keys = KeyFile(getattr(settings, "mcp_client_key_file", ""))
         self.fields = aad_fields(self.agent, "read-aloud", SPEAK, "deepgram")
         self.active: dict[asyncio.Task, Any] = {}
+        self._client: httpx.AsyncClient | None = None
+
+    async def close(self) -> None:
+        pending = list(self.active)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        if self._client:
+            await self._client.aclose()
 
     def denied(self, device_id: Any) -> None:
         for task, device in self.active.items():
@@ -84,6 +93,17 @@ class Voice:
                 pass
         return None
 
+    def _usable(self, row: ReadAloud) -> bool:
+        return _today(row) < row.daily_limit and bool(self._key(row))
+
+    async def live_available(self, session: Any) -> bool:
+        try:
+            row = await session.get(ReadAloud, self.agent)
+            return row is not None and row.provider == "deepgram" and self._usable(row)
+        except Exception:
+            # A missing voice store must not prevent reading the chat.
+            return False
+
     def _state(self, row: ReadAloud) -> JSONResponse:
         used = _today(row)
         return JSONResponse(
@@ -94,7 +114,7 @@ class Voice:
                 "used_today": used,
                 "key_stored": row.ciphertext is not None,
                 "can_store_key": self.keys.box() is not None,
-                "usable": used < row.daily_limit and bool(self._key(row)),
+                "usable": self._usable(row),
                 "voices": [{"id": voice, "name": name} for voice, name in VOICES.items()],
             },
             headers=_PRIVATE,
@@ -252,7 +272,12 @@ class Voice:
         params = {"model": voice or selected, "encoding": "mp3", "mip_opt_out": "true"}
         register_own_secret(key)
         try:
-            async with asyncio.timeout(20), httpx.AsyncClient(timeout=15, trust_env=False) as client:
+            # Keep a connection across playback. The pool drops idle sockets closed by the peer.
+            # Never replay a billable POST after an ambiguous disconnect.
+            if self._client is None:
+                self._client = httpx.AsyncClient(timeout=15, trust_env=False, limits=httpx.Limits(keepalive_expiry=60))
+            client = self._client
+            async with asyncio.timeout(20):
                 async with client.stream(
                     "POST", SPEAK, params=params, headers={"Authorization": f"Token {key}"}, json={"text": words}
                 ) as upstream:

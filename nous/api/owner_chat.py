@@ -48,7 +48,7 @@ from starlette.routing import Route
 from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media, chat_screens, chat_search
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
-from nous.api.chat_spoken import pieces
+from nous.api.chat_spoken import pieces, ready
 from nous.api.chat_steps import Steps, activity_name, interrupted, with_failures
 from nous.api.chat_voice import Voice
 from nous.api.execution_context import ChatDelivery
@@ -879,6 +879,7 @@ class OwnerChat:
                 self._cut(turn)
         for task in self._closing:
             task.cancel()
+        await self.voice.close()
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(CLOSE_SECONDS):
                 while self._turns or self._closing:
@@ -1027,6 +1028,7 @@ class OwnerChat:
                     )
                 )
                 states = {surface_id: status for surface_id, status in found}
+                live_voice = any(row.id in running for row in rows) and await self.voice.live_available(s)
         more = len(rows) > limit
         rows = rows[:limit] if after is not None else rows[:limit][::-1]
         return {
@@ -1050,6 +1052,7 @@ class OwnerChat:
                     answers if cards else None,
                     media,
                     next_steps,
+                    live_voice,
                 )
                 for row in rows
             ],
@@ -1146,6 +1149,10 @@ def _shown_part(
 
 
 def _voice_pieces(parts: list[dict], turn: Turn | None) -> list[str]:
+    return pieces(_voice_parts(parts, turn), growing=turn is not None)
+
+
+def _voice_parts(parts: list[dict], turn: Turn | None) -> list[dict]:
     shown = [
         _shown_part("assistant", part, {}, tables=True, charts=True, files=True, answers={}, media=True)
         for part in _visible(parts)
@@ -1153,7 +1160,7 @@ def _voice_pieces(parts: list[dict], turn: Turn | None) -> list[str]:
     if turn and turn.new_paragraph and shown and shown[-1]["type"] == "text":
         # write() inserts this boundary before any more text after a tool.
         shown[-1]["text"] += "\n\n"
-    return pieces(shown, growing=turn is not None)
+    return shown
 
 
 def _message(
@@ -1169,6 +1176,7 @@ def _message(
     answers: dict[str, str] | None = None,
     media: bool = False,
     next_steps: bool = False,
+    live_voice: bool = False,
 ) -> dict[str, Any]:
     status, activity = row.status, None
     steps = turn.steps.snapshot() if turn else row.steps
@@ -1198,7 +1206,11 @@ def _message(
         "steps": steps,
         "client_id": row.client_key if row.role in ("user", "new") else None,
         "parts": shown,
-        **({"voice_ready": True} if turn and status == "running" and _voice_pieces(parts, turn) else {}),
+        **(
+            {"voice_ready": True}
+            if live_voice and turn and status == "running" and ready(_voice_parts(parts, turn))
+            else {}
+        ),
         **({"next": _steps_of(row.parts) if status == "done" else []} if next_steps else {}),
     }
 
