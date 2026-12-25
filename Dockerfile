@@ -103,8 +103,10 @@ RUN groupadd --gid 1000 claude-runner \
     && useradd --uid 1000 --gid claude-runner --create-home --shell /bin/bash claude-runner \
     && useradd --uid 1010 --gid claude-runner --create-home --shell /bin/bash nous-shell \
     && chmod 0700 /home/claude-runner /home/nous-shell \
-    && chown -R claude-runner:claude-runner /tmp/nous-workspace \
-    && chmod 2775 /tmp/nous-workspace \
+    && chown root:claude-runner /tmp/nous-workspace \
+    && chmod 3775 /tmp/nous-workspace \
+    && install -d -m 0755 -o root -g root /tmp/nous-workspace/attachments /tmp/nous-workspace/goals \
+        /tmp/nous-workspace/browser-task \
     && chmod -R a+rX "$(npm root -g)" \
     && echo "claude-runner ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
 
