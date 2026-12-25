@@ -21,7 +21,6 @@ import logging
 import os
 import re
 import smtplib
-import stat
 import time
 from collections.abc import Sequence
 from email.mime.application import MIMEApplication
@@ -29,14 +28,15 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import make_msgid
 from html.parser import HTMLParser
-from pathlib import Path
 from typing import Any
 
+from nous.api.builtin_tools import open_workspace_file
 from nous.api.call_outcome import current_outcome
 from nous.api.idempotency import normalize_recipients
 from nous.api.tools import _tool_error
 from nous.config import Settings
 from nous.security.secrets import scan_secrets
+from nous.team_task import PathRefused
 
 logger = logging.getLogger(__name__)
 
@@ -552,8 +552,8 @@ def _build_message(
     With no attachments and no html_body → plain MIMEText (unchanged from v1).
     With html_body → multipart/alternative with plain text first, HTML second.
     With attachments → MIMEMultipart("mixed") wrapping the body part plus file
-    parts; each path is validated (regular file, readable, within the total size
-    cap) before any send. NOTE: attachment *contents* are not secret-scanned —
+    parts; each is a regular file of the workspace, within the total size cap,
+    checked as it is read. NOTE: attachment *contents* are not secret-scanned —
     the recipient allowlist (trusted recipients only) is the guard, and this is
     strictly safer than the unguarded bash+smtplib path.
     """
@@ -569,20 +569,10 @@ def _build_message(
     else:
         msg = MIMEMultipart("mixed")
         msg.attach(body_part)
-        cap = settings.email_max_attachment_mb * 1024 * 1024
-        total = 0
-        for path in attachments:
-            if not os.path.isfile(path):
-                return None, f"attachment not found or not a regular file: {path}"
-            try:
-                total += os.path.getsize(path)
-                if total > cap:
-                    return None, f"attachments exceed the {settings.email_max_attachment_mb}MB total limit"
-                with open(path, "rb") as fh:
-                    data = fh.read()
-            except OSError:
-                return None, f"attachment unreadable: {path}"
-            name = os.path.basename(path)
+        files, error = _attachment_files(settings, attachments)
+        if error:
+            return None, error
+        for name, data in files:
             part = MIMEApplication(data, Name=name)
             part["Content-Disposition"] = f'attachment; filename="{name}"'
             msg.attach(part)
@@ -597,25 +587,26 @@ def _build_message(
     return msg, None
 
 
-def _validate_attachments(settings: Settings, attachments: list[str]) -> str | None:
-    """Stat-only attachment validation: check existence and total size without reading.
-
-    Returns an error string on failure, None on success. Called before the content gate
-    and rate limiter so cheap rejections surface fast and multi-MB file reads are deferred
-    until after all lightweight checks pass (F4, codex P2 on #609).
-    """
-    cap = settings.email_max_attachment_mb * 1024 * 1024
-    total = 0
-    for path in attachments:
-        if not os.path.isfile(path):
-            return f"attachment not found or not a regular file: {path}"
+def _attachment_files(
+    settings: Settings, paths: list[str], *, read: bool = True
+) -> tuple[list[tuple[str, bytes]], str | None]:
+    """``([(name, content)], None)`` of the attachments, or ``([], error)``. Without ``read`` the contents stay empty:
+    a cheap look before the content gate and the rate limit, so that a multi-MB read waits for them (F4, codex P2 on
+    #609). The read then checks each file again, as it opens it."""
+    left = settings.email_max_attachment_mb * 1024 * 1024
+    files = []
+    for path in paths:
         try:
-            total += os.path.getsize(path)
-        except OSError:
-            return f"attachment unreadable: {path}"
-        if total > cap:
-            return f"attachments exceed the {settings.email_max_attachment_mb}MB total limit"
-    return None
+            with open_workspace_file(path, settings.workspace_dir, settings.attachments_dir) as fh:
+                size = os.fstat(fh.fileno()).st_size
+                data = fh.read(left + 1) if read and size <= left else b""
+        except PathRefused as e:
+            return [], f"attachment {e}: {path}"
+        left -= max(size, len(data))
+        if left < 0:
+            return [], f"attachments exceed the {settings.email_max_attachment_mb}MB total limit"
+        files.append((os.path.basename(path), data))
+    return files, None
 
 
 # Gmail clips an HTML part larger than about 102 KB behind a "View entire message" link. Past this size the send
@@ -626,33 +617,15 @@ _GMAIL_CLIP_WARN_BYTES = 100 * 1024
 def _read_body_file(settings: Settings, path: str) -> tuple[str | None, str | None]:
     """The text of a body file as ``(text, None)``, or ``(None, error)``.
 
-    The file must resolve (symlinks followed) inside ``settings.workspace_dir``, be a regular file no larger than
-    ``email_max_body_file_mb`` and decode as strict UTF-8. The resolved path is opened with O_NOFOLLOW and
-    O_NONBLOCK (a FIFO must not hang the handler), and its type and size are judged on the open descriptor, so the
-    file checked is the file read.
+    The file must be one ``open_workspace_file`` opens, no larger than ``email_max_body_file_mb``, and decode as strict
+    UTF-8.
     """
     cap = settings.email_max_body_file_mb * 1024 * 1024
     try:
-        workspace = Path(settings.workspace_dir).resolve()
-        real = Path(path).resolve(strict=True)
-    except (OSError, RuntimeError, ValueError):  # missing, a link loop, a NUL
-        return None, f"body file not found: {path}"
-    if not real.is_relative_to(workspace):
-        return None, f"body file must be inside the workspace ({workspace}): {path}"
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(real, flags)
-    except OSError:
-        return None, f"body file unreadable: {path}"
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None, f"body file is not a regular file: {path}"
-        with os.fdopen(os.dup(fd), "rb") as fh:
+        with open_workspace_file(path, settings.workspace_dir) as fh:
             data = fh.read(cap + 1)
-    except OSError:
-        return None, f"body file unreadable: {path}"
-    finally:
-        os.close(fd)
+    except PathRefused as e:
+        return None, f"body file {e}: {path}"
     if not data:
         return None, f"body file is empty: {path}"
     if len(data) > cap:
@@ -753,7 +726,7 @@ def create_send_email_tool(settings: Settings):
             body: Plain-text email body. Required unless ``body_file`` is given.
             cc: Optional CC address(es) — string or list. Each must be allowlisted.
             attachments: Optional file path(s) — string or list — to attach (e.g. a
-                generated .docx/.pdf report). Each must be a readable file; the total
+                generated .docx/.pdf report). Each must be a file in the workspace; the total
                 size must be within NOUS_EMAIL_MAX_ATTACHMENT_MB.
             html_body: Optional HTML body. When provided, the email is sent as
                 multipart/alternative with the plain ``body`` as the fallback part.
@@ -822,7 +795,7 @@ def create_send_email_tool(settings: Settings):
         # real problem is reported; file contents are deferred until after all cheap
         # rejections pass (F4, codex P2 on #609).
         if attach_list:
-            attach_err = _validate_attachments(settings, attach_list)
+            _, attach_err = _attachment_files(settings, attach_list, read=False)
             if attach_err:
                 return _error(attach_err)
         all_recipients = to_list + cc_list
@@ -979,7 +952,7 @@ _SEND_EMAIL_SCHEMA = {
             "items": {"type": "string"},
             "description": (
                 "Optional file path(s) to attach (e.g. a generated .docx/.pdf report). "
-                "String or list. Each must be a readable file; total size within the cap."
+                "String or list. Each must be a file in the workspace; total size within the cap."
             ),
         },
         "send_label": {
@@ -1002,6 +975,6 @@ def register_email_tools(dispatcher, settings: Settings) -> None:
         _, _, body_err = _resolve_bodies(
             settings, args.get("body"), args.get("html_body"), args.get("body_file"), args.get("html_body_file")
         )
-        return body_err or _validate_attachments(settings, _normalize_paths(args.get("attachments")))
+        return body_err or _attachment_files(settings, _normalize_paths(args.get("attachments")), read=False)[1]
 
     dispatcher.register("send_email", handler, _SEND_EMAIL_SCHEMA, dry_check=files_problem)

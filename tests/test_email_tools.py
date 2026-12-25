@@ -15,6 +15,12 @@ from nous.api.email_tools import create_send_email_tool
 from nous.config import Settings
 
 
+@pytest.fixture(autouse=True)
+def _workspace(monkeypatch, tmp_path):
+    """The tests' files are files of the workspace."""
+    monkeypatch.setenv("NOUS_WORKSPACE_DIR", str(tmp_path))
+
+
 def _make_settings(**overrides) -> Settings:
     """Build a Settings with the email fields populated for the tool."""
     defaults = dict(
