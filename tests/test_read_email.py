@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext, MailTurn, OutsideMark
@@ -553,9 +553,19 @@ async def test_memory_tools_after_mail_are_outside_reports(review, db, mock_embe
     assert fact.source == "outside_report" and "email" in fact.tags
     assert fact.content.endswith(sentence)
     assert any(tag.startswith("message-id:") for tag in fact.tags)
+    review_answer(b, memories=[entry for _, entry in TOPICS[:2]])
     await b.restart().run()
     (row,) = await b.receipts()
-    assert row.fact_id == fact.id
+    # What the chat saved never stands in for the review's first topic.
+    facts = await saved_mail(db, b)
+    assert row.fact_id != fact.id and len(facts) == 3
+    assert all(any(f.content.endswith(entry) for f in facts) for _, entry in TOPICS[:2])
+    # Once reviewed, a further answer in chat adds nothing.
+    async with db.session() as s:
+        await s.execute(update(Fact).where(Fact.id == fact.id).values(active=False))
+        await s.commit()
+    _, error = await b.dispatcher.dispatch("learn_fact", {"content": "Again.", "category": "concept"}, context=b.ctx)
+    assert not error and len(await saved_mail(db, b)) == 3
 
 
 async def test_restricted_check_has_no_outward_or_durable_instruction_tools(box):

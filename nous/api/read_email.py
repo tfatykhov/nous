@@ -191,7 +191,7 @@ def register_read_email(dispatcher, settings):
                 rows, known = await asyncio.to_thread(_read, settings, action, verified_only=verified_only, **args)
             if action == "read" and _mail is not None:
                 row = rows[0]
-                key = mail_source(account_key(settings), row["folder"], row["id"])
+                key = mail_source(account_key(settings), row["folder"], row["id"], 0)  # 0: an answer in chat
                 _mail.sources[key] = (row["sender"], row["date"], row["headers"]["Message-ID"])
                 _mail.opened = True
                 _mail.unknown |= not known
