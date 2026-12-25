@@ -14,6 +14,8 @@ export interface Step {
   state: 'running' | 'done' | 'failed' | 'stopped';
   seconds: number;
   count: number;
+  /** Why it failed, in the server's words. */
+  failure?: string;
   /** The runs of Nous's browser in this step, or of a computer it uses, and how many pictures each has: 0 until the first
    * one of a computer is there, and then with its size. */
   views?: { run: string; count: number; source?: 'computer'; width?: number; height?: number }[];

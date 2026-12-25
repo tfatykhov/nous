@@ -1,0 +1,27 @@
+[
+  {
+    "name": "Failed steps that say why, and one that cannot",
+    "steps": {
+      "seconds": 171,
+      "items": [
+        {"kind":"command","label":"Ran a command","detail":"To count the seed packets","state":"failed","seconds":4,"count":1,"failure":"Nous made a mistake in this step."},
+        {"kind":"search","label":"Searched the web","detail":"To check the opening times","state":"failed","seconds":60,"count":1,"failure":"It took too long."},
+        {"kind":"service","label":"Used gardenplan","detail":null,"state":"failed","seconds":3,"count":1,"failure":"The service reported an error."},
+        {"kind":"page","label":"Read a web page","detail":null,"state":"failed","seconds":1,"count":1,"failure":"This is not allowed."},
+        {"kind":"send","label":"Sent a file","detail":"To share the plan","state":"failed","seconds":95,"count":1,"failure":"It may have worked, but no confirmation came."},
+        {"kind":"card","label":"Built a card","detail":null,"state":"failed","seconds":2,"count":1}
+      ]
+    },
+    "summary": "6 steps, 2 min 51 sec.",
+    "failed": "6 steps did not work.",
+    "lines": [
+      ["Ran a command. Nous made a mistake in this step.","4 sec"],
+      ["Searched the web. It took too long.","1 min"],
+      ["Used gardenplan. The service reported an error.","3 sec"],
+      ["Read a web page. This is not allowed.","1 sec"],
+      ["Sent a file. It may have worked, but no confirmation came.","1 min 35 sec"],
+      ["Built a card. It did not work.","2 sec"],
+      ["Thinking and writing","6 sec"]
+    ]
+  }
+]

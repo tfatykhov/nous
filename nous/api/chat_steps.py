@@ -39,6 +39,34 @@ _WORDS = {
     "service": ("Using a connected service", "Used a connected service", ()),
     "other": ("Using a tool", "Used a tool", ()),
 }
+# Why a step failed, by the code its item keeps. A failure without a code keeps the client's "It did not work."
+FAILURES = {
+    "mistake": "Nous made a mistake in this step.",
+    "slow": "It took too long.",
+    "service": "The service reported an error.",
+    "not_allowed": "This is not allowed.",
+    "unsure": "It may have worked, but no confirmation came.",
+}
+# How messages of our own tools begin. Only a beginning is matched: what follows can quote anything.
+_ERROR = r"(?:(?:Tool e|E)rror: ?)*"
+_BEGINNINGS = {
+    "slow": re.compile(
+        _ERROR
+        + r"(?:Command timed out after |execution timed out \(|Web search timed out|\[Subtask \w+ timed out after )"
+    ),
+    "mistake": re.compile(
+        _ERROR
+        + r"(?:Unknown tool: |\w+ is missing required argument|intent is required: |Exactly one of 'when' or 'every'"
+        r"|Schedule error: (?:Cannot parse |Time is in the past|Interval must be ))"
+    ),
+    "not_allowed": re.compile(_ERROR + r"(?:chat_id not permitted|Blocked: |Blocked redirect |Refused to write )"),
+}
+_SCRIPT_MISTAKE = re.compile(
+    r"Error: (?:Syntax|Indentation|Name|Type|Attribute|Key|Index|Value|Import|ModuleNotFound)Error: "
+)
+_SQLSTATE = re.compile(r"Error: ([0-9A-Z]{5}) ")
+_SERVICE_SLOW = re.compile(r'Tool error: the call to the MCP server "[^"]*" timed out after ')
+_SERVICE_ERROR = re.compile(r'Tool error: the MCP server "[^"]*" answered the call with an error ')
 _KINDS = {name: kind for kind, (_, _, names) in _WORDS.items() for name in names}
 _LIMIT = 40
 _PATH = re.compile(r"(?<![\w:/\\.])(?:[A-Za-z]:|~)?(?:[/\\][\w.@+-]+){2,}[/\\]?")
@@ -53,6 +81,40 @@ def service_name(name: str) -> str | None:
     invented, is only looked up and never read for it."""
     identity = mcp_tool_identity(name)
     return identity.server_name or None if identity else None
+
+
+def failure_code(name: str, text: str, uncertain: bool) -> str | None:
+    """The code in ``FAILURES`` for a failed call, or None. ``text`` is read here only and never leaves; the text a
+    connected service wrote is not read at all, only our line above it."""
+    ran_out = text.startswith(f"Tool '{name}' timed out after ")
+    if name in ("send_file", "send_email") and (uncertain or ran_out):
+        return "unsure"
+    if ran_out:
+        return "slow"
+    if name.startswith("mcp__"):
+        from nous.mcp_client.bridge import WRAPPER_PREFIX  # here: F112 imports nothing of the MCP client at boot
+
+        if text.startswith(WRAPPER_PREFIX) or _SERVICE_ERROR.match(text):
+            return "service"
+        return "slow" if _SERVICE_SLOW.match(text) else None
+    if name == "db_query" and (found := _SQLSTATE.match(text)):
+        state = found[1]
+        if state in ("57014", "42501"):  # stopped by the time limit, no permission
+            return "slow" if state == "57014" else "not_allowed"
+        return "mistake" if state.startswith(("22", "42")) else None  # bad data in the query, a bad query
+    if name == "run_python" and _SCRIPT_MISTAKE.match(text):
+        return "mistake"
+    return next((code for code, begins in _BEGINNINGS.items() if begins.match(text)), None)
+
+
+def with_failures(steps: dict[str, Any]) -> dict[str, Any]:
+    """A copy whose failed items carry the sentence of their code. A code this version does not know is left out."""
+    items = []
+    for item in steps["items"]:
+        code = item.get("failure")
+        item = {k: v for k, v in item.items() if k != "failure"}
+        items.append({**item, "failure": FAILURES[code]} if code in FAILURES else item)
+    return {**steps, "items": items}
 
 
 def _label(kind: str, service: str | None, running: bool) -> str:
@@ -83,6 +145,7 @@ class _Step:
     state: str = "running"
     seconds: float = 0
     count: int = 1
+    failure: str | None = None
     views: list[dict[str, Any]] = field(default_factory=list)  # runs and how many pictures each has
 
     def show(self, now: float) -> dict[str, Any]:
@@ -97,6 +160,7 @@ class _Step:
             "state": self.state,
             "seconds": round(now - self.start if running else self.seconds, 1),
             "count": self.count,
+            **({"failure": self.failure} if self.failure else {}),
             **({"views": [dict(view) for view in self.views]} if self.views else {}),
         }
 
@@ -156,6 +220,8 @@ class Steps:
         if event.type == "tool_end":
             if not active or thinking:
                 return False
+            if event.is_error:
+                active.failure = event.failure
             self._close(now, "failed" if event.is_error else "done")
             self._open("think", now)
             return True

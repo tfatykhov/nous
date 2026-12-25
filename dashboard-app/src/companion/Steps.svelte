@@ -61,7 +61,7 @@
   }
 
   function words(step: Step): string {
-    if (step.state === 'failed') return sentence(step.label) + ' It did not work.';
+    if (step.state === 'failed') return sentence(step.label) + ' ' + (step.failure ?? 'It did not work.');
     if (step.state === 'stopped') return sentence(step.label) + ' Stopped.';
     return step.label;
   }

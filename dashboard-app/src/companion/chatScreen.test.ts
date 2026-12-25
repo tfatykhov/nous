@@ -805,7 +805,7 @@ describe('the field in a browser without field-sizing', () => {
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '../../../tests/fixtures/chat', name), 'utf8'));
 const replies: {
   steps: NonNullable<Message['steps']>; summary: string; failed?: string; lines: string[][]; time?: string; earlier?: string;
-}[] = fixture('steps.json');
+}[] = [...fixture('steps.json'), ...fixture('step-failures.json')];
 const tables: {
   name: string; markdown: string; streaming?: boolean; visible?: string; table: Omit<TableBlock, 'type'> | null;
 }[] = fixture('tables.json');
