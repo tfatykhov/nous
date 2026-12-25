@@ -240,7 +240,7 @@ class EarlierScreenTest {
         wait("the list") { there("The garden") }
         rule.onNodeWithText("Search").assertIsNotEnabled()
         look("plan")
-        wait("what was found") { there("5 messages found.") }
+        wait("what was found") { there("5 messages found for \"plan\".") }
         assertFalse("instead of the days and the list", there("The garden") || there("Yesterday"))
         assertTrue(there("Hi, how can I help?") && there("Current conversation") && there("File: seeds.png") && there("Nous") && there("You"))
         list().performScrollToNode(hasText("The last line")); press("The last line")
@@ -250,7 +250,7 @@ class EarlierScreenTest {
         wait("what was found is still there") { there("The last line") }
         rule.onNode(hasText("The last line", substring = true) and isSelectable()).assertIsSelected()
         assertEquals("nobody asked again", 2, searched.size)
-        list().performScrollToNode(hasSetTextAction()); assertTrue(there("5 messages found."))
+        list().performScrollToNode(hasSetTextAction()); assertTrue(there("5 messages found for \"plan\"."))
         press("Hi, how can I help?")
         wait("the current conversation, for reading") { route == Route.Earlier("now") && there("Current conversation") && there("Hello there") }
         press("Back"); rule.waitForIdle(); press("Clear")
@@ -263,15 +263,15 @@ class EarlierScreenTest {
         start(Route.Earlier())
         wait("the list") { there("The garden") }
         look("a".repeat(121)); wait("too long") { there("Use up to 120 characters.") && there("The garden") }
-        look("old tree"); wait("so far") { there("Nothing found back to 3 January.") && there("Show older") }
-        press("Show older"); wait("one") { there("1 message found.") && !there("Show older") }
-        look("nothing"); wait("all") { there("No messages found.") }
+        look("old tree"); wait("so far") { there("Nothing found for \"old tree\" back to 3 January.") && there("Show older") }
+        press("Show older"); wait("one") { there("1 message found for \"old tree\".") && !there("Show older") }
+        look("nothing"); wait("all") { there("No messages found for \"nothing\".") }
         val before = searched.size; rule.onNode(hasSetTextAction()).performTextReplacement("nothing else")
-        wait("both the answer and the button") { there("No messages found.") && there("Search") }
+        wait("both the answer and the button") { there("No messages found for \"nothing\".") && there("Search") }
         assertEquals("not without a press", before, searched.size)
-        look("some"); wait("a count with more to come") { there("4 messages found so far.") }
-        lost = true; look("tree"); wait("lost") { there("Could not search messages.") }
-        lost = false; press("Try again"); wait("again") { there("No messages found.") }
+        look("some"); wait("a count with more to come") { there("4 messages found so far for \"some\".") }
+        lost = true; look("tree"); wait("lost") { there("Could not search for \"tree\".") }
+        lost = false; press("Try again"); wait("again") { there("No messages found for \"tree\".") }
         press("Back"); assertEquals(Route.Chat, route); rule.waitForIdle()
         assertEquals("" to false, graph.earlier.search.run { words to on })
     }
@@ -279,7 +279,7 @@ class EarlierScreenTest {
     @Test fun a_message_that_is_gone_is_said_to_be() {
         start(Route.Earlier())
         wait("the list") { there("The garden") }
-        look("plan"); wait("what was found") { there("5 messages found.") }
+        look("plan"); wait("what was found") { there("5 messages found for \"plan\".") }
         assertTrue(there("Current conversation")); rule.runOnIdle { fresh = true }; wait("another one began") { graph.chat.start == 5L && !there("Current conversation") }
         rule.runOnIdle { graph.earlier.search.open(graph.earlier.search.hits.first().copy(id = 99, session = "older")); graph.past = "older" to 99L; route = Route.Earlier("older") }
         wait("that it is gone") { there("This message is no longer available.") && there("Line 101") }
@@ -300,12 +300,15 @@ class EarlierScreenTest {
     @Test @Config(qualifiers = "w1200dp-h800dp-land-mdpi") fun in_a_wide_window_what_was_found_stands_beside_its_conversation() {
         start(Route.Earlier())
         wait("the list") { there("The garden") }
-        look("plan"); wait("what was found") { there("5 messages found.") && there("Choose a message to read.") }
+        look("plan"); wait("what was found") { there("5 messages found for \"plan\".") && there("Choose a message to read.") }
         press("The last line")
         wait("its conversation") { rule.onAllNodesWithText("The last line").fetchSemanticsNodes().size == 2 }
-        press("Clear")
-        wait("both go") { route == Route.Earlier() && there("The garden") && there("Choose a conversation to read.") }
-        look("plan"); wait("what was found") { there("5 messages found.") }
+        for (end in listOf({ press("Clear") }, { rule.onNode(hasSetTextAction()).performTextReplacement(" ") })) {
+            if (!graph.earlier.search.on) { look("plan"); wait("once more") { there("5 messages found for \"plan\".") }; press("The last line"); wait("it is open") { route == Route.Earlier("older") } }
+            end()
+            wait("both go") { route == Route.Earlier() && there("The garden") && there("Choose a conversation to read.") }
+        }
+        look("plan"); wait("what was found") { there("5 messages found for \"plan\".") }
         denied = true
         wait("the words go with the permission") { there("Check again") && graph.earlier.search.run { words.isEmpty() && hits.isEmpty() } }
     }
@@ -313,9 +316,9 @@ class EarlierScreenTest {
     @Test fun a_chat_that_is_off_keeps_nothing_that_was_found_and_a_lost_connection_does() {
         start(Route.Earlier())
         wait("the list") { there("The garden") }
-        look("plan"); wait("what was found") { there("5 messages found.") }
+        look("plan"); wait("what was found") { there("5 messages found for \"plan\".") }
         away = true; wait("no connection") { graph.chat.state == ChatState.NOT_CONNECTED }
-        assertTrue(there("5 messages found."))
+        assertTrue(there("5 messages found for \"plan\"."))
         rule.runOnIdle { graph.past = "older" to 161L }
         off = true; away = false; rule.runOnIdle { graph.chat.retry() }
         wait("off") { graph.chat.state == ChatState.OFF }
