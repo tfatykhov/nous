@@ -194,6 +194,7 @@ private fun Conversation(graph: AppGraph, chat: () -> Chat, place: ChatPlace, op
         if (at < 0) return@LaunchedEffect
         place.start = chat().start   // or a conversation just read would go to its end
         place.following = false
+        place.reading = null   // or a width that changes with the first messages would lead back to where the empty list stood
         list.scrollToItem(at)
         cards.movedAt = SystemClock.uptimeMillis()
         place.following = !list.canScrollForward
