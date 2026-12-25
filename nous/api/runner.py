@@ -98,7 +98,7 @@ from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
 from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.config import Settings, owner_sends_on
 from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
-from nous.heart.chat_transcript import ChatTurn
+from nous.heart.chat_transcript import FAILED_REPLY, ChatTurn, whole_reply
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -3959,6 +3959,15 @@ class AgentRunner:
             _consumer_closed = False  # F108: the consumer closed this generator mid-turn, for the turn row
             _gate_due = False  # F111: the loop reached its terminal point (not the max_turns fallback)
             _gate_footer: str | None = None  # F111: yielded just before "done", never stored
+            shown: list[str] = []  # the text the reader saw, a paragraph per tool in between, as Turn.write joins it
+            after_tool = True
+            full_reply: str | None = None  # `shown` as it went into the conversation; response_text is its last part
+
+            def keep_reply(status: str) -> None:
+                nonlocal full_reply
+                if full_reply is None:
+                    full_reply = whole_reply("\n\n".join(shown), status)
+                    conversation.messages.append(Message(role="assistant", content=full_reply))
 
             # F071: scope the per-turn exclusion set to the streaming tool
             # loop — recall_deep can be dispatched inside the for-turn
@@ -4016,6 +4025,7 @@ class AgentRunner:
                     async for event in segment:
                         if event.type == "error":
                             error = event.text
+                            keep_reply("failed")
                             yield event
                             return
 
@@ -4062,6 +4072,11 @@ class AgentRunner:
 
                         elif event.type == "text_delta":
                             text_parts.append(event.text)
+                            if event.text:
+                                if after_tool:
+                                    shown.append("")
+                                    after_tool = False
+                                shown[-1] += event.text
                             # Also track in block for content reconstruction
                             for idx in sorted(all_blocks, reverse=True):
                                 if all_blocks[idx]["type"] == "text":
@@ -4077,6 +4092,7 @@ class AgentRunner:
                                 "name": event.tool_name,
                                 "input_parts": [],
                             }
+                            after_tool = True
                             yield event
 
                         elif event.type == "tool_input_delta":
@@ -4764,25 +4780,29 @@ class AgentRunner:
                         response_text = self._extract_text(final.content)
                     except Exception:
                         response_text = "I reached the maximum number of tool iterations."
+                    if response_text:
+                        shown.append(response_text)
+                        yield StreamEvent(type="text_delta", text=response_text)  # it did not come from the stream
 
-                # Store assistant response
-                conversation.messages.append(Message(role="assistant", content=response_text))
+                keep_reply("done")
 
             except Exception as e:
                 logger.error("Streaming error: %s", e)
                 error = str(e)
-                response_text = "I encountered an error processing your request."
-                conversation.messages.append(Message(role="assistant", content=response_text))
+                response_text = FAILED_REPLY
+                keep_reply("failed")
                 _caught_exc = e
             except asyncio.CancelledError:
                 # Client disconnect — treat as clean exit, still run cleanup
                 logger.info("Stream cancelled (client disconnect) for session %s", session_id)
                 error = "cancelled"
+                keep_reply("stopped")
                 _caught_exc = None
             except GeneratorExit:
                 # F108: the consumer closed the generator mid-turn (aclose()). The turn row says "cancelled", as for a
-                # client disconnect. Only the row: post_turn gets what it got before. GeneratorExit must propagate.
+                # client disconnect. Only the row: post_turn gets no error. GeneratorExit must propagate.
                 _consumer_closed = True
+                keep_reply("stopped")
                 raise
             else:
                 _caught_exc = None
@@ -4857,6 +4877,7 @@ class AgentRunner:
                 # out but never returned to the pool.
                 turn_result = TurnResult(
                     response_text=response_text,
+                    full_reply=full_reply,
                     tool_results=all_tool_results,
                     error=error,
                     thinking_blocks=all_thinking_blocks,
@@ -6528,6 +6549,9 @@ You are answering in the chat of the companion app. Format accordingly:
 - Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
 - Use send_file for pictures, videos or files in this reply (no card or app needed, a path is not a link).
 - An app or card you make in this turn is shown inside your reply. Do not paste a link to it.
+- Only the text after your last tool call is sure to reach the owner; longer text between tool calls can be lost.
+  Make all tool calls first, then write the complete answer once.
+  Only ask_with_card comes last: put everything the owner needs for the decision into the card.
 - Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
   An ordinary chat reply cannot start a durable goal: the owner sends /goal followed by the objective in Telegram.
 """
@@ -6552,6 +6576,8 @@ For structured information, use this style:
 Rules:
 - When available, show_chart and show_web_media return the lines to send.
 - When available, ask_with_card returns the lines to send.
+- Only the text after your last tool call is sure to reach the owner; longer text between tool calls can be lost.
+  Make all tool calls first, then write the complete answer once.
 - Give each draft to send or paste its own ```text block without Markdown and use quotes only for someone else's words.
 - NEVER use markdown tables (| col | col |). Use bullet lists instead.
 - NEVER use ## headers in your response. Use emoji + **bold** for section headers.
