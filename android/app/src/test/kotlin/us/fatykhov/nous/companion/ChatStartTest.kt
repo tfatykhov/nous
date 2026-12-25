@@ -24,6 +24,7 @@ import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -208,6 +209,21 @@ class ChatStartTest {
         rule.onNodeWithText("You switch chat on or off in the dashboard: open Integrations, scroll to Devices.").assertExists()
     }
     @Test fun settings_say_that_this_phone_may_chat() = settingsSay(page, ChatState.LIVE, "Allowed")
+    @Test fun a_reply_that_is_still_written_can_be_read_aloud_only_with_the_voice_from_nous_and_once_it_is_ready() {
+        fun running(ready: Boolean) = json(200, """{"rev":"r${ready}","reset":false,"more":false,"messages":[{"id":8,"role":"assistant","origin":"companion","status":"running","reply_to":7,
+            "client_id":null,"session":"s","at":"2026-01-05T09:00:00+00:00","activity":"writing","voice_ready":$ready,"parts":[{"type":"text","text":"The market is open. It"}]}]}""")
+        val read = hasContentDescription("Read aloud"); val chosen = json(200, """{"provider":"deepgram","usable":true}""")
+        voice = chosen; chat = running(false); graph(); show(); waitForChat(ChatState.LIVE)
+        rule.waitUntil(5_000) { graph.sounds.chosen != null }
+        rule.onNode(read).assertDoesNotExist()
+        chat = running(true); rule.runOnIdle { graph.chat.retry() }
+        rule.waitUntil(5_000) { rule.onAllNodes(read).fetchSemanticsNodes().size == 1 }
+        assertNull("nothing begins by itself", graph.sounds.reading)
+        rule.onNode(read).performClick(); assertEquals(8L, graph.sounds.reading)
+        rule.onNode(hasContentDescription("Stop reading")).performClick(); assertNull(graph.sounds.reading)
+        voice = json(200, """{"provider":"device","usable":false}"""); open("Settings"); open("Chat")
+        rule.waitUntil(5_000) { rule.onAllNodes(read).fetchSemanticsNodes().isEmpty() }
+    }
     @Test fun settings_name_the_voice_that_reads_aloud_once_nous_has_said_it() {
         settingsSay(page, ChatState.LIVE, "Allowed")
         rule.onNodeWithText("Read aloud", substring = true).assertDoesNotExist()   // a Nous without the choice

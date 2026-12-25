@@ -14,9 +14,16 @@ class ReadVoice(val name: String?, val usable: Boolean) {
             val voice = (o["voices"] as? JsonArray).orEmpty().firstOrNull { (it as? JsonObject)?.get("id") == o["voice"] } as? JsonObject
             return ReadVoice(voice?.get("name")?.stringOrNull ?: "Deepgram", (o["usable"] as? JsonPrimitive)?.content == "true")
         }
+    }
+}
 
-        /** The words of each piece of a reply, for going on with the voice of the device. */
-        fun pieces(body: String): List<String> = (parsed(body)?.get("pieces") as? JsonArray).orEmpty().map { it.stringOrNull.orEmpty() }
+/** What each piece of a reply says, for going on with the voice of the device. [running]: Nous still writes it, and more can follow. */
+class SpokenPieces(val words: List<String>, val running: Boolean) {
+    companion object {
+        fun of(body: String): SpokenPieces? {
+            val o = parsed(body) ?: return null
+            return SpokenPieces((o["pieces"] as? JsonArray ?: return null).map { it.stringOrNull.orEmpty() }, (o["running"] as? JsonPrimitive)?.content == "true")
+        }
     }
 }
 

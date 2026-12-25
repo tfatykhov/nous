@@ -275,6 +275,45 @@ class ReadAloudTest {
         }
     }
 
+    // While Nous still writes.
+
+    private fun some(pieces: Int) = MockResponse.Builder().code(200).addHeader("X-Voice-Pieces", "$pieces").body("x").build()
+    private fun beginEarly() { sounds.read(1, emptyList(), running = true); main.idle() }
+
+    @Test fun a_reply_that_is_still_written_is_read_as_it_comes_to_its_end() {
+        chosen()
+        val answers = ArrayDeque(listOf(some(-1), some(-1), answer(202, ""), answer(202, ""), some(-1), answer(204, "")))
+        piece = { answers.removeFirst() }
+        beginEarly(); until("it was read", 100) { sounds.reading == null }
+        assertEquals("what is not written yet is asked for again", listOf(0, 1, 2, 2, 2, 3), posts)
+        assertEquals(3, players); assertNull(sounds.unread); assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
+    }
+
+    @Test fun a_reply_that_ends_meanwhile_tells_its_last_piece() {
+        chosen()
+        piece = { if (it == 0) some(-1) else if (it == 1) some(3) else refusal(503, "VOICE_UNAVAILABLE") }
+        beginEarly(); until("the device goes on", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
+        speaks()
+        assertEquals(listOf("Three."), byDevice); assertEquals(1L to "A sentence. Using the device voice.", sounds.unread)
+    }
+
+    @Test fun when_the_voice_stops_before_the_reply_has_ended_the_device_waits_for_the_rest() {
+        chosen()
+        piece = { if (it == 0) some(-1) else refusal(429, "VOICE_LIMIT") }
+        written = answer(200, """{"pieces":["One.","Two."],"running":true}""")
+        beginEarly(); until("it waits", 100) { asked.count { it.endsWith("/pieces") } >= 2 }
+        assertEquals(1L to "A sentence. The device voice reads on when the reply is finished.", sounds.unread)
+        assertEquals(1L, sounds.reading); assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        written = answer(200, """{"pieces":["One.","Two.","Three."]}""")
+        until("the device goes on", 100) { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
+        speaks()
+        assertEquals(listOf("Two.", "Three."), byDevice)
+        // Nothing to be learnt any more: the button does not stay on "Stop".
+        main.idle(); written = answer(503, "{}")
+        beginEarly(); until("it gives up", 100) { sounds.reading == null }
+        assertEquals(1L to "This reply could not be read aloud.", sounds.unread)
+    }
+
     @Test fun what_comes_after_stop_or_a_call_is_not_heard() {
         chosen()
         val audio = shadowOf(graph.appContext.getSystemService(AudioManager::class.java))

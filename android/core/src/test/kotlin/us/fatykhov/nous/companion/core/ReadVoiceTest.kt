@@ -19,8 +19,10 @@ class ReadVoiceTest {
     }
 
     @Test fun the_pieces_come_in_order_and_anything_else_is_none() {
-        assertEquals(listOf("One.", "Two."), ReadVoice.pieces("""{"pieces":["One.","Two."]}"""))
-        for (other in listOf("", "{}", """{"pieces":"One."}""")) assertEquals(emptyList(), ReadVoice.pieces(other), other)
+        fun pieces(body: String) = SpokenPieces.of(body)?.run { words to running }
+        assertEquals(listOf("One.", "Two.") to false, pieces("""{"pieces":["One.","Two."]}"""))
+        assertEquals(listOf("One.") to true, pieces("""{"pieces":["One."],"running":true}"""))
+        for (other in listOf("", "{}", """{"pieces":"One."}""")) assertNull(pieces(other), other)
     }
 
     @Test fun only_a_sentence_about_the_voice_is_shown() {

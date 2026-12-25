@@ -94,7 +94,7 @@ class OkHttpTransport(
         return uploads.newCall(req).await()
     }
 
-    /** One piece of a reply as sound. OkHttp throws when less comes than was announced. */
+    /** One piece of a reply as sound. OkHttp throws when less comes than was announced. While Nous still writes the reply, the answer can take long. */
     suspend fun speech(reply: Long, piece: Int): Speech {
         val text = """{"reply_id":$reply,"piece":$piece}""".toRequestBody("application/json".toMediaType())
         val body = object : RequestBody() {
@@ -103,9 +103,13 @@ class OkHttpTransport(
             override fun writeTo(sink: BufferedSink) = text.writeTo(sink)
             override fun isOneShot() = true   // each piece costs money, so OkHttp must not ask again by itself
         }
-        return plain.newCall(Request.Builder().url(url("/conversation/voice")).post(body).build()).await { res ->
+        return call.newCall(Request.Builder().url(url("/conversation/voice")).post(body).build()).await { res ->
             val pieces = res.header("X-Voice-Pieces")?.toIntOrNull()
-            if (res.code == 200 && pieces != null) res.use { Speech(it.body.bytes(), piece + 1 < pieces, null) } else Speech(null, false, res.toCore())
+            when {
+                res.code == 200 && pieces != null -> res.use { Speech(it.body.bytes(), more = pieces < 0 || piece + 1 < pieces, running = pieces < 0) }
+                res.code == 202 || res.code == 204 -> res.use { Speech(null, more = it.code == 202, running = it.code == 202) }
+                else -> Speech(null, refusal = res.toCore())
+            }
         }
     }
 
@@ -179,5 +183,8 @@ class OkHttpTransport(
     }
 }
 
-/** The [sound] of one piece and whether [more] follow, or the answer in its place. */
-class Speech(val sound: ByteArray?, val more: Boolean, val refusal: Http.Response?)
+/**
+ * The [sound] of one piece and whether [more] can follow, or the [refusal] in its place. With neither, there is no such piece: not yet when
+ * [more] can follow, or never. [running]: Nous still writes the reply.
+ */
+class Speech(val sound: ByteArray?, val more: Boolean = false, val running: Boolean = false, val refusal: Http.Response? = null)

@@ -25,12 +25,14 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import us.fatykhov.nous.companion.core.Http
 import us.fatykhov.nous.companion.core.NoSpeech
 import us.fatykhov.nous.companion.core.ReadVoice
+import us.fatykhov.nous.companion.core.SpokenPieces
 import us.fatykhov.nous.companion.core.pieces
 
 /** An audio file of the chat. It keeps its place while another one plays. */
@@ -92,8 +94,9 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         }
     }
 
-    /** Reads [texts], a whole reply, aloud with the chosen voice. What does not come from Nous is read by a voice of this device that works without a network. */
-    fun read(reply: Long, texts: List<String>) {
+    /** Reads [texts], a whole reply, aloud with the chosen voice. What does not come from Nous is read by a voice of this device that works without a network.
+     * [running]: Nous still writes the reply, so its texts are not known yet. */
+    fun read(reply: Long, texts: List<String>, running: Boolean = false) {
         pause()
         unread = null
         reading = reply
@@ -103,7 +106,7 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
         mine = scope.launch {
             try {
                 val trouble = if (chosen?.name == null) speak(texts, focus) else if (!focus.take()) NOT_READ else {   // before anything is asked for: a call can come meanwhile
-                    val left = fromNous(reply, texts)
+                    val left = fromNous(reply, texts, running)
                     if (left.isEmpty()) null else speak(left, focus)
                 }
                 if (trouble != null) unread = reply to trouble
@@ -114,44 +117,65 @@ class Sounds(private val context: Context, private val copies: FileCopies, priva
     }
 
     /** Plays what Nous sends, piece by piece, each asked for once the one before it is heard. Returns what is left for the voice of this device: nothing after the last piece. */
-    private suspend fun fromNous(reply: Long, texts: List<String>): List<String> = coroutineScope {
-        fun piece(n: Int) = async { try { http.speech(reply, n) } catch (_: IOException) { null } }
+    private suspend fun fromNous(reply: Long, texts: List<String>, begunEarly: Boolean): List<String> = coroutineScope {
+        var running = begunEarly
+        fun piece(n: Int) = async {
+            var came: Speech?
+            do came = withTimeoutOrNull(if (running) 45_000 else 15_000) { try { http.speech(reply, n) } catch (_: IOException) { null } }
+            while (came != null && came.sound == null && came.more)   // Nous has not written it yet
+            came
+        }
         var at = 0
         var why: String? = null
         var quiet = false
-        var written: Deferred<List<String>>? = null
+        var written: Deferred<SpokenPieces?>? = null
         try {
             var next = if (chosen?.usable == true) piece(0) else null
             while (next != null) {
-                val came = withTimeoutOrNull(15_000) { next?.await() } ?: break
+                val came = next?.await() ?: break
                 if (came.refusal != null) {
                     if (!heard(came.refusal)) return@coroutineScope emptyList()   // the chat says why
                     ensureActive()
                     NoSpeech(came.refusal).let { why = it.why; quiet = it.device }
                     break
                 }
+                running = came.running
                 next = null
-                val played = play(came.sound ?: break) {
+                val played = play(came.sound ?: return@coroutineScope emptyList()) {
                     if (came.more) next = piece(at + 1)
-                    if (came.more && at == 0) written = async { words(reply) }   // now, because a lost connection is the likeliest reason to need them
+                    if (came.more && !running && written == null) written = async { words(reply) }   // now, because a lost connection is the likeliest reason to need them
                 }
                 if (!played) break
                 at++
                 if (next == null) return@coroutineScope emptyList()
             }
-            if (!quiet) unread = reply to (why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped.") + " Using the device voice."
-            withTimeoutOrNull(5_000) { written?.await() }?.takeIf { at in 1 until it.size }?.drop(at) ?: texts
+            val said = if (quiet) "" else (why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped.") + " "
+            if (running) unread = reply to said + "The device voice reads on when the reply is finished." else if (!quiet) unread = reply to said + "Using the device voice."
+            val all = withTimeoutOrNull(5_000) { written?.await() }?.words
+            if (!begunEarly) return@coroutineScope all?.takeIf { at in 1 until it.size }?.drop(at) ?: texts
+            (all ?: finished(reply))?.drop(at) ?: emptyList<String>().also { unread = reply to NOT_READ }
         } finally { coroutineContext.cancelChildren() }
     }
 
-    /** What each piece says, or nothing. When Nous refuses the chat, the reading ends. */
-    private suspend fun words(reply: Long): List<String> {
-        val res = try { http.get("/conversation/voice/$reply/pieces") } catch (_: IOException) { return emptyList() }
-        if (res.status == 200) return ReadVoice.pieces(res.body)
+    /** All pieces, once Nous has written the reply. Null when it cannot be asked any more. */
+    private suspend fun finished(reply: Long): List<String>? {
+        var missed = 0
+        while (missed < 5) {
+            val now = words(reply)
+            if (now == null) missed++ else if (now.running) missed = 0 else return now.words
+            delay(2_000)
+        }
+        return null
+    }
+
+    /** What each piece says, or null. When Nous refuses the chat, the reading ends. */
+    private suspend fun words(reply: Long): SpokenPieces? {
+        val res = try { http.get("/conversation/voice/$reply/pieces") } catch (_: IOException) { return null }
+        if (res.status == 200) return SpokenPieces.of(res.body)
         val open = heard(res)
         currentCoroutineContext().ensureActive()
         if (!open) hush()
-        return emptyList()
+        return null
     }
 
     /** Plays one piece from memory. [begun] is called when it is heard. False when the device cannot play it. */

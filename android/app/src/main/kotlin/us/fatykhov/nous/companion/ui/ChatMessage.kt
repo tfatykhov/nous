@@ -306,6 +306,9 @@ private fun Reply(row: ChatRow, message: ChatMessage, graph: AppGraph, chat: () 
         ) else if (row.steps != null) StepsDone(row.steps, sign, words, open, details) { graph.details = Details(message.id, row.past, row.steps.firstFailed) }
         else if (ended == null && (alone != null || copy != null)) End(null, alone, copy)
         if (!row.past && message.next.isNotEmpty() && rememberShown(chat, message.id) { chat().offers(message.id) { it in graph.store.answeredInChat } }) NextSteps(message, chat, place)
+        // The voice of the device waits for the whole reply, the one from Nous for its first sentence.
+        if (message.running && (graph.sounds.reading == message.id || message.voiceReady && graph.sounds.chosen?.usable == true))
+            ReadAloud(graph.sounds, message.id, Modifier.align(Alignment.End).offset(x = 12.dp)) { graph.sounds.read(message.id, emptyList(), running = true) }
         graph.sounds.unread?.takeIf { it.first == message.id }?.let { Quiet(it.second, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
 }
@@ -382,13 +385,16 @@ internal class ReplyWords(val reply: Long, val copied: String, val spoken: List<
 @Composable
 internal fun ReplyButtons(words: ReplyWords, modifier: Modifier = Modifier, more: @Composable () -> Unit = {}) = FlowRow(modifier, horizontalArrangement = Arrangement.End) {
     Copy("Copy this reply", whole = true) { words.copied }
-    if (words.spoken.isNotEmpty()) {
-        val reads = words.sounds.reading == words.reply
-        NousButton({ if (reads) words.sounds.hush() else words.sounds.read(words.reply, words.spoken) }, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) {
-            Text(if (reads) "Stop" else "Read aloud", Modifier.semantics { contentDescription = if (reads) "Stop reading" else "Read aloud" })
-        }
-    }
+    if (words.spoken.isNotEmpty()) ReadAloud(words.sounds, words.reply) { words.sounds.read(words.reply, words.spoken) }
     more()
+}
+
+@Composable
+private fun ReadAloud(sounds: Sounds, reply: Long, modifier: Modifier = Modifier, read: () -> Unit) {
+    val reads = sounds.reading == reply
+    NousButton({ if (reads) sounds.hush() else read() }, modifier, kind = ButtonKind.Borderless, contentPadding = PaddingValues(12.dp)) {
+        Text(if (reads) "Stop" else "Read aloud", Modifier.semantics { contentDescription = if (reads) "Stop reading" else "Read aloud" })
+    }
 }
 
 @Composable
