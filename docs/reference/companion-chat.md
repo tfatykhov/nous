@@ -148,8 +148,14 @@ on either side. Wait for Play before fetching the video. A missing preview retur
 the video is gone. Without a preview, use the original video with native controls and reserve 16:9 if the
 dimensions are unknown. See the [shared cases](../../tests/fixtures/chat/files.json).
 
+Audio keeps `"type": "file"` and is told by its `media_type`: `audio/mpeg` (MP3), `audio/mp4` (M4A), `audio/wav`,
+`audio/ogg` (Vorbis, Opus or FLAC in Ogg) or `audio/flac`. Play these five in place of the file row, with Play, the
+description, the position and Save. Load nothing before Play, and pause any other audio or video in the chat when one starts.
+When playing fails, say “This audio cannot be played here.” and keep Save. A client that does not play audio shows the file
+row. Copies kept before audio was recognised stay `application/octet-stream`, as does any other kind of audio.
+
 Fetch `GET /conversation/files/{id}` with the same proof as for messages. Chat must be on. PNG, JPEG, GIF,
-WebP, MP4 and WebM open inline. Byte ranges allow seeking. Use `?download=1` to save a copy. Downloads always
+WebP, MP4, WebM and the five kinds of audio open inline. Byte ranges allow seeking. Use `?download=1` to save a copy. Downloads always
 use `application/octet-stream`, including PDF, SVG and HTML. The server sends a UTF-8 filename, `nosniff`,
 `Content-Security-Policy: sandbox; default-src 'none'` and `Cache-Control: private, max-age=31536000, immutable`.
 An unknown, expired or other agent's file returns 404. Show “No longer kept” in place of the attachment.

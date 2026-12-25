@@ -148,7 +148,8 @@ async def test_tokenless_app_and_access(world):
         ("image.svg", b"<svg/>"),
         ("week.pdf", b"%PDF-1.7"),
         ("clip.mp4", b"just text"),
-        ("audio.mp4", b"\0\0\0\x18ftypisom" + bytes(12) + b"hdlr" + bytes(8) + b"soun"),
+        ("song.mp3", b"MZ" + bytes(60) + b"PE\0\0"),
+        ("page.mp3", b"ID3\x04\0\0\0\0\0\0<html>not a song</html>"),
         ("audio.webm", b"\x1aE\xdf\xa3\x42\x82\x84webmA_OPUS"),
     ],
 )
@@ -206,6 +207,81 @@ async def test_inline_video_ranges(world, name, media, data):
     assert download.headers["content-type"] == chat_files.BINARY
     assert download.headers["content-disposition"].startswith("attachment;")
     assert download.content == data
+
+
+MP3 = (b"\xff\xfb\x90\0" + bytes(413)) * 2  # MPEG-1 Layer III, 128 kbit/s at 44.1 kHz: 417 bytes a frame
+SOUNDS = [
+    ("page.html", "audio/mpeg", MP3),
+    ("tune.mp3", "audio/mpeg", b"ID3\x04\0\0\0\0\x01\x02" + bytes(130) + MP3),
+    ("voice.m4a", "audio/mp4", b"\0\0\0\x18ftypM4A " + bytes(12) + b"hdlr" + bytes(8) + b"soun"),
+    ("bell.bin", "audio/wav", b"RIFF\x24\0\0\0WAVEfmt " + bytes(28)),
+    ("birds.opus", "audio/ogg", b"OggS" + bytes(24) + b"OpusHead" + bytes(11)),
+    ("strings.flac", "audio/flac", b"fLaC" + bytes(38)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "media", "data"), SOUNDS, ids=[sound[0] for sound in SOUNDS])
+async def test_audio_plays_inline_and_stays_a_file_part(world, name, media, data):
+    w = world
+    w.source = w.source.with_name(name)
+    w.source.write_bytes(data)
+    wire(w, "test")
+    if name.endswith(".flac"):
+        await w.telegram("Send", "s")
+        assert w.http.post.await_args.args[0].endswith("/sendDocument")
+    else:
+        await w.say("Play")
+    assert (await w.settled())[-1]["parts"][0] == {"type": "text", "text": "File: " + name}
+    sound = (await read(w, "messages?files=1")).json()["messages"][-1]["parts"][0]
+    assert sound["type"] == "file" and sound["media_type"] == media and sound["width"] is None
+    path = "files/" + sound["id"]
+    whole = await read(w, path)
+    part = await read(w, path, {**HEADERS, "Range": "bytes=5-12"})
+    assert whole.status_code == 200 and whole.content == data and whole.headers["accept-ranges"] == "bytes"
+    assert part.status_code == 206 and part.content == data[5:13]
+    assert part.headers["content-range"] == f"bytes 5-12/{len(data)}"
+    for r in (whole, part):
+        assert r.headers["content-type"] == media
+        assert r.headers["content-disposition"].startswith("inline;")
+        assert r.headers["x-content-type-options"] == "nosniff"
+        assert r.headers["content-security-policy"] == "sandbox; default-src 'none'"
+        assert r.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert (await read(w, path, {**HEADERS, "Range": "bytes=99999-"})).status_code == 416
+    assert (await read(w, path + "?preview=1")).status_code == 404
+    download = await read(w, path + "?download=1")
+    assert download.headers["content-type"] == chat_files.BINARY and download.content == data
+    assert download.headers["content-disposition"].startswith("attachment;")
+    # A copy from before audio was recognised keeps its stored type and its download.
+    async with w.db.session() as s:
+        (await s.get(ChatFile, UUID(sound["id"]))).media_type = chat_files.BINARY
+        await s.commit()
+    old = await read(w, path)
+    assert old.headers["content-type"] == chat_files.BINARY
+    assert old.headers["content-disposition"].startswith("attachment;")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        MP3[:417] + b"<script>",  # one frame, then something else
+        MP3[:3],
+        b"ID3 is the name of a tag",
+        b"ID3\x04\0\0\x7f\x7f\x7f\x7f" + MP3,  # the tag ends beyond the file
+        b"\xff\xfe<\0h\0t\0m\0l\0>\0",  # UTF-16 text
+        (b"\xff\xf1\x50\x80\x02\x1f\xfc" + bytes(9)) * 3,  # raw AAC
+        b"RIFF\x24\0\0\0AVI LIST" + bytes(28),
+        b"OggS" + bytes(24) + b"\x80theora" + bytes(40) + b"OggS" + bytes(24) + b"\x01vorbis",
+        b"OggS" + bytes(24) + b"fishead\0",
+    ],
+)
+def test_other_bytes_are_not_audio(data):
+    assert chat_files._type(data) == (chat_files.BINARY, None, None)
+
+
+def test_a_track_with_pictures_makes_it_a_video():
+    data = b"\0\0\0\x18ftypM4A " + bytes(12) + b"".join(b"hdlr" + bytes(8) + t + bytes(20) for t in (b"soun", b"vide"))
+    assert chat_files._type(data)[0] == "video/mp4"
 
 
 @pytest.mark.asyncio
@@ -535,9 +611,29 @@ async def test_single_frame_clip_discard_and_no_picture_track(world, tmp_path):
     assert not list(world.root.iterdir())
     audio = _movie(tmp_path / "silent.mp4", "anullsrc=d=0.1", silent_track=True)
     row = store.prepare(1, "silent.mp4", audio, None)
-    assert chat_files.part(row)["type"] == "file"
+    assert chat_files.part(row)["type"] == "file" and row.media_type == "audio/mp4"
     assert store.preview(row) is None
     assert list(world.root.iterdir()) == [world.root / str(row.id)]
+
+
+@media_tools
+@pytest.mark.parametrize(
+    ("name", "media", "options"),
+    [
+        ("a.mp3", "audio/mpeg", ()),
+        ("bare.mp3", "audio/mpeg", ("-write_id3v2", "0", "-write_xing", "0", "-ar", "24000")),
+        ("a.m4a", "audio/mp4", ()),
+        ("a.wav", "audio/wav", ()),
+        ("a.ogg", "audio/ogg", ("-c:a", "libvorbis")),
+        ("a.opus", "audio/ogg", ()),
+        ("a.flac", "audio/flac", ()),
+    ],
+)
+def test_encoded_audio_is_recognised(tmp_path, name, media, options):
+    path = tmp_path / name
+    source = ("-f", "lavfi", "-i", "sine=duration=0.5")
+    subprocess.run(["ffmpeg", "-v", "error", *source, *options, str(path)], check=True, timeout=15)
+    assert chat_files._type(path.read_bytes()) == (media, None, None)
 
 
 @pytest.mark.asyncio
