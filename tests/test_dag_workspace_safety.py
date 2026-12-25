@@ -292,6 +292,31 @@ class TestOrchestratorReadContainment:
         assert result == "legacy-content"
 
     @pytest.mark.asyncio
+    async def test_only_a_regular_file_of_the_node_is_its_result(self, tmp_path: Path):
+        root = tmp_path / "root"
+        orch = DAGOrchestrator(
+            store=MagicMock(), subtask_mgr=MagicMock(), dynamic_loader=MagicMock(),
+            settings=Settings(dag_workspace_root=root),
+        )
+        node, dag = SimpleNamespace(name="step", result="own"), SimpleNamespace(id=uuid.uuid4())
+        folder = compute_workspace_path(dag.id, "step", root)
+        folder.mkdir(parents=True)
+        result = folder / "result"
+        assert await orch._read_node_result(node, dag) == "own"
+        result.write_bytes(b"\n done \xff\n")
+        assert await orch._read_node_result(node, dag) == "done \ufffd"
+        result.write_text("x" * (1024 * 1024 + 1))
+        assert await orch._read_node_result(node, dag) == "own"
+        if os.name == "posix":
+            (tmp_path / "other").write_text("other")
+            result.unlink()
+            result.symlink_to(tmp_path / "other")
+            assert await orch._read_node_result(node, dag) == "own"
+            result.unlink()
+            os.mkfifo(result)
+            assert await orch._read_node_result(node, dag) == "own"
+
+    @pytest.mark.asyncio
     async def test_completion_check_fails_when_workspace_escapes_root(
         self, store, subtask_mgr, dynamic_loader, tmp_path: Path, db
     ):

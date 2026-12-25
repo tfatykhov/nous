@@ -116,6 +116,7 @@ from nous.heart.subtasks import SubtaskQueueFull
 from nous.heartbeat.dynamic import FINAL_RUN_FINDINGS_KEY, DynamicCheckLimitReached, render_findings
 from nous.observability.github_verify import GitHubReader
 from nous.storage.models import DAGNode, ExecutionDAG
+from nous.team_task import PathRefused, _read_bytes
 from nous.utils import agent_command_env, kill_process_group
 
 if TYPE_CHECKING:
@@ -125,6 +126,8 @@ if TYPE_CHECKING:
     from nous.heartbeat.dynamic import DynamicCheckLoader
 
 logger = logging.getLogger(__name__)
+
+_RESULT_MAX_BYTES = 1024 * 1024  # of a node's result file
 
 # Terminal statuses — nodes in these states won't be touched.
 # F066.1: 'skipped' is a terminal state introduced by skip_and_continue
@@ -2747,13 +2750,15 @@ class DAGOrchestrator:
             return node.result
         result_file = status_dir / "result"
         try:
-            if result_file.exists():
-                content = result_file.read_text().strip()
-                if content:
-                    return content
-        except OSError:
-            pass
-        return node.result
+            if not result_file.exists():
+                return node.result
+            data = _read_bytes(root, result_file, _RESULT_MAX_BYTES)
+            if len(data) > _RESULT_MAX_BYTES:
+                raise PathRefused(f"it is over {_RESULT_MAX_BYTES} bytes")
+        except (OSError, PathRefused) as e:
+            logger.warning("Result file of node %s in DAG %s not read: %s", node.name, dag.id, e)
+            return node.result
+        return data.decode("utf-8", "replace").strip() or node.result
 
     async def _propagate_failures(self, dag: ExecutionDAG) -> None:
         """Transitively block/cancel nodes whose predecessors have failed."""
