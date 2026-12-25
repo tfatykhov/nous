@@ -221,7 +221,7 @@ class UpdatesScreenTest {
         inOrder("Needs a look", "Disk is full", "Today")
         assertFalse(there("Back") || there("Hide"))
         rule.onNodeWithText("Fine again").performClick()
-        wait("the other one") { route == Route.Report(9) }
+        wait("the other one") { route == Route.Report(9) && there("Ask about this") }
         rule.onNode(hasText("Fine again") and hasClickAction()).assertIsSelected()
         list = { some(it).replace("[{", "[" + one(10, "Just in", "tasks", false, 0) + ",{") }
         rule.runOnIdle { graph.updates.news(2, "newer") }
