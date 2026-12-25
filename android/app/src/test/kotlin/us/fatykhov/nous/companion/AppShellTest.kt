@@ -203,6 +203,25 @@ class AppShellTest {
         ) { Box(Modifier.testTag("window")) { content() } }
     }
 
+    /** The message of a file that is not saved, wherever the person is. */
+    @Test fun the_message_about_a_saved_file_covers_neither_the_field_nor_the_bar() {
+        window = ON_A_PHONE; route = Route.Chat
+        show(); awaitTalk()
+        rule.runOnIdle { graph.downloads.chosen(android.net.Uri.parse("content://nowhere/1")) }
+        rule.waitUntil(5_000) { nodes(hasText("Not saved: ")).isNotEmpty() }
+        fun message() = rule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Message")).getUnclippedBoundsInRoot()
+        fun low(text: String) = rule.onNodeWithContentDescription(text).getUnclippedBoundsInRoot()
+        message().run { assertTrue("$this", bottom <= low(FIELD).top && bottom > low(FIELD).top - 60.dp && right <= 390.dp) }
+        go(Route.Inbox); rule.waitForIdle()
+        message().run { assertTrue("$this", bottom <= low(CARDS).top && bottom > low(CARDS).top - 60.dp) }
+        // Beside the cards it belongs to the chat, and hides no button of a card.
+        turn(SIDEWAYS); rule.waitForIdle()
+        message().run { assertTrue("$this", bottom <= low(FIELD).top && right <= heading("Cards").left) }
+        // A window above this one has its own.
+        rule.runOnIdle { graph.view(us.fatykhov.nous.companion.data.Viewing(us.fatykhov.nous.companion.data.Saveable(us.fatykhov.nous.companion.data.FileSource.preview("k"), "a.jpg", "image/jpeg", null), "A")) }
+        rule.waitForIdle(); message()
+    }
+
     private fun turn(size: DpSize) = rule.runOnIdle { window = size }
     private fun go(to: Route) = rule.runOnIdle { route = to }
     private fun at() = rule.runOnIdle { route }

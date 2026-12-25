@@ -177,7 +177,7 @@ fun LivePill(connection: Connection, refused: Refusal?) {
 @Composable
 fun BottomBar(route: Route, needsYou: Int, unread: Int?, navigate: (Route) -> Unit) {
     val t = LocalNousTheme.current
-    Column(Modifier.fillMaxWidth().background(t.bg)) {
+    Column(Modifier.atLowerEdge().fillMaxWidth().background(t.bg)) {
         Hairline()
         EvenRow(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Dimens.edge, vertical = 8.dp)) {
             for (place in places(needsYou, unread)) BarItem(place, place.route == route) { navigate(place.route) }
