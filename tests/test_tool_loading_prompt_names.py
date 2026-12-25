@@ -47,6 +47,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("cancel_task", "nous/api/tools.py"): _OWN,
     ("ingest_document", "nous/api/tools.py"): _OWN,
     ("db_query", "nous/api/db_query.py"): _OWN,
+    ("db_query", "nous/api/tools.py"): "a script's error, which names bash (pinned) for the same question",
     ("send_email", "nous/api/email_tools.py"): _OWN,
     ("resolve_decisions", "nous/tool_names.py"): "the note on a call made by the old name: " + _OWN,
     ("push_surface", "nous/dag/approval.py"): "a refusal of a rare step (asking a declined approval again)",
