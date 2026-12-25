@@ -290,7 +290,11 @@ class FilesLookTest {
     }
 
     /** What the next start of the app finds and says, while the one before stands still in the middle of its work. */
-    private fun nextStart(): Downloads { var next: Downloads? = null; rule.runOnUiThread { next = Downloads(graph.appContext, graph.copies, kotlinx.coroutines.MainScope()) }; repeat(15) { Thread.sleep(20); rule.waitForIdle() }; return next!! }
+    private fun nextStart(): Downloads { var next: Downloads? = null; rule.runOnUiThread { next = Downloads(graph.appContext, graph.copies, kotlinx.coroutines.MainScope()) }; val before = FakeFiles.deleted
+        val pass = { repeat(15) { Thread.sleep(20); rule.waitForIdle() } }
+        pass(); assertTrue("an alert can start the app too, with nobody there to read it", next!!.note == null && FakeFiles.deleted == before)
+        rule.runOnUiThread { next!!.back() }; pass(); return next!!
+    }
 
     @Test fun a_file_that_did_not_come_before_the_app_ended_leaves_no_empty_one() {
         val go = CountDownLatch(1)

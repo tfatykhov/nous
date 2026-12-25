@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -48,8 +49,8 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
     private var open = false
     private val unfinished = Unfinished(context)
 
-    /** What the app was ended with goes: half a file, or the empty one that Android's page had made. */
-    private val tidied = scope.launch {
+    /** What the app was ended with goes: half a file, or the empty one that Android's page had made. Not before the app is on the screen: an alert can start it too, and nobody would see the message. */
+    private val tidied = scope.launch(start = CoroutineStart.LAZY) {
         for ((place, length) in withContext(Dispatchers.IO) { unfinished.all() }) {
             val name = withContext(Dispatchers.IO) { nameOf(place) }.orEmpty()
             // Once writing had begun only what is shorter than the whole goes: the app can also have ended right after the last byte.
@@ -77,7 +78,7 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
     }
 
     /** The app is in front again. Its answer comes before that, so by now there is none to wait for. */
-    fun back() { if (open) { open = false; asked = null } }
+    fun back() { if (open) { open = false; asked = null }; tidied.start() }
 
     /** The answer of Android's page: an empty file at the [place] that was chosen, or null. */
     fun chosen(place: Uri?) {
