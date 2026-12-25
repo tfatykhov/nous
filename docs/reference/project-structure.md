@@ -115,6 +115,7 @@ nous/
 │   │   ├── finding_store.py    # F034.1 finding lifecycle persistence
 │   │   ├── pending_filter.py   # F116: kind, age and supersession filters of the self-initiated check's pending items (off/shadow/on each)
 │   │   ├── tuner.py            # F034.3 self-tuning pass
+│   │   ├── plain_words.py      # The titles and texts of urgent and too-many-open-findings messages in fixed plain sentences: a name per drift metric (`METRICS`) and per check (`CHECKS`), the original lines below
 │   │   ├── quiet_hours.py      # F099: in_quiet_hours / quiet_hours_end, shared by the heartbeat and the owner pushes
 │   │   ├── commitment_watcher.py # F111 PR B1: the overdue watcher, one reminder per overdue commitment through Updates and Telegram, claim/finalize/release, dead-man line
 │   │   ├── send_result.py      # F111 PR B1: SendResult (SENT / NOT_SENT / UNKNOWN) of a Telegram send
