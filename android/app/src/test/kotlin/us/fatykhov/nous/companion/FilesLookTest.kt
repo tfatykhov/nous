@@ -197,6 +197,7 @@ class FilesLookTest {
         wait { said("Saved: My report.pdf") }
         assertEquals("%PDF-words", saved.toString())
         val app = shadowOf(ApplicationProvider.getApplicationContext<Application>())
+        assertEquals("of the save, and the newest comes first: left there it would be taken for the answer to a slower Open", Intent.ACTION_CREATE_DOCUMENT, app.nextStartedActivity.action)
         for (open in listOf({ rule.onAllNodesWithText("Open")[1].performClick(); Unit }, { rule.onNodeWithContentDescription("Open report.pdf").performClick(); Unit })) {
             open(); var intent: Intent? = null
             wait { intent = app.nextStartedActivity; intent != null }
