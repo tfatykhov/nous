@@ -305,16 +305,25 @@ class TestOrchestratorReadContainment:
         assert await orch._read_node_result(node, dag) == "own"
         result.write_bytes(b"\n done \xff\n")
         assert await orch._read_node_result(node, dag) == "done \ufffd"
+        note = "The result file of this step was not read: it is"
         result.write_text("x" * (1024 * 1024 + 1))
-        assert await orch._read_node_result(node, dag) == "own"
+        assert await orch._read_node_result(node, dag) == f"{note} over 1,048,576 bytes.\n\nown"
+        node.result = None
+        assert await orch._read_node_result(node, dag) == f"{note} over 1,048,576 bytes."
         if os.name == "posix":
             (tmp_path / "other").write_text("other")
             result.unlink()
             result.symlink_to(tmp_path / "other")
-            assert await orch._read_node_result(node, dag) == "own"
+            assert await orch._read_node_result(node, dag) == f"{note} a link."
+            (tmp_path / "other").unlink()  # a link to nothing is not a missing file
+            assert await orch._read_node_result(node, dag) == f"{note} a link."
             result.unlink()
             os.mkfifo(result)
-            assert await orch._read_node_result(node, dag) == "own"
+            assert await orch._read_node_result(node, dag) == f"{note} a link, or not a regular file."
+            result.unlink()
+            folder.rmdir()
+            folder.symlink_to(tmp_path)  # out of the root: the reason names no path
+            assert await orch._read_node_result(node, dag) == note.replace("it is", "it cannot be read.")
 
     @pytest.mark.asyncio
     async def test_completion_check_fails_when_workspace_escapes_root(

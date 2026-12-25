@@ -2729,7 +2729,8 @@ class DAGOrchestrator:
                 self._release_check(node)
 
     async def _read_node_result(self, node: DAGNode, dag: ExecutionDAG) -> str | None:
-        """Read result from status file convention, fall back to node's existing result.
+        """Read result from status file convention, fall back to node's existing result. A file that is there and
+        cannot be used is named in the result, with the reason, before the node's own.
 
         F064.3: routes through compute_workspace_path (lenient transformation
         of legacy unsafe node names → safe path equivalents) and asserts
@@ -2741,7 +2742,6 @@ class DAGOrchestrator:
         root = self._settings.dag_workspace_root
         try:
             status_dir = compute_workspace_path(dag.id, node.name, root)
-            assert_inside_root(status_dir, root)
         except ValueError as e:
             logger.warning(
                 "F064.3: refusing to read result for node %s in DAG %s — %s",
@@ -2750,14 +2750,19 @@ class DAGOrchestrator:
             return node.result
         result_file = status_dir / "result"
         try:
-            if not result_file.exists():
+            assert_inside_root(status_dir, root)
+            if not os.path.lexists(result_file):
                 return node.result
+            if result_file.is_symlink():  # for the reason; the open below follows no link
+                raise PathRefused("it is a link")
             data = _read_bytes(root, result_file, _RESULT_MAX_BYTES)
             if len(data) > _RESULT_MAX_BYTES:
-                raise PathRefused(f"it is over {_RESULT_MAX_BYTES} bytes")
-        except (OSError, PathRefused) as e:
+                raise PathRefused(f"it is over {_RESULT_MAX_BYTES:,} bytes")
+        except (OSError, ValueError) as e:
             logger.warning("Result file of node %s in DAG %s not read: %s", node.name, dag.id, e)
-            return node.result
+            why = e if isinstance(e, PathRefused) else "it cannot be read"
+            note = f"The result file of this step was not read: {why}."
+            return f"{note}\n\n{node.result}" if node.result else note
         return data.decode("utf-8", "replace").strip() or node.result
 
     async def _propagate_failures(self, dag: ExecutionDAG) -> None:
