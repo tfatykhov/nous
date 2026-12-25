@@ -312,7 +312,8 @@ class ReadAloudTest {
     @Test fun when_only_the_look_for_one_more_fails_it_is_finished_without_a_word() {
         chosen()
         piece = { if (it < 3) some(-1) else answer(502, "") }
-        beginEarly(); until("it is finished", 100) { sounds.reading == null }
+        written = written.newBuilder().headersDelay(200, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+        beginEarly(); until("it is finished", 100) { assertNull("not for a moment", sounds.unread); sounds.reading == null }
         assertEquals(listOf(0, 1, 2, 3), posts); assertEquals(3, players)
         assertNull(sounds.unread); assertNull("not read again", ShadowTextToSpeech.getLastTextToSpeechInstance())
     }

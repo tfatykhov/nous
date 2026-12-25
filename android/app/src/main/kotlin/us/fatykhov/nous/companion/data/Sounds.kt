@@ -154,22 +154,21 @@ class Sounds(
                 if (next == null) return@coroutineScope emptyList()
             }
             val said = why ?: if (at == 0) "Deepgram is unavailable." else "Deepgram stopped."
-            if (running) unread = reply to "$said The device voice reads on when the reply is finished.".trim()
-            val all = withTimeoutOrNull(5_000) { written?.await() }?.words ?: if (begunEarly) finished(reply) else null
+            val all = withTimeoutOrNull(5_000) { written?.await() }?.words ?: if (begunEarly) finished(reply) { unread = reply to "$said The device voice reads on when the reply is finished.".trim() } else null
             val rest = all?.drop(at)?.takeIf { at > 0 || begunEarly || it.isNotEmpty() } ?: if (begunEarly) spoken(reply) else texts
             unread = if (said.isEmpty() || rest?.isEmpty() == true) null else reply to "$said Using the device voice."   // all was heard, only the look for one more failed
             rest
         } finally { coroutineContext.cancelChildren() }
     }
 
-    /** All pieces, once Nous has written the reply. Null when it cannot be asked. */
-    private suspend fun finished(reply: Long): List<String>? {
+    /** All pieces, once Nous has written the reply; [waits] is called while it still writes. Null when it cannot be asked. */
+    private suspend fun finished(reply: Long, waits: () -> Unit): List<String>? {
         var missed = 0
         while (missed < 5) {
             val now = words(reply)
             when {
                 now == null -> if (spoken(reply) == null) missed++ else return null
-                now.running -> missed = 0
+                now.running -> { missed = 0; waits() }
                 else -> return now.words
             }
             delay(2_000)
