@@ -589,7 +589,7 @@ class SurfaceComposer:
             errors = self._validate(parsed, data)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return {"published": False, "error": "invalid components or data_model"}
-        # Schema diagnostics can include the entire rejected value. Keep those in the parent.
+        # The script needs the rule it broke to repair its card. A schema error can quote a whole value, so it is cut.
         report = {
             "published": False,
             "dedup_key": card.dedup_key,
@@ -601,8 +601,8 @@ class SurfaceComposer:
             "source_keys": sorted(data),
             "resolve_seconds": elapsed,
             "resolve_attempts": attempt,
-            "lint": ["components violate the card grammar"] if lint else [],
-            "validate": ["check components, data_model and data_sources bindings"] if errors else [],
+            "lint": [str(e)[:300] for e in lint[:10]],
+            "validate": [str(e)[:300] for e in errors[:10]],
             "empty_sources": empty or None,
             "truncated_tails": trimmed or None,
             "erased_sources": erased or None,

@@ -2085,6 +2085,7 @@ async def test_script_dry_run_and_lint_never_push(run_card, authored, service, m
     authored["components"][0]["children"].reverse()
     report = await run(authored)
     assert report["lint"] and report["validate"] and not report["published"]
+    assert any("AppHeader" in e for e in report["lint"]), report["lint"]  # names what to repair
     push.assert_not_awaited()
 
 
