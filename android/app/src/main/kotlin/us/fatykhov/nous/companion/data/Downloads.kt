@@ -46,6 +46,18 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
     /** Android's page is wanted for it, or open. */
     var asked by mutableStateOf<Saveable?>(null); private set
     private var open = false
+    private val unfinished = Unfinished(context)
+
+    /** What the app was ended with goes: half a file, or the empty one that Android's page had made. */
+    private val tidied = scope.launch {
+        for ((place, length) in withContext(Dispatchers.IO) { unfinished.all() }) {
+            val name = withContext(Dispatchers.IO) { nameOf(place) }.orEmpty()
+            // Once writing had begun only what is shorter than the whole goes: the app can also have ended right after the last byte.
+            val removed = if (length == null) discard(place, begun = false) else withContext(Dispatchers.IO) { shorter(place, length) } && discard(place, begun = true)
+            withContext(Dispatchers.IO) { unfinished.end(place) }
+            if (removed) note = SaveNote(null, name, Saving.INTERRUPTED)
+        }
+    }
 
     /** Whether its copy may be handed to another app. */
     fun opens(source: FileSource) = source.key in saved
@@ -74,16 +86,18 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
         if (place == null) return
         val before = writing[place]
         val job = scope.launch {
+            tidied.join()
             if (file == null) { val name = withContext(Dispatchers.IO) { nameOf(place) }.orEmpty(); discard(place, begun = false); note = SaveNote(null, name, Saving.INTERRUPTED); return@launch }
             var name = file.name
             val slow = launch { delay(500); note = SaveNote(file, name, Saving.RUNNING) }
             var begun = false
             val end = try {
                 before?.join()   // of two for one place the later one stays
+                withContext(Dispatchers.IO) { unfinished.begin(place) }
                 name = withContext(Dispatchers.IO) { nameOf(place) } ?: name
                 copies.use(file.source) { copy ->
                     saved.filterValues { it.first == place }.keys.forEach(saved::remove)   // the copy that stood there
-                    withContext(Dispatchers.IO) { write(copy, place) { begun = true } }
+                    withContext(Dispatchers.IO) { write(copy, place) { begun = true; unfinished.writes(place, copy.length()) } }
                 }
                 if (file.openAs != null) saved[file.source.key] = place to name
                 Saving.SAVED
@@ -96,7 +110,7 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
                     (e.cause as? ErrnoException)?.errno == OsConstants.ENOSPC -> Saving.NO_ROOM
                     else -> Saving.NOT_WRITTEN
                 }
-            } finally { slow.cancel() }
+            } finally { slow.cancel(); withContext(NonCancellable + Dispatchers.IO) { unfinished.end(place) } }
             note = SaveNote(file, name, end)
         }
         writing[place] = job
@@ -114,11 +128,20 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
     }
 
     /** Half a file is of no use, and neither is the empty one that Android's page has made. One that was there before stays until something was written. */
-    private suspend fun discard(place: Uri, begun: Boolean) = withContext(NonCancellable + Dispatchers.IO) {
+    private suspend fun discard(place: Uri, begun: Boolean): Boolean = withContext(NonCancellable + Dispatchers.IO) {
         try {
-            if (begun || context.contentResolver.openInputStream(place)?.use { it.read() } == -1) DocumentsContract.deleteDocument(context.contentResolver, place)
-        } catch (_: Exception) { }
+            if (begun || context.contentResolver.openInputStream(place)?.use { it.read() } == -1) { DocumentsContract.deleteDocument(context.contentResolver, place); true } else false
+        } catch (_: Exception) { false }
     }
+
+    /** What cannot be read is not called shorter. */
+    private fun shorter(place: Uri, length: Long): Boolean = try {
+        context.contentResolver.openInputStream(place)?.use { from ->
+            val bytes = ByteArray(64 * 1024); var read = 0L
+            while (read < length) { val n = from.read(bytes); if (n < 0) break; read += n }
+            read < length
+        } == true
+    } catch (_: Exception) { false }
 
     /** The name of the copy, or null when it is not there any more. */
     private fun nameOf(place: Uri): String? = try {
@@ -146,5 +169,24 @@ class Downloads(private val context: Context, private val copies: FileCopies, pr
         (running.values + writing.values).forEach { it.cancel() }; opening?.cancel()
         running.clear(); writing.clear(); saved.clear(); lost.clear()
         note = null; asked = null
+    }
+}
+
+/** The places that files are being saved to, kept over the end of the app. Asked on a background thread: it is written before the work goes on. */
+private class Unfinished(private val context: Context) {
+    private val file by lazy { context.getSharedPreferences("saves", Context.MODE_PRIVATE) }
+    private val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+
+    /** Each with the length of the whole file once writing had begun, else null. */
+    fun all(): Map<Uri, Long?> = file.all.entries.associate { Uri.parse(it.key) to (it.value as? Long)?.takeIf { n -> n >= 0 } }
+    fun begin(place: Uri) {
+        file.edit().putLong(place.toString(), -1).commit()
+        // Else the right to the place ends with the app, and nothing could be removed.
+        try { context.contentResolver.takePersistableUriPermission(place, both) } catch (_: SecurityException) { }
+    }
+    fun writes(place: Uri, length: Long) { file.edit().putLong(place.toString(), length).commit() }
+    fun end(place: Uri) {
+        file.edit().remove(place.toString()).commit()
+        try { context.contentResolver.releasePersistableUriPermission(place, both) } catch (_: SecurityException) { }
     }
 }

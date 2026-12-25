@@ -46,6 +46,8 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowMediaPlayer
 import us.fatykhov.nous.companion.core.ChatFile
 import us.fatykhov.nous.companion.data.AppGraph
+import us.fatykhov.nous.companion.data.Downloads
+import us.fatykhov.nous.companion.data.Saving
 import us.fatykhov.nous.companion.data.Trouble
 import us.fatykhov.nous.companion.data.VideoPlayer
 import us.fatykhov.nous.companion.data.Viewing
@@ -285,6 +287,50 @@ class FilesLookTest {
         rule.runOnUiThread { graph.downloads.chosen(place) }
         wait { said("Not saved: report.pdf") }
         assertEquals(1, FakeFiles.deleted)
+    }
+
+    /** What the next start of the app finds and says, while the one before stands still in the middle of its work. */
+    private fun nextStart(): Downloads { var next: Downloads? = null; rule.runOnUiThread { next = Downloads(graph.appContext, graph.copies, kotlinx.coroutines.MainScope()) }; repeat(15) { Thread.sleep(20); rule.waitForIdle() }; return next!! }
+
+    @Test fun a_file_that_did_not_come_before_the_app_ended_leaves_no_empty_one() {
+        val go = CountDownLatch(1)
+        server(go).use {
+            show(notYetHere(pdf())); save(); wait { said("Saving report.pdf") }
+            nextStart().note.run { assertEquals("report.pdf", this?.name); assertEquals(Saving.INTERRUPTED, this?.what) }
+            assertEquals(1, FakeFiles.deleted)
+            assertNull("said once", nextStart().note)
+            rule.runOnUiThread { graph.downloads.clear() }; go.countDown()
+        }
+    }
+
+    @Test fun what_was_there_stays_when_the_app_ended_before_a_file_came() {
+        val go = CountDownLatch(1); saved.write("mine".toByteArray())
+        server(go).use {
+            show(notYetHere(pdf())); save(); wait { said("Saving report.pdf") }
+            assertNull(nextStart().note); assertEquals(0, FakeFiles.deleted); assertEquals("mine", saved.toString())
+            rule.runOnUiThread { graph.downloads.clear() }; go.countDown()
+        }
+    }
+
+    /** Writes [some] of the file and then stands still. */
+    private fun standsStillAfter(some: Int): Pair<CountDownLatch, CountDownLatch> {
+        val there = CountDownLatch(1) to CountDownLatch(1)
+        slow = object : java.io.OutputStream() {
+            override fun write(b: Int) = saved.write(b)
+            override fun write(b: ByteArray, off: Int, len: Int) { saved.write(b, off, minOf(len, some)); there.first.countDown(); there.second.await(5, TimeUnit.SECONDS) }
+        }
+        return there
+    }
+
+    @Test fun half_a_file_goes_at_the_next_start_and_a_whole_one_stays() {
+        for ((some, removed) in listOf(4 to 1, 10 to 0)) {
+            saved.reset(); FakeFiles.deleted = 0; FakeFiles.there = true
+            val (stands, go) = standsStillAfter(some)
+            show(pdf()); save(); wait { stands.count == 0L }
+            val note = nextStart().note
+            assertEquals("$some of 10 bytes", removed, FakeFiles.deleted); assertEquals(removed == 1, note != null)
+            go.countDown(); wait { said("Saved: report.pdf") }
+        }
     }
 
     @Test fun a_save_that_runs_when_the_pairing_ends_leaves_nothing_behind() {
