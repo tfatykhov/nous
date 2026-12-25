@@ -1537,7 +1537,7 @@ class StandIn:
             context.load_cert_chain(cert + ".pem", cert + ".key")
         self.server = S(("127.0.0.1", 0), H)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def body(self, h) -> bytes:
         if h.headers.get("Transfer-Encoding") == "chunked":
@@ -1633,7 +1633,7 @@ class Proxy:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
 
 def run(*args, cwd=None, env=None, stdin=None):
