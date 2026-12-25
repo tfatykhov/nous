@@ -499,6 +499,7 @@ class ToolDispatcher:
     ) -> None:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.chat_file_only = False
+        self.action_watch = None
         self.action_step: Callable[[str, str, dict[str, str] | None], None] | None = None
         self._schemas: dict[str, dict[str, Any]] = {}  # P0-7 fix
         self._tool_schema_cache: dict[str, list[dict[str, Any]]] = {}  # F036
@@ -976,12 +977,23 @@ class ToolDispatcher:
                 # F092: surfaces record the chat session that pushed them so
                 # a companion card can be traced back to its conversation.
                 args = {**args, "_session_id": session_id}
+            if self.action_watch is not None and self.action_watch.settings.action_check_mode == "watch_only":
+                watch = self.action_watch.attempt(name, ctx, args, outcome is not None and outcome.goal_granted)
+                if watch:
+                    outcome = outcome or CallOutcome()
+                    outcome.watch = watch
             token = _outcome_var.set(outcome)
+            result = None
             try:
                 self._card_progress(ctx, name)
                 result = await handler(**args)  # P0-6: **kwargs unpacking
             finally:
                 _outcome_var.reset(token)
+                if outcome is not None and outcome.watch is not None:
+                    try:
+                        outcome.watch.finish(result, outcome.uncertain)
+                    except Exception:
+                        logger.warning("Could not record the action check")
                 self._card_progress(ctx, None)
             # P1-1: Extract text from MCP-format response. is_error honors
             # the MCP field when a handler sets it (#179: run_python error
@@ -5769,6 +5781,8 @@ def create_programmatic_tools(
             # its run slot until this deadline, so concurrent slow refreshes
             # would starve every later run_python of slots (codex P1).
             timeout = max(1.0, min(float(timeout), float(_timeout_override)))
+        if (outcome := _outcome_var.get()) and outcome.watch:
+            await outcome.watch.check("deletion", outcome.watch.command, code, python=True)
         deadline = time.monotonic() + timeout
         # The script's memory calls that have started on the main loop. Weak:
         # one that has ended drops out by itself.
@@ -6365,6 +6379,8 @@ def create_programmatic_tools(
 
         max_concurrent = settings.programmatic_tools_max_concurrent
         if not _acquire_run_slot(max_concurrent):
+            if outcome and outcome.watch:
+                outcome.watch.note = None
             logger.warning(
                 "run_python rejected: %d/%d concurrent executions in flight",
                 run_python_active_runs(),

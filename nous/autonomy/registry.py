@@ -1181,6 +1181,7 @@ BACKGROUND = "Background work and goals"
 HEARTBEAT = "Heartbeat, alerts and companion"
 RECORDS = "Records and server"
 COMMITMENTS = "Commitments"
+GUARDS = "Guards"
 
 
 def _group(card: str, group: str, *rows: Setting) -> tuple[Setting, ...]:
@@ -3413,6 +3414,7 @@ SETTINGS: tuple[Setting, ...] = (
                 depends_on=("promise_gate_enabled",)),
         Setting("promise_gate_grace_seconds", "Grace after the due time", "seconds", 0, 86400),
     ),
+    *_group(GUARDS, "Actions", Setting("action_check_mode", "Email and file deletions")),
 )
 
 # The SETTINGS keys RuntimeConfig kept in nous_system.config before Phase 1b: the store copies in a value there that its

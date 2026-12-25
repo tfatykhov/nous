@@ -1611,6 +1611,9 @@ async def create_components(settings: Settings) -> dict:
         stable_tool_set_enabled=settings.stable_tool_set_enabled,
         arg_salvage_enabled=settings.tool_arg_salvage_enabled,
     )
+    from nous.observability.action_checks import ActionWatch
+
+    dispatcher.action_watch = ActionWatch(database, settings)
     # F108 Phase 3: the tool-notes review shows the model how each offered tool is called. The review was built
     # before the dispatcher, so it gets the definitions here; they are read at review time, after every register.
     if getattr(sleep_handler, "_tool_notes", None) is not None:
@@ -2548,6 +2551,8 @@ async def create_components(settings: Settings) -> dict:
         "context_view": context_view,
         "context_log_retention_task": context_log_retention_task,
         "work_view_writer": work_view_writer,
+        "action_check_writer": dispatcher.action_watch.writer,
+        "action_check_retention_task": asyncio.create_task(dispatcher.action_watch.retain()),
         "tool_call_recorder": tool_call_recorder,
         "model_call_recorder": model_call_recorder,
         "model_call_text_store": text_store,
@@ -2665,7 +2670,7 @@ async def shutdown_components(components: dict) -> None:
             pass
 
     # F108: stop the work-view retention sweep (and F111's promise_gate_log sweep)
-    for name in ("work_view_retention_task", "promise_gate_log_retention_task"):
+    for name in ("work_view_retention_task", "promise_gate_log_retention_task", "action_check_retention_task"):
         sweep_task = components.get(name)
         if sweep_task:
             sweep_task.cancel()
@@ -2827,6 +2832,8 @@ async def shutdown_components(components: dict) -> None:
     work_view_writer = components.get("work_view_writer")
     if work_view_writer is not None:
         await work_view_writer.drain(_WORK_VIEW_DRAIN_SECONDS)
+    if components.get("action_check_writer") is not None:
+        await components["action_check_writer"].drain(_WORK_VIEW_DRAIN_SECONDS)
 
     # F114: the goals' report hook is module-level (per process): no writer of a report runs any more.
     continuation.set_goal_report_channel(None)

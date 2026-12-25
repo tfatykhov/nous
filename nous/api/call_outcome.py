@@ -95,6 +95,8 @@ class CallOutcome:
     telegram_delivery: TelegramDelivery | None = None
     # The owner's chat turn this call runs in keeps pictures of a computer the call uses. Set by the dispatcher.
     screens: Screens | None = None
+    watch: Any = None
+    goal_granted: bool = False
     # Only a runner-authorized web_fetch for an owner chat preview receives this callback.
     picture: Callable[[str], Awaitable[bool]] | None = None
 

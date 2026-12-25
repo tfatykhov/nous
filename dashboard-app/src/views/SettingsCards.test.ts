@@ -304,6 +304,8 @@ describe('Settings: the pure parts', () => {
   it('choice words', () => {
     expect(choiceText('power_law')).toBe('Power law');
     expect(choiceText('auto')).toBe('Automatic');
+    expect(choiceText('watch_only')).toBe('Watch only');
+    expect(choiceText('off')).toBe('Off');
     expect(choiceText('other_word')).toBe('Other word');
   });
 });
