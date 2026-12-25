@@ -20,7 +20,6 @@ runner + heart with side_effect-driven scripted responses keep tests fast.
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -273,29 +272,11 @@ class TestInlineSpawnTaskRouting:
         settings = _make_settings(hardening_enabled=True)
         runner = AsyncMock()
 
-        async def _slow(*args, **kwargs):
-            await asyncio.sleep(10)  # never returns within timeout
-            from nous.heart.subtask_validator import ValidationResult
-            return ("never", ValidationResult.failed("errored", "unreached"))
+        with patch("nous.handlers.subtask_executor.execute_hardened", side_effect=TimeoutError) as execute:
+            spawn_task = create_subtask_tools(heart, settings, runner=runner)["spawn_task"]
+            response = await spawn_task(task="slow task", await_result=True, timeout=10)
 
-        with patch(
-            "nous.handlers.subtask_executor.execute_hardened",
-            side_effect=_slow,
-        ):
-            closures = create_subtask_tools(heart, settings, runner=runner)
-            spawn_task = closures["spawn_task"]
-            response = await spawn_task(
-                task="slow task",
-                await_result=True,
-                timeout=10,  # min schema
-            )
-            # `timeout` arg is clamped to inline_subtask_timeout (90s) so we
-            # need a smaller effective_timeout. The default inline_subtask_timeout
-            # is 90s — too long for the test. Patch settings.
-        # That test as-written is too slow; we rely on the unit-level
-        # executor timeout test for the actual semantics. This is a smoke
-        # check that the inline path's TimeoutError handler exists and is
-        # callable. To make it actually run within reasonable time, set
-        # inline_subtask_timeout=1 in settings:
-        # (Asserting the mocked path is enough.)
-        assert response is not None
+        execute.assert_awaited_once()
+        heart.subtasks.fail.assert_awaited_once()
+        assert heart.subtasks.fail.await_args.kwargs["final_outcome"] == "timed_out"
+        assert "timed out after 10s" in response["content"][0]["text"]
