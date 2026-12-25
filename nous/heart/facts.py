@@ -2166,9 +2166,13 @@ class FactManager:
         elif mail_key:
             # Under the source lock, a reread finds its original report. Similar invoices with different
             # UIDs must never collapse into one memory, even when their text is identical.
+            # The first entry also matches a single report saved before entries were numbered. A chat answer (#0)
+            # adds nothing to a mail already remembered, but never stands in for the first topic of a later review.
+            base, _, number = mail_key.rpartition("#")
+            keys = {"0": [mail_key, f"{base}#1", base], "1": [mail_key, base]}.get(number, [mail_key])
             existing = await session.scalar(select(Fact).where(
                 Fact.agent_id == self.agent_id, Fact.active.is_(True),
-                Fact.source == OUTSIDE_REPORT_SOURCE, Fact.tags.contains([mail_key]),
+                Fact.source == OUTSIDE_REPORT_SOURCE, Fact.tags.overlap(keys),
             ).limit(1))
             if existing is not None:
                 return self._to_detail(existing)
@@ -2291,7 +2295,10 @@ class FactManager:
 
         # F023: Admission gate — score candidate before storage
         admission_result: AdmissionResult | None = None
-        if self._admission_controller is not None:
+        # The review of a listed sender's mail keeps every topic: the score would refuse the later ones as too
+        # like the first, and one refusal drops the whole mail. A chat answer (#0) is scored as any report.
+        reviewed_mail = mail_key is not None and not mail_key.endswith("#0")
+        if self._admission_controller is not None and not reviewed_mail:
             # Codex r2: the routed dupe (Gate-1 D2) must NOT feed this
             # candidate's novelty term — it is definitionally near-identical
             # (that's why it hit the >= fact_native_cosine_threshold dedup
