@@ -202,7 +202,7 @@ internal fun ReportScreen(graph: AppGraph, id: Long, byList: Boolean, onBack: ()
     LaunchedEffect(id, open, updates.rev) { if (open) graph.updates.open(id) }   // a file can come while it is being read
     val report = updates.report?.takeIf { it.update.id == id }
     Column(Modifier.fillMaxSize()) {
-        TopBar("Update", onBack = onBack.takeUnless { byList }, action = report?.let { { BarButton("Ask about this") { ask(About(id, it.update.title)) } } })
+        TopBar("Update", onBack = onBack.takeUnless { byList }, action = report?.takeIf { open }?.let { { BarButton("Ask about this") { ask(About(id, it.update.title)) } } })
         if (!open) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
         if (updates.readFailed) Trouble("Could not mark as read.") { graph.updates.markAgain() }
         Page(gap = 12.dp) {

@@ -347,7 +347,7 @@ internal fun ConversationScreen(graph: AppGraph, session: String?, place: Earlie
     }
     val lost = here && reader.failed; val lostMore = lost && !reader.anew && sought == null
     Column(Modifier.fillMaxSize()) {
-        TopBar(if (hit?.inCurrent(start) == true) "Current conversation" else earlier.list.rows.firstOrNull { it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
+        TopBar(if (hit?.inCurrent(start) == true) "Current conversation" else earlier.list.rows.firstOrNull { chatOpen && it.session == session }?.title ?: "Earlier conversation", onBack = onBack.takeUnless { beside })
         if (!chatOpen) { ChatClosed({ graph.chat }, openCards, openSettings); return@Column }
         if (lost && !lostMore) Trouble("Could not load this conversation.") { graph.earlier.reader.again() }
         // Not from its beginning meanwhile: the reader would see that, and then something else.

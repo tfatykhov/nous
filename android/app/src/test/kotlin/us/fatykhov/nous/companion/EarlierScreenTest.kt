@@ -92,6 +92,7 @@ class EarlierScreenTest {
     @Volatile private var origin = "phone"
     @Volatile private var fresh = false
     @Volatile private var denied = false
+    @Volatile private var signIn = false
     @Volatile private var off = false
     @Volatile private var away = false
     @Volatile private var lost = false
@@ -120,6 +121,7 @@ class EarlierScreenTest {
                 return when {
                     away -> MockResponse.Builder().code(503).build()
                     off && path.startsWith("/conversation") -> MockResponse.Builder().code(404).body("""{"error":{"code":"CHAT_OFF","message":"The chat is off."}}""").build()
+                    signIn && path.startsWith("/conversation") -> MockResponse.Builder().code(302).addHeader("Location", "https://login.invalid/").build()
                     denied && path.startsWith("/conversation") -> MockResponse.Builder().code(403).body("""{"error":{"code":"DEVICE_CHAT_NOT_ALLOWED","message":"This device may not chat."}}""").build()
                     "limit=1&" in path -> tapped.let { (id, session) -> json("""{"rev":"r","start":${if (session == "now") 3 else id + 1},"reset":false,"more":true,"messages":[${message(id, "assistant", session, text("answer $id"))}]}""") }
                     path.startsWith("/conversation/earlier") -> json("""{"conversations":${if ("from=" in path && "from=$today" !in path) emptyList() else conversations},"more":false}""")
@@ -468,6 +470,15 @@ class EarlierScreenTest {
         denied = false
         press("Check again")
         wait("its messages again") { there("Here is a plan.") }
+    }
+
+    /** The messages stay in memory then, but nothing of them on the screen. */
+    @Test fun while_the_chat_asks_for_a_sign_in_not_even_the_title_is_shown() {
+        start(Route.Earlier()); wait("the list") { there("The garden") }
+        press("The garden"); wait("its messages") { there("Here is a plan.") && there("The garden") }
+        signIn = true
+        wait("the notice") { graph.chat.state == ChatState.SIGN_IN }
+        rule.waitForIdle(); assertFalse(there("The garden")); assertTrue(there("Earlier conversation"))
     }
 
     @Test fun a_reply_for_telegram_has_no_stop_and_history_goes_with_the_permission() {
