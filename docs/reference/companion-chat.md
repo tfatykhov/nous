@@ -56,6 +56,7 @@ again. Nothing tells a client when that is: offer a button that reads again.
 | `parts` | The message itself, in reading order. |
 
 A restart of the server does not end a session: when it goes on, Nous still knows what was said in it.
+Nous remembers a streamed reply as the reader saw it: all its text, also what came before a tool, and one line at the end when it broke off.
 
 Every field is always there; one without a value is null, and `parts` may be empty. A reply that breaks off (`stopped`,
 `failed`, `interrupted`) keeps the parts it had, up to the last few seconds. A "new chat" marker, and a reply with a

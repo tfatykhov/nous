@@ -37,7 +37,7 @@ from nous.handlers.fact_extractor import FactExtractor
 from nous.handlers.session_monitor import SessionTimeoutMonitor
 from nous.handlers.sleep_handler import SleepHandler
 from nous.heart import Heart
-from nous.heart.chat_transcript import ChatTurn, transcript_lines
+from nous.heart.chat_transcript import FAILED_REPLY, STOPPED_REPLY, ChatTurn, transcript_lines
 from nous.main import _resume_owner_chat
 from nous.observability.tool_calls import REPLY_TEXT_MAX_CHARS, TRIGGER_TEXT_MAX_CHARS
 from nous.storage.models import AgentTurnLog, ChatMessage, Episode, Fact
@@ -55,15 +55,26 @@ RUNNING = {
 
 
 class Model:
-    """Answers a chat turn with "re: <message>", and any other call with the summary."""
+    """Answers a chat turn with the next round of ``script`` or "re: <message>", any other call with the summary."""
 
     def __init__(self) -> None:
         self.chats: list[list[tuple[str, str]]] = []
         self.prompts: list[str] = []
+        self.script: list[list[Any]] = []
+        self.waits = asyncio.Event()
 
     async def stream(self, payload: dict[str, Any], **_kw: Any):
         seen = [(m["role"], _flat(m["content"])) for m in payload["messages"]]
         self.chats.append(seen)
+        if self.script:
+            for event in self.script.pop(0):
+                if event == "wait":  # until the turn is stopped
+                    self.waits.set()
+                    await asyncio.Event().wait()
+                if isinstance(event, Exception):
+                    raise event
+                yield event
+            return
         yield StreamEvent(type="text_delta", text=f"re: {seen[-1][1]}")
         yield StreamEvent(type="done", stop_reason="end_turn")
 
@@ -227,8 +238,8 @@ async def test_turns_are_read_whole_with_mentions_for_what_is_not_text(world):
             "Here\n\n[Chart: Rain]\n\n[Card: Which bed?]\n\n[Card: Planner]\n\n[Web media: Digging]",
             True,
         ),
-        ("Stop here", "Half an ans", False),
-        ("And now", "[no reply: failed]", False),
+        ("Stop here", f"Half an ans\n\n{STOPPED_REPLY}", False),
+        ("And now", FAILED_REPLY, False),
     ]
     assert transcript_lines(turns[1:2], 6) == ["User: Stop h", "Assistant: Half a"]
 
@@ -292,6 +303,71 @@ async def test_after_a_restart_the_next_message_sees_the_earlier_ones_once(world
     assert after.cognitive._active_episodes[session] == before.cognitive._active_episodes[session]
 
 
+def round_of(*texts: str, tool: str | None = None) -> list[StreamEvent]:
+    """One answer of the model: its text in pieces, then a tool call or the end."""
+    events = [StreamEvent(type="text_delta", text=t) for t in texts]
+    if tool:
+        events += [
+            StreamEvent(type="tool_start", tool_name=tool, tool_id=f"t-{uuid4().hex}", block_index=1),
+            StreamEvent(type="tool_input_delta", text='{"content": "secret input"}', block_index=1),
+            StreamEvent(type="block_stop", block_index=1),
+        ]
+    return [*events, StreamEvent(type="done", stop_reason="tool_use" if tool else "end_turn")]
+
+
+ANSWER = "Twelve plants fit, in three rows."
+BROKEN = StreamEvent(type="error", text="overloaded")
+
+
+@pytest.mark.parametrize(
+    "script, kept",
+    [
+        (
+            [round_of("Twelve plants fit, ", "in three rows.", tool="learn_fact"), round_of("Done.")],
+            f"{ANSWER}\n\nDone.",
+        ),
+        (
+            [round_of("I look it up.", tool="learn_fact"), round_of(tool="learn_fact"), round_of(ANSWER)],
+            f"I look it up.\n\n{ANSWER}",
+        ),
+        ([round_of("")], "[no reply: done]"),
+        (
+            [round_of(ANSWER, tool="learn_fact"), [StreamEvent(type="text_delta", text="And al"), "wait"]],
+            f"{ANSWER}\n\nAnd al\n\n{STOPPED_REPLY}",
+        ),
+        ([["wait"]], "[no reply: stopped]"),
+        ([round_of(ANSWER, tool="learn_fact"), [BROKEN]], f"{ANSWER}\n\n{FAILED_REPLY}"),
+        ([round_of(ANSWER, tool="learn_fact"), [RuntimeError("boom")]], f"{ANSWER}\n\n{FAILED_REPLY}"),
+        ([[BROKEN]], FAILED_REPLY),
+    ],
+    ids=["answer first", "note first", "empty", "stopped", "stopped at once", "error", "exception", "error at once"],
+)
+async def test_the_next_message_sees_the_reply_the_owner_saw_before_and_after_a_restart(world, script, kept):
+    before = await world()
+    before.runner._dispatcher.available_tools.return_value = [
+        {"name": "learn_fact", "description": "Saves", "input_schema": {"type": "object"}}
+    ]
+    before.runner._dispatcher.dispatch = AsyncMock(return_value=("secret result", False))
+    before.model.script = script
+    reply = await before.chat.send("How many plants fit?", None)
+    turn = before.chat._turns[reply]
+    if "wait" in script[-1]:
+        await asyncio.wait_for(before.model.waits.wait(), 5)
+        assert before.chat.stop(reply)
+    await turn.task
+    after = await world()
+
+    running = before.runner._conversations[turn.session_id].messages
+    assert said(running) == [("user", "How many plants fit?"), ("assistant", kept)]
+    assert await after.say("Thanks") == turn.session_id
+    assert after.model.chats == [[*said(running), ("user", "Thanks")]]
+    first, second = (p.cognitive._session_metadata[turn.session_id] for p in (before, after))
+    assert first.transcript == second.transcript[:2] == ["User: How many plants fit?", f"Assistant: {kept}"]
+    assert first.total_assistant_chars == len(kept)
+    await before.say("Thanks")
+    assert before.model.chats[-1] == after.model.chats[-1]
+
+
 async def test_the_episode_that_ends_after_a_restart_has_the_whole_transcript(world):
     before = await world()
     session = await before.say("Which soil do tomatoes like?")
@@ -342,7 +418,7 @@ async def test_a_session_nobody_writes_in_again_still_ends_and_is_summarized(wor
     episode = await asyncio.wait_for(summarized(), 10)
     assert episode.ended_at is not None and not episode.active
     assert episode.title == "Garden plan"
-    assert "How deep?" in episode.transcript and episode.transcript.endswith("Assistant: About ha")
+    assert "How deep?" in episode.transcript and episode.transcript.endswith(f"Assistant: About ha\n\n{STOPPED_REPLY}")
     reflection = after.model.prompts[0]
     assert "Which soil do tomatoes like?" in reflection and "About ha" in reflection
     assert session not in after.monitor._last_activity

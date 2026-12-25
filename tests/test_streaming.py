@@ -595,6 +595,59 @@ class TestStreamChat:
         events = [e async for e in runner.stream_chat("s1", "Loop me")]
         # Should complete without infinite loop
         assert any(e.type == "done" for e in events)
+        # The closing answer does not come from the stream: it is kept, once.
+        assert [m.content for m in runner._conversations["s1"].messages] == ["Loop me", "Max turns reached."]
+
+    @pytest.mark.asyncio
+    async def test_the_checks_judge_the_last_part_and_the_memory_gets_the_whole_reply(self, runner, mock_cognitive):
+        cognitive, _ = mock_cognitive
+        rounds = [
+            [
+                StreamEvent(type="text_delta", text="Let me check: I'll send it tomorrow."),
+                StreamEvent(type="tool_start", tool_name="web_search", tool_id="t1", block_index=1),
+                StreamEvent(type="block_stop", block_index=1),
+            ],
+            [StreamEvent(type="text_delta", text="Twelve plants fit.")],
+        ]
+
+        async def fake_stream(*args, **kwargs):
+            for event in rounds.pop(0):
+                yield event
+            yield StreamEvent(type="done", stop_reason="end_turn")
+
+        runner._call_api_stream = MagicMock(side_effect=fake_stream)
+        runner._verify_claims = MagicMock(return_value=None)
+        runner._promise_gate_step = AsyncMock(return_value="A footer")
+        runner._remember_reply = MagicMock()
+        runner._tool_call_recorder, runner._note_turn = MagicMock(), MagicMock()
+
+        events = [e async for e in runner.stream_chat("s1", "How many?")]
+
+        assert "A footer" in events[-2].text
+        last, whole = "Twelve plants fit.", "Let me check: I'll send it tomorrow.\n\nTwelve plants fit."
+        assert runner._verify_claims.call_args.args[1] == last
+        assert runner._promise_gate_step.call_args.args[1] == last
+        assert runner._remember_reply.call_args.args[2] == last
+        assert runner._note_turn.call_args.kwargs["reply"] == last
+        result = cognitive.post_turn.call_args.args[2]
+        assert (result.response_text, result.full_reply) == (last, whole)
+        assert runner._conversations["s1"].messages[-1].content == whole
+
+    @pytest.mark.asyncio
+    async def test_a_closed_stream_keeps_the_shown_text_once(self, runner):
+        async def fake_stream(*args, **kwargs):
+            yield StreamEvent(type="text_delta", text="Twelve pl")
+            yield StreamEvent(type="text_delta", text="ants")
+
+        runner._call_api_stream = MagicMock(side_effect=fake_stream)
+        stream = runner.stream_chat("s1", "How many?")
+        async for event in stream:
+            if event.type == "text_delta":
+                break
+        await stream.aclose()
+
+        kept = [m.content for m in runner._conversations["s1"].messages]
+        assert kept == ["How many?", "Twelve pl\n\n[This reply was stopped before its end.]"]
 
     @pytest.mark.asyncio
     async def test_post_turn_always_called(self, runner, mock_cognitive):
