@@ -32,7 +32,7 @@ def _valid(words: str) -> bool:
 
 
 class NextSteps:
-    """Holds back what can be the marks at the end of the text, and the white space before them."""
+    """Holds back what can be the marks at the end of the text, and the line breaks before them."""
 
     def __init__(self) -> None:
         self._held = ""
@@ -48,7 +48,7 @@ class NextSteps:
             piece = self._held[start : end if end >= 0 else None]
             mark = _MARK.fullmatch(piece) or (end < 0 and _MAYBE_MARK.fullmatch(piece))
             if piece.strip() and (line or fence or not mark):
-                shown = start + len(piece.rstrip())
+                shown = start + len(piece)
                 self._line, self._fence = (line + piece)[:80], fence
             line = (line + piece)[:80]
             if end < 0:

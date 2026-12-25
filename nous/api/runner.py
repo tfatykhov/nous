@@ -4070,6 +4070,12 @@ class AgentRunner:
                         else self._stream_tool_segment(window, system_prompt, messages, _stream_loop_context)
                     )
                     async for event in segment:
+                        # Steps before a tool are not at the end of the reply.
+                        if next_steps is not None and event.type in ("tool_start", "error"):
+                            if rest := next_steps.finish()[0]:
+                                text_parts.append(rest)
+                                show(rest)
+                                yield StreamEvent(type="text_delta", text=rest)
                         if event.type == "error":
                             error = event.text
                             keep_reply("failed")
@@ -4138,11 +4144,6 @@ class AgentRunner:
                                 "name": event.tool_name,
                                 "input_parts": [],
                             }
-                            # Steps before a tool are not at the end of the reply.
-                            if next_steps is not None and (rest := next_steps.finish()[0]).strip():
-                                text_parts.append(rest)
-                                show(rest)
-                                yield StreamEvent(type="text_delta", text=rest)
                             after_tool = True
                             yield event
 
