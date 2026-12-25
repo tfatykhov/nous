@@ -438,6 +438,16 @@ describe('Deepgram playback', () => {
     expect(words().join(' ')).toBe(long + ' Last.');
   });
 
+  it('ends without reading again when only the look ahead past the last piece failed', async () => {
+    get.mockResolvedValueOnce(mp3()).mockRejectedValueOnce(new Error())
+      .mockResolvedValueOnce(Response.json({ pieces: ['Already read.'] }));
+    const playing = aloud.start(4, ['Already read.']);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    audio.onended!();
+    await playing;
+    expect([words(), aloud.id, aloud.note.text]).toEqual([[], 0, '']);
+  });
+
   it('uses the server reason for a refused piece', async () => {
     const message = 'The Deepgram account has no credit left.';
     get.mockResolvedValueOnce(Response.json({ error: { code: 'VOICE_NO_CREDIT', message } }, { status: 402 }));

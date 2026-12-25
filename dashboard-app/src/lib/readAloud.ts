@@ -1,3 +1,5 @@
+import { apiRequest, type ApiAnswerError } from './api';
+
 export interface VoiceSettings {
   provider: 'device' | 'deepgram';
   voice: string;
@@ -9,33 +11,41 @@ export interface VoiceSettings {
   used_today: number;
 }
 
-const path = '/conversation/voice';
-
 export class VoiceError extends Error {
   constructor(public code: string, message: string) { super(message); }
 }
 
-async function request(url: string, signal: AbortSignal, method = 'GET', data?: object) {
-  const response = await fetch(url, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(method === 'POST' ? 45000 : 25000)]), method, cache: 'no-store',
-    ...(data && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
-  });
-  if (!response.ok) {
-    const failure = (await response.json().catch(() => null))?.error;
-    throw new VoiceError(response.status === 403 ? 'DENIED' : failure?.code,
-      failure?.message || 'The voice is unavailable.');
-  }
-  return response;
+const within = (signal: AbortSignal, ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+
+function refused(status: number | undefined, body: unknown): VoiceError {
+  const failure = (body as { error?: { code: string; message: string } } | null | undefined)?.error;
+  return new VoiceError(status === 403 ? 'DENIED' : failure?.code ?? '', failure?.message || 'The voice is unavailable.');
+}
+
+function known(error: unknown): never {
+  const { status, body } = error as ApiAnswerError;
+  throw status === undefined ? error : refused(status, body);
 }
 
 export async function voiceSettings(signal: AbortSignal, patch?: object): Promise<VoiceSettings> {
-  const response = patch ? await request('/settings/read-aloud', signal, 'PATCH', patch) : await request(path, signal);
-  return response.json();
+  return (patch
+    ? apiRequest<VoiceSettings>('/settings/read-aloud', 'PATCH', patch, within(signal, 25000))
+    : apiRequest<VoiceSettings>('/conversation/voice', 'GET', undefined, within(signal, 25000))).catch(known);
 }
 
 export async function remaining(id: number, from: number, signal: AbortSignal): Promise<string[]> {
-  const response = await request(`${path}/${id}/pieces`, signal);
-  return (await response.json()).pieces.slice(from);
+  const path = `/conversation/voice/${id}/pieces`;
+  return (await apiRequest<{ pieces: string[] }>(path, 'GET', undefined, within(signal, 25000)).catch(known)).pieces.slice(from);
+}
+
+/** The one request here whose answer is sound: apiRequest reads JSON only (tests/test_dashboard_writes.py names it). */
+async function sound(body: object, signal: AbortSignal): Promise<Response> {
+  const response = await fetch('/conversation/voice', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    cache: 'no-store', signal: within(signal, 45000),
+  });
+  if (!response.ok) throw refused(response.status, await response.json().catch(() => null));
+  return response;
 }
 
 type AudioPiece = { bytes: Blob; count: number };
@@ -58,7 +68,7 @@ export class VoicePlayer {
     try {
       let response: Response;
       do {
-        response = await request(path, this.cancel.signal, 'POST', body);
+        response = await sound(body, this.cancel.signal);
         if (this.cancel.signal.aborted || response.status === 204) return null;
       } while (response.status === 202);
       const total = response.headers.get('X-Voice-Pieces');

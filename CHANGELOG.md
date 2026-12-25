@@ -4,7 +4,7 @@ All notable changes to Nous. Release notes for each version also live on the [Gi
 
 # v1.7.0 — Chat on the Web and Android
 
-**767 commits, 137 pull requests, 833 files changed since v1.6.0** (December 17 → December 25, 2026)
+**768 commits, 137 pull requests, 833 files changed since v1.6.0** (December 17 → December 25, 2026)
 
 Start a conversation on the web, continue on your phone and pick it up in your private Telegram chat. While Nous works, you can follow each step, then find reports and files in Updates. Chat is off by default, and you choose which paired phones can use it.
 

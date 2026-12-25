@@ -147,6 +147,10 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("POST", "/conversation/messages"): CHAT,
     ("POST", "/conversation/messages/{id}/stop"): CHAT,
     ("POST", "/conversation/new"): CHAT,
+    ("GET", "/conversation/voice"): CHAT,
+    ("POST", "/conversation/voice"): CHAT,
+    ("GET", "/conversation/voice/{reply_id:int}/pieces"): CHAT,
+    ("PATCH", "/settings/read-aloud"): OWNER,
     # Goals (always mounted; with NOUS_GOALS_ENABLED off they answer that goals are off)
     ("GET", "/goals"): OWNER,
     ("GET", "/goals/options"): OWNER,
@@ -398,7 +402,7 @@ def _declaration(method: str, path: str, route: Route) -> str:
 
 def _concrete(path: str) -> str:
     """The path with each ``{param}`` filled with a value that names nothing."""
-    return re.sub(r"\{[^}]+\}", "x", path)
+    return re.sub(r"\{[^}]+\}", lambda m: "1" if m[0].endswith(":int}") else "x", path)
 
 
 async def _send(app: Starlette, method: str, path: str, **kwargs: object) -> httpx.Response:

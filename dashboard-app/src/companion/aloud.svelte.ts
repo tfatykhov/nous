@@ -123,7 +123,12 @@ class Aloud {
             this.resume = new AbortController();
             try {
               const rest = await remaining(id, from, this.resume.signal);
-              if (rest.length) texts = rest;
+              if (run !== this.run) return;
+              if (!rest.length) { // every piece was heard, only the look ahead for one more failed
+                this.note = { of: 0, text: '' };
+                return this.stop();
+              }
+              texts = rest;
             } catch (problem) {
               if (run !== this.run) return;
               if (problem instanceof VoiceError && ['DENIED', 'CHAT_OFF', 'REPLY_UNAVAILABLE'].includes(problem.code)) {
