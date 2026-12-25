@@ -37,7 +37,7 @@ import java.net.InetAddress
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import mockwebserver3.Dispatcher
@@ -69,7 +69,7 @@ import us.fatykhov.nous.companion.ui.Route
 class EarlierScreenTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val ctx: Context = ApplicationProvider.getApplicationContext()
-    private val asked = Collections.synchronizedList(mutableListOf<String>())
+    private val asked = CopyOnWriteArrayList<String>()
     private val today = LocalDate.now()
     private fun at(day: LocalDate) = day.atTime(LocalTime.NOON).atZone(ZoneId.systemDefault()).toOffsetDateTime().toString()
 
@@ -98,7 +98,7 @@ class EarlierScreenTest {
     @Volatile private var lost = false
     /** The second page of the long conversation comes when this opens. */
     @Volatile private var gate: CountDownLatch? = null
-    private val searched = Collections.synchronizedList(mutableListOf<String>())
+    private val searched = CopyOnWriteArrayList<String>()
     private fun hit(id: Int, session: String, role: String, left: String, match: String, right: String, field: String = "text") =
         """{"id":$id,"session":"$session","at":"${at(today)}","role":"$role","current":${session == "now"},"field":"$field","left":"$left","match":"$match","right":"$right"}"""
     /** "plan" is found five times, the last time by a second request; "old" once, after four requests without a hit. */
@@ -263,7 +263,8 @@ class EarlierScreenTest {
         rule.runOnIdle { route = Route.Chat }; wait("the chat") { there("Hi, how can I help?") }
         assertEquals("then it is over", "", graph.earlier.search.words)
         rule.runOnIdle { route = Route.Earlier() }; look("some"); wait("a search with more to come") { there("4 messages found so far for \"some\".") }
-        rule.runOnIdle { route = Route.Settings }; rule.waitForIdle()
+        val voices = { asked.count { it.endsWith("/conversation/voice") } }; val before = voices()
+        rule.runOnIdle { route = Route.Settings }; wait("Settings know the voice") { voices() > before }   // so that one request alone meets the closed chat
         off = true; rule.runOnIdle { graph.earlier.search.more() }
         wait("a chat that is closed is closed behind Settings too") { graph.chat.state == ChatState.OFF }
         assertTrue(graph.earlier.search.run { words.isEmpty() && hits.isEmpty() && !on && !failed && !loading })
@@ -284,7 +285,7 @@ class EarlierScreenTest {
         rule.waitForIdle(); systemBack(); rule.waitForIdle(); systemBack()
         wait("the chat, which leads nowhere again") { route == Route.Chat && there("Hi, how can I help?") && graph.answer == null }
         tapped = 4 to "now"; rule.runOnIdle { graph.tapped(4) }
-        wait("one of the current conversation") { graph.answer == null && asked.any { "after=3&limit=1&" in it } }
+        wait("one of the current conversation") { graph.answer == null && graph.past == null && asked.any { "after=3&limit=1&" in it } }   // answered, else the next tap changes nothing
         rule.waitForIdle(); assertEquals(Route.Chat, route)
         tapped = 4 to "old"; rule.runOnIdle { graph.tapped(4) }
         wait("one that the chat still holds, but whose conversation is over") { route == Route.Earlier("old") }
