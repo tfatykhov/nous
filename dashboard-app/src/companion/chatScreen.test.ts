@@ -1580,6 +1580,7 @@ describe('updates', () => {
     expect(await screen.findByText('Unread')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }));
     expect(mark).toHaveBeenCalledWith(sample.read_all);
+    expect((await screen.findByText('Updates marked as read.')).getAttribute('role')).toBe('status');
     list.mockResolvedValue({ updates: [], more: false, unread: 0 });
     chat.updatesRev = 'now-read';
     expect(await screen.findByText(/Nothing yet. Reports/)).toBeTruthy();
@@ -1649,13 +1650,14 @@ describe('updates', () => {
     location.hash = '#/updates';
     const old = { ...sample.detail, id: 9, title: 'Older warning', created_at: '2020-02-09T12:00:00Z', needs_look: true };
     const today = new Date().toISOString();
-    const list = vi.spyOn(chat, 'updates').mockResolvedValue({
+    const current = {
       updates: [
         { ...sample.detail, title: 'Normal', id: 26, created_at: today, needs_look: false },
         { ...old, title: 'Today warning', id: 25, created_at: today, read_at: today },
         old, { ...old, title: 'Read warning', id: 8, read_at: today },
       ], more: false, unread: 2,
-    });
+    };
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue(current);
     vi.spyOn(chat, 'report').mockResolvedValue(old);
     vi.spyOn(chat, 'markRead').mockResolvedValue();
     const { container } = await show();
@@ -1664,12 +1666,48 @@ describe('updates', () => {
     expect(order()).toEqual(['Today warning', 'Older warning', 'Normal', 'Read warning']);
     location.hash = '#/updates/9';
     await screen.findByText('Plant mint in a pot.');
-    chat.updatesRev = 'read';
-    await tick();
     expect(list).toHaveBeenCalledTimes(1);
-    expect(order()).toEqual(['Today warning', 'Older warning', 'Normal', 'Read warning']);
-    expect(container.querySelector('.entry[aria-current]')?.textContent).toContain('Older warning');
+    list.mockResolvedValue({
+      ...current,
+      updates: [
+        { ...old, id: 27, title: 'New warning' },
+        ...current.updates.map(row => row.id === 9 ? { ...old, read_at: today } : row),
+      ],
+    });
+    chat.updatesRev = 'new-warning';
+    await screen.findByText('New warning');
+    expect(order()).toEqual(['New warning', 'Today warning', 'Older warning', 'Normal', 'Read warning']);
+    expect(container.querySelector('.entry[aria-current="true"]')?.textContent).toContain('Older warning');
     expect(document.activeElement?.textContent).toBe('Older warning');
+  });
+
+  it('keeps the last visible row when an arrival moves it onto the next page', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    location.hash = '#/updates/18';
+    const old = { ...sample.detail, read_at: new Date().toISOString() };
+    vi.spyOn(chat, 'report').mockResolvedValue(old);
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [old], more: false, unread: 0 });
+    const { container } = await show();
+    await screen.findByText('Plant mint in a pot.');
+    list.mockResolvedValueOnce({ updates: [{ ...old, id: 19, title: 'Another plan' }], more: true, unread: 0 });
+    chat.updatesRev = 'arrival';
+    await screen.findByText('Another plan');
+    expect(list.mock.calls.at(-1)?.[0]).toBe(19);
+    expect(container.querySelector('.entry[aria-current="true"]')?.textContent).toContain('Garden plan');
+  });
+
+  it('explains why Mark all is unavailable until the list loads', async () => {
+    location.hash = '#/updates';
+    chat.unread = 1;
+    vi.spyOn(chat, 'updates').mockRejectedValueOnce(new Error()).mockResolvedValue(sample.page);
+    const mark = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    await show();
+    expect(await screen.findByText(/Load the list before marking all as read/)).toBeTruthy();
+    expect(button('Mark all as read').hasAttribute('disabled')).toBe(true);
+    await fireEvent.click(button('Try again.'));
+    await screen.findByText('Garden plan');
+    await fireEvent.click(button('Mark all as read'));
+    expect(mark).toHaveBeenCalledWith(sample.read_all);
   });
 
   it('can recover a failed page and load older updates', async () => {

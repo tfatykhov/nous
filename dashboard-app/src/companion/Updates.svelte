@@ -17,6 +17,7 @@
   let index = $state<HTMLElement>();
   let reader = $state<HTMLElement>();
   let saving = $state(false);
+  let markedAll = $state(false);
   let retry = $state(0);
   let heading = $state<HTMLElement>();
   let controller: AbortController;
@@ -46,21 +47,20 @@
     return result;
   });
 
-  // While reading, keep the list and its grouping stable even when marking read changes the revision.
-  const revision = $derived(id == null ? chat.updatesRev : null);
   let listed: UpdateGroup | undefined;
-  let loaded = false;
+  const cannotMark = $derived(!group && failed && !items.length);
   $effect(() => {
-    const filter = group;
-    const refresh = revision;
     if (denied) {
       controller?.abort();
       items = [];
       totalUnread = 0;
-      loaded = false;
+      markedAll = false;
       return;
     }
-    if (!showList || (refresh === null && loaded && listed === filter)) return;
+    if (!showList) return;
+    // A visible list follows arrivals and reads, including beside an open report.
+    void chat.updatesRev;
+    void group;
     untrack(() => void load());
   });
   onDestroy(() => controller?.abort());
@@ -71,15 +71,19 @@
     const { signal } = controller;
     if (listed !== group) {
       items = [];
-      more = loaded = false;
+      more = false;
       listed = group;
+      markedAll = false;
       index?.scrollTo?.(0, 0);
     }
     loading = true;
     failed = false;
     try {
       const rows = older ? [...items] : [];
-      // Refresh the pages already on screen, also after another device read an update.
+      // Marking a report read must not move its row while the reader is open.
+      const attentionById = wide && id != null && !older ? new Map(items.map(row => [row.id, row.attention])) : undefined;
+      // An arrival can push the selected report past a page boundary.
+      const selected = id != null && attentionById?.has(id) ? id : undefined;
       do {
         const page = await chat.updates(rows.at(-1)?.id, signal, group);
         if (signal.aborted) return;
@@ -87,16 +91,17 @@
         const incoming = group ? page.updates.filter(row => row.group === group) : page.updates;
         more = page.more && incoming.length > 0;
         totalUnread = page.unread;
+        if (totalUnread) markedAll = false;
         for (const row of incoming) {
-          const attention = (row.needs_look ?? row.kind === 'warning') && (!row.read_at || day(row.created_at) === 'Today');
+          const attention = attentionById?.get(row.id) ??
+            ((row.needs_look ?? row.kind === 'warning') && (!row.read_at || day(row.created_at) === 'Today'));
           rows.push({ ...row, attention });
         }
-      } while (more && rows.length < items.length);
+      } while (more && (rows.length < items.length || (selected != null && rows.at(-1)!.id > selected)));
       // A deep link may finish marking the report before the first list request returns.
       const opened = rows.find(row => row.id === report?.id);
       if (opened && report?.read_at) opened.read_at = report.read_at;
       items = rows;
-      loaded = true;
     } catch {
       if (!signal.aborted) failed = true;
     } finally {
@@ -145,13 +150,18 @@
 
   async function mark(single?: number) {
     saving = true;
+    markedAll = false;
     readFailed = undefined;
     try {
       // A filtered page can miss the newest update, or contain no rows at all.
       const key = single ?? (group ? (await chat.updates()).updates[0]?.id : items[0]?.id);
-      if (key == null) return;
+      if (key == null) {
+        readFailed = 'all';
+        return;
+      }
       await chat.markRead(single ? { ids: [key] } : { up_to: key });
       totalUnread = chat.unread;
+      markedAll = single == null;
       if (report && (single ? report.id === key : report.id <= key)) report.read_at ??= new Date().toISOString();
       for (const item of items) {
         if (single ? item.id === key : item.id <= key) item.read_at ??= new Date().toISOString();
@@ -194,8 +204,9 @@
     <div class="index" bind:this={index} hidden={!showList}>
       <div class="actions">
         <h1>Updates</h1>
+        <span role="status">{markedAll ? 'Updates marked as read.' : ''}</span>
         {#if items.some(item => !item.read_at) || totalUnread || chat.unread}
-          <button disabled={saving} onclick={() => mark()}>Mark all as read</button>
+          <button disabled={saving || cannotMark || (loading && !items.length)} onclick={() => mark()}>Mark all as read</button>
         {/if}
       </div>
       <div class="filters" role="group" aria-label="Show updates">
@@ -213,7 +224,7 @@
         <h2>{label}</h2>
         <div class="rows">
           {#each rows as item (item.id)}
-            <a class="entry" href={'#/updates/' + item.id} class:new={!item.read_at} aria-current={id === item.id ? 'page' : undefined}>
+            <a class="entry" href={'#/updates/' + item.id} class:new={!item.read_at} aria-current={id === item.id ? 'true' : undefined}>
               <span class="title" dir="auto">{item.title}</span>
               {@render metadata(item)}
               <span class="preview" dir="auto">{item.preview}</span>
@@ -222,7 +233,11 @@
         </div>
       {/each}
       {#if failed}
-        <p role="alert">Could not load updates. <button onclick={() => load()}>Try again.</button></p>
+        <p role="alert">
+          Could not load updates.
+          {#if cannotMark && (totalUnread || chat.unread)}Load the list before marking all as read.{/if}
+          <button onclick={() => load()}>Try again.</button>
+        </p>
       {:else if loading}
         <p role="status">Loading updates.</p>
       {:else if more}
@@ -330,6 +345,8 @@
     justify-content: space-between;
     min-height: var(--tap-min);
   }
+  .actions [role=status] { font-size: 0.875rem; color: var(--muted); }
+  .actions [role=status]:empty { position: absolute; }
   h1, h2 {
     margin: 0;
     color: var(--text);

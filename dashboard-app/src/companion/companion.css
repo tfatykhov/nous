@@ -137,8 +137,8 @@
   --tablist-rule: 0 solid transparent;
   --tablist-pad: 3px;
   --tablist-radius: 999px;
-  --tab-active-bg: var(--surface);
-  --tab-active-shadow: 0 1px 3px rgba(18, 48, 79, 0.12);
+  --tab-active-bg: #dbe6ef;
+  --tab-active-shadow: none;
   --tab-underline: transparent;
   --tile-rule-width: 0; /* a stat tile's tone rule: none (its value carries the tone) */
   --badge-tint: 13%; /* a coloured badge: a tinted pill ... */
@@ -196,6 +196,11 @@
   --crit-mark: #ffa49c;
   --chart-axis: #9fb6c9;
   --chart-grid: #263c55;
+  --node-decision: #ed92c8;
+  --node-fact: #4fc9a5;
+  --node-episode: #7ab6ff;
+  --node-procedure: #f29950;
+  --node-chunk: #b89dff;
   --series-1: #b2c7dc;
   --series-2: #6b86a1;
   --series-3: #d479c0;
@@ -596,6 +601,16 @@ html {
 
 * {
   box-sizing: border-box;
+}
+
+/* Repeat pairs of tracks for exactly four items, including repeated data.
+   Leave ScoreCard-only sections and horizontal rails to SectionView. */
+:is(.stat-row, .figures, .grid-3 > .col, .grid-3 > .row):has(> :nth-child(4):last-child):has(> :not(.score)),
+.row:not(.app-section > .row):has(> .tile:first-child + .tile + .tile + .tile:last-child) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(8rem, 40%), 1fr) minmax(min(8rem, 40%), 1fr));
+  grid-auto-rows: 1fr;
+  align-items: stretch;
 }
 
 body {

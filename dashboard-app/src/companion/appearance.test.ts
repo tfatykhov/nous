@@ -37,14 +37,18 @@ it('sets the saved scheme before mounting and follows the device only when asked
   expect((screen.getByLabelText('Light') as HTMLInputElement).checked).toBe(true);
   await fireEvent.click(screen.getByLabelText('Dark'));
   expect(localStorage.getItem(key)).toBe('dark');
+  expect(document.querySelector('details')!.open).toBe(false);
+  expect(document.activeElement).toBe(document.querySelector('summary'));
   media.matches = false;
   media.dispatchEvent(new Event('change'));
   expect(root.dataset.appearance).toBe('dark');
+  await fireEvent.click(document.querySelector('summary')!);
   await fireEvent.click(screen.getByLabelText('Same as device'));
   expect(root.dataset.appearance).toBe('light');
   media.matches = true;
   media.dispatchEvent(new Event('change'));
   expect(root.dataset.appearance).toBe('dark');
+  await fireEvent.click(document.querySelector('summary')!);
   await fireEvent.keyDown(window, { key: 'Escape' });
   expect(document.querySelector('details')!.open).toBe(false);
   expect(document.activeElement).toBe(document.querySelector('summary'));
@@ -61,8 +65,10 @@ it('uses the device on first paint and still allows a choice with storage disabl
   await fireEvent.click(document.querySelector('summary')!);
   await fireEvent.click(screen.getByLabelText('Light'));
   expect(root.dataset.appearance).toBe('light');
-  await fireEvent.pointerDown(document.body);
+  await fireEvent.click(document.querySelector('summary')!);
+  await fireEvent.click(document.body);
   expect(document.querySelector('details')!.open).toBe(false);
+  expect(document.activeElement).toBe(document.querySelector('summary'));
 });
 
 const css = readFileSync(resolve(__dirname, 'companion.css'), 'utf8');
@@ -78,6 +84,15 @@ it('keeps text, chart series and fields legible on the dark page, cards and tile
     }
     for (const mark of ['--series-1', '--series-2', '--series-3', '--series-4', '--field-border']) {
       expect(contrast(colors[mark], colors[bg]), mark + ' on ' + bg).toBeGreaterThanOrEqual(3);
+    }
+  }
+  for (const tone of ['--rail-ink', '--ok', '--warn', '--crit']) {
+    expect(contrast(colors[tone], colors['--rail-lift']), tone).toBeGreaterThanOrEqual(4.5);
+  }
+  for (const kind of ['decision', 'fact', 'episode', 'procedure', 'chunk']) {
+    const node = colors['--node-' + kind];
+    for (const ground of ['--surface', '--nested-bg']) {
+      expect(contrast(node, colors[ground]), kind + ' on ' + ground).toBeGreaterThanOrEqual(3);
     }
   }
   expect(contrast(colors['--on-accent'], colors['--accent'])).toBeGreaterThanOrEqual(4.5);

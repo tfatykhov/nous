@@ -214,7 +214,7 @@
     color: var(--text); text-decoration: none;
   }
   .filters button[aria-pressed=true], .filters button[aria-expanded=true] {
-    color: var(--on-accent); background: var(--accent); border-color: var(--accent);
+    background: var(--tab-active-bg); border-color: var(--accent);
   }
   .entry {
     display: grid; grid-template-columns: 5rem 1fr; gap: 0.25rem 0.5rem; width: 100%;
@@ -225,8 +225,8 @@
   time, .entry span { color: var(--muted); font-weight: 400; font-size: 0.875rem; }
   time { align-self: start; }
   .entry > span { grid-column: 2; display: flex; flex-wrap: wrap; column-gap: 0.875rem; }
-  .entry[aria-current] { box-shadow: inset 3px 0 var(--accent); background: var(--surface); }
   button:hover, .entry:hover { background: var(--surface-hover); }
+  .entry[aria-current] { background: var(--tab-active-bg); }
   :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .reader:focus { outline: none; }
   @media (min-width: 900px) {

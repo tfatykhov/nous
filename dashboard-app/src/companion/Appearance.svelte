@@ -19,6 +19,7 @@
   function choose(value: Choice) {
     choice = value;
     apply();
+    closeMenu();
     try {
       localStorage.setItem('nous.companion.appearance', value);
     } catch {
@@ -33,18 +34,23 @@
   });
 
   function dismiss(event: Event) {
-    if (menu.open && !menu.contains(event.target as Node)) menu.open = false;
+    if (!menu.open || menu.contains(event.target as Node)) return;
+    // Tab and outside controls keep the focus they just received.
+    if (event.type === 'focusin') menu.open = false;
+    else closeMenu();
+  }
+
+  function closeMenu() {
+    menu.open = false;
+    trigger.focus();
   }
 
   function escape(event: KeyboardEvent) {
-    if (menu.open && event.key === 'Escape') {
-      menu.open = false;
-      trigger.focus();
-    }
+    if (menu.open && event.key === 'Escape') closeMenu();
   }
 </script>
 
-<svelte:window onpointerdown={dismiss} onfocusin={dismiss} onkeydown={escape} />
+<svelte:window onclick={dismiss} onfocusin={dismiss} onkeydown={escape} />
 
 <details bind:this={menu}>
   <summary bind:this={trigger}>Appearance</summary>
@@ -52,7 +58,7 @@
     <legend>Appearance</legend>
     {#each options as [value, label]}
       <label>
-        <input type="radio" name="appearance" {value} checked={choice === value} onchange={() => choose(value)} />
+        <input type="radio" name="appearance" {value} checked={choice === value} onclick={() => choose(value)} />
         {label}
       </label>
     {/each}
@@ -72,7 +78,7 @@
     padding-inline: 0.5rem;
   }
   @media (max-width: 420px) {
-    summary { font-size: 0.8125rem; padding-inline: 0.25rem; }
+    summary { font-size: 0.8125rem; padding-inline: 0.125rem; }
   }
   summary::-webkit-details-marker { display: none; }
   summary:hover, details[open] summary { text-decoration: underline; text-underline-offset: 0.25em; }
