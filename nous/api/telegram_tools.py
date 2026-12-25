@@ -6,6 +6,7 @@ import asyncio
 import tempfile
 import logging
 import os
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -91,6 +92,7 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         send_label: str | None = None,  # harness 2b: read by the idempotency key, not by the send
         step_id: str | None = None,
         _chat_delivery: ChatDelivery | None = None,
+        _keep: Callable[[str, bytes, str | None], None] | None = None,  # background work: a copy for Updates
     ) -> dict[str, Any]:
         """Attach a file to the app reply, or use Telegram's sendPhoto or sendDocument.
 
@@ -139,6 +141,7 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
                 step_id,
                 caption,
                 cleanup,
+                _keep,
             )
         if step_id is not None:
             return _error("A delivery step requires its authorized goal session.")
@@ -220,6 +223,8 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
                 message_id = sent.get("message_id") if isinstance(sent, dict) else None
                 outcome.external_ref = str(message_id) if message_id not in (None, "") else None
             filename = os.path.basename(file_path)
+            if _keep is not None:
+                _keep(filename, content, caption)
             copied = _chat_delivery is None
             if _chat_delivery is not None:
                 try:
@@ -269,16 +274,17 @@ async def _send_designated(
     step_id: str | None,
     caption: str | None,
     cleanup: bool,
+    keep: Callable[[str, bytes, str | None], None] | None = None,
 ) -> dict[str, Any]:
     if cleanup:
         return _error("The designated artifact must be retained for verification.")
     if file_path != binding.file_path or chat != binding.chat_id or step_id != binding.step_id:
         return _error("The file, destination or delivery step differs from the approved binding.")
     with tempfile.TemporaryFile() as content:
-        return await _upload_snapshot(outcome, binding, client, token, chat, file_path, caption, content)
+        return await _upload_snapshot(outcome, binding, client, token, chat, file_path, caption, content, keep)
 
 
-async def _upload_snapshot(outcome, binding, client, token, chat, file_path, caption, content):
+async def _upload_snapshot(outcome, binding, client, token, chat, file_path, caption, content, keep=None):
     try:
         await binding.authorize()
         digest = await binding.copy(_MAX_FILE_SIZE, content)
@@ -369,6 +375,12 @@ async def _upload_snapshot(outcome, binding, client, token, chat, file_path, cap
         return _error("Telegram may have received the document. Its receipt is unconfirmed.")
     outcome.external_ref = str(mid)
     outcome.uncertain = False
+    if keep is not None:
+        try:
+            content.seek(0)
+            keep(os.path.basename(file_path), await asyncio.to_thread(content.read), caption)
+        except Exception as exc:
+            logger.warning("Cannot keep a delivered file (%s)", type(exc).__name__)
     if binding.verify is not None:
         await binding.verify(binding.goal_id)
     return _ok(f"Delivered to chat {chat}, message {mid} (SHA-256 {binding.sha256}).")

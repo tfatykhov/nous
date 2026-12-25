@@ -472,7 +472,14 @@ class ChatFiles:
         async with self.db.session() as s:
             rows = (
                 await s.execute(
-                    select(ChatFile.id, ChatFile.size, ChatFile.created_at, ChatFile.message_id, ChatMessage.status)
+                    select(
+                        ChatFile.id,
+                        ChatFile.size,
+                        ChatFile.created_at,
+                        ChatFile.message_id,
+                        ChatMessage.status,
+                        ChatMessage.origin,
+                    )
                     .outerjoin(ChatMessage, ChatMessage.id == ChatFile.message_id)
                     .where(
                         ChatFile.agent_id == self.agent_id,
@@ -485,6 +492,7 @@ class ChatFiles:
             if rows and not present and not previews:
                 logger.warning("Skipping chat file cleanup because the storage directory is empty but records exist")
                 return
+            rows.sort(key=lambda row: row.origin != "background")  # when space is short, files of the chat go last
             total = sum(row.size + previews.get(row.id, 0) for row in rows if row.id in present)
             removed = []
             for row in rows:
