@@ -55,11 +55,12 @@ class BackgroundFiles:
         self._one = asyncio.Lock()  # two files of one run change the same rows
         self._tasks: set[asyncio.Task] = set()
 
-    def keep(self, ctx: ExecutionContext, name: str, data: bytes, caption: str | None) -> None:
-        """Keep a copy of a file that Telegram has accepted. The send neither waits for it nor hears of a failure."""
+    def keep(self, ctx: ExecutionContext, name: str, data: bytes, caption: str | None, chat: str) -> None:
+        """Keep a copy of a file that Telegram has accepted for ``chat``. The send neither waits for it nor hears of a
+        failure."""
         if not self._chat.enabled:
             return
-        task = asyncio.create_task(self._keep(ctx, name, data, caption), name="background-file")
+        task = asyncio.create_task(self._keep(ctx, name, data, caption, chat), name="background-file")
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -166,7 +167,7 @@ class BackgroundFiles:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    async def _keep(self, ctx: ExecutionContext, name: str, data: bytes, caption: str | None) -> None:
+    async def _keep(self, ctx: ExecutionContext, name: str, data: bytes, caption: str | None, chat: str) -> None:
         run, files, file = _run(ctx), self._chat.files, None
         try:
             if run is None:
@@ -183,7 +184,7 @@ class BackgroundFiles:
                 run = f"{run}:g{generation or 0}"
             async with self._one:
                 async with self._chat._db.session() as s:
-                    root = await self._owners_root(s, ctx.root_intention_id)
+                    root = await self._owners_root(s, ctx.root_intention_id, chat)
                     if root is None:
                         return
                     has_result = await self._has_result(s, ctx)
@@ -230,9 +231,12 @@ class BackgroundFiles:
         else:
             row.title, row.body, row.read_at = title, body, None
 
-    async def _owners_root(self, s: AsyncSession, root_id: UUID | None) -> str | None:
+    async def _owners_root(self, s: AsyncSession, root_id: UUID | None, chat: str) -> str | None:
         """``goal`` or ``chat`` when this work certainly comes from the owner: a goal, which only the owner can
-        approve, or a session of the owner's chat. None for everything else, a guest's session among it."""
+        approve, a session of the owner's chat, or a schedule from the owner's private Telegram chat whose file went
+        to that chat, so the copy shows nothing new. None for everything else, a guest's session among it."""
+        channel = self._chat._channel  # None for a group
+        to_owner = channel is not None and channel == f"telegram:{chat}"
         for _ in range(_MAX_HOPS):
             row = root_id and await s.scalar(
                 select(Intention).where(Intention.agent_id == self._agent, Intention.id == root_id)
@@ -248,6 +252,8 @@ class BackgroundFiles:
                 .limit(1)
             ):
                 return "goal"
+            if to_owner and row.source_kind == intentions.SOURCE_SCHEDULE and row.origin_channel == channel:
+                return "chat"
             if row.origin_session_id and await s.scalar(
                 select(ChatMessage.id)
                 .where(
