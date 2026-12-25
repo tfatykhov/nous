@@ -370,6 +370,101 @@ describe('DataTableView', () => {
   });
 });
 
+describe('DataTableView with a usual-range strip (F128)', () => {
+  const cases = JSON.parse(readFileSync('../tests/fixtures/a2ui/range-strip.json', 'utf-8'));
+  const table = {
+    id: 't',
+    component: 'DataTable',
+    columns: [
+      { key: 'label', label: 'Reading' },
+      { key: 'usual', label: 'Usual range', secondary: true, range: 'band' },
+      { key: 'way', label: 'Verdict', align: 'end' },
+    ],
+    rows: { path: '/night' },
+  };
+  const row = (extra: Record<string, unknown>) => ({ label: 'Reading A', usual: '60 to 80 ms', way: 'High', ...extra });
+
+  it('draws one hidden strip beside the text, the dot in the tone and a neutral dot in the ink', () => {
+    seed({ night: cases.strips.map((c: { row: Record<string, unknown> }) => row(c.row)) });
+    const { container } = mount(DataTableView, table);
+    const strips = [...container.querySelectorAll('svg')];
+    expect(strips.length).toBe(cases.strips.length);
+    expect(strips.every((s) => s.getAttribute('aria-hidden') === 'true' && !s.textContent)).toBe(true);
+    expect(container.querySelectorAll('td:nth-child(2) svg').length).toBe(cases.strips.length);
+    expect(container.querySelector('td:nth-child(2)')?.textContent?.trim()).toBe('60 to 80 ms');
+    const colours = strips.map((s) => s.style.getPropertyValue('--tone'));
+    expect(colours.slice(0, 4)).toEqual(['var(--warn-mark)', 'var(--crit-mark)', 'var(--ok-mark)', 'var(--text)']);
+    expect(parseFloat(strips[0].querySelector('.dot')!.getAttribute('cx')!)).toBeCloseTo(88.46, 1);
+    expect(parseFloat(strips[0].querySelector('.band')!.getAttribute('x')!)).toBeCloseTo(11.54, 1);
+  });
+
+  it('shows the bare text for every row whose numbers make no strip', () => {
+    seed({ night: cases.no_strip.map((c: { row: Record<string, unknown> }) => row(c.row)) });
+    const { container } = mount(DataTableView, table);
+    const cells = [...container.querySelectorAll('td:nth-child(2)')];
+    expect(cells.length).toBe(cases.no_strip.length);
+    for (const cell of cells) {
+      expect(cell.textContent).toBe('60 to 80 ms');
+      expect(cell.children.length).toBe(0);
+    }
+  });
+
+  it('chooses one place for the whole table, by whether it fits on unbroken lines', async () => {
+    let resized = () => {};
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resized = cb; } observe() {} disconnect() {} }); // prettier-ignore
+    let room = 500;
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => room);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { width: this.tagName === 'TABLE' ? (this.classList.contains('measure') ? 472 : room) : 90 } as DOMRect;
+    });
+    seed({ night: [row(cases.strips[0].row), row(cases.strips[1].row), row({ band: null })] });
+    const { container } = mount(DataTableView, table);
+    const dtable = container.querySelector('table')!;
+    for (const [width, beside] of [[500, true], [471, false], [472, true]] as const) {
+      room = width;
+      resized();
+      await tick();
+      expect(dtable.classList.contains('beside'), String(width)).toBe(beside);
+      expect(dtable.classList.contains('measure')).toBe(false);
+    }
+    expect(dtable.style.getPropertyValue('--words')).toBe('90px');
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('a grid-3 of ScoreCards (F128)', () => {
+  const goal = (id: string) => ({ id, component: 'ScoreCard', title: id, status: 'on track' });
+  const section = (children: unknown, extra: Record<string, unknown>[], layout = 'grid-3', box = 'Row') => {
+    seed({ goals: [{ t: 'a' }, { t: 'b' }, { _truncated: true, omitted: 1 }] }, [
+      { id: 's', component: 'Section', title: 'Goals', layout, child: 'box' },
+      { id: 'box', component: box, children },
+      ...extra,
+    ]);
+    const { container } = render(Renderer, { props: { surfaceId: SURFACE, componentId: 's' } });
+    const found = ['goals', 'two-goals', 'three-goals'].filter((c) => container.querySelector('.app-section')!.classList.contains(c));
+    cleanup();
+    return found;
+  };
+
+  it('has as many columns as cards, three at most, and counts the items of a template', () => {
+    const all = ['a', 'b', 'c', 'd'].map(goal);
+    expect(section(['a', 'b', 'c'], all)).toEqual(['goals', 'three-goals']);
+    expect(section(['a', 'b', 'c', 'd'], all, 'grid-3', 'Column')).toEqual(['goals', 'three-goals']);
+    expect(section(['a', 'b'], all)).toEqual(['goals', 'two-goals']);
+    expect(section(['a'], all)).toEqual(['goals']);
+    expect(section({ componentId: 'a', path: '/goals' }, all)).toEqual(['goals', 'two-goals']);
+  });
+
+  it('leaves every other section as it was', () => {
+    const tile = { id: 'x', component: 'StatTile', label: 'L', value: '1' };
+    expect(section(['a', 'x'], [goal('a'), tile])).toEqual([]);
+    expect(section([], [])).toEqual([]);
+    expect(section({ componentId: 'x', path: '/goals' }, [tile])).toEqual([]);
+    expect(section(['a', 'b'], [goal('a'), goal('b')], 'cards')).toEqual([]);
+    expect(section(['a', 'b'], [goal('a'), goal('b')], 'grid-3', 'List')).toEqual([]);
+  });
+});
+
 describe('ChipRowView', () => {
   it('renders labelled chips with the value in the tone ink', () => {
     seed({

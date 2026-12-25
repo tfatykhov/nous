@@ -67,7 +67,7 @@ stops:** the objects *inside* a DynamicValue array (a `ScoreCard.items` row, a `
 row) are data, and `common_types.json` gives them no item schema — a row's `tone` is closed at
 render time by `normalizeTone` (unknown → `neutral`), and a stray `color` key on a row is
 ignored, never painted. The one static array, `DataTable.columns`, is closed by its own item
-schema (`additionalProperties: false`, `align` enum, `secondary` boolean). Values are
+schema (`additionalProperties: false`, `align` enum, `secondary` boolean, `range` string). Values are
 **preformatted** — the StatTile contract ("the agent has already decided how many decimals
 and what unit; the renderer must not reformat") applies to every string prop here and is
 stated in every schema description.
@@ -166,7 +166,7 @@ blank block — "no significant adverse moves" is the good news the page exists 
 
 | Prop | Type | Req | Meaning |
 |---|---|---|---|
-| `columns` | static `[{key, label, align?: start\|end, secondary?: bool}]`, 1–6 items, keys unique | ✓ | which record fields to show, in order |
+| `columns` | static `[{key, label, align?: start\|end, secondary?: bool, range?: field}]`, 1–6 items, keys unique | ✓ | which record fields to show, in order |
 | `rows` | DynamicValue → array of objects | ✓ | the records |
 | `emptyText` | string | | muted italic when there are no rows |
 
@@ -174,6 +174,37 @@ blank block — "no significant adverse moves" is the good news the page exists 
 `secondary` marks a de-emphasised supporting column (the reference's "types" column — the
 renderer owns the treatment, today `--muted`). Long cells wrap (`overflow-wrap: anywhere`);
 the table never widens the page. Six columns is the phone-width ceiling and is enforced (§7.1).
+
+**The usual-range strip (F128).** One column may name a `range` field: `key` still names the
+text, `range` the numbers of a small strip beside it, a band for the usual range and a dot for
+the reading.
+
+```json
+{"key": "usual", "label": "Usual range", "secondary": true, "range": "band"}
+```
+
+```json
+{"usual": "20 to 40 ms", "band": {"value": 10, "low": 20, "high": 40, "tone": "warn"}}
+```
+
+- `value` and at least one of `low` and `high` are finite JSON numbers; text of digits and
+  booleans are not numbers. `low` is not above `high`. `tone` colours the dot (`neutral`, `ok`,
+  `warn`, `crit`; anything else is neutral), and the server's data decides it: a client never
+  works out what is better.
+- `null`, or a row without the field, means text and no strip. At least one row has the field.
+- At most one column per table, never with `align: end`, and never the `key` of a column.
+- The composer refuses anything else, naming the table, the row and the rule
+  (`compose._band_problem`, through `SurfaceComposer._validate`). A refresh and a data patch
+  write rows without that check, so a client draws no strip for bad numbers and shows the text.
+- Each row has its own scale, with room of 0.15 of its spread at each side.
+  [`range-strip.json`](../../tests/fixtures/a2ui/range-strip.json) holds the positions and the bad
+  cases; the server's and each client's tests read that one file.
+- The strip is 72 to 160 px wide and stands beside the text while the whole table fits that way
+  on unbroken lines, else under it: one place for all rows. It is hidden from screen readers,
+  because the text already says the range.
+
+A server without `range` in its schema refuses to publish or refine a card that has it, so take
+`range` out of the cards before going back to one. Stored cards keep showing.
 
 ### 3.5 `ChipRow` — labelled status chips
 
@@ -204,6 +235,11 @@ caption wraps twice and the chart becomes a smear. Like `grid-2`/`grid-3`, `card
 section's **direct Column or Row child** — the child must be a Column or Row (a plain list of
 cards, or a Repeat template of one card). On a 390px phone `cards` is one column; at the
 companion's 720px maximum it is two. The renderer owns the breakpoints.
+
+**`grid-3` of ScoreCards (F128).** When the direct Column or Row holds only `ScoreCard`s (a
+template of one included), the web shows them all side by side, in rows of three at most, when
+each gets 140px, else one below another. Never two and one: a lone third goal looks like it
+matters less. Any other `grid-3` is unchanged.
 
 **Layout enumeration sites** (the renderer downgrades an unknown value to `stack` silently, so
 a missed site is invisible): `catalog.json` Section.layout enum; `SectionView.svelte` `LAYOUTS`

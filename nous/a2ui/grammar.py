@@ -341,6 +341,29 @@ def lint_micro_app(
                     errors.append(
                         f"DataTable {comp.get('id')!r} has duplicate column keys: {dupes}"
                     )
+                # F128: the usual-range strip of one column.
+                ranged = [c for c in cols if isinstance(c, dict) and "range" in c]
+                if len(ranged) > 1:
+                    errors.append(
+                        f"DataTable {comp.get('id')!r} has {len(ranged)} columns with a range — max 1"
+                    )
+                for col in ranged:
+                    field = col["range"]
+                    if not isinstance(field, str) or not field.strip():
+                        errors.append(
+                            f"DataTable {comp.get('id')!r} column {col.get('key')!r} range must be "
+                            "a non-empty string: the row field that holds the numbers"
+                        )
+                    elif field in keys:
+                        errors.append(
+                            f"DataTable {comp.get('id')!r} range {field!r} is also the key of a "
+                            "column — keep the numbers in a field of their own"
+                        )
+                    if col.get("align") == "end":
+                        errors.append(
+                            f"DataTable {comp.get('id')!r} column {col.get('key')!r} has a range "
+                            "and align end — a column with a range is start-aligned"
+                        )
         if ctype == "MetricCard" and "trend" in comp:
             # F096 §3.1 — `trend` is optional, but a PRESENT blank path resolves
             # to the root of the data model (pointer.ts `absolute('')` → '/')

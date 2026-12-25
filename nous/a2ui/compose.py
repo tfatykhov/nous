@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -213,7 +214,10 @@ _COMPONENT_USAGE: dict[str, str] = {
     "DataTable": (
         "a real table: columns = literal [{key, label, align?: start|end, "
         "secondary?}] (1-6), rows = path to record objects; align end for "
-        "numbers/dates, secondary for a supporting column. Never put a "
+        "numbers/dates, secondary for a supporting column. Only for a "
+        "reading against a known usual range, one column may add range: "
+        "\"<row field>\" beside its text; that field holds {value, low?, "
+        "high?, tone?} as numbers from the source, or null. Never put a "
         "{\"path\": …} inside a literal rows/columns array — it renders as "
         "raw JSON."
     ),
@@ -956,10 +960,40 @@ def _array_rule_errors(
     return []
 
 
+def _band_problem(band: Any) -> str | None:
+    """The rule that the numbers of a usual-range strip break (F128), or None. The clients draw no strip for the same
+    values; ``tests/fixtures/a2ui/range-strip.json`` holds the three to one answer."""
+    if not isinstance(band, dict):
+        return "must be an object {value, low?, high?, tone?} or null"
+    numbers: dict[str, float] = {}
+    for name in ("value", "low", "high"):
+        if name not in band:
+            continue
+        number = band[name]
+        try:
+            finite = type(number) in (int, float) and math.isfinite(number)
+        except OverflowError:  # an int past the largest float
+            finite = False
+        if not finite:
+            return f"{name} must be a finite number, not {number!r:.40}"
+        numbers[name] = float(number)
+    if "value" not in numbers:
+        return "needs a value"
+    if len(numbers) == 1:
+        return "needs low or high"
+    if "low" in numbers and "high" in numbers and numbers["low"] > numbers["high"]:
+        return "low must not be above high"
+    if not math.isfinite(max(numbers.values()) - min(numbers.values())):
+        return "has numbers too far apart to draw"
+    return None
+
+
 def _column_rule_errors(comp: dict, by_id: dict[str, dict], full_model: dict) -> list[str]:
     """F096 §7.2 column rule: when DataTable.rows resolves to a non-empty list
     of row objects, every declared column key must appear in at least one row
     — an all-empty column is the F093 §1.1 partial render in a new costume.
+    A column's ``range`` field (F128) must appear too, null included, and its
+    numbers must make a strip.
     Runs only on rows that would pass the array rule; malformed columns are
     the grammar's to name."""
     cid = str(comp.get("id", ""))
@@ -990,6 +1024,20 @@ def _column_rule_errors(comp: dict, by_id: dict[str, dict], full_model: dict) ->
                     f"{tpath} — an empty column is a partial render; fix the key "
                     "or drop the column"
                 )
+            field = col.get("range") if isinstance(col, dict) else None
+            if not isinstance(field, str) or not field:
+                continue
+            if not any(field in r for r in rows):
+                errors.append(
+                    f"DataTable {cid!r} range {field!r} is absent from every row of "
+                    f"{tpath} — give the rows the field (null where there is no range) "
+                    "or drop the range"
+                )
+            for i, row in enumerate(rows):
+                problem = None if row.get(field) is None else _band_problem(row[field])
+                if problem:
+                    errors.append(f"DataTable {cid!r} row {i} of {tpath}: {field!r} {problem}")
+                    break  # one bad row rejects the table — no N duplicates
         if errors:
             break
     return errors

@@ -1,0 +1,29 @@
+{
+  "about": "F128: where a usual-range strip draws its band and its dot, as fractions of its width. Every number is invented. The server, the web and the Android app read this one file.",
+  "field": "band",
+  "strips": [
+    {"name": "above", "row": {"band": {"value": 90, "low": 60, "high": 80, "tone": "warn"}}, "from": 0.115, "to": 0.628, "dot": 0.885, "tone": "warn"},
+    {"name": "below", "row": {"band": {"value": 10, "low": 20.0, "high": 40.0, "tone": "crit"}}, "from": 0.372, "to": 0.885, "dot": 0.115, "tone": "crit"},
+    {"name": "inside", "row": {"band": {"value": 50, "low": 40, "high": 65, "tone": "ok"}}, "from": 0.115, "to": 0.885, "dot": 0.423, "tone": "ok"},
+    {"name": "no lower limit", "row": {"band": {"value": -0.5, "high": 2.0, "tone": "neutral"}}, "from": 0, "to": 0.885, "dot": 0.115, "tone": "neutral"},
+    {"name": "no upper limit", "row": {"band": {"value": 3, "low": 1}}, "from": 0.115, "to": 1, "dot": 0.885, "tone": "neutral"},
+    {"name": "all equal", "row": {"band": {"value": 5, "low": 5, "high": 5}}, "from": 0.5, "to": 0.5, "dot": 0.5, "tone": "neutral"},
+    {"name": "an unknown tone", "row": {"band": {"value": 50, "low": 40, "high": 65, "tone": "purple"}}, "from": 0.115, "to": 0.885, "dot": 0.423, "tone": "neutral"}
+  ],
+  "no_strip": [
+    {"name": "null", "row": {"band": null}},
+    {"name": "absent", "row": {}},
+    {"name": "a value of digits as text", "row": {"band": {"value": "50", "low": 40, "high": 65}}},
+    {"name": "a limit of digits as text", "row": {"band": {"value": 50, "low": "40", "high": 65}}},
+    {"name": "a boolean value", "row": {"band": {"value": true, "low": 0, "high": 2}}},
+    {"name": "a boolean limit", "row": {"band": {"value": 1, "low": false, "high": 2}}},
+    {"name": "a limit that is null", "row": {"band": {"value": 50, "low": null, "high": 65}}},
+    {"name": "low above high", "row": {"band": {"value": 50, "low": 65, "high": 40}}},
+    {"name": "no limit", "row": {"band": {"value": 50, "tone": "ok"}}},
+    {"name": "no value", "row": {"band": {"low": 40, "high": 65}}},
+    {"name": "a text", "row": {"band": "40 to 65"}},
+    {"name": "a list", "row": {"band": [50, 40, 65]}},
+    {"name": "a number", "row": {"band": 50}},
+    {"name": "too far apart", "row": {"band": {"value": 1e308, "low": -1e308, "high": 1}}}
+  ]
+}

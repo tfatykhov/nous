@@ -659,10 +659,12 @@ async def test_fallback_flag_survives_the_insert_race_retry(service, db) -> None
     hop would let the degraded stub overwrite the app that just published,
     which is exactly the race the guard exists for.
     """
+    import asyncio
     from contextlib import asynccontextmanager
 
     from nous.a2ui.service import FallbackOverwriteRefused
 
+    pushing_task = asyncio.current_task()
     opened: list[int] = []
     winner: dict[str, str] = {}
     orig_session = service._db.session
@@ -670,6 +672,10 @@ async def test_fallback_flag_survives_the_insert_race_retry(service, db) -> None
     @asynccontextmanager
     async def racing_session():
         async with orig_session() as session:
+            # Background action watchers share this pool but aren't part of the push.
+            if asyncio.current_task() is not pushing_task:
+                yield session
+                return
             opened.append(1)
             # Session 1 is push_built's read-only preliminary dedup lookup;
             # session 2 is the write transaction. Slipping the healthy
