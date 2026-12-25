@@ -53,7 +53,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "no_fault_found": ("checked",),
 }
 
-_FENCE = re.compile(r"^```([^\n`]*)\n(.*?)^```[ \t\r]*$", re.DOTALL | re.MULTILINE)
+_FENCE_LINE = re.compile(r"^```([^\n`]*)$", re.MULTILINE)
 
 _CHANGE_REVIEW_SYSTEM = "You review a proposed change to the instructions of a recurring background job."
 _CHANGE_REVIEW_PROMPT = """A recurring background job has these instructions:
@@ -145,11 +145,22 @@ def parse_verdict(text: str | None) -> dict | None:
     """The verdict object from the one fenced json block of a report, or None for anything unreadable."""
     if not text:
         return None
-    blocks = [body for info, body in _FENCE.findall(text) if info.strip().lower() == "json"]
-    if len(blocks) != 1:
+    # Inside any block only a bare closing fence counts, even on a non-JSON block.
+    opening = None
+    body = None
+    for line in _FENCE_LINE.finditer(text):
+        if opening is None:
+            opening = line
+        elif not line[1].strip(" \t\r"):
+            if opening[1].strip().lower() == "json":
+                if body is not None:
+                    return None
+                body = text[opening.end() + 1 : line.start()]
+            opening = None
+    if body is None:
         return None
     try:
-        obj = json.loads(blocks[0])
+        obj = json.loads(body)
     except (ValueError, RecursionError):
         return None
     return checked_verdict(obj)
