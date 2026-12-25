@@ -22,7 +22,15 @@ OPEN_SESSIONS_MAX = 10  # each costs a reflection and a summary when it ends; th
 STOPPED_REPLY = "[This reply was stopped before its end.]"
 FAILED_REPLY = "I encountered an error processing your request."
 
-PRESSED_STEP = "[Pressed a step you suggested. This approves no action, purchase or card.]"
+PRESSED_STEP = (
+    "[Pressed a step you suggested. Do it now, without asking back: your tools refuse what a press does not cover. "
+    "It approves no sending, purchase, deletion or card.]"
+)
+# The action gate reads this instead: "Do it now" would look like the owner's approval of the call it judges.
+PRESSED_STEP_GATE = (
+    "[The assistant suggested this step and the owner pressed it. It approves no sending, purchase, deletion or card. "
+    "A file attached to this reply is no sending.]"
+)
 
 _LABELS = {
     "image": "Picture",
@@ -62,9 +70,9 @@ def _part_text(part: dict[str, Any]) -> str:
     return f"[{_LABELS[part['type']]}: {' '.join(name.split())}]"
 
 
-def pressed_step(words: str) -> str:
-    """The words of a pressed next step, as Nous and the action gate read them."""
-    return f"{words}\n\n{PRESSED_STEP}"
+def pressed_step(words: str, note: str = PRESSED_STEP) -> str:
+    """The words of a pressed next step, as Nous reads them, or the action gate with ``PRESSED_STEP_GATE``."""
+    return f"{words}\n\n{note}"
 
 
 def said(parts: Iterable[dict[str, Any]]) -> str:

@@ -100,7 +100,7 @@ from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
 from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.config import Settings, owner_sends_on
 from nous.handlers import KNOWN_TO_REJECT_FORCED_TOOL_CHOICE
-from nous.heart.chat_transcript import FAILED_REPLY, ChatTurn, pressed_step, whole_reply
+from nous.heart.chat_transcript import FAILED_REPLY, PRESSED_STEP_GATE, ChatTurn, pressed_step, whole_reply
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -3727,7 +3727,8 @@ class AgentRunner:
             chat_delivery=chat_delivery,
             suggested_step=suggested_step,
         )
-        asked = pressed_step(user_message) if suggested_step else user_message  # for the model and the action gate
+        asked = pressed_step(user_message) if suggested_step else user_message  # for the model
+        gate_message = pressed_step(user_message, PRESSED_STEP_GATE) if suggested_step else user_message
 
         # Sync activity refresh before any long-running work. See run_turn
         # for rationale — the bus is queued, so message_received emission
@@ -4525,7 +4526,7 @@ class AgentRunner:
                                     tool_name,
                                     dispatch_input,
                                     ledger,
-                                    user_message=asked,
+                                    user_message=gate_message,
                                 )
                             self._log_f026_decision(
                                 "f026_action_gate",
@@ -4787,7 +4788,7 @@ class AgentRunner:
                                 offered_names,
                                 ledger,
                                 _stream_call_context,
-                                asked,
+                                gate_message,
                                 _stream_turn_id,
                                 _stream_turn_number,
                                 next(call_indexes),
