@@ -93,7 +93,6 @@ class BackgroundFiles:
             )
             .exists()
         )
-        added = False
         async with self._chat._db.session() as s:
             left = await s.execute(
                 select(ChatMessage.id, ChatMessage.client_key).where(
@@ -132,6 +131,7 @@ class BackgroundFiles:
                     continue
                 # A result may have arrived since the first read. Check again after taking the same
                 # lock as OwnerUpdates._insert, skipping a run whose result is being written now.
+                # Commit each run by itself: a result that waits WRITE_TIMEOUT for this lock is not saved.
                 locked = await s.scalar(
                     select(ChatMessage.id)
                     .where(ChatMessage.agent_id == self._agent, ChatMessage.id == message_id)
@@ -145,6 +145,7 @@ class BackgroundFiles:
                     )
                 )
                 if not parts:
+                    await s.commit()
                     continue
                 prefix = "" if work.status == "cancelled" else "Ended without a result in Updates. "
                 s.add(
@@ -157,10 +158,8 @@ class BackgroundFiles:
                         body=prefix + "Sent to Telegram: " + ", ".join(_names(parts)),
                     )
                 )
-                added = True
-            await s.commit()
-        if added:
-            self._chat.updates_changed()
+                await s.commit()
+                self._chat.updates_changed()
 
     async def close(self) -> None:
         for task in self._tasks:
