@@ -109,9 +109,11 @@ class Earlier(
         changed()
     }
 
-    /** What Nous refuses to show again is not shown from before either. */
+    /** A refusal, or a page to sign in, which can also come with a 200: what is not shown again is not shown from before either. Any other answer takes nothing away. */
+    private fun ends(res: Http.Response) = res.status < 400 || res.status == 401 || res.status == 403
+
     private suspend fun <R : Any> ask(path: String, parse: (JsonObject) -> R): R? =
-        askJson(parsing, { if (it.status == 401 || it.status == 403) { search.reset(); list.drop(); reader.drop(); counts = null }; refused(it) }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
+        askJson(parsing, { if (ends(it)) { search.reset(); list.drop(); reader.drop(); counts = null }; refused(it) }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
 
     private fun conversation(o: JsonObject) = Conversation(
         o.text("session"), o.getValue("first").jsonPrimitive.long, o.text("at"), o.getValue("messages").jsonPrimitive.int, o.text("title"), o.getValue("telegram").jsonPrimitive.boolean,
@@ -190,7 +192,7 @@ class Earlier(
                 var requests = 0
                 do {
                     val body = buildJsonObject { put("q", asked); before?.let { put("before", it) }; put("limit", most - hits.size) }.toString()
-                    val page = askJson(parsing, { if (it.status == 401 || it.status == 403) drop(); refused(it) }) { http.postJson("/conversation/search", body) }
+                    val page = askJson(parsing, { if (ends(it)) drop(); refused(it) }) { http.postJson("/conversation/search", body) }
                         ?.let { withContext(parsing) { try { found(it) } catch (_: Exception) { null } } }
                     if (page == null) { failed = true; break }
                     hits = (hits + page.first).distinctBy { it.id }
