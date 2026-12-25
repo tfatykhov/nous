@@ -197,6 +197,8 @@ describe('what the screen says', () => {
     vi.stubGlobal('scrollBy', moved);
     await fireEvent.click(button('Show older messages'));
     await vi.waitFor(() => expect(moved).toHaveBeenCalledWith(0, 600));
+    heights[0] = innerHeight; // leave the saved reading position at the end
+    window.dispatchEvent(new Event('scroll'));
   });
 
   it('stays with the older messages in a list shorter than the window, and at the end when none came', async () => {
@@ -227,6 +229,7 @@ describe('what the screen says', () => {
     });
     to.mockClear();
     expect(await older()).toBe(0);
+    height = innerHeight;
     window.dispatchEvent(new Event('scroll'));
   });
 

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render } from '@testing-library/svelte';
+import { describe, it, expect, afterEach } from 'vitest';
+import { render, cleanup } from '@testing-library/svelte';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import DataTable from './DataTable.svelte';
@@ -7,6 +7,8 @@ import { parseBlocks, styleBlocks } from '../testing/css';
 
 const cols = [{ key: 'name', label: 'Name' }, { key: 'n', label: 'Count' }];
 const rows = [{ name: 'a', n: 1 }, { name: 'b', n: 2 }];
+
+afterEach(cleanup);
 
 describe('DataTable', () => {
   it('renders a row per item with all columns', () => {
