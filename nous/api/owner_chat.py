@@ -53,7 +53,7 @@ from nous.api.execution_context import ChatDelivery
 from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
-from nous.heart.owner_updates import plain
+from nous.heart.owner_updates import FILES_KEY, plain
 from nous.heart.result_inbox import derive_channel
 from nous.storage.models import A2uiSurface, ChatFile, ChatMessage, OwnerUpdate
 from nous.tables_to_lists import tables_to_lists
@@ -787,7 +787,10 @@ class OwnerChat:
                     if await self._known(s, client_id, "new") is not None:
                         return
                     last = await s.execute(
-                        select(ChatMessage.role).where(self._mine).order_by(ChatMessage.id.desc()).limit(1)
+                        select(ChatMessage.role)
+                        .where(self._mine, ChatMessage.status != "deleted")
+                        .order_by(ChatMessage.id.desc())
+                        .limit(1)
                     )
                     row = ChatMessage(agent_id=self._settings.agent_id, role="new", origin=origin, client_key=client_id)
                     if last.scalar() in (None, "new"):
@@ -1134,6 +1137,14 @@ def _update_parts(body: str) -> list[dict[str, Any]]:
     return parts + _text(body[start:]) if start < len(body) else parts
 
 
+def _files_key(source_key: str) -> str | None:
+    """The ``client_key`` of the message that holds the files of the run behind an update (background_files.py)."""
+    kind, _, rest = source_key.partition(":")
+    if kind in ("subtask", "dag"):  # subtask:<id>:<status>, dag:<id>:g<generation>
+        return f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"
+    return source_key if source_key.startswith(FILES_KEY) else None
+
+
 _UPDATE_GROUPS = {"Check": "checks", "Goal": "goals"}
 
 
@@ -1177,7 +1188,7 @@ def _client_id(body: dict[str, Any]) -> str | None:
     client_id = body.get("client_id")
     if client_id is not None and (not isinstance(client_id, str) or not 0 < len(client_id) <= 64):
         raise BadId("client_id must be a text of up to 64 characters.")
-    if client_id is not None and client_id.startswith(("result:", "card:")):
+    if client_id is not None and client_id.startswith(("result:", "card:", FILES_KEY)):
         raise BadId("This client_id is reserved.")
     if client_id is not None and _clean(client_id) != client_id:
         raise BadId("client_id has a character that cannot be stored.")
@@ -1257,7 +1268,16 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                     select(OwnerUpdate).where(OwnerUpdate.agent_id == chat._settings.agent_id, OwnerUpdate.id == key)
                 )
                 if row is not None:
-                    return JSONResponse({**_update_item(row), "body": row.body, "parts": _update_parts(row.body)})
+                    kept = None
+                    if files_key := _files_key(row.source_key):
+                        kept = await s.scalar(
+                            select(ChatMessage.parts).where(chat._mine, ChatMessage.client_key == files_key)
+                        )
+                    files = request.query_params.get("files") == "1"
+                    parts = [_shown_part("assistant", part, {}, True, True, files) for part in kept or []]
+                    return JSONResponse(
+                        {**_update_item(row), "body": row.body, "parts": _update_parts(row.body) + parts}
+                    )
         return _refuse(404, "NOT_FOUND", "This update is unavailable.")
 
     async def mark_read(request: Request) -> JSONResponse:

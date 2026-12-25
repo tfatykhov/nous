@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,7 +17,7 @@ from nous.heartbeat.finding_store import FindingStore
 from nous.heartbeat.plain_words import CHECKS, METRICS, check_label, open_findings_message, sentence, urgent_message
 from nous.heartbeat.registry import BaseCheck, CheckRegistry
 from nous.heartbeat.runner import HeartbeatRunner
-from nous.heartbeat.schemas import Finding
+from nous.heartbeat.schemas import Finding, TrackedFinding
 from nous.observability.drift import Anomaly, DriftDetector
 
 
@@ -158,3 +158,41 @@ async def test_the_drift_check_through_the_runner_keeps_summary_and_fingerprint(
         f"[Heartbeat] Urgent findings:\n- [drift] {raw}",
         title="Lost internal events rose to 14, usually 0",
     )
+
+
+async def test_daily_digest_explains_changes_and_repeats_without_changing_the_finding():
+    finding = drift("handler_error_rate", 0.125, 0.04)
+    fingerprint = finding.fingerprint()
+    items = [
+        TrackedFinding(finding, fingerprint, first_seen=datetime.now(UTC) - timedelta(hours=10), seen_count=3),
+        *(TrackedFinding(other(f"Gate {i} is open", "garden_gate"), str(i)) for i in range(6)),
+    ]
+    store = MagicMock()
+    store.get_digest_items.return_value = items
+    runner = HeartbeatRunner(MagicMock(), CheckRegistry(), AsyncMock(), AsyncMock(), MagicMock(), None, None, store)
+    runner._send_telegram = AsyncMock()
+
+    await runner._daily_digest()
+
+    text = runner._send_telegram.await_args.args[0]
+    assert "Unusual changes in Nous (1)" in text
+    assert "Internal steps that failed rose to 12%, usually about 4%" in text
+    assert "High priority" in text and "Seen 3 times" in text and "Due for review soon" in text
+    assert "Garden gate (6)" in text and "Gate 4 is open" in text and "Gate 5" not in text
+    assert "1 more" in text
+    assert "_" not in text and "⬆" not in text and "[Heartbeat]" not in text
+    assert finding.fingerprint() == fingerprint
+
+
+def test_failed_follow_up_stays_plain_in_later_alerts():
+    finding = Finding(
+        source="dynamic-callback:garden_gate",
+        check_name="garden_gate",
+        summary="on_complete callback failed after 2 attempts for check 'garden_gate'",
+    )
+    before = finding.fingerprint()
+    for title, text in (urgent_message([finding]), open_findings_message("garden_gate", [finding])):
+        assert "Garden gate" in title and "Garden gate" in text
+        assert "failed twice" in text
+        assert "callback" not in text and "_" not in text
+    assert finding.fingerprint() == before

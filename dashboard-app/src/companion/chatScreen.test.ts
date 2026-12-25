@@ -1657,6 +1657,21 @@ describe('updates', () => {
     expect(chat.about).toBeNull();
   });
 
+  it('shows the files of background work with the views of the chat', async () => {
+    location.hash = '#/updates/20';
+    const call = vi.spyOn(chat as any, 'call').mockImplementation(async (path) =>
+      String(path).startsWith('/updates/20') ? sample.files.own : { updates: [], more: false, unread: 0 });
+    vi.spyOn(chat, 'fileStatus').mockResolvedValue(200);
+    const { container } = await show();
+    expect(await screen.findByText('Sent to Telegram: plan.pdf, beds.png, walk.mp4')).toBeTruthy();
+    expect(call.mock.calls.some(([path]) => path === '/updates/20?files=1')).toBe(true);
+    const [plan, beds, walk] = sample.files.own.parts.slice(1).map((part: { id: string }) => '/conversation/files/' + part.id);
+    const saves = Array.from(container.querySelectorAll('.reader a[download]'), a => a.getAttribute('href'));
+    expect(saves).toContain(plan + '?download=1');
+    expect(container.querySelector('.reader .picture img')?.getAttribute('src')).toBe(beds);
+    expect(container.querySelector('.reader video')?.getAttribute('src')).toBe(walk);
+  });
+
   it('keeps the chosen filter for the page and offers Mark all only under All', async () => {
     location.hash = '#/updates';
     const newest = { ...sample.detail, id: 30, group: 'tasks' as const, title: 'Newest task' };

@@ -272,6 +272,38 @@ async def test_post_turn_finalizes_deliberation(cognitive, brain, session):
     assert detail.confidence >= 0.5
 
 
+async def test_what_describes_a_turn_never_begins_with_a_working_note(cognitive, brain, session, monkeypatch):
+    """The transcript and the output censors get the whole reply; the assessment, the decision and the pairs of error
+    and repair read only the start of a text, so they get the part after the last tool."""
+    sid = f"test-post-note-{uuid.uuid4().hex[:8]}"
+    ctx = await cognitive.pre_turn("nous-default", sid, "should we use Redis?", session=session)
+    note = "Let me check what is done, saved and fixed."  # words that would make it a report, which is no decision
+    answer = (
+        "After evaluating the trade-offs between Redis and Memcached, Redis is the better choice for our caching layer "
+        "because it supports complex data structures and persistence."
+    )
+    whole = f"{note}\n\n{answer}"
+    search = AsyncMock(return_value=[])
+    monkeypatch.setattr(cognitive._heart.censors, "search", search)
+    cognitive._monitor._last_errors[sid] = [{"tool": "read_file", "error": "No such file"}]
+    result = TurnResult(
+        response_text=answer,
+        full_reply=whole,
+        tool_results=[ToolResult(tool_name="read_file", arguments={}, result="text")],
+    )
+
+    assessment = await cognitive.post_turn("nous-default", sid, result, ctx, session=session)
+
+    assert assessment.actual == answer[:200]
+    detail = await brain.get(uuid.UUID(ctx.decision_id), session=session)
+    assert detail is not None and detail.description.startswith("After evaluating")
+    assert cognitive._monitor._error_recovery_pairs[sid][0]["context"] == answer[:200]
+    assert search.call_args.args[0] == whole
+    meta = cognitive._session_metadata[sid]
+    assert meta.transcript[-1] == f"Assistant: {whole}"
+    assert meta.total_assistant_chars == len(whole)
+
+
 async def test_post_turn_no_finalize_without_decision(cognitive, session):
     """Without decision_id, post_turn doesn't try to update Brain."""
     sid = f"test-post-nofinal-{uuid.uuid4().hex[:8]}"

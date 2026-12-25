@@ -2,6 +2,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import Text from './catalog/Text.svelte';
   import ChatChart from './ChatChart.svelte';
+  import ChatFile, { type FilePart } from './ChatFile.svelte';
   import { chat, type Report, type UpdateGroup, type UpdateItem } from './talk.svelte';
 
   type Row = UpdateItem & { attention: boolean };
@@ -265,6 +266,8 @@
             {#each report.parts as part, i}
               {#if part.type === 'chart' && part.chart}
                 <ChatChart chart={part.chart} />
+              {:else if part.type === 'image' || part.type === 'video' || part.type === 'file'}
+                <div class="attached"><ChatFile file={part as FilePart} /></div>
               {:else}
                 <Text surfaceId="" tables comp={{ id: 'update-' + report.id + '-' + i, component: 'Text', text: part.text ?? '' }} />
               {/if}
@@ -441,7 +444,7 @@
   }
   article .details { margin: 0.5rem 0 1.25rem; }
   article :global(.md h2), article :global(.md h3) { margin-top: 1.25rem; }
-  article :global(.md) { margin-block: 1rem; }
+  article :global(.md), .attached { margin-block: 1rem; }
   article :global(:is(ul, ol)) { padding-left: 1.4rem; }
   article :global(ul) { list-style: disc; }
 </style>

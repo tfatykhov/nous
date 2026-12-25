@@ -56,6 +56,7 @@ again. Nothing tells a client when that is: offer a button that reads again.
 | `parts` | The message itself, in reading order. |
 
 A restart of the server does not end a session: when it goes on, Nous still knows what was said in it.
+Nous remembers a streamed reply as the reader saw it: all its text, also what came before a tool, and one line at the end when it broke off.
 
 Every field is always there; one without a value is null, and `parts` may be empty. A reply that breaks off (`stopped`,
 `failed`, `interrupted`) keeps the parts it had, up to the last few seconds. A "new chat" marker, and a reply with a
@@ -164,7 +165,8 @@ An unknown, expired or other agent's file returns 404. Show “No longer kept”
 Migration 163 adds `heart.chat_files`. The `nous` service stores immutable copies under their ids in
 `/var/lib/nous/chat-files` on the private `nous-chat-files` volume. Keep this volume with the database when
 moving the installation. The daily message sweep removes copies after 365 days and trims each agent's files
-oldest first to 2 GiB, skipping running replies. It also makes previews for older videos. The JPEG beside
+oldest first to 2 GiB, skipping running replies. [Copies from background work](#files-from-background-work)
+go before files of the chat. It also makes previews for older videos. The JPEG beside
 each video counts toward the limit and goes away with the video. The file size in chat still describes
 only the original. The sweep gives unmatched rows and files a day before removal.
 The separate `screens` directory holds [pictures of a computer](#pictures-of-what-nous-sees) and has its own retention.
@@ -566,6 +568,29 @@ neither the count nor the reports.
   Both return `{"unread":0}` with the remaining count. Missing and foreign rows are ignored. Repeats
   preserve the first read time. Read state is shared by all the owner's devices.
 
+### Files from background work
+
+When a task, a check or a goal sends a file to Telegram with `send_file`, Nous keeps a copy in the chat file
+store. Add `files=1` to `GET /updates/{id}` to get the file parts after the text, in the same form as in the
+[chat](#files). Fetch them from `/conversation/files/{id}` with the chat proof and show them with the same views.
+Without the option each file is a line of text such as `Picture: beds.png`, so older apps need no change.
+`files` in the wire examples holds both forms.
+
+- The files of a background task, a scheduled task or a workflow stand under its result. Until then only
+  Telegram shows them.
+- A run that writes no result of its own gets one row, also for several files. This covers goals, checks inside
+  a workflow, tasks without a notification and tasks whose result goes back to Nous. The title is the first
+  file name (`plan.pdf and 2 more`) and the kind is `report`. Another file of the same run marks the row unread
+  again. The phone gets no alert, because Telegram has announced the file.
+- Nous keeps a copy only when the work certainly comes from the owner: its first cause is a goal or a session of
+  the owner's chat. A check that was not made inside such work and a schedule made elsewhere record no such
+  cause, so their files go only to Telegram. This needs `NOUS_INTENTIONS_ENABLED`.
+- The copy is made after Telegram has accepted the file. A failed copy changes nothing about the send, and the
+  log gets the error class only.
+
+The copies of a run hang on one hidden row of `heart.chat_messages` (role `result`, origin `background`, status
+`deleted`, `client_key` `files:<run>`). The chat, its history and the model never read it.
+
 ### Reading updates on the web
 
 The web companion keeps the selected group for the life of the page. All shows every update.
@@ -592,7 +617,7 @@ omitted. Older servers may omit the new fields.
 A task started from the owner's chat can append one `result` with status `done` and null session,
 reply, activity, steps and client id. Its one text part says `Finished: Garden plan` or
 `Did not finish: Garden plan` and carries the numeric `update` to open. Keep showing any running
-assistant reply as running. This link starts no turn. The `result:` client id prefix is reserved.
+assistant reply as running. This link starts no turn. The `result:` and `files:` client id prefixes are reserved.
 
 For Ask about this, show the selected title above the field with a Remove action. Send the id in
 `update` with the owner's question and preserve it on retry. The model gets one labelled background

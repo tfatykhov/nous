@@ -275,7 +275,8 @@ class ToolResult(BaseModel):
 class TurnResult(BaseModel):
     """Input to post_turn -- what happened during the turn."""
 
-    response_text: str
+    response_text: str  # the text after the last tool: what the checks judge and a decision is described by
+    full_reply: str | None = None  # all text the reader saw, for the transcript; None: response_text is all there is
     tool_results: list[ToolResult] = Field(default_factory=list)
     error: str | None = None
     duration_ms: int | None = None
