@@ -9,6 +9,7 @@ import sys
 import textwrap
 import zipfile
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -137,6 +138,75 @@ def test_every_required_check_runs_on_every_pull_request_and_comes_from_actions(
     checks = next(r for r in rules if r["type"] == "required_status_checks")["parameters"]["required_status_checks"]
     assert {c["context"] for c in checks} <= names, checks
     assert all(c.get("integration_id") == GITHUB_ACTIONS_APP_ID for c in checks), checks
+
+
+def test_web_check_covers_shared_inputs_and_skips_only_known_unrelated_changes(tmp_path, monkeypatch):
+    assert "Web" in _jobs_running_on_every_pull_request()
+    web = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["web"]
+    assert web["permissions"] == {"contents": "read"}
+    checkout, changes, *work = web["steps"]
+    assert checkout["with"]["persist-credentials"] is False
+    assert changes["shell"] == "python"
+    assert changes["env"]["BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
+    assert all(step["if"] == "steps.changes.outputs.skip != 'true'" for step in work)
+    setup, install, _ = work
+    node = setup["with"]["node-version"]
+    assert f"FROM node:{node}-slim AS dashboard" in (WORKFLOWS.parents[1] / "Dockerfile").read_text()
+    assert setup["with"]["cache-dependency-path"] == "dashboard-app/package-lock.json"
+    assert install["working-directory"] == "dashboard-app" and install["run"] == "npm ci"
+
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    git("init", "-q")
+    git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "base")
+    output = tmp_path / "result"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    def skips(base):
+        output.write_text("")
+        monkeypatch.setenv("BASE", base)
+        exec(changes["run"], {})
+        return output.read_text().strip() == "skip=true"
+
+    assert not skips("0" * 40)  # a push without a reachable previous tip
+    for name in (
+        "dashboard-app/src/lib/new.test.ts",
+        "tests/fixtures/chat/case.json",
+        "tests/fixtures/a2ui/examples/case.json",
+        "nous/a2ui/catalogs/basic/catalog.json",
+        "android/app/src/main/res/drawable/ic_launcher_foreground.xml",
+        ".github/workflows/ci.yml",
+        "nous/other.py",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        git("add", name)
+        assert skips(git("write-tree")) == (name == "nous/other.py")
+        git("reset", "-q")
+
+
+def test_web_check_requires_each_command(monkeypatch):
+    web = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["web"]
+    step = web["steps"][-1]
+    assert step["working-directory"] == "dashboard-app"
+    assert step["shell"] == "python"
+    commands = ["npm test", "npm run check", "npm run build"]
+    jobs = {cmd: Mock() for cmd in commands}
+    monkeypatch.setattr(subprocess, "Popen", lambda args: jobs[" ".join(args)])
+    for job in jobs.values():
+        job.wait.return_value = 0
+    exec(step["run"], {})
+    for job in jobs.values():
+        job.wait.assert_called_once()
+    for cmd, job in jobs.items():
+        job.wait.return_value = 1
+        with pytest.raises(SystemExit, match=cmd):
+            exec(step["run"], {})
+        job.wait.return_value = 0
 
 
 @pytest.mark.parametrize("job", ["test", "db-roles"])

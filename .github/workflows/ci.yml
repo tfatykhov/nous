@@ -33,6 +33,62 @@ jobs:
         run: ruff format --check nous/ tests/
         continue-on-error: true
 
+  web:
+    name: Web
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # The PR merge has its base as a parent. A push can span several commits.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+
+      - name: Check dashboard and shared inputs
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: python
+        run: |
+          import os, subprocess
+
+          # Keep the Web check on every PR. If the base is unavailable, run everything.
+          inputs = [
+              "dashboard-app/", "tests/fixtures/chat/", "tests/fixtures/a2ui/", "nous/a2ui/catalogs/",
+              "android/app/src/main/res/drawable/ic_launcher_foreground.xml", ".github/workflows/ci.yml",
+          ]
+          diff = subprocess.run(["git", "diff", "--quiet", os.environ["BASE"], "HEAD", "--", *inputs])
+          if diff.returncode == 0:
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("skip=true", file=output)
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: steps.changes.outputs.skip != 'true'
+        with:
+          node-version: 22 # Dockerfile dashboard stage
+          cache: npm
+          cache-dependency-path: dashboard-app/package-lock.json
+
+      - name: Install dashboard dependencies
+        if: steps.changes.outputs.skip != 'true'
+        working-directory: dashboard-app
+        run: npm ci
+
+      - name: Test, type-check and build
+        if: steps.changes.outputs.skip != 'true'
+        working-directory: dashboard-app
+        shell: python
+        run: |
+          import subprocess, sys
+
+          commands = ["npm test", "npm run check", "npm run build"]
+          jobs = {cmd: subprocess.Popen(cmd.split()) for cmd in commands}
+          failed = [cmd for cmd, job in jobs.items() if job.wait()]
+          if failed:
+              sys.exit("Failed: " + ", ".join(failed))
+
   test-shards:
     name: Tests (group ${{ matrix.shard }})
     strategy: &groups
