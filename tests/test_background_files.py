@@ -35,6 +35,7 @@ async def world(db, tmp_path):
     w = World(db)
     cfg = w.settings
     cfg.telegram_bot_token = "test"
+    cfg.workspace_dir = str(tmp_path)
     cfg.intentions_enabled = cfg.continuation_enabled = True
     cfg.heartbeat_quiet_start = cfg.heartbeat_quiet_end
     w.agent = cfg.agent_id

@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from nous import undo_journal, worker_options
 from nous.api import tool_policy
@@ -35,7 +35,7 @@ from nous.cancel_provenance import describe_job_cancellation, parse_runner_call,
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
 from nous.observability.model_calls import CallContext, context_kwargs
-from nous.team_task import PathRefused, WriteFolder, check_room, file_in_folders
+from nous.team_task import PathRefused, WriteFolder, _opened_file, check_room, file_in_folders
 from nous.utils import agent_command_env, kill_process_group
 
 logger = logging.getLogger(__name__)
@@ -946,6 +946,49 @@ def remove_if_matches(target: Path, expected: str, *, limit: int, root: Path) ->
             return True
     except _ParentMissing:
         return False
+
+
+def _in_workspace(path: Path, workspace_dir: str, attachments_dir: str) -> tuple[Path, Path]:
+    """(root, ``path`` with its links followed): the root is the workspace, or a set ``attachments_dir`` outside it. A
+    relative path starts at the workspace. Raises PathRefused."""
+    workspace = Path(workspace_dir).resolve()
+    try:
+        target = (workspace / path).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):  # missing, a link loop, a NUL
+        raise PathRefused("not found") from None
+    if target.is_relative_to(workspace):
+        return workspace, target
+    if attachments_dir and not Path(attachments_dir).is_relative_to(workspace_dir):
+        attachments = Path(attachments_dir).resolve()
+        if target.is_relative_to(attachments):
+            return attachments, target
+    raise PathRefused(f"must be inside the workspace ({workspace}), copy or write it there first")
+
+
+@contextlib.contextmanager
+def open_workspace_file(path: str, workspace_dir: str, attachments_dir: str = "") -> Iterator[BinaryIO]:
+    """The regular file ``path`` names in the workspace, or in ``attachments_dir`` (NOUS_ATTACHMENTS_DIR), open for
+    reading: what is checked is the open file. Raises PathRefused, whose text goes between "file" and the path."""
+    root, target = _in_workspace(Path(path), workspace_dir, attachments_dir)
+    try:
+        if os.path.basename(path) != Path(path).name:  # "report.pdf/": Path drops the end
+            raise PathRefused
+        with _opened_file(root, target) as f:
+            yield f
+    except PathRefused:
+        raise PathRefused("is not a regular file, or cannot be read") from None
+
+
+def remove_workspace_file(path: str, workspace_dir: str, attachments_dir: str = "") -> None:
+    """Delete the name ``path`` where ``open_workspace_file`` finds it; a link is deleted, not what it names.
+    Raises PathRefused or OSError."""
+    given = Path(path)
+    root, folder = _in_workspace(given.parent, workspace_dir, attachments_dir)
+    try:
+        with _parent_dir(folder / given.name, root) as (dfd, name):
+            os.unlink(name, dir_fd=dfd)
+    except (PreconditionFailed, _ParentMissing) as e:
+        raise PathRefused("its folder changed") from e
 
 
 def _write_text_in_place(target: Path, content: str, root: Path) -> None:
