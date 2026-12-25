@@ -446,7 +446,7 @@ class OwnerChat:
             or last.session_id != current
             or words not in _steps_of(last.parts)
         ):
-            raise CardError(409, "STEP_GONE", "This step is no longer offered. Write it in the message field instead.")
+            raise CardError(409, "STEP_GONE", "This step is no longer open. Send it if you still want it.")
 
     async def _reply(self, s: AsyncSession, key: str, answer: dict | None) -> int | None:
         asked_id = await self._known(s, key, "user", answer)

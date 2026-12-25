@@ -249,8 +249,10 @@ earlier conversation. Leave the draft alone, and ignore a tap in the first half 
 POST this body to `/conversation/messages`, with no other parameter. It writes an ordinary user message with exactly
 these words, whose `client_id` is `next:<reply id>` (reserved). A 202 returns the reply id, also when the same step is
 sent again. A reply takes one press, whichever device it comes from: 409 `STEP_TAKEN` for its other step, and 409
-`STEP_GONE` once the reply is not the last message of the current conversation. Both are final: remove the buttons and
-show the `message`. Keep them on 429, 5xx or a lost response.
+`STEP_GONE` once the reply is not the last message of the current conversation, also when that conversation has ended by
+itself after a pause. Both are final: remove the buttons and show the `message`. On `STEP_GONE` also put the words into
+the message field, below a draft if there is one, and set the focus there: sent from there they are the owner's own
+message. Keep the buttons on 429, 5xx or a lost response.
 
 A pressed step has fewer rights than a message the owner writes. It approves nothing: tools that send, buy, delete or
 use a connected service are refused, and a task, schedule or check it starts may only work inside Nous. Nous then

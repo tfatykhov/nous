@@ -326,6 +326,12 @@
     void tick().then(toEnd); // once the message is in the list
   }
 
+  function toField(words: string) {
+    text = text.trim() ? `${text}\n${words}` : words;
+    keepDraft();
+    field?.focus({ preventScroll: true });
+  }
+
   const canStart = $derived(
     !chat.starting && !chat.pending.some((p, i) => p.state === 'sending' && (stuck < 0 || i < stuck)),
   );
@@ -630,7 +636,7 @@
             />
           {/if}
           {#if m.status !== 'running' && !alone}{@render meta()}{/if}
-          {#if !reading && offering === m.id}<NextSteps message={m.id} words={m.next!} onpress={refocus} />{/if}
+          {#if !reading && offering === m.id}<NextSteps message={m.id} words={m.next!} onpress={refocus} ongone={toField} />{/if}
           {#snippet copy()}
             {#if words}<CopyButton value={words} announce={message => say(message, 'copy')} />{/if}
           {/snippet}

@@ -3,7 +3,10 @@
   import { chat } from './talk.svelte';
   import type { ApiAnswerError } from '../lib/api';
 
-  let { message, words, onpress }: { message: number; words: string[]; onpress: (e: MouseEvent) => void } = $props();
+  /** `ongone` gets the words of a step the server no longer takes: the owner can still send them as their own. */
+  let { message, words, onpress, ongone }: {
+    message: number; words: string[]; onpress: (e: MouseEvent) => void; ongone: (step: string) => void;
+  } = $props();
   const shownAt = performance.now();
   let chosen = $state('');
   let closed = $state(false);
@@ -18,10 +21,11 @@
     try {
       await chat.takeStep(message, step);
     } catch (err) {
-      const { status, body } = err as ApiAnswerError & { body?: { error?: { message?: string } } };
+      const { status, body } = err as ApiAnswerError & { body?: { error?: { code?: string; message?: string } } };
       closed = status === 409;
       problem = body?.error?.message || 'No answer. Try again.';
       chosen = '';
+      if (body?.error?.code === 'STEP_GONE') ongone(step);
     }
   }
 </script>

@@ -1964,14 +1964,32 @@ describe('next steps under the newest reply', () => {
     expect(take).toHaveBeenCalledTimes(1);
   });
 
+  it.each([['', next[0]], ['My own words', `My own words\n${next[0]}`]])(
+    'give the words of a step that is no longer open to the field, after the draft "%s"', async (draft, expected) => {
+      vi.spyOn(chat, 'takeStep').mockRejectedValue({ status: 409, body: { error: { code: 'STEP_GONE', message: 'No longer open.' } } });
+      const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+      await show([offered()]);
+      await type(draft);
+      await fireEvent.click(button(next[0]));
+      expect((await screen.findByRole('alert')).textContent).toBe('No longer open.');
+      expect(steps()!.querySelector('button')).toBeNull();
+      expect(field().value).toBe(expected);
+      expect(document.activeElement).toBe(field());
+      expect(send).not.toHaveBeenCalled();
+      await fireEvent.click(button('Send'));
+      expect(send).toHaveBeenCalledExactlyOnceWith(expected);
+    },
+  );
+
   it('say why a press did not go through, and stay only when another can', async () => {
     const take = vi.spyOn(chat, 'takeStep').mockRejectedValueOnce(new Error('gone'))
-      .mockRejectedValueOnce({ status: 409, body: { error: { code: 'STEP_GONE', message: 'No longer offered.' } } });
+      .mockRejectedValueOnce({ status: 409, body: { error: { code: 'STEP_TAKEN', message: 'Already chosen.' } } });
     await show([offered()]);
     await fireEvent.click(button(next[0]));
     expect((await screen.findByRole('alert')).textContent).toBe('No answer. Try again.');
     await fireEvent.click(button(next[0]));
-    expect(await screen.findByText('No longer offered.')).toBeTruthy();
+    expect(await screen.findByText('Already chosen.')).toBeTruthy();
+    expect(field().value).toBe('');
     expect(steps()!.querySelector('button')).toBeNull();
     expect(take).toHaveBeenCalledTimes(2);
   });
