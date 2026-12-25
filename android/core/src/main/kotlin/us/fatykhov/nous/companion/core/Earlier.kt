@@ -111,7 +111,7 @@ class Earlier(
 
     /** What Nous refuses to show again is not shown from before either. */
     private suspend fun <R : Any> ask(path: String, parse: (JsonObject) -> R): R? =
-        askJson(parsing, { if (it.status == 401 || it.status == 403) search.reset(); list.drop(); reader.drop(); counts = null; refused(it) }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
+        askJson(parsing, { if (it.status == 401 || it.status == 403) { search.reset(); list.drop(); reader.drop(); counts = null }; refused(it) }) { http.get(path) }?.let { withContext(parsing) { try { parse(it) } catch (_: Exception) { null } } }
 
     private fun conversation(o: JsonObject) = Conversation(
         o.text("session"), o.getValue("first").jsonPrimitive.long, o.text("at"), o.getValue("messages").jsonPrimitive.int, o.text("title"), o.getValue("telegram").jsonPrimitive.boolean,

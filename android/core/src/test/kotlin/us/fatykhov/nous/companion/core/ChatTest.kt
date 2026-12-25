@@ -283,6 +283,11 @@ class ChatTest {
             asked.join()
             assertEquals(state, chat.state, "${answer.status} ${answer.body}")
         }
+        val both = chat(ChatServer(LIST to page("first-page")), token = true)
+        both.onScreen(true); runCurrent(); both.onScreen(false)
+        val states = mutableSetOf<ChatState>(); both.onChange { states += both.state }
+        launch { both.heard(error(403, "OWNER_PROOF_REQUIRED")) }; launch { both.heard(res(401, "")) }; runCurrent()
+        assertEquals(setOf(ChatState.SIGN_IN), states, "of two answers at once, the one without a check of the proof closes nothing")
         val chat = chat(ChatServer())
         chat.heard(res(404, "Not Found"))
         assertEquals(ChatState.LOADING, chat.state, "before a page it may only not know the request")

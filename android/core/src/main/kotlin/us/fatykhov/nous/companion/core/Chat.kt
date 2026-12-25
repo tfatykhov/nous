@@ -791,7 +791,8 @@ class Chat(
     private suspend fun ask(request: suspend () -> Http.Response): Answer? {
         currentCoroutineContext().ensureActive()   // a listener may have ended what asks here
         val res = try { request() } catch (_: Exception) { currentCoroutineContext().ensureActive(); unchecked = false; return null }
-        unchecked = Refusal.of(res.status, res.body) == Refusal.NOT_PAIRED && hasDeviceToken()
+        val notChecked = Refusal.of(res.status, res.body) == Refusal.NOT_PAIRED && hasDeviceToken()   // another answer can come while this one is read
+        unchecked = notChecked
         val at = steadyMs()   // a read can wait for a long time, so not when it was asked
         if (res.status >= 500) return null
         val answer = withContext(parsing) { Answer(res, at) }
@@ -800,7 +801,7 @@ class Chat(
             401, in 300..399 -> ChatState.SIGN_IN
             403 -> when {
                 // With a token the phone is still paired: the proof was not checked this time.
-                unchecked -> return null
+                notChecked -> return null
                 Refusal.of(res.status, res.body) != null -> ChatState.NOT_PAIRED
                 hasDeviceToken() -> ChatState.NOT_ALLOWED
                 else -> ChatState.SIGN_IN
