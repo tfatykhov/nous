@@ -80,6 +80,10 @@
   <a class="action" href={url + '?download=1'} download={file.name}>Save</a>
 {/snippet}
 
+{#snippet retry()}
+  <button class="action" onclick={() => { attempt++; failed = false; }}>Try again</button>
+{/snippet}
+
 {#if gone}
   <p class="notice">No longer kept</p>
 {:else if file.type === 'video'}
@@ -111,9 +115,12 @@
 {:else if audio}
   <figure>
     {#if failed}
-      <p class="notice" role="status">This audio cannot be played here.</p>
+      <div class="notice" role="status">
+        This audio cannot be played here.
+        {@render retry()}
+      </div>
     {:else}
-      <audio src={url} controls preload="none" aria-label={description} onerror={() => failed = true}></audio>
+      <audio src={source} controls preload="none" aria-label={description} onerror={() => failed = true}></audio>
     {/if}
     <figcaption class="controls">
       <span>{description}</span>
@@ -124,7 +131,7 @@
   {#if failed}
     <div class="notice" role="status">
       This picture could not be loaded.
-      <button class="action" onclick={() => { attempt++; failed = false; }}>Try again</button>
+      {@render retry()}
     </div>
   {:else}
     <figure>

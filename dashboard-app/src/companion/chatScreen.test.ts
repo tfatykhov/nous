@@ -90,6 +90,19 @@ describe('the way to the chat', () => {
     expect(screen.getByRole('link', { name: /Cards.*1 from Nous/ })).toBeTruthy();
   });
 
+  it('keeps the connection warning short when the phone bar also has Menu', async () => {
+    vi.stubGlobal('innerWidth', 390);
+    store.connection = 'error';
+    live('nous:heartbeat:approval_gate:a');
+    live('nous:heartbeat:approval_gate:b');
+    await show();
+    expect(button('Menu, 2 from Nous')).toBeTruthy();
+    expect(screen.getByText('offline')).toBeTruthy();
+    vi.stubGlobal('innerWidth', 1300);
+    await fireEvent.resize(window);
+    expect(screen.getByText('not connected')).toBeTruthy();
+  });
+
   it('is asked for again when the card stream opens, and not while the page is refused', async () => {
     store.connection = 'error';
     await show();
@@ -1454,6 +1467,11 @@ describe('outgoing chat files', () => {
         expect(screen.getByText('This audio cannot be played here.')).toBeTruthy();
         expect(container.querySelector('audio')).toBeNull();
         expect(screen.getByRole('link', { name: 'Save' }).getAttribute('download')).toBe(part.name);
+        await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        const retry = container.querySelector('audio')!;
+        expect(retry.getAttribute('src')).toBe(path + '?retry=1');
+        expect(retry.controls && !retry.autoplay).toBe(true);
+        expect(screen.queryByText('This audio cannot be played here.')).toBeNull();
       } else {
         expect(container.querySelector('.file .name')?.textContent).toBe(part.name);
         expect(screen.getByText(meta)).toBeTruthy();
@@ -1550,6 +1568,46 @@ describe('files in the message field', () => {
     expect(screen.queryByText('Ready')).toBeNull();
   });
 
+  it.each([true, false])('keeps an upload on a visit to Updates (finishes there: %s)', async (away) => {
+    let finish!: (file: FilePart) => void;
+    const upload = vi.spyOn(chat, 'upload').mockImplementation((_file, _signal, progress) => {
+      progress(45);
+      return new Promise((resolve) => finish = resolve);
+    });
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    const send = vi.spyOn(chat, 'send').mockImplementation(() => {});
+    await show();
+    await type('Garden');
+    await fireEvent.paste(field(), { clipboardData: { files: [photo] } });
+    location.hash = '#/updates';
+    await screen.findByText(/Nothing yet. Reports/);
+    expect(upload.mock.calls[0][1].aborted).toBe(false);
+    if (away) finish(saved);
+    location.hash = '#/chat';
+    await screen.findByLabelText('Message');
+    if (!away) {
+      expect((screen.getByRole('progressbar') as HTMLProgressElement).value).toBe(45);
+      expect(button('Send').getAttribute('aria-disabled')).toBe('true');
+      finish(saved);
+    }
+    await screen.findByText('Ready');
+    expect(upload).toHaveBeenCalledTimes(1);
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith('Garden', [saved]);
+    expect(screen.queryByText('Ready')).toBeNull();
+  });
+
+  it('still cancels an upload when the page closes on Updates', async () => {
+    const upload = vi.spyOn(chat, 'upload').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    const view = await show();
+    await fireEvent.paste(field(), { clipboardData: { files: [photo] } });
+    location.hash = '#/updates';
+    await screen.findByText(/Nothing yet. Reports/);
+    view.unmount();
+    expect(upload.mock.calls[0][1].aborted).toBe(true);
+  });
+
   it('cancels a transfer on Remove and leaves a plain paste alone', async () => {
     const upload = vi.spyOn(chat, 'upload').mockImplementation((_file, _signal, progress) => {
       progress(33);
@@ -1628,6 +1686,34 @@ describe('updates', () => {
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
   });
 
+  it('reads the list once on a direct visit, then follows later changes', async () => {
+    location.hash = '#/updates';
+    chat.available = false;
+    chat.updatesRev = '';
+    let answer!: () => void;
+    const pending = new Promise<void>((resolve) => answer = resolve);
+    vi.mocked(chat.probe).mockReturnValue(pending);
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue(sample.page);
+    await show([], 'loading');
+    chat.updatesRev = 'initial';
+    chat.available = true;
+    answer();
+    await screen.findByText('Garden plan');
+    expect(list).toHaveBeenCalledTimes(1);
+    chat.updatesRev = 'new';
+    await tick();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('still reads the list when the first chat check gives no answer', async () => {
+    location.hash = '#/updates';
+    chat.available = false;
+    const list = vi.spyOn(chat, 'updates').mockResolvedValue(sample.page);
+    await show([], 'loading');
+    await screen.findByText('Garden plan');
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it('marks up to the newest shown id and refreshes when another device reads', async () => {
     location.hash = '#/updates';
     const mark = vi.spyOn(chat, 'markRead').mockResolvedValue();
@@ -1670,6 +1756,26 @@ describe('updates', () => {
     expect(saves).toContain(plan + '?download=1');
     expect(container.querySelector('.reader .picture img')?.getAttribute('src')).toBe(beds);
     expect(container.querySelector('.reader video')?.getAttribute('src')).toBe(walk);
+  });
+
+  it('shows a file that arrives while its report is open', async () => {
+    // jsdom sends this event late, and it loads the report again.
+    const moved = new Promise(done => addEventListener('hashchange', done, { once: true }));
+    location.hash = '#/updates/20';
+    await moved;
+    const now = new Date().toISOString();
+    const own = { ...sample.files.own, read_at: now };
+    vi.spyOn(chat, 'updates').mockResolvedValue({ updates: [], more: false, unread: 0 });
+    vi.spyOn(chat, 'fileStatus').mockResolvedValue(200);
+    const mark = vi.spyOn(chat, 'markRead').mockResolvedValue();
+    const report = vi.spyOn(chat, 'report').mockResolvedValue({ ...own, parts: own.parts.slice(0, 1) });
+    const { container } = await show();
+    await screen.findByText('Sent to Telegram: plan.pdf, beds.png, walk.mp4');
+    expect(container.querySelector('.reader a[download]')).toBeNull();
+    report.mockResolvedValue({ ...own, read_at: null });
+    chat.updatesRev = 'late-file';
+    await vi.waitFor(() => expect(container.querySelector('.reader a[download]')).toBeTruthy());
+    expect(mark).toHaveBeenCalledWith({ ids: [own.id] });
   });
 
   it('keeps the chosen filter for the page and offers Mark all only under All', async () => {
