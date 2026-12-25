@@ -236,23 +236,41 @@ async def test_a_late_result_takes_the_files_place(world, workflow, read_first):
     (held,) = await table(w, OwnerUpdate)
     if read_first:
         await _send(w.app, "POST", "/updates/read", headers=HEADERS, json={"ids": [held.id]})
+        assert (await detail(w, held.id))["read_at"] is not None
+
     updates = OwnerUpdates(w.db, w.settings)
     try:
         if workflow:
             assert await updates.record(f"dag:{dag}:g1", source, "Previous", "Earlier attempt.")
             assert (await detail(w, held.id))["body"] == held.body
-        for _ in range(2):
-            assert await updates.record(key, source, "Garden", "Done.", session_id=w.session)
+            await asyncio.gather(*updates._tasks)
+        updates.push = AsyncMock()
+        assert await updates.record(key, source, "Garden", "Done.", session_id=w.session)
+        await asyncio.gather(*updates._tasks)
         await w.background.show_left_over()
+        rows = await table(w, OwnerUpdate)
+        assert [r.title for r in rows] == (["Previous", "Garden"] if workflow else ["Garden"])
+        result = rows[-1]
+        assert result.id > held.id and result.created_at > held.created_at
+        assert (result.source_key, result.kind, result.read_at) == (key, "result", None)
+        page = (await _send(w.app, "GET", "/updates?limit=1", headers=HEADERS)).json()
+        assert page["updates"][0]["id"] == result.id
+        # A delayed read is about the file notice alone, even when the client marked the whole page.
+        for body in ({"ids": [held.id]}, {"up_to": held.id}):
+            await _send(w.app, "POST", "/updates/read", headers=HEADERS, json=body)
+        shown = await detail(w, result.id)
+        assert shown["read_at"] is None
+        text, file = shown["parts"]
+        assert text["text"] == "Done." and file["name"] == "beds.png"
+
+        await _send(w.app, "POST", "/updates/read", headers=HEADERS, json={"ids": [result.id]})
+        assert await updates.record(key, source, "Garden", "Done.", session_id=w.session)
+        await asyncio.gather(*updates._tasks)
+        assert [r.id for r in await table(w, OwnerUpdate)] == [r.id for r in rows]
+        assert (await detail(w, result.id))["read_at"] is not None
+        updates.push.notify_update.assert_awaited_once_with(result.id, "result")
     finally:
         await updates.close()
-    rows = await table(w, OwnerUpdate)
-    assert [r.title for r in rows] == (["Garden", "Previous"] if workflow else ["Garden"])
-    result = rows[0]
-    assert (result.id, result.source_key, result.title, result.kind) == (held.id, key, "Garden", "result")
-    assert (result.read_at is not None) is read_first
-    text, file = (await detail(w, result.id))["parts"]
-    assert text["text"] == "Done." and file["name"] == "beds.png"
 
 
 async def test_a_sweep_skips_an_uncommitted_result(world):

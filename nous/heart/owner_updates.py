@@ -9,7 +9,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import event, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from nous.storage.models import ChatMessage, Intention, OwnerUpdate
@@ -114,10 +114,9 @@ class OwnerUpdates:
         )
         if from_chat and kind == "report":
             kind = "result"
-        title = title_of(title or body, source)
         if key.startswith(("subtask:", "dag:")):
-            # Serialize with the sweep on the run's hidden message. Keep the same update ID and read time
-            # so even a mark-read already on its way still addresses the right row.
+            # Serialize with the sweep on the hidden message. Retire only the file notice.
+            # The result gets its own ID so delayed reads of the notice cannot dismiss it.
             keys = file_keys(key)
             held = await s.scalar(
                 select(ChatMessage.id)
@@ -126,20 +125,19 @@ class OwnerUpdates:
                 .with_for_update()
             )
             if held is not None:
-                row = await s.scalar(
-                    select(OwnerUpdate)
-                    .where(OwnerUpdate.agent_id == agent, OwnerUpdate.source_key.in_([key, *keys]))
-                    .order_by((OwnerUpdate.source_key == key).desc(), OwnerUpdate.id)
+                await s.execute(
+                    delete(OwnerUpdate).where(OwnerUpdate.agent_id == agent, OwnerUpdate.source_key.in_(keys))
                 )
-                if row is not None:
-                    if row.source_key == key:
-                        return None, from_chat
-                    row.source_key, row.kind, row.source = key, kind, source
-                    row.title, row.body = title, body
-                    return row.id, from_chat
         update_id = await s.scalar(
             insert(OwnerUpdate)
-            .values(agent_id=agent, source_key=key, kind=kind, source=source, title=title, body=body)
+            .values(
+                agent_id=agent,
+                source_key=key,
+                kind=kind,
+                source=source,
+                title=title_of(title or body, source),
+                body=body,
+            )
             .on_conflict_do_nothing(index_elements=["agent_id", "source_key"])
             .returning(OwnerUpdate.id)
         )
