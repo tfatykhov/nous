@@ -4782,6 +4782,7 @@ class AgentRunner:
                         response_text = "I reached the maximum number of tool iterations."
                     if response_text:
                         shown.append(response_text)
+                        yield StreamEvent(type="text_delta", text=response_text)  # it did not come from the stream
 
                 keep_reply("done")
 

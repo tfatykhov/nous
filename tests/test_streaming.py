@@ -595,7 +595,8 @@ class TestStreamChat:
         events = [e async for e in runner.stream_chat("s1", "Loop me")]
         # Should complete without infinite loop
         assert any(e.type == "done" for e in events)
-        # The closing answer does not come from the stream: it is kept, once.
+        # The closing answer does not come from the stream: it is sent to the reader, and kept, once.
+        assert [e.text for e in events if e.type == "text_delta"] == ["Max turns reached."]
         assert [m.content for m in runner._conversations["s1"].messages] == ["Loop me", "Max turns reached."]
 
     @pytest.mark.asyncio
