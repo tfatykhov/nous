@@ -381,7 +381,11 @@ The optional timeline sits beside `parts`. Continue to use `activity` when the t
   line. A tool that no service has registered, and a reply saved before the names, say “a connected service”.
   The optional `detail` is the latest redacted reason, up to 120
   characters. A file path in it is cut to the file's name. Never infer a reason from a tool name or show an argument.
-- Every item carries all six fields. A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
+- Every item carries all six fields. A failed item can also carry `failure`: why it failed, as one finished sentence of
+  the server, such as “It took too long.” Show it instead of “It did not work.” A failure of an unknown kind and older
+  replies have none. It is never the text of the error.
+  [Examples with every sentence](../../tests/fixtures/chat/step-failures.json) have the form of the ones below.
+- A `state` of `running` becomes `done`, `failed` or `stopped`. A failed call stands
   alone. A restart stops the last saved running step. No step of a reply with `status` `done` is `stopped`. The server
   drops thinking under ten seconds when it ends. Writing is part of the total only. The list stops growing at 40 lines.
 - A finished summary counts lines. Subtract the displayed whole seconds from the whole total for thinking and writing.
@@ -422,7 +426,7 @@ the data, final summaries and panel rows. Ignore the old live summary and earlie
 - Keep **Close** beside **What Nous is doing**. Show the live picture first, then every step in order.
   Each row has its full label, a proportional duration bar and a time. Give the running item and each failed
   item its reason (`detail`).
-  Append “It did not work.” or “Stopped.” where applicable. Offer the saved pictures at their step.
+  Append the step’s `failure`, or “It did not work.” without one, or “Stopped.” where applicable. Offer the saved pictures at their step.
   Follow new rows only while the reader is at the end of the list.
 - On completion leave the panel open, change its heading to **What Nous did** and append **Thinking
   and writing** with the remaining time. The panel stays closed if the reader never opened it.
@@ -591,6 +595,58 @@ on phones. Back returns through the list to the previous place in chat. Render m
 Copy with no composer or Stop action. For an open quick question show its title and “Not answered”.
 For a live approval show its title and “Open in Cards” leading to the card. Reading sends no answer or
 read receipt and cannot resume a session. Clear history with chat when permission ends.
+
+### Search messages
+
+Send `POST /conversation/search` with the same proof as a chat message. Put the query only in the JSON
+body. Keep search terms and returned words out of addresses, logs, statistics and saved state.
+[Examples for both clients](../../tests/fixtures/chat/search.json) include a scan capped at three rows
+to demonstrate an empty page with a continuation.
+
+```json
+{"q":"map","limit":20}
+```
+
+```json
+{
+  "hits": [
+    {"id":40,"session":"plans","at":"2026-11-02T13:00:00+00:00","role":"user",
+     "current":true,"field":"text","left":"Find the ","match":"map","right":""}
+  ],
+  "before":null,
+  "scanned_to":"2026-11-02T13:00:00+00:00"
+}
+```
+
+Only `q` is required. Trim and collapse whitespace and normalize both sides to NFC before Unicode
+case folding. The query must have 1–120 characters after normalization. Matching is literal and
+accent-sensitive. Omit `before` initially. Pass a positive message ID to search strictly below it.
+The default `limit` is 20, valid from 1 to 20. Invalid JSON or fields return 400 `BAD_REQUEST`.
+Bodies over 4 KiB return 413 `TOO_LONG`. The usual chat refusals apply, including 503 `NOT_READ`.
+
+Search covers retained user and assistant messages with a session, including the current one, in
+states done, failed, interrupted and stopped. User text keeps its punctuation. For replies, keep
+link and image labels, bare addresses, code inside fences and table cells. Remove fence lines, table
+separators, leading headings, quotes and list markers, paired emphasis and strike marks and backticks.
+Single stars and underscores remain. Search file and picture names and captions, reply video names and
+captions and web media titles even after file expiry. Skip other fields, cards, charts, steps, updates
+and suggested actions. Each hit is the first match in one field of one message, newest message ID first.
+
+Show the local time and date, You or Nous, and the plain strings `left`, **`match`** and `right` together.
+The excerpt keeps the original case and up to 60 characters of context on each side with an ellipsis
+where clipped. For `field` values `name`, `caption` or `title`, prefix File, Caption or Title respectively.
+Use no prefix for `text`. Label a `current` result and its read-only view “Current conversation”.
+
+Each request examines up to 2,000 messages or about 2 MiB. A non-null `before` is the last examined
+ID. Request the remaining count until 20 hits, exhaustion or four requests per press. Offer “Show older”
+while a cursor remains. With no hits yet use “Nothing found back to 3 November.” using the local day of
+`scanned_to`, the last timestamp examined (null for no rows). Only exhaustion means “No messages found.”
+Keep results on failure and offer “Could not search messages. Try again.”
+
+Search replaces the dates until cleared. Open a result with the usual session snapshot, paging until the ID
+is present or passed. Focus and mark that message until scrolling or leaving. If gone, show “This message
+is no longer available.” Back restores the link, list position and cursor. Cancel obsolete requests and
+discard search state on leaving Earlier, sign-out, loss of permission or chat switch-off.
 
 ## Updates
 

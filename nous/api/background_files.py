@@ -32,6 +32,7 @@ _TITLE_NAME = 60
 _CHECK_SECONDS = 900
 _RESULT_WAIT = timedelta(hours=1)  # an ended run may still be writing its result
 _LOOK_BACK = timedelta(days=30)
+_unreadable_keys: set[str] = set()  # warn once per key for the life of the process
 
 
 def _run(ctx: ExecutionContext) -> str | None:
@@ -95,7 +96,7 @@ class BackgroundFiles:
         added = False
         async with self._chat._db.session() as s:
             left = await s.execute(
-                select(ChatMessage.client_key, ChatMessage.parts).where(
+                select(ChatMessage.id, ChatMessage.client_key).where(
                     ChatMessage.agent_id == self._agent,
                     ChatMessage.origin == "background",
                     ChatMessage.client_key.startswith(FILES_KEY),
@@ -103,14 +104,16 @@ class BackgroundFiles:
                     ~shown,
                 )
             )
-            for key, parts in left.all():
+            for message_id, key in left.all():
                 try:
                     _, kind, run_id, *retry = key.split(":")
                     if kind not in ("dag", "subtask"):
                         continue
                     run_id = UUID(run_id)
                 except ValueError:
-                    logger.warning("Skipped the files of a run whose key cannot be read")
+                    if key not in _unreadable_keys:
+                        _unreadable_keys.add(key)
+                        logger.warning("Skipped the files of a run whose key cannot be read")
                     continue
                 model = ExecutionDAG if kind == "dag" else Subtask
                 work = await s.scalar(select(model).where(model.agent_id == self._agent, model.id == run_id))
@@ -127,6 +130,23 @@ class BackgroundFiles:
                 ended = work.status in ends and (work.completed_at or work.created_at) < now - _RESULT_WAIT
                 if not (ended or retried):
                     continue
+                # A result may have arrived since the first read. Check again after taking the same
+                # lock as OwnerUpdates._insert, skipping a run whose result is being written now.
+                locked = await s.scalar(
+                    select(ChatMessage.id)
+                    .where(ChatMessage.agent_id == self._agent, ChatMessage.id == message_id)
+                    .with_for_update(skip_locked=True)
+                )
+                if not locked:
+                    continue
+                parts = await s.scalar(
+                    select(ChatMessage.parts).where(
+                        ChatMessage.agent_id == self._agent, ChatMessage.id == message_id, ~shown
+                    )
+                )
+                if not parts:
+                    continue
+                prefix = "" if work.status == "cancelled" else "Ended without a result in Updates. "
                 s.add(
                     OwnerUpdate(
                         agent_id=self._agent,
@@ -134,7 +154,7 @@ class BackgroundFiles:
                         source=source,
                         source_key=key,
                         title=title_of(name, source),
-                        body="Ended without a result in Updates. Sent to Telegram: " + ", ".join(_names(parts)),
+                        body=prefix + "Sent to Telegram: " + ", ".join(_names(parts)),
                     )
                 )
                 added = True

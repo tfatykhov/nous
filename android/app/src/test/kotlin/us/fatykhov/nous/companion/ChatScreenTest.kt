@@ -41,6 +41,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -66,6 +67,7 @@ import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -74,6 +76,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import us.fatykhov.nous.companion.core.Answered
 import us.fatykhov.nous.companion.core.Chat
 import us.fatykhov.nous.companion.core.ChatChart
@@ -119,12 +122,14 @@ class ChatScreenTest {
     /** Notes what is asked for and never answers, so that only the test changes what the chat holds. */
     private val asked = mutableListOf<String>()
     private var reading = 0
+    private val sent = mutableListOf<String>()
+    private var posted: Http.Response? = null
     private val silent = object : Http {
         override suspend fun get(path: String): Http.Response {
             asked += path; reading++
             try { awaitCancellation() } finally { reading-- }
         }
-        override suspend fun postJson(path: String, body: String): Http.Response = awaitCancellation()
+        override suspend fun postJson(path: String, body: String): Http.Response { sent += body; return posted ?: awaitCancellation() }
         override suspend fun putJson(path: String, body: String): Http.Response = awaitCancellation()
         override suspend fun delete(path: String): Http.Response = awaitCancellation()
         override suspend fun stream(path: String, onOpen: () -> Unit, onChunk: (String) -> Unit) = awaitCancellation()
@@ -215,6 +220,41 @@ class ChatScreenTest {
         rule.runOnIdle { wide = 360.dp; set("messages", talk(1L..7L) + reply(8, lines(48)) + yours(9, "question 9")); set("state", ChatState.LIVE); changes.intValue++ }   // the numbers in the rail come with them
         rule.waitForIdle()
         assertEquals("the answer is at the top", 7, place.list.firstVisibleItemIndex)
+    }
+
+    // ------------------------------------------------------------------ what could be said next
+
+    private val next = listOf("Set a **monitor** for every new update of the garden plan", "Show it as a table")
+
+    @Test fun next_steps_stand_whole_under_the_newest_reply_also_with_large_letters() {
+        hold(listOf(yours(1, "q"), reply(2, text("a")).copy(next = next), yours(3, "q"), reply(4, text("b")).copy(next = next)))
+        open(fontScale = 2f)
+        val (first, second) = next.map { rule.onNodeWithText(it).assertIsDisplayed().getUnclippedBoundsInRoot() }   // once each, and as they are
+        assertTrue("one below the other", second.top >= first.bottom)
+        for (one in listOf(first, second)) assertTrue("inside the screen", one.left >= 0.dp && one.right <= 390.dp)
+    }
+
+    @Test fun a_next_step_whose_reply_broke_off_is_not_sent_again_as_a_message() {
+        val lost = reply(4, status = "failed")
+        hold(listOf(yours(3, "Show it as a table"), lost)); open()
+        assertEquals(1, count("Send again"))
+        hold(listOf(yours(3, "Show it as a table").copy(clientId = "next:2"), lost))
+        assertEquals(0, count("Send again"))
+    }
+
+    @Test fun a_next_step_counts_half_a_second_after_it_came_and_one_that_is_gone_goes_into_the_field() {
+        hold(listOf(yours(1, "q"), reply(2, text("a")).copy(next = next)))
+        rule.runOnIdle { held.draft = "First this." }
+        open()
+        rule.onNodeWithText(next[1]).performClick()
+        assertEquals("too soon", emptyList<String>(), sent)
+        ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(600))
+        posted = Http.Response(409, """{"error":{"code":"STEP_GONE","message":"The chat has moved on."}}""", emptyMap())
+        rule.onNodeWithText(next[1]).performClick()
+        rule.waitUntil(5_000) { count("The chat has moved on.") == 1 }
+        assertEquals(1, sent.size)
+        assertEquals("the buttons are gone", 0, count(next[0]))
+        rule.onNodeWithText("First this.\n${next[1]}").assertIsFocused()
     }
 
     @Test fun your_own_text_keeps_its_stars() {
@@ -380,6 +420,24 @@ class ChatScreenTest {
         val steps = steps(Step("search", "Searched the web", null, "done", 11.0, 1))
         hold(listOf(yours(1, "q"), reply(2, text("some text")).copy(steps = steps))); assertEquals("in the same place with steps", alone, signs().single())
         hold(listOf(yours(1, "q"), reply(2, text("some text")).copy(steps = steps), yours(3, "and?"), reply(4, text("more")))); assertEquals("older steps keep theirs", 2, signs().size)
+    }
+
+    @Test fun a_reply_is_read_aloud_by_a_press_and_the_same_button_stops_it() {
+        open()
+        fun read() = rule.onAllNodesWithContentDescription("Read aloud")
+        fun stop() = rule.onAllNodesWithContentDescription("Stop reading")
+        hold(listOf(yours(1, "q"), growing(2, text("some")))); read().assertCountEquals(0)
+        hold(listOf(yours(1, "q"), reply(2, text("```python\nprint(3)\n```"), app()))); read().assertCountEquals(0)
+        hold(listOf(yours(1, "q"), reply(2, text("some **words**"), status = "stopped"), yours(3, "and?"), reply(4, text("more"))))
+        read().assertCountEquals(2); stop().assertCountEquals(0); assertNull("nothing begins by itself", graph.sounds.reading)
+        read()[0].assertHeightIsAtLeast(48.dp).performClick(); assertEquals(2L, graph.sounds.reading)
+        stop().assertCountEquals(1); read()[0].performClick(); assertEquals("another one", 4L, graph.sounds.reading)
+        stop()[0].performClick(); assertNull(graph.sounds.reading); read().assertCountEquals(2)
+        read()[1].performClick(); rule.onNodeWithText("New chat").performClick(); assertNull("a New chat ends it, before the server knows", graph.sounds.reading)
+        read()[1].performClick(); rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED); assertNull("at once with the lock", graph.sounds.reading)
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED); rule.waitForIdle(); assertNull(graph.sounds.reading)
+        read()[1].performClick(); rule.runOnIdle { org.robolectric.Shadows.shadowOf(org.robolectric.shadows.ShadowTextToSpeech.getLastTextToSpeechInstance()).onInitListener.onInit(android.speech.tts.TextToSpeech.ERROR) }
+        rule.onNodeWithText("This device has no English voice installed.").assertExists(); read().assertCountEquals(2)
     }
 
     @Test fun every_ended_reply_with_words_is_copied_from_its_last_line() {
@@ -734,7 +792,7 @@ class ChatScreenTest {
     @Test fun older_messages_are_asked_for_near_the_top() {
         hold(talk(51L..100L), hasOlder = true)
         open()
-        fun olderPages() = asked.count { it.endsWith("?before=51&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1") }
+        fun olderPages() = asked.count { it.endsWith("?before=51&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1") }
         assertEquals(0, olderPages())
         repeat(12) { list.performTouchInput { swipeDown() }; rule.waitForIdle() }
         assertEquals("one at a time", 1, olderPages())

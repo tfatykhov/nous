@@ -68,6 +68,7 @@ class StreamEvent:
     status: int | None = None  # an error event's HTTP status, when the API answered with one (F120's fallback)
     reason: str | None = None  # tool_run only, after split_reason
     is_error: bool = False  # tool_end
+    failure: str | None = None  # tool_end of a failed call: a code of chat_steps.FAILURES, never the error's text
 
 
 # ---------------------------------------------------------------------------

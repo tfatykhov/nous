@@ -45,16 +45,16 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media, chat_screens
+from nous.api import chat_card, chat_chart, chat_files, chat_history, chat_media, chat_screens, chat_search
 from nous.api.anthropic_client import StreamEvent
 from nous.api.chat_screens import Screens
-from nous.api.chat_steps import Steps, activity_name, interrupted
+from nous.api.chat_steps import Steps, activity_name, interrupted, with_failures
 from nous.api.execution_context import ChatDelivery
 from nous.api.media_previews import MediaPreviews
 from nous.api.models import Attachment
 from nous.api.next_steps import STEP_MAX_CHARS
 from nous.api.owner_guard import CHAT, DEVICE_TOKEN_UNCHECKED, OWNER, Caller, OwnerGuard
-from nous.heart.owner_updates import FILES_KEY, plain
+from nous.heart.owner_updates import FILES_KEY, file_keys, plain
 from nous.heart.result_inbox import derive_channel
 from nous.storage.models import A2uiSurface, ChatFile, ChatMessage, OwnerUpdate
 from nous.tables_to_lists import tables_to_lists
@@ -1133,6 +1133,8 @@ def _message(
         steps = interrupted(steps)
     elif status == "running":
         activity = {"state": turn.activity, **({"tool": turn.tool} if turn.activity == "tool" else {})}
+    if steps:
+        steps = with_failures(steps)
     if steps and not views:
         steps = {**steps, "items": [{k: v for k, v in item.items() if k != "views"} for item in steps["items"]]}
     shown = [_shown_part(row.role, part, states, tables, charts, files, answers, media) for part in parts]
@@ -1178,16 +1180,6 @@ def _update_parts(body: str) -> list[dict[str, Any]]:
         parts.append(chat_chart.part(chart))
         start = match.end()
     return parts + _text(body[start:]) if start < len(body) else parts
-
-
-def _files_keys(source_key: str) -> list[str]:
-    """The ``client_key`` of each message that holds the files of the run behind an update (background_files.py)."""
-    kind, _, rest = source_key.partition(":")
-    if kind == "subtask":  # subtask:<id>:<status>
-        return [f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
-    if kind == "dag":  # dag:<id>:g<generation>; the first files kept, on 2026-12-25, have no generation
-        return [FILES_KEY + source_key, f"{FILES_KEY}{kind}:{rest.partition(':')[0]}"]
-    return [source_key] if source_key.startswith(FILES_KEY) else []
 
 
 _UPDATE_GROUPS = {"Check": "checks", "Goal": "goals"}
@@ -1315,7 +1307,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
                 if row is not None:
                     kept = await s.scalars(
                         select(ChatMessage.parts)
-                        .where(chat._mine, ChatMessage.client_key.in_(_files_keys(row.source_key)))
+                        .where(chat._mine, ChatMessage.client_key.in_(file_keys(row.source_key)))
                         .order_by(ChatMessage.id)
                     )
                     files = request.query_params.get("files") == "1"
@@ -1420,6 +1412,38 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
             return JSONResponse(
                 await chat_history.earlier(s, chat._settings.agent_id, zone, first, last, before, limit)
             )
+
+    async def search(request: Request) -> JSONResponse:
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 4096:
+                return _refuse(413, "TOO_LONG", "Search requests can be up to 4 KiB.")
+            raw.extend(chunk)
+        try:
+            body = json.loads(raw.decode())
+        except (ValueError, RecursionError):
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("q"), str):
+            raise BadId("Supply a search term.")
+        q = chat_search.normalize(body["q"])
+        before, limit = body.get("before"), body.get("limit", 20)
+        if (
+            body.keys() - {"q", "before", "limit"}
+            or not 1 <= len(q) <= 120 or _clean(q) != q
+            or ("before" in body and not valid_id(before))
+            or type(limit) is not int or not 1 <= limit <= 20
+        ):
+            raise BadId("Use 1–120 characters, a positive message ID and a limit of 1–20.")
+        async with chat_search.gate:
+            await recheck(request, "/conversation/search")
+            if not chat.enabled:
+                return _refuse(404, "CHAT_OFF", "Chat in the companion app is switched off.")
+            async with chat._db.session() as s:
+                page = await chat_search.search(s, chat._settings.agent_id, q, before, limit)
+            await recheck(request, "/conversation/search")
+            if not chat.enabled:
+                return _refuse(404, "CHAT_OFF", "Chat in the companion app is switched off.")
+            return JSONResponse(page, headers={"Cache-Control": "private, no-store"})
 
     async def days(request: Request) -> JSONResponse:
         zone = zone_of(request)
@@ -1550,6 +1574,7 @@ def build_owner_chat_routes(chat: OwnerChat, guard: OwnerGuard) -> list[Route]:
         guard.chat_route("/updates/read", while_on(mark_read), methods=["POST"]),
         guard.chat_route("/updates/{id}", while_on(detail), methods=["GET"]),
         guard.chat_route("/conversation/earlier", reading(earlier), methods=["GET"]),
+        guard.chat_route("/conversation/search", reading(search), methods=["POST"]),
         guard.chat_route("/conversation/days", reading(days), methods=["GET"]),
         guard.chat_route("/conversation/messages", reading(read), methods=["GET"]),
         guard.chat_route("/conversation/messages", while_on(send), methods=["POST"]),

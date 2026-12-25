@@ -29,7 +29,7 @@
     if (m) return { view: 'surface', id: decodeURIComponent(m[1]) };
     const update = /^#\/updates(?:\/(\d+))?$/.exec(h);
     if (update) return { view: 'updates', id: update[1] ? Number(update[1]) : undefined };
-    const earlier = /^#\/chat\/earlier(?:\/([a-zA-Z0-9_-]+))?$/.exec(h);
+    const earlier = /^#\/chat\/earlier(?:\/([a-zA-Z0-9_-]+(?:\/message\/[1-9]\d*)?))?$/.exec(h);
     if (earlier) return { view: 'chat', earlier: earlier[1] ?? '' };
     if (h === '#/chat') return { view: 'chat' };
     return { view: 'feed' };
@@ -262,6 +262,15 @@
     void closeDrawer();
   }
 
+  // The existing guarded chat read carries the unread count on all three screens. On a direct visit to the chat it comes
+  // before the first probe below, which then has nothing left to ask.
+  const reading = $derived(store.connection !== 'refused' && (chat.available || route.view === 'chat'));
+  $effect(() => {
+    if (!reading) return;
+    untrack(() => chat.open());
+    return () => chat.close();
+  });
+
   onMount(() => {
     route = parseHash();
     const onHash = () => {
@@ -295,10 +304,9 @@
 
   // A page that could not ask at its start (no connection) asks when the card stream opens.
   $effect(() => {
-    if (store.connection === 'live') void chat.probe();
+    if (store.connection === 'live' && !chat.answered) void chat.probe();
   });
 
-  // The existing guarded chat read carries the unread count on all three screens.
   // The controls can wrap at larger text sizes. Keep sticky panes below the whole bar.
   function measureBar(node: HTMLElement) {
     if (typeof ResizeObserver === 'undefined') return;
@@ -309,13 +317,6 @@
     observer.observe(bar);
     return { destroy: () => observer.disconnect() };
   }
-
-  const reading = $derived(store.connection !== 'refused' && (chat.available || route.view === 'chat'));
-  $effect(() => {
-    if (!reading) return;
-    untrack(() => chat.open());
-    return () => chat.close();
-  });
 
   const feed = $derived(store.ordered());
   const focused = $derived(route.view === 'surface' ? store.surfaces[route.id] : null);
@@ -751,10 +752,12 @@
   }
   /* Keep Menu, the connection warning and Appearance on the same row. */
   .app:not(.wide) .rail.compact { --inset: 0.25rem; }
-  .app:not(.wide) .compact .rail-inner { gap: 2px; }
+  .app:not(.wide) .compact .rail-inner { gap: 0; }
+  .app:not(.wide) .compact .places { gap: clamp(0px, 5vw - 16px, 4px); } /* 320px has no room for one */
+  .app:not(.wide) .compact .conn { margin-right: 2px; }
   .app:not(.wide) .rail.compact .rail-inner :is(.menu, .places a, :global(summary)) {
     font-size: 0.75rem;
-    min-width: 2.25rem;
+    min-width: 44px;
     padding-inline: 0.125rem;
     gap: 2px;
   }

@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 class EarlierTest {
     private val zone = ZoneId.of("America/New_York")
     private val list = "GET /conversation/earlier?tz=America%2FNew_York"
-    private fun reader(session: String, after: Long) = "GET /conversation/messages?session=$session&limit=100&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&after=$after"
+    private fun reader(session: String, after: Long) = "GET /conversation/messages?session=$session&limit=100&tables=1&charts=1&files=1&updates=1&views=1&cards=1&media=1&next=1&after=$after"
 
     private fun res(status: Int, body: String) = Http.Response(status, body, emptyMap())
     private fun page(ids: Iterable<Int>, more: Boolean) = res(200, """{"conversations":[${ids.joinToString {
