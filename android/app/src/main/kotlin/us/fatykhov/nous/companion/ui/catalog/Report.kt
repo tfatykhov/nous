@@ -38,6 +38,7 @@ import us.fatykhov.nous.companion.core.Chart
 import us.fatykhov.nous.companion.core.Figure
 import us.fatykhov.nous.companion.core.Functions
 import us.fatykhov.nous.companion.core.Node
+import us.fatykhov.nous.companion.core.RangeStrip
 import us.fatykhov.nous.companion.core.Tone
 import us.fatykhov.nous.companion.ui.Dimens
 import us.fatykhov.nous.companion.ui.Hairline
@@ -175,9 +176,10 @@ fun DataTableView(node: Node.Render) {
     val (items, omitted) = rows(host, node, "rows")
     val empty = node.props.str("emptyText")?.trim()?.takeIf { it.isNotEmpty() } ?: "no rows"
     val header = remember(columns, t) { columns.map { Cell(AnnotatedString(it.str("label") ?: it.str("key")!!), single = true, t.muted) } }
+    val ranged = columns.firstOrNull { !it.str("range").isNullOrEmpty() && it.str("align") != "end" }
     val cells = remember(items, columns, t) { items.map { r -> columns.map { c ->
         val s = Functions.toDisplayString(r[c.str("key")!!])
-        Cell(AnnotatedString(s), single = c.str("align") == "end" || isToken(s), if ((c["secondary"] as? JsonPrimitive)?.content == "true") t.muted else t.text)
+        Cell(AnnotatedString(s), single = c.str("align") == "end" || isToken(s), if ((c["secondary"] as? JsonPrimitive)?.content == "true") t.muted else t.text, if (c === ranged) RangeStrip.of(r[c.str("range")!!]) else null)
     } } }
     TableLayout(header, columns.map { if (it.str("align") == "end") TextAlign.End else TextAlign.Start }, cells, roomInCard()) {
         if (items.isEmpty()) Text(empty, style = NousType.small, color = t.muted)
