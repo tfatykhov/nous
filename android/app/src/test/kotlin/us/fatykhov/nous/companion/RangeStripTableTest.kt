@@ -94,6 +94,12 @@ class RangeStripTableTest {
         assertEquals("the words of a row stay on one line", bounds("Reading A").top, bounds(words[0]).top)
     }
 
+    @Test fun strips_start_and_end_at_the_same_place_in_rows_with_words_of_different_length() {
+        val band = """{"value":90,"low":60,"high":80,"tone":"""
+        show("a" to table(ranged, """$band"warn"}""", """$band"ok"}"""))
+        for (width in listOf(500, 326)) { at(width); val (first, second) = dots(); assertEquals("at $width", first.first, second.first) }
+    }
+
     @Test fun numbers_that_make_no_strip_leave_the_table_as_it_was() {
         show("a" to table(ranged, "null", """{"value":"50","low":40,"high":65,"tone":"ok"}"""), "b" to table("", "null", "null"))
         for (width in listOf(500, 326)) {
