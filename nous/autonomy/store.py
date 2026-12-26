@@ -790,7 +790,8 @@ class AutonomyStore:
 
     def uses_models_page(self, key: str) -> bool:
         return getattr(self._settings, "_model_providers", None) is not None and key in {
-            "goal_review_model", "file_analysis_model", "brief_check_model", "promise_gate_classifier_model"
+            "goal_review_model", "file_analysis_model", "brief_check_model", "promise_gate_classifier_model",
+            "query_expansion_timeout_seconds", "date_leg_timeout_seconds",
         }
 
     async def set_entry(self, key: str, value: Any, actor: str, *, confirm: bool = False, expected: Any = ANY) -> bool:
@@ -1331,7 +1332,7 @@ class AutonomyStore:
         (``kind="team"``) or the settings' (``kind="settings"``)."""
         where = [AutonomySettingLog.agent_id == self._agent_id]
         entry_keys = [entry.key for entry in ENTRIES]
-        setting_keys = [setting.key for setting in registry.SETTINGS]
+        setting_keys = [setting.key for setting in registry.SETTINGS] + ["models"]
         asking_keys = [entry.key for entry in ENTRIES if entry.card == ASKING]
         if kind == "limits":
             where += [

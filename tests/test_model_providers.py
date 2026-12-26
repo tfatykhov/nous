@@ -139,6 +139,8 @@ def fake(monkeypatch):
                     ]
                 },
             )
+        if data.get("response_format", {}).get("json_schema", {}).get("name") == "date_window":
+            return reply('{"has_date":false}')
         return reply('{"color":"blue"}' if "response_format" in data else "blue")
 
     def install(handler):
@@ -478,3 +480,146 @@ async def test_schema_failure_uses_one_shared_request_budget(fake, budget):
     assert usage["requests"] == budget
     assert answer == ({"color": "blue"} if budget == 2 else None)
     assert d.note.call_args.args[2] == (SECOND if budget == 2 else None)
+
+
+def test_only_strict_when_every_object_is_closed_and_required():
+    import copy
+
+    nested = {**SCHEMA, "additionalProperties": False}
+    schema = {
+        "type": "object",
+        "properties": {"items": {"type": "array", "items": nested}},
+        "additionalProperties": False,
+        "required": ["items"],
+    }
+
+    def form(s):
+        data, _ = compat.translate({**SAMPLE, "tools": [{"name": "select", "input_schema": s}]}, "a", 1)
+        return data["response_format"]["json_schema"]
+
+    assert form(schema)["strict"]
+    for key in ("required", "additionalProperties"):
+        changed = copy.deepcopy(schema)
+        del changed["properties"]["items"]["items"][key]
+        assert "strict" not in form(changed)
+    assert "strict" not in form(SCHEMA)
+
+
+@pytest.mark.parametrize("specific", [True, False])
+async def test_exact_max_tokens_refusal_only(fake, specific):
+    _, install = fake
+    requests = []
+
+    async def handler(req):
+        body = json.loads(req.content)
+        requests.append(body)
+        if len(requests) == 1:
+            message = (
+                "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."
+                if specific
+                else "Invalid schema"
+            )
+            return httpx.Response(400, json={"error": {"message": message}})
+        return reply()
+
+    install(handler)
+    data = {"max_tokens": 20}
+    if specific:
+        await compat.complete("https://example.org/v1", "", data)
+        assert requests == [data, {"max_completion_tokens": 20}]
+    else:
+        with pytest.raises(compat.ProviderError):
+            await compat.complete("https://example.org/v1", "", data)
+        assert requests == [data]
+
+
+def test_omitted_usage_is_not_a_zero_bill():
+    from nous.goals.cost import Line, dollars
+
+    result = reply().json()
+    del result["usage"]
+    assert compat.parse(result, {}, None).usage is None
+    line = Line("other", FIRST, 1, 0, 0, 0, 0, missing_usage=True)
+    assert dollars(line, dict(input=1, output=1, cache_write=0, cache_read=0)) is None
+    assert dollars(line, dict(input=0, output=0, cache_write=0, cache_read=0)) == 0
+
+
+@pytest.mark.postgres_only
+async def test_incompatible_saved_row_is_never_reseeded_or_overwritten(db, monkeypatch):
+    config = settings()
+    monkeypatch.setenv("NOUS_MODEL_SERVER_URL", "https://example.org/v1")
+    async with db.session() as s:
+        await s.execute(
+            text("""INSERT INTO nous_system.model_providers VALUES
+                (:agent,1,'{"retired": true}','{}','{}')"""),
+            dict(agent=config.agent_id),
+        )
+        await s.commit()
+    original = config.model
+    d = Directory(config, db)
+    await d.load()
+    assert (await d.summary())["invalid"] and config.model == original
+    with pytest.raises(Conflict):
+        await d.save(0, profile(), {}, test_new=False)
+    async with db.session() as s:
+        assert (
+            await s.execute(
+                text("SELECT profile FROM nous_system.model_providers WHERE agent_id=:agent"),
+                dict(agent=config.agent_id),
+            )
+        ).scalar() == {"retired": True}
+
+
+@pytest.mark.postgres_only
+async def test_private_audit_and_failure_expiry(db, tmp_path):
+    from nous.observability.work_view_retention import sweep_model_routes
+
+    path = tmp_path / "host"
+    path.write_bytes(base64.b64encode(os.urandom(32)))
+    d = Directory(settings(mcp_client_key_file=str(path)), db)
+    p = profile()
+    p.choices["action_gate"] = Choice(model=SECOND)
+    secret = "invented-replacement"
+    await d.save(0, p, {"spare": secret}, actor="proxy", test_new=False)
+    async with db.session() as s:
+        row = (
+            await s.execute(
+                text("SELECT actor,key,old_value,new_value FROM nous_system.autonomy_settings_log WHERE agent_id=:a"),
+                dict(a=d.agent),
+            )
+        ).one()
+        assert row.actor == "proxy" and row.key == "models" and "Action safety check" in row.new_value
+        assert secret not in str(row) and p.servers[0].address not in str(row)
+        await s.execute(
+            text("""INSERT INTO nous_system.model_route_events(agent_id,at,purpose,model,reason)
+             VALUES(:a,now()-interval '9 days','critic','desk/tiny','Failed'),
+                   (:a,now(),'critic','desk/tiny','Failed')"""),
+            dict(a=d.agent),
+        )
+        await s.commit()
+    assert await sweep_model_routes(db, d.agent, 7) == 1
+    assert len((await d.summary())["events"]) == 1
+
+
+@pytest.mark.postgres_only
+async def test_switch_off_claude_pauses_tools_and_rejects_invalid_addresses(db):
+    s = settings()
+    d = Directory(s, db)
+    await d.load()
+    d.claude = True
+    d.stored = AsyncMock(return_value=[("Schedule", s.model)])
+    p = profile()
+    p.claude = False
+    p.choices["chat"] = Choice(model=s.model)
+    await d.save(0, p, {}, test_new=False)
+    result = await d.summary()
+    assert not result["missing"]
+    assert not any(row["available"] for row in result["jobs"] if row["needsClaude"])
+    app = Starlette(routes=model_routes(s, OwnerGuard(s)))
+    invalid = p.model_dump()
+    invalid["servers"][0]["address"] = "http://localhost/v1"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.put(
+            "/settings/models", headers={"X-Nous-Owner-Secret": USER_SECRET}, json={"profile": invalid, "revision": 1}
+        )
+    assert r.status_code == 400 and "private IP" in r.json()["error"]

@@ -113,6 +113,20 @@ async def sweep_tool_call_text(database: Any, agent_id: str, days: int) -> dict[
     return {"tool_call_log": cleared.rowcount}
 
 
+async def sweep_model_routes(database: Any, agent_id: str, days: int) -> int:
+    """Route failures exist even with the detailed model log off."""
+    if days < 1:
+        raise ValueError("Model route retention must be at least one day")
+    async with database.session() as session:
+        deleted = await session.execute(
+            text("DELETE FROM nous_system.model_route_events "
+                 "WHERE agent_id = :agent_id AND at < now() - make_interval(days => :d)"),
+            {"agent_id": agent_id, "d": days},
+        )
+        await session.commit()
+        return deleted.rowcount
+
+
 async def sweep_model_calls(database: Any, agent_id: str, days: int) -> dict[str, int]:
     """Delete ``agent_id``'s model-call rows (calls and minute buckets) that started more than ``days`` days ago;
     their attempt rows go with them (``ON DELETE CASCADE``). Its tool-loading watch rows (F120) of the same age are

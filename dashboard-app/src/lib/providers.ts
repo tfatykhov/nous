@@ -14,7 +14,7 @@ export type Job = {
 };
 export type Probe = { seconds: number | null; tools: boolean | null; schema: boolean | null };
 export type Answer = {
-  revision: number; profile: Profile; jobs: Job[]; keys: string[]; canStoreKeys: boolean; claude: boolean;
+  invalid?: boolean; revision: number; profile: Profile; jobs: Job[]; keys: string[]; canStoreKeys: boolean; claude: boolean;
   probes: Record<string, Probe>; claudeModels: string[]; textOnly: boolean; ignored: boolean; missing: string[];
   events: { at: string; purpose: string; model: string; fallback: string | null; reason: string }[];
   browser: string; judge: string; embedding: string;

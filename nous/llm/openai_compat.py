@@ -24,6 +24,10 @@ class ProviderError(Exception):
     """Only fixed messages cross the transport boundary."""
 
 
+class CompletionLimitRequired(ProviderError):
+    """The server explicitly requested max_completion_tokens instead."""
+
+
 class Unsupported(ProviderError):
     """A text-only job cannot send this request to any destination."""
 
@@ -74,6 +78,15 @@ async def request(address, key, path, data=None, scope=None):
                     reason = "Invalid response"
                 else:
                     reason = "Server refused request" if status in (400, 404, 405, 415, 422) else "Server error"
+                    if status == 400 and data and "max_tokens" in data:
+                        error = response.json().get("error", {})
+                        message = error.get("message", "").lower().replace("'", "").replace('"', "")
+                        if (error.get("param") == "max_tokens" or "max_tokens" in message) and (
+                            "use max_completion_tokens instead" in message
+                        ):
+                            raise CompletionLimitRequired(reason)
+    except CompletionLimitRequired:
+        raise
     except (httpx.TimeoutException, TimeoutError):
         reason = "Timed out"
     except Exception:
@@ -84,6 +97,29 @@ async def request(address, key, path, data=None, scope=None):
     if reason == "Timed out":
         raise TimeoutError(reason)
     raise ProviderError(reason)
+
+
+async def complete(address, key, data, scope=None):
+    try:
+        return await request(address, key, "/chat/completions", data, scope)
+    except CompletionLimitRequired:
+        alternate = data.copy()
+        alternate["max_completion_tokens"] = alternate.pop("max_tokens")
+        return await request(address, key, "/chat/completions", alternate, scope)
+
+
+def closed(schema):
+    """Only opt into strict output for a closed schema, including nested objects."""
+    if isinstance(schema, list):
+        return all(closed(item) for item in schema)
+    if not isinstance(schema, dict):
+        return True
+    if schema.get("type") == "object" or "properties" in schema:
+        if schema.get("additionalProperties") is not False or set(schema.get("required", [])) != set(
+            schema.get("properties", {})
+        ):
+            return False
+    return all(closed(value) for value in schema.values())
 
 
 def _text(content, *, system=False):
@@ -118,8 +154,10 @@ def translate(payload, model, limit):
         schema = tool["input_schema"] if tool else fmt["schema"]
         data["response_format"] = {
             "type": "json_schema",
-            "json_schema": {"name": tool["name"] if tool else "answer", "schema": schema, "strict": True},
+            "json_schema": {"name": tool["name"] if tool else "answer", "schema": schema},
         }
+        if closed(schema):
+            data["response_format"]["json_schema"]["strict"] = True
     return data, tool
 
 
@@ -133,7 +171,11 @@ def parse(result, data, tool):
         if not isinstance(content, str) or not content.strip() or choice["message"].get("refusal"):
             raise ProviderError("No answer")
         usage = result.get("usage") or {}
-        count = {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)}
+        count = {
+            key: usage[name]
+            for key, name in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
+            if name in usage
+        }
         if not all(type(n) is int and n >= 0 for n in count.values()):
             raise ProviderError("Invalid token counts")
         blocks = [{"type": "text", "text": content}]
@@ -144,7 +186,7 @@ def parse(result, data, tool):
             if tool:
                 blocks = [{"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": tool["name"], "input": value}]
                 stop = "tool_use"
-        return ApiResponse(content=blocks, stop_reason=stop, usage=count)
+        return ApiResponse(content=blocks, stop_reason=stop, usage=count or None)
     except Exception:
         raise ProviderError("Answer did not fit the request") from None
 
@@ -161,7 +203,7 @@ class OpenAICompatible:
         server, model = self.directory.lookup(target)
         data, tool = translate(payload, model.name, model.output)
         with open_scope(self.recorder, payload, call_context, "call") as scope:
-            result = await request(server.address, self.directory.key(server), "/chat/completions", data, scope)
+            result = await complete(server.address, self.directory.key(server), data, scope)
             response = parse(result, data, tool)
             if scope:
                 scope.finish(response)
@@ -170,6 +212,8 @@ class OpenAICompatible:
 
 async def probe(server, model, key):
     """No user text. Keep a refusal separate from an unknown capability on a failed connection."""
+    from nous.heart.date_window import _WINDOW_SCHEMA
+
     schema = {
         "type": "object",
         "properties": {"color": {"type": "string", "enum": ["blue"]}},
@@ -187,20 +231,24 @@ async def probe(server, model, key):
                 tool_choice={"type": "function", "function": {"name": "choose"}},
             )
         if mode == "schema":
+            data["messages"] = [
+                {"role": "user", "content": "Does the word blue contain a date? Return has_date as false."}
+            ]
             data["response_format"] = {
                 "type": "json_schema",
-                "json_schema": {"name": "choice", "schema": schema, "strict": True},
+                "json_schema": {"name": "date_window", "schema": _WINDOW_SCHEMA},
             }
         start = time.monotonic()
         try:
             async with asyncio.timeout(15):
-                result = await request(server.address, key, "/chat/completions", data)
+                result = await complete(server.address, key, data)
             message = result["choices"][0]["message"]
             if mode == "tools":
                 call = message["tool_calls"][0]["function"]
                 return call["name"] == "choose" and json.loads(call["arguments"]) == {"color": "blue"}
             if mode == "schema":
-                return json.loads(message["content"]) == {"color": "blue"}
+                answer = json.loads(message["content"])
+                return Draft202012Validator(_WINDOW_SCHEMA).is_valid(answer) and answer["has_date"] is False
             if message["content"].strip():
                 return max(0.001, round(time.monotonic() - start, 3))
         except ProviderError as exc:
