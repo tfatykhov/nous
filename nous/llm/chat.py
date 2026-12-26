@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry
 
 from nous.llm import openai_compat as compat
+from nous.llm import provider_log
 from nous.llm.openai_compat import ProviderError, Unsupported
 from nous.observability.model_calls import open_scope
 
@@ -106,12 +107,25 @@ def translate(payload, model, capabilities, stream):
     return data
 
 
+def _google_history(messages, signatures):
+    """Only touch translated calls on their way to Google. A fork or restart may lack the original signature."""
+    for message in messages:
+        for i, call in enumerate(message.get("tool_calls", [])):
+            signature = signatures.get(call["id"])
+            if signature or i == 0:
+                call["extra_content"] = {
+                    "google": {"thought_signature": signature or "skip_thought_signature_validator"}
+                }
+
+
 class Answer:
     """Expose text as it arrives. Hold all calls until every argument and the stop are valid."""
 
     def __init__(self):
         self.text = []
         self.calls = {}
+        self.ids = {}
+        self.signatures = {}
         self.usage = {}
         self.reason = None
 
@@ -127,9 +141,26 @@ class Answer:
             raise ProviderError("Invalid response")
         self.reason = item.get("finish_reason") or self.reason
         for index, call in enumerate(delta.get("tool_calls") or []):
-            slot = call["index"] if "delta" in item else index
+            # Complete messages carry an ordered list. A streamed list may
+            # contain just one fragment of one of several parallel calls.
+            if "delta" not in item:
+                slot = index
+            elif "index" in call:
+                if self.ids:
+                    raise ProviderError("Invalid function")
+                slot = call["index"]
+            else:
+                call_id = call.get("id")
+                if not isinstance(call_id, str) or not call_id.strip() or (self.calls and not self.ids):
+                    raise ProviderError("Invalid function")
+                slot = self.ids.setdefault(call_id, len(self.ids))
             if type(slot) is not int or not 0 <= slot < 128 or call.get("type", "function") != "function":
                 raise ProviderError("Invalid function")
+            extra = call.get("extra_content")
+            google = extra.get("google") if isinstance(extra, dict) else None
+            signature = google.get("thought_signature") if isinstance(google, dict) else None
+            if isinstance(signature, str) and 0 < len(signature) <= 8192:
+                self.signatures[slot] = signature
             name, args = self.calls.setdefault(slot, ([], []))
             function = call.get("function") or {}
             name.append(function.get("name") or "")
@@ -343,37 +374,55 @@ async def _run(client, payload, ctx, kind, scope):
     ):
         raise ProviderError("This model cannot read images")
     data = translate(payload, model, capabilities, kind != "call")
+    signatures = None
+    if not plan:
+        url = urlsplit(server.address)
+        if url.scheme == "https" and url.hostname == "generativelanguage.googleapis.com" and url.port in (None, 443):
+            signatures = client._google_signatures
+            _google_history(data["messages"], signatures)
     if model.context or d.settings.context_window:
         notice = fit(data, d.settings._get_context_window(target), ctx.required_tools)
         if notice:
             d.note(ctx.job, target, None, notice, ctx.group_id)
     answer = Answer()
     tail = ""
-    try:
-        source = plan_inference.chunks(d, ctx, data, scope) if plan else chunks(server.address, key, data, scope, check)
-        async with aclosing(source) as events:
-            async for chunk in events:
-                text = answer.add(chunk)
-                if scope and chunk.get("usage"):
-                    scope.observe_usage(answer.usage)
-                if text and kind == "stream":
-                    if key:
-                        tail += text
-                        if key in tail:
-                            raise ProviderError("Invalid stream")
-                        tail = tail[-len(key) :]
-                    if len(answer.text) == 1:
-                        yield StreamEvent(type="text_block_start")
-                    yield StreamEvent(type="text_delta", text=text)
-        compat.budget_usage(answer.usage, data, ["".join(answer.text), answer.calls], scope)
-        response = answer.finish(data, key)
-    except ProviderError as exc:
-        exc.usage = answer.usage
-        raise
-    except TimeoutError:
-        raise
-    except Exception:
-        raise ProviderError("Invalid reply") from None
+    with provider_log.Call(scope, ctx, target) as log:
+        log.usage = answer.usage
+        try:
+            source = plan_inference.chunks(d, ctx, data, log) if plan else chunks(server.address, key, data, log, check)
+            async with aclosing(source) as events:
+                async for chunk in events:
+                    text = answer.add(chunk)
+                    if scope and chunk.get("usage"):
+                        scope.observe_usage(answer.usage)
+                    if text and kind == "stream":
+                        if key:
+                            tail += text
+                            if key in tail:
+                                raise ProviderError("Invalid stream")
+                            tail = tail[-len(key) :]
+                        if len(answer.text) == 1:
+                            yield StreamEvent(type="text_block_start")
+                        yield StreamEvent(type="text_delta", text=text)
+            log.usage = answer.usage.copy()
+            compat.budget_usage(answer.usage, data, ["".join(answer.text), answer.calls], scope)
+            response = answer.finish(data, key)
+        except ProviderError as exc:
+            exc.usage = answer.usage
+            raise
+        except TimeoutError:
+            raise
+        except Exception:
+            raise ProviderError("Invalid reply") from None
+    if signatures is not None and answer.signatures:
+        # Key by the fresh local ID that survives streaming and history copies,
+        # never an ID supplied by the server. Only validated calls reach here.
+        tools = [b for b in response.content if b["type"] == "tool_use"]
+        for i, block in enumerate(tools):
+            if i in answer.signatures:
+                signatures[block["id"]] = answer.signatures[i]
+                if len(signatures) > 512:
+                    signatures.popitem(last=False)
     if kind == "stream":
         for event in _end(response):
             yield event

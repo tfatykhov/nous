@@ -7,6 +7,7 @@ import ipaddress
 import json
 import time
 import uuid
+from collections import OrderedDict
 from urllib.parse import urlsplit
 
 import httpx
@@ -14,6 +15,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry
 
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
+from nous.llm import provider_log
 from nous.observability.model_calls import open_scope
 from nous.security.guarded_http import guarded_client, quiet_requests, url_problem
 
@@ -24,6 +26,10 @@ class ProviderError(Exception):
     """Only fixed messages and validated token counts cross the transport boundary."""
 
     usage: dict[str, int] | None = None
+
+    def __init__(self, *args, status=None):
+        super().__init__(*args)
+        self.status = status
 
 
 # Thinking counts against the limit on most servers, so a job's limit of 64 can end before the first word.
@@ -148,7 +154,7 @@ async def request(address, key, path, data=None, scope=None):
                                 "token limit",
                             )
                         ):
-                            raise InputTooLong("The embedding input was too long")
+                            raise InputTooLong("The embedding input was too long", status=status)
                     check_limit(status, response, data, reason)
     except (CompletionLimitRequired, InputTooLong):
         raise
@@ -161,7 +167,7 @@ async def request(address, key, path, data=None, scope=None):
             scope.attempt(status, reason, None, 1000 * (time.monotonic() - start))
     if reason == "Timed out":
         raise TimeoutError(reason)
-    raise ProviderError(reason)
+    raise ProviderError(reason, status=status)
 
 
 async def complete(address, key, data, scope=None):
@@ -239,16 +245,18 @@ def translate(payload, model, limit):
     return data, tool
 
 
-def parse(result, data, tool):
+def parse(result, data, tool, log=None):
     from nous.api.models import ApiResponse
 
     try:
+        count = usage_of(result)
+        if log is not None:
+            log.usage = count.copy()
         choice = result["choices"][0]
         stop = {"stop": "end_turn", "length": "max_tokens"}[choice["finish_reason"]]
         content = choice["message"]["content"]
         if not isinstance(content, str) or not content.strip() or choice["message"].get("refusal"):
             raise ProviderError("No answer")
-        count = usage_of(result)
         blocks = [{"type": "text", "text": content}]
         if "response_format" in data and stop != "max_tokens":
             value = json.loads(content)
@@ -268,6 +276,8 @@ class OpenAICompatible:
     def __init__(self, directory, recorder=None):
         self.directory = directory
         self.recorder = recorder
+        # Opaque provider state stays out of tool blocks, transcripts and call logs.
+        self._google_signatures: OrderedDict[str, str] = OrderedDict()
 
     async def call(self, payload, *, call_context=None):
         target = payload["model"]
@@ -279,10 +289,14 @@ class OpenAICompatible:
             model = plan_inference.prepare(payload)
             data, tool = translate(payload, model.name, model.output)
             answer = chat.Answer()
-            with open_scope(self.recorder, payload, call_context, "call") as scope:
-                async with aclosing(plan_inference.chunks(self.directory, call_context, data, scope)) as events:
+            with (
+                open_scope(self.recorder, payload, call_context, "call") as scope,
+                provider_log.Call(scope, call_context, target) as log,
+            ):
+                async with aclosing(plan_inference.chunks(self.directory, call_context, data, log)) as events:
                     async for chunk in events:
                         answer.add(chunk)
+                log.usage = answer.usage.copy()
                 budget_usage(answer.usage, data, "".join(answer.text), scope)
                 response = answer.finish(data, "")
                 if tool:
@@ -299,9 +313,12 @@ class OpenAICompatible:
         if call_context and self.directory.stays_home(call_context.purpose) and not home(server.address):
             raise ProviderError("The job must stay on the home network")
         data, tool = translate(payload, model.name, model.output)
-        with open_scope(self.recorder, payload, call_context, "call") as scope:
-            result = await complete(server.address, self.directory.key(server), data, scope)
-            response = parse(result, data, tool)
+        with (
+            open_scope(self.recorder, payload, call_context, "call") as scope,
+            provider_log.Call(scope, call_context, target) as log,
+        ):
+            result = await complete(server.address, self.directory.key(server), data, log)
+            response = parse(result, data, tool, log)
             response.usage = response.usage or {}
             budget_usage(response.usage, data, response.content, scope)
             if scope:
@@ -321,6 +338,8 @@ async def probe(server, model, key):
     }
     tool = {"name": "choose", "description": "Pick blue", "parameters": schema}
     base = {"model": model, "messages": [{"role": "user", "content": "Choose blue."}], "max_tokens": LEAST_OUTPUT}
+
+    failures = {}
 
     async def check(mode):
         data = base.copy()
@@ -379,11 +398,18 @@ async def probe(server, model, key):
             if message["content"].strip():
                 return max(0.001, round(time.monotonic() - start, 3))
         except ProviderError as exc:
+            failures[mode] = provider_log.reason(exc)
             if mode != "seconds" and str(exc) == "Server refused request":
                 return False
-        except (TimeoutError, ValueError, KeyError, AttributeError, IndexError, TypeError):
+        except TimeoutError:
+            failures[mode] = "Timed out"
+        except (ValueError, KeyError, AttributeError, IndexError, TypeError):
             pass
         return None
 
     modes = ("seconds", "tools", "schema", "images", "stream")
-    return dict(zip(modes, await asyncio.gather(*(check(mode) for mode in modes)), strict=True))
+    start = time.monotonic()
+    results = dict(zip(modes, await asyncio.gather(*(check(mode) for mode in modes)), strict=True))
+    elapsed = results["seconds"] or time.monotonic() - start
+    provider_log.test_result(server.name, model, elapsed, results, failures)
+    return results

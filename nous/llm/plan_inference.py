@@ -166,7 +166,9 @@ async def read(response, ref, generation, key, limit):
 
 
 # About four bytes of text are one token.
-async def chunks(directory, ctx, data, scope):
+async def chunks(directory, ctx, data, log):
+    # Keep recording preflight failures, but log only attempts actually sent.
+    scope = log.scope
     start = time.monotonic()
     status = None
     reason = "ChatGPT unavailable"
@@ -188,6 +190,7 @@ async def chunks(directory, ctx, data, scope):
                 req = client.build_request(
                     "POST", RESOURCE + "/responses", headers={"Authorization": "Bearer " + key}, json=body
                 )
+                scope = log
                 with quiet_requests():
                     response = await client.send(req, stream=True)
             try:

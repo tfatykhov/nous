@@ -8,7 +8,7 @@ import time
 import uuid
 from contextlib import aclosing
 
-from nous.llm import chat
+from nous.llm import chat, provider_log
 from nous.llm.jobs import JOBS, LOOPS
 from nous.llm.openai_compat import OpenAICompatible, ProviderError, Unsupported
 from nous.observability.model_calls import CallContext, current_fallback
@@ -243,7 +243,7 @@ class Router:
                     raise TimeoutError()
                 if backup and not number and remaining:
                     remaining -= d.probes.get(backup, {}).get("seconds") or remaining * 0.35
-                async with asyncio.timeout(remaining):
+                async with provider_log.observe_deadline(asyncio.timeout(remaining)):
                     client = self.compat if "/" in model else self.claude
                     if client is self.claude:
                         self._require_claude(sent)
