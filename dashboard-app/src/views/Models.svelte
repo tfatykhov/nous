@@ -298,7 +298,7 @@
     <span>{targets.length} {targets.length === 1 ? 'model' : 'models'}</span>
     <label class="check"><input type="checkbox" checked={on} aria-label={'Enable ' + label}
       onchange={e => change(e.currentTarget.checked)} />{on ? 'On' : 'Off'}</label>
-    <Button class="min-h-11" variant="outline" aria-label={(opened[key] ? 'Close ' : 'Open ') + label}
+    <Button class="min-h-11 max-[651px]:col-start-3 max-[651px]:row-[1/4]" variant="outline" aria-label={(opened[key] ? 'Close ' : 'Open ') + label}
       aria-expanded={!!opened[key]} aria-controls={'details-' + key} onclick={() => toggle(key)}>{opened[key] ? 'Close' : 'Open'}</Button>
   </div>
   {#if !on && uses(targets, true).length}<p class="warn">Turning off {label} affects {uses(targets, true).join(', ')}.</p>{/if}
@@ -704,7 +704,6 @@
     .provider {grid-template-columns:minmax(0,1fr) auto auto; gap:.15rem .65rem;}
     .provider span {grid-column:1;}
     .provider label {grid-column:2; grid-row:1 / 4;}
-    .provider :global(button) {grid-column:3; grid-row:1 / 4;}
     summary .own {display:block; margin:.35rem 0 0;}
     .fields,.job {grid-template-columns:minmax(0,1fr);}
     .job {gap:.6rem;}

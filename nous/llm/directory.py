@@ -181,7 +181,8 @@ class Directory:
         self.profile, self.revision, self.sealed, self.probes = profile, revision, sealed, probes
         for job, field in SETTING.items():
             value, source = self.resolve(job, profile, probes)
-            if source == "standard":
+            # Empty means "as the workers". Keep it only while the workers use this model too.
+            if source == "standard" and (self.defaults[job] or value == self.selected("subtask", profile)):
                 value = self.defaults[job]
             setattr(
                 self.settings,
@@ -400,7 +401,7 @@ class Directory:
                     dict(
                         agent=self.agent,
                         rev=revision,
-                        profile=p.model_dump_json(),
+                        profile=p.model_dump_json(exclude_defaults=True),  # An older version can read this.
                         credentials=json.dumps(sealed),
                         probes=json.dumps(probes),
                     ),
