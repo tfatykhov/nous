@@ -6,9 +6,10 @@ export type Model = {
   input_price: number | null; output_price: number | null;
 };
 export type Choice = { model: string; fallback: string; timeout: number | null; local_only: boolean };
-export type Profile = { servers: Server[]; models: Model[]; claude: boolean; default: string; choices: Record<string, Choice> };
+export type Profile = { servers: Server[]; models: Model[]; claude: boolean | null; chatgpt: boolean; default: string; choices: Record<string, Choice> };
 export type Job = {
   id: string; group: string; label: string; model: string; available: boolean; limit: number | null;
+  standard: string; sources: string[]; planGroup: string | null; requires: ('tools' | 'images' | 'schema')[];
   backup: string | null; adjustable: boolean; needsTools: boolean; effect: string;
   counts: { timeouts?: number; failures?: number; fallbacks?: number; trimmed?: number };
 };
@@ -24,8 +25,14 @@ export type SearchState = {
   since: string | null; total: number; built: number; error: string | null; textOnly: boolean;
   watching: boolean; managed?: string[]; labels: Record<string, string>; limits: Record<string,number>; environment: boolean;
 };
+export const permissions = [
+  ['scheduled', 'Scheduled work and goals', 'run scheduled work and goals'],
+  ['team', 'Team work', 'work with your team'],
+  ['checks', 'Background checks', 'run background checks'],
+  ['memory', 'Memory jobs', 'do memory work'],
+];
 export type Plan = {
-  available: boolean; active?: string; revision?: number;
+  available: boolean; active?: string | null; revision?: number;
   accounts: { id: string; label: string; grants: string[]; welcome: boolean;
     status: 'ready' | 'offline' | 'limited' | 'paused' | 'ineligible' }[];
   models?: { slug: string; name: string }[];
@@ -33,7 +40,7 @@ export type Plan = {
 export const managePlan = (revision: number, account: string, action: string, change = {}) =>
   apiRequest<{ plan: Plan; warning: string }>('/settings/models/chatgpt', 'POST', { revision, account, action, ...change });
 export type Answer = {
-  plan?: Plan;
+  standard: string; homeServers: string[]; plan?: Plan;
   search?: SearchState;
   invalid?: boolean; revision: number; profile: Profile; jobs: Job[]; keys: string[]; canStoreKeys: boolean; claude: boolean;
   probes: Record<string, Probe>; claudeModels: string[]; textOnly: boolean; ignored: boolean; missing: string[];

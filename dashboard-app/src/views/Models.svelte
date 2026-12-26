@@ -3,7 +3,7 @@
   import { onMount, tick } from 'svelte';
   import { fmtUtc } from '$lib/harness';
   import { Button } from '$lib/ui/button';
-  import { readModels, saveModels, discover, presets, empty, id, result, price, seconds,
+  import { readModels, saveModels, discover, managePlan, permissions, presets, empty, id, result, price, seconds,
     type Profile, type Server, type Model, type Answer, type Job } from '$lib/providers';
   import { apiRequest, type ApiAnswerError } from '$lib/api';
   import ChatGPT from './ChatGPT.svelte';
@@ -11,7 +11,7 @@
 
   let { setup = false }: { setup?: boolean } = $props();
   let saved = $state<Answer>();
-  let draft = $state<Profile>({ servers: [], models: [], choices: {}, default: '', claude: true });
+  let draft = $state<Profile>({ servers: [], models: [], choices: {}, default: '', claude: true, chatgpt: true });
   let keys = $state<Record<string,string>>({});
   let listed = $state<Record<string,Model[]>>({});
   let busy = $state(false);
@@ -27,30 +27,122 @@
   let name = $state('openai');
   let address = $state(presets.OpenAI);
   const groups = $derived([...new Set(saved?.jobs.map(j => j.group))]);
-  const liveClaude = $derived(draft.claude && saved?.claude ? saved.claudeModels.filter(m => m.startsWith('claude-') && !m.includes('/')) : []);
-  const regular = $derived([...liveClaude, ...draft.models.filter(m => m.enabled && draft.servers.some(s => s.name === m.server && s.enabled)).map(id)]);
+  let adding = $state(false);
+  let opened = $state<Record<string, boolean>>({});
+  let planBusy = $state(false);
+  const active = $derived(saved?.plan?.accounts.find(a => a.id === saved?.plan?.active));
+  const connected = $derived(!!saved?.plan?.accounts.length);
+  const claude = $derived(saved?.claudeModels.filter(m => m.startsWith('claude-') && !m.includes('/')) ?? []);
   const planModels = $derived(saved?.plan?.models?.map(model => 'ChatGPT/' + model.slug) ?? []);
-  const enabled = $derived([...regular, ...planModels]);
-  const planChat = $derived(draft.choices.chat?.model?.startsWith('ChatGPT/') ? draft.choices.chat.model : '');
-  function choices(job: Job) {
-    return ['mcp', 'file_analysis', 'pdf_transcription'].includes(job.id) ||
-      draft.choices[job.id].local_only || draft.choices[job.group].local_only ? regular : enabled;
-  }
+  const catalog = $derived([
+    { name: 'Claude', models: saved?.claude && draft.claude ? claude : [] },
+    { name: 'ChatGPT plan', models: connected && draft.chatgpt ? planModels : [] },
+    ...draft.servers.map(s => ({ name: s.name, models: s.enabled ? draft.models.filter(m => m.enabled && m.server === s.name).map(id) : [] })),
+  ]);
+  const enabled = $derived(catalog.flatMap(p => p.models));
+  const setupTarget = $derived(saved?.profile.default || saved?.jobs.find(j => j.id === 'chat')?.model || '');
+  const planStatus = $derived(!active ? 'Choose an account' : ({
+    ready: 'Signed in, plan usage', paused: 'Plan paused', limited: 'No plan access',
+    ineligible: 'Plan unavailable', offline: 'Signed out',
+  })[active.status]);
   const forbidden = 'Open through the login proxy with owner access to read and change saved models.';
-  const destination = (model: string) => model.startsWith('ChatGPT/') ? 'OpenAI via your ChatGPT plan' : draft.servers.find(s => model.startsWith(s.name + '/'))?.address ?? (model === 'auto' ? 'Automatic choice' : 'Anthropic');
-  const uses = (targets: string[]) => saved?.jobs.filter(j => targets.includes(j.model) || targets.includes(j.backup ?? '')).map(j => j.label) ?? [];
-  const conflicts = $derived(saved?.jobs.filter(j => {
-    if (!liveClaude.length && !enabled.length && j.model.startsWith('claude-')) return false;
-    const own = draft.choices[j.id];
-    const group = draft.choices[j.group];
-    const model = own.model || group.model || draft.default || j.model;
-    const backup = own.fallback || group.fallback;
-    return (j.available && model !== 'auto' && !enabled.includes(model)) ||
-      (backup && backup !== 'stop' && !enabled.includes(backup));
-  }) ?? []);
+  const isPlan = (model: string) => model.startsWith('ChatGPT/');
+  const title = (model: string) => isPlan(model) ? 'ChatGPT plan / ' +
+    (saved?.plan?.models?.find(m => 'ChatGPT/' + m.slug === model)?.name ?? model.slice(8)) : model;
+  const destination = (model: string) => isPlan(model) ? 'OpenAI via your ChatGPT plan' : draft.servers.find(s => model.startsWith(s.name + '/'))?.address ?? (model === 'auto' ? 'Automatic choice' : 'Anthropic');
+  const sourceName = (key: string) => key === 'default' ? 'Default model' : key === 'standard' ? 'Standard' : saved?.jobs.find(j => j.id === key)?.label ?? key;
+
+  function reason(job: Job, model: string) {
+    if (isPlan(model) && job.planGroup === null) return 'cannot use ChatGPT';
+    if (draft.choices[job.id].local_only || draft.choices[job.group].local_only) {
+      const server = model.split('/')[0];
+      if (!saved?.homeServers?.includes(server) || draft.servers.find(s => s.name === server)?.address !==
+          saved.profile.servers.find(s => s.name === server)?.address) return 'must stay at home';
+    }
+    for (const feature of job.requires ?? []) {
+      if (saved?.probes[model]?.[feature] === false)
+        return { tools: 'needs tool support', schema: 'needs structured answers', images: 'needs image support' }[feature];
+    }
+    return '';
+  }
+
+  function withinLimit(job: Job, first: string, second: string) {
+    const limit = draft.choices[job.id].timeout || job.limit;
+    return !limit || (saved?.probes[first]?.seconds ?? 0) + (saved?.probes[second]?.seconds ?? 0) < limit;
+  }
+
+  function preview(job: Job) {
+    const own = draft.choices[job.id];
+    const group = draft.choices[job.group];
+    const skipped: {key: string; why: string; backup?: boolean}[] = [];
+    let usual = job.standard ?? job.model;
+    let source = 'standard';
+    for (const key of (job.sources ?? [job.id, job.group, 'default']).slice(1)) {
+      const candidate = key === 'default' ? draft.default : draft.choices[key]?.model;
+      if (!candidate) continue;
+      const why = reason(job, candidate);
+      if (why) {
+        if (!own.model) skipped.push({key, why});
+        continue;
+      }
+      usual = candidate;
+      source = key;
+      break;
+    }
+    const model = own.model || usual;
+    let backup = group.fallback;
+    if (backup && backup !== 'stop' && reason(job, backup)) {
+      if (!own.fallback) skipped.push({key: job.group, why: reason(job, backup), backup: true});
+      backup = '';
+    }
+    const explicit = !!backup;
+    if (!backup && model.includes('/') && !isPlan(model)) {
+      backup = [draft.default, draft.choices.Conversation?.model, saved?.standard]
+        .find(t => t && !isPlan(t) && !reason(job, t)) ?? '';
+    }
+    if (backup === 'stop' || backup === model || !withinLimit(job, model, backup) || (!explicit && !enabled.includes(backup))) backup = '';
+    return {job, model, usual, source, skipped, backup, second: own.fallback || backup,
+      primaryKey: own.model ? job.id : source, backupKey: own.fallback ? job.id : explicit ? job.group : ''};
+  }
+  const routes = $derived(saved?.jobs.map(preview) ?? []);
+  function uses(targets: string[], includeSaved = false) {
+    return routes.filter(r => targets.includes(r.model) || targets.includes(r.second) ||
+      (includeSaved && (targets.includes(r.job.model) || targets.includes(r.job.backup ?? ''))))
+      .map(r => r.job.label);
+  }
+  const conflicts = $derived(routes.filter(({job, model, second}) =>
+    (job.available && model !== 'auto' && !enabled.includes(model)) ||
+    (second && second !== 'stop' && !enabled.includes(second))).map(r => r.job.label));
+  function usualModels(jobs: Job[]) {
+    const models = [...new Set(jobs.map(j => title(j.standard ?? j.model)))];
+    return 'Standard: ' + models.join(', ');
+  }
+  const workers = $derived(routes.filter(r => r.job.id !== 'subtask' && r.job.sources?.includes('subtask')).map(r => r.job.label));
+  function needs(key: string, group: string) {
+    return routes.filter(r => r.job.planGroup === group &&
+      ((r.primaryKey === key && isPlan(r.model)) || (r.backupKey === key && isPlan(r.second)))).map(r => r.job.label);
+  }
+  function allow(group: string, where: string) {
+    const revision = saved?.plan?.revision;
+    const account = active?.id;
+    if (!account || revision == null || planBusy) return;
+    void run(where, async () => {
+      const answer = await managePlan(revision, account, 'consent', { group, allow: true });
+      if (saved) saved.plan = answer.plan;
+      message = answer.warning;
+    });
+  }
+  function toggleAdd() {
+    adding = !adding;
+    if (adding) void tick().then(() => document.getElementById('new-provider')?.focus());
+  }
+  function toggle(key: string) {
+    opened[key] = !opened[key];
+  }
 
   function normalize(data: Answer) {
     const profile = $state.snapshot(data.profile);
+    profile.chatgpt ??= true;
     for (const job of data.jobs) {
       profile.choices[job.group] ??= empty();
       profile.choices[job.id] ??= empty();
@@ -63,6 +155,7 @@
     draft = normalize(data);
     baseline = JSON.stringify(draft);
     saved = data;
+    if (active?.welcome || active?.status === 'paused') opened.ChatGPT = true;
     keys = {};
     typed = {};
   }
@@ -122,10 +215,11 @@
       draft.servers.push({ ...created });
       name = address = newKey = '';
       preset = 'Other';
+      opened[key] = true;
       place = key;
       await list(key);
       await tick();
-      document.getElementById('server-' + key)?.scrollIntoView?.({block:'nearest'});
+      document.getElementById('details-' + key)?.scrollIntoView?.({block:'nearest'});
     });
   }
 
@@ -147,11 +241,7 @@
     draft.models = draft.models.filter(m => m.server !== name);
     draft.servers = draft.servers.filter(s => s.name !== name);
     delete keys[name]; delete listed[name]; delete typed[name];
-    void tick().then(() => document.getElementById('new-provider')?.focus({preventScroll:true}));
-  }
-  function backups(job: Job, current: string, limit: number | null) {
-    return choices(job).filter(target => target !== current && (!limit ||
-      (saved?.probes[current]?.seconds ?? 0) + (saved?.probes[target]?.seconds ?? 0) < limit));
+    void tick().then(() => document.getElementById('add-provider')?.focus({preventScroll:true}));
   }
 </script>
 
@@ -162,36 +252,108 @@
   {/if}
 {/snippet}
 
-{#snippet removed(target: string)}
-  {#if target && target !== 'stop' && !enabled.includes(target)}
-    <option disabled value={target}>Removed: {target}. Choose another</option>
+{#snippet options(value: string, first: string, job?: Job, primary?: string)}
+  <option value="">{first}</option>
+  {#if primary !== undefined}<option value="stop">Stop</option>{/if}
+  {#if value && value !== 'stop' && !enabled.includes(value)}
+    <option disabled value={value}>Removed: {value}. Choose another</option>
+  {/if}
+  {#each catalog as provider}
+    {#if provider.models.length}
+      <optgroup label={provider.name}>
+        {#each provider.models as target}
+          {@const why = job && reason(job, target)}
+          {#if target !== primary && (!job || !primary || withinLimit(job, primary, target))}
+            <option disabled={!!why} value={target}>{title(target)}{why ? ' (' + why + ')' : ''}</option>
+          {/if}
+        {/each}
+      </optgroup>
+    {/if}
+  {/each}
+{/snippet}
+
+{#snippet consent(key: string)}
+  {#if active && draft.chatgpt}
+    {#each permissions as [group, , action]}
+      {@const jobs = needs(key, group)}
+      {#if jobs.length && !active.grants.includes(group)}
+        <div class="grant">
+          <label class="check"><input type="checkbox" disabled={planBusy || active.status !== 'ready'}
+            onchange={e => { e.currentTarget.checked = false; allow(group, 'permission-' + key); }}/>
+            Let ChatGPT {action}
+          </label>
+          <p>Needed for {jobs.join(', ')}. This immediately lets the account send this work to OpenAI and use plan limits or credits.</p>
+          {#if active.status !== 'ready'}<p>Open the ChatGPT plan provider to restore access first.</p>{/if}
+        </div>
+      {/if}
+    {/each}
+    {@render feedback('permission-' + key)}
   {/if}
 {/snippet}
 
-{#snippet editor(job: Job)}
+{#snippet row(key: string, label: string, status: string, targets: string[], on: boolean, change: (value: boolean) => void)}
+  <div class="provider">
+    <h3>{label}</h3>
+    <span>{status}</span>
+    <span>{targets.length} {targets.length === 1 ? 'model' : 'models'}</span>
+    <label class="check"><input type="checkbox" checked={on} aria-label={'Enable ' + label}
+      onchange={e => change(e.currentTarget.checked)} />{on ? 'On' : 'Off'}</label>
+    <Button class="min-h-11" variant="outline" aria-label={(opened[key] ? 'Close ' : 'Open ') + label}
+      aria-expanded={!!opened[key]} aria-controls={'details-' + key} onclick={() => toggle(key)}>{opened[key] ? 'Close' : 'Open'}</Button>
+  </div>
+  {#if !on && uses(targets, true).length}<p class="warn">Turning off {label} affects {uses(targets, true).join(', ')}.</p>{/if}
+{/snippet}
+
+{#snippet chatDetails()}
+  {#if saved?.plan}
+    <ChatGPT plan={saved.plan} bind:busy={planBusy} changed={plan => {
+      if (!saved) return;
+      if (!connected && plan.accounts.length) {
+        adding = false;
+        opened.ChatGPT = true;
+        preset = 'OpenAI';
+      }
+      saved.plan = plan;
+    }}/>
+  {/if}
+{/snippet}
+
+{#snippet editor(route: ReturnType<typeof preview>)}
+  {@const job = route.job}
   {@const c = draft.choices[job.id]}
-  {@const current = c.model || draft.choices[job.group].model || draft.default || job.model}
+  {@const current = route.model}
   {@const limit = c.timeout || job.limit}
   {@const speed = saved?.probes[current]?.seconds}
   {@const model = draft.models.find(m => id(m) === current)}
-  {@const resting = !liveClaude.length && !enabled.length && current.startsWith('claude-')}
+  {@const resting = !enabled.length && current.startsWith('claude-')}
   {@const missing = !resting && current !== 'auto' && !enabled.includes(current)}
   {@const detail = !resting && !missing && (job.needsTools || job.id === 'file_analysis' || c.model || c.fallback || c.local_only || c.timeout || job.counts.failures || job.counts.trimmed ||
     (model && limit && (!speed || speed >= limit)))}
   <div class="job" class:compact={!detail}>
     <div>
       <h3>{job.label}</h3>
-      {#if resting}<span>Paused</span>
-      {:else if !missing}<span>{current} {current.includes('/') ? 'at ' + destination(current) : ''}</span>{/if}
+      {#if job.id === 'chat'}<p>Only your conversations use this choice.</p>{/if}
+      {#if job.id === 'team_lead'}<p>New team sessions and their follow-ups use this model. Existing sessions keep theirs.</p>{/if}
+      {#if job.id === 'subtask'}<p>Background jobs such as memory extraction and follow-ups use the worker model when they have no more specific choice.</p>
+        {#if workers.length}<details><summary>Which jobs follow workers?</summary><p>{workers.join(', ')}.</p></details>{/if}
+      {/if}
+      <span>{title(current)}{!c.model ? ' from ' + sourceName(route.source) : ''}{resting ? ' (paused)' : ''}</span>
+      {#if missing}<p class="warn">{title(current)} is unavailable. Enable its provider or choose another model.</p>{/if}
+      {#each route.skipped as skip}
+        <p>This job {skip.why}. It skips the {skip.backup ? 'backup' : 'model'} from {sourceName(skip.key)}.</p>
+      {/each}
+      {#if c.model && reason(job, c.model)}<p class="warn">Choose another model. This job {reason(job, c.model)}.</p>{/if}
+      {#if c.fallback && reason(job, c.fallback)}<p class="warn">Choose another backup. This job {reason(job, c.fallback)}.</p>{/if}
+      {#each job.requires ?? [] as ability}
+        {#each [current, route.second] as target}
+          {#if draft.models.some(m => id(m) === target) && saved?.probes[target]?.[ability] == null}
+            <p>{target} has not been tested for {ability === 'tools' ? 'tool calls' : ability === 'images' ? 'images' : 'structured answers'}.</p>
+          {/if}
+        {/each}
+      {/each}
       {#if detail}
-      {#if job.backup && enabled.includes(job.backup) && job.model === current}<p>On failure, {job.backup} at {destination(job.backup)}</p>{/if}
+      {#if route.second && enabled.includes(route.second)}<p>On failure, {title(route.second)} at {destination(route.second)}</p>{/if}
       <p>{job.effect}</p>
-      {#if model && job.needsTools && saved?.probes[current]?.tools !== true}
-        <p class="warn">{saved?.probes[current]?.tools === false ? 'This model refused a tool call.' : 'Tool support is unknown. Test this model before relying on it.'}</p>
-      {/if}
-      {#if model && job.id === 'file_analysis' && saved?.probes[current]?.images !== true}
-        <p class="warn">This model may be unable to read images. Choose a model that passed the image test.</p>
-      {/if}
       {#if model && job.id === 'chat' && saved?.probes[current]?.stream === false}
         <p>Replies appear all at once because this server refused streaming.</p>
       {/if}
@@ -209,22 +371,19 @@
     </div>
     <div class="fields">
       <label>
-        <select aria-label={'Model for ' + job.label} disabled={resting} bind:value={c.model}>
-          <option value="">{missing && !c.model ? 'Removed: ' + current + '. Choose another' : 'Use the usual choice'}</option>
-          {#if !resting}{@render removed(c.model)}{/if}
-          {#each choices(job) as target}<option value={target}>{saved?.plan?.models?.find(m => 'ChatGPT/' + m.slug === target)?.name ?? target}</option>{/each}
+        Model
+        <select aria-label={'Model for ' + job.label} bind:value={c.model}>
+          {@render options(c.model, sourceName(route.source) + ': ' + title(route.usual), job)}
         </select>
-        {#if current.startsWith('ChatGPT/')}<span>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></span>{/if}
       </label>
+      <label>If this fails
+        <select aria-label={'If this fails for ' + job.label} bind:value={c.fallback}>
+          {@render options(c.fallback, route.backup ? 'Use ' + title(route.backup) : 'No backup available', job, current)}
+        </select>
+      </label>
+      {@render consent(job.id)}
+      <label class="check"><input type="checkbox" bind:checked={c.local_only}/> Keep this job at home even on failure</label>
       {#if detail}
-        <label>If this fails
-          <select bind:value={c.fallback}>
-            <option value="">{current.startsWith('ChatGPT/') ? 'Group backup or stop' : 'Use the default if available'}</option><option value="stop">Stop</option>
-            {@render removed(c.fallback)}
-            {#each backups(job,current,limit) as target}<option>{target}</option>{/each}
-          </select>
-        </label>
-        <label class="check"><input type="checkbox" bind:checked={c.local_only}/> Keep this job at home even on failure</label>
         {#if c.local_only && !model}<p class="warn">Choose a home model to keep this job at home.</p>{/if}
         {#if c.local_only && ['chat', 'subtask'].includes(job.id)}<p class="warn">This covers the replies only. Memory jobs and checks read the same text with their own models. Choose home models for them too to keep all of it at home.</p>{/if}
         {#if job.adjustable}
@@ -237,10 +396,9 @@
         {/if}
         {#if current.includes('/')}
           <p>Text goes to {destination(current)}.</p>
-          {#if !model?.context}<p>Context size unknown. Long requests may fail.</p>
-          {:else if model.context < 8192}<p class="warn">This model may not fit long requests.</p>{/if}
+          {#if model && !model.context}<p>Context size unknown. Long requests may fail.</p>
+          {:else if model?.context && model.context < 8192}<p class="warn">This model may not fit long requests.</p>{/if}
           {#if limit && speed && speed >= limit}<p>No time remains for a second model.</p>{/if}
-          {#if saved?.probes[current]?.schema == null}<p>Support for required forms is unknown.</p>{/if}
         {/if}
       {/if}
     </div>
@@ -249,14 +407,14 @@
 
 <div class="models">
   {#if setup}
-    <p>Save a ChatGPT chat model or add a server and save a tested default model. Search can wait until later.</p>
+    <p>Add a provider and save a tested default model, or choose ChatGPT for your chat. Search can wait until later.</p>
     {#if saved?.profile.default && saved.probes[saved.profile.default]?.seconds}
       <p>{saved.profile.default} passed its test. Finish setup to start chat and background work.</p>
       <Button class="min-h-11" disabled={busy || dirty} onclick={() => run('jobs', async () => {
         await apiRequest('/owner/finish', 'POST');
         location.reload();
       })}>{busy ? 'Working…' : 'Finish setup'}</Button>
-    {:else if !saved?.profile.default && planChat && planChat === saved?.profile.choices.chat?.model}
+    {:else if isPlan(setupTarget)}
       <p>Finish setup sends a short test to your ChatGPT plan. Other work needs separate permission.</p>
       <Button class="min-h-11" disabled={busy || dirty} onclick={() => run('jobs', async () => {
         await apiRequest('/owner/finish', 'POST');
@@ -269,7 +427,7 @@
     <a href={routeHref('settings')}>Settings</a>
     <h1 class="page-h1">Models</h1>
   {/if}
-  <p>Choose which servers receive your requests and files. Jobs can include your profile, chat, memories, email and information remembered from mail.</p>
+  <p>Choose which providers receive your requests and files. Jobs can include your profile, chat, memories, email and information remembered from mail.</p>
   {#if !saved}
     {#if error === forbidden}
       <section><h2>Owner access needed</h2><p role="status">{error}</p>
@@ -287,27 +445,78 @@
         {#each saved.missing as missing}<p>{missing}</p>{/each}
       </section>
     {/if}
-    <fieldset disabled={busy}>
-      {#if saved.plan}
-        <section>
-          <ChatGPT plan={saved.plan} changed={plan => { if (saved) saved.plan = plan; }} selected={planChat}
-            choose={model => { draft.choices.chat.model = model; }} />
-        </section>
-      {/if}
+    <fieldset disabled={busy || planBusy}>
       <section>
-        <h2>Servers and models</h2>
-        {#if !saved.canStoreKeys}<p>To save a key here, mount the host credential file and set NOUS_MCP_CLIENT_KEY_FILE. Servers without keys work now.</p>{/if}
-        <div class="server">
-          <label class="check"><input type="checkbox" checked={saved.claude && draft.claude} disabled={!saved.claude}
-            onchange={(event) => { draft.claude = event.currentTarget.checked; }}/> Claude</label>
-          <p>{saved.claude ? 'Uses your existing Anthropic sign-in.' : 'Set Anthropic credentials on the server to use Claude.'}</p>
+        <div class="line">
+          <h2>Providers</h2>
+          <Button id="add-provider" class="min-h-11" aria-expanded={adding} onclick={toggleAdd}>{adding ? 'Close provider list' : 'Add a provider'}</Button>
         </div>
+        {#if !connected && (!saved.claude || draft.claude === null) && !draft.servers.length && !adding}
+          <p>Add a provider to choose models for chat and other jobs.</p>
+        {/if}
+        <div hidden={!adding} class="server">
+          {#if !saved.canStoreKeys}<p>To save a key here, mount the host credential file and set NOUS_MCP_CLIENT_KEY_FILE. Servers without keys work now.</p>{/if}
+          <div class="fields">
+            <label>Provider
+              <select id="new-provider" value={preset} onchange={(e) => {
+                 preset = e.currentTarget.value;
+                 newKey = '';
+                 if (preset === 'Claude' || preset === 'ChatGPT plan') return;
+                 name = preset === 'Other' ? '' : preset.toLowerCase().replace('google ', '');
+                 address = presets[preset];
+              }}>
+                {#if !saved.claude || draft.claude === null}<option>Claude</option>{/if}
+                {#if !connected && saved.plan}<option>ChatGPT plan</option>{/if}
+                {#each Object.keys(presets) as label}<option>{label}</option>{/each}
+              </select>
+            </label>
+            {#if preset === 'Claude'}
+              {#if saved.claude}
+                <Button class="min-h-11" onclick={() => {draft.claude = true; opened.Claude = true; adding = false; preset = 'OpenAI';}}>Use existing sign-in</Button>
+              {:else}
+                <p>Set the Anthropic credentials on the server, restart Nous and reload this page to use Claude.</p>
+              {/if}
+            {:else if preset !== 'ChatGPT plan'}
+            <label>Short name<input bind:value={name}/></label>
+            <label>API address<input type="url" bind:value={address}/></label>
+            {#if saved.canStoreKeys}
+              <label>Key for the new server (optional)<input class="secret" type="text" autocomplete="off" spellcheck="false" bind:value={newKey}/></label>
+            {/if}
+            {/if}
+          </div>
+          {#if preset === 'ChatGPT plan' && !connected}
+            {@render chatDetails()}
+          {:else if preset !== 'Claude'}
+          <p>Use HTTPS or a private network address. For a home server, replace PRIVATE-IP with its address.</p>
+          <Button class="min-h-11" variant="outline" disabled={!name || !address || address.includes('PRIVATE-IP')} onclick={addServer}>Add server</Button>
+          {@render feedback("add")}
+          {/if}
+        </div>
+        {#if saved.claude && draft.claude !== null}
+          {@render row('Claude', 'Claude', 'Signed in', claude, draft.claude, value => draft.claude = value)}
+          <div hidden={!opened.Claude} id="details-Claude">
+            <p>Claude uses the existing Anthropic sign-in on this server. These are the configured Claude models. No test prompts have been sent.</p>
+            <p>{claude.join(', ')}</p>
+            {#if uses(claude).length}<p>Used by {uses(claude).join(', ')}.</p>{/if}
+            <p>Removing Claude here leaves the server credentials in place. You can add it again.</p>
+            <Button class="min-h-11" variant="outline" onclick={() => { draft.claude = null; document.getElementById('add-provider')?.focus(); }}>Remove Claude</Button>
+          </div>
+        {/if}
+        {#if connected}
+          {@render row('ChatGPT', 'ChatGPT plan', planStatus, planModels, draft.chatgpt, value => draft.chatgpt = value)}
+          <div hidden={!opened.ChatGPT} id="details-ChatGPT">
+            {#if uses(planModels).length}<p>Used by {uses(planModels).join(', ')}.</p>{/if}
+            {@render chatDetails()}
+          </div>
+        {/if}
         {#each draft.servers as server (server.name)}
           {@const original = saved.profile.servers.find(s => s.name === server.name)}
           {@const models = draft.models.filter(m => m.server === server.name)}
-          <div class="server" id={"server-" + server.name}>
-            <div class="line"><h3>{server.name}</h3>
-              <label class="check"><input type="checkbox" bind:checked={server.enabled}/> Enabled</label>
+          {@const home = saved.homeServers?.includes(server.name) && original?.address === server.address}
+          {@render row(server.name, server.name, saved.keys.includes(server.name) ? 'Key saved' : home ? 'At home, no key' : 'No key',
+            models.map(id), server.enabled, value => server.enabled = value)}
+          <div hidden={!opened[server.name]} id={'details-' + server.name}>
+            <div class="line">
               <Button class="min-h-11" variant="outline" onclick={() => removeServer(server.name)}>Remove server</Button>
             </div>
             <div class="fields">
@@ -365,54 +574,42 @@
             {/each}
           </div>
         {/each}
-        <div class="server">
-          <h3>Add a server</h3>
-          <div class="fields">
-            <label>Provider
-              <select id="new-provider" value={preset} onchange={(e) => {
-                 preset = e.currentTarget.value;
-                 name = preset === 'Other' ? '' : preset.toLowerCase().replace('google ', '');
-                 address = presets[preset];
-              }}>
-                {#each Object.keys(presets) as label}<option>{label}</option>{/each}
-              </select>
-            </label>
-            <label>Short name<input bind:value={name}/></label>
-            <label>API address<input type="url" bind:value={address}/></label>
-            {#if saved.canStoreKeys}
-              <label>Key for the new server (optional)<input class="secret" type="text" autocomplete="off" spellcheck="false" bind:value={newKey}/></label>
-            {/if}
-          </div>
-          <p>Use HTTPS or a private network address. For a home server, replace PRIVATE-IP with its address.</p>
-          <Button class="min-h-11" variant="outline" disabled={!name || !address || address.includes('PRIVATE-IP')} onclick={addServer}>Add server</Button>
-          {@render feedback("add")}
-        </div>
       </section>
       <section>
         <h2>Jobs</h2>
-        <p>Each group sets a model for its jobs. Open the list to choose a different model for one job. A task or frame can have its own choice.</p>
-        <p>For team members, name a server model explicitly. Automatic difficulty choices only rank Claude models.</p>
+        <p>Choose a model for one job, a group or all jobs that can use it. A task or frame can have its own choice.</p>
         <label>Default model
-          <select bind:value={draft.default}><option value="">Use existing settings</option>{@render removed(draft.default)}
-            {#each regular as target}<option>{target}</option>{/each}
+          <select bind:value={draft.default}>
+            {@render options(draft.default, 'Standard: ' + (saved.standard ?? 'Use existing settings'))}
           </select>
         </label>
+        {@render consent('default')}
         {#each groups as group}
-          {@const jobs = saved.jobs.filter(j => j.group === group)}
+          {@const members = routes.filter(r => r.job.group === group)}
+          {@const jobs = members.map(r => r.job)}
           {@const c = draft.choices[group]}
+          {@const own = jobs.filter(j => draft.choices[j.id].model || draft.choices[j.id].fallback)}
+          {@const skipped = members.filter(r => r.skipped.some(s => s.key === group))}
           <div class="group">
+            <h3>{group}</h3>
             <div class="fields">
-              <label>Model for {group.toLowerCase()}<select bind:value={c.model}>{@render removed(c.model)}
-                <option value="">Use defaults</option>{#each regular as target}<option>{target}</option>{/each}
+              <label>Model for {group.toLowerCase()}<select bind:value={c.model}>
+                {@render options(c.model, draft.default ? 'Default model: ' + title(draft.default) : usualModels(jobs))}
               </select></label>
-              <label>If a job fails<select bind:value={c.fallback}>{@render removed(c.fallback)}
-                <option value="">Use the default if available</option><option value="stop">Stop</option>
-                {#each regular.filter(t => t !== c.model) as target}<option>{target}</option>{/each}
+              <label>If a job fails<select aria-label={'Backup for ' + group} bind:value={c.fallback}>
+                {@render options(c.fallback, draft.default && !isPlan(draft.default) ? 'Default when available: ' + title(draft.default) : 'Use each job’s backup', undefined, c.model)}
               </select></label>
             </div>
+            {#each skipped as r}
+              {@const skip = r.skipped.find(s => s.key === group)}
+              <p>{r.job.label} {skip?.why}. {skip?.backup ? (r.second && r.second !== 'stop' ? 'Backup: ' + title(r.second) : 'No backup will run') : 'Model: ' + title(r.model)}.</p>
+            {/each}
+            {@render consent(group)}
             <details>
-              <summary>Choose by job ({jobs.length})</summary>
-              {#each jobs as job (job.id)}{@render editor(job)}{/each}
+              <summary><span>Choose by job ({jobs.length})</span>
+                {#if own.length}<span class="own">Own choice: {own.map(j => j.label).join(', ')}</span>{/if}
+              </summary>
+              {#each members as route (route.job.id)}{@render editor(route)}{/each}
             </details>
           </div>
         {/each}
@@ -453,11 +650,11 @@
     <div class="actions">
       <!-- In the sticky bar, or a failed save is out of sight from the top of the page. -->
       {#if error || !dirty}{@render feedback('jobs')}{/if}
-      {#if conflicts.length}<p class="warn">Choose replacements for {conflicts.map(j => j.label).join(', ')} before saving.</p>{/if}
+      {#if conflicts.length}<p class="warn">Choose replacements for {conflicts.join(', ')} before saving.</p>{/if}
       {#if dirty}
       <div class="line">
         <Button class="min-h-11" variant="outline" disabled={busy} onclick={() => { if (saved) show($state.snapshot(saved)); message = error = ''; }}>Discard changes</Button>
-        <Button class="min-h-11" disabled={busy} onclick={() => save()}>{busy ? 'Working…' : 'Save models'}</Button>
+        <Button class="min-h-11" disabled={busy || planBusy} onclick={() => save()}>{busy ? 'Working…' : 'Save models'}</Button>
       </div>
       {/if}
     </div>
@@ -466,15 +663,22 @@
 </div>
 
 <style>
+  [hidden] {display:none;}
   .models {display:grid; gap:1rem; grid-template-columns:minmax(0,1fr); max-width: 60rem; margin-inline:auto; overflow-wrap:anywhere;}
   section, .actions {padding:1.25rem; background:var(--surface); border:1px solid var(--border); border-radius:var(--card-radius); box-shadow:var(--card-shadow);}
   fieldset {border:none; padding:0; margin:0; min-width:0; display:grid; gap:1rem; grid-template-columns:minmax(0,1fr);}
   h2, h3, label, summary {font-weight:600; color:var(--text);}
   h2 {font-size:1.1rem;}
   p {margin:.35rem 0; font-size:.9rem; line-height:1.55; color:var(--muted);}
+  summary .own {display:inline-block; margin-inline-start:.75rem; color:var(--muted); font-size:.9rem; font-weight:400;}
   a, summary {cursor:pointer; text-decoration:underline; text-underline-offset:.25em;}
   summary {padding:.75rem 0; list-style:none;}
   details[open] summary {color:var(--accent-text);}
+  .line h2 {flex:1;}
+  .provider {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(0,.7fr) 4.5rem 5rem; gap:.75rem; align-items:center; padding:.65rem 0; border-top:1px solid var(--border);}
+  .provider span {font-size:.9rem; color:var(--muted); font-variant-numeric:tabular-nums;}
+  .grant {padding-block:.3rem;}
+  .grant p {margin-top:0;}
   .server, .group, .job {padding:.9rem 0; border-top:1px solid var(--border); margin-top:.85rem;}
   .group {padding-bottom:0; margin-top:.4rem;}
   .fields, .job {display:grid; gap:.75rem; grid-template-columns:repeat(2,minmax(0,1fr)); margin-block:.75rem;}
@@ -497,6 +701,11 @@
   .actions .line {justify-content:flex-end;}
   @media(max-width:650px) {
     section,.actions {padding:.875rem;}
+    .provider {grid-template-columns:minmax(0,1fr) auto auto; gap:.15rem .65rem;}
+    .provider span {grid-column:1;}
+    .provider label {grid-column:2; grid-row:1 / 4;}
+    .provider :global(button) {grid-column:3; grid-row:1 / 4;}
+    summary .own {display:block; margin:.35rem 0 0;}
     .fields,.job {grid-template-columns:minmax(0,1fr);}
     .job {gap:.6rem;}
     .line {gap:.5rem;}
