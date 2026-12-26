@@ -80,7 +80,7 @@ class Issuer:
     async def register(self, client=CLIENT, ref=None, claims=None, **kwargs):
         nonce = secrets.token_urlsafe(32)
         pending = await plan.command(dict(action="prepare", nonce=nonce, account=ref))
-        token = self.sign(nonce, aud=client, **(claims or {}))
+        token = self.sign(nonce, **{"aud": client, **(claims or {})})
         data = dict(action="import", client=client, ticket=pending["ticket"], record=record(id_token=token, **kwargs))
         return await plan.command(data)
 
@@ -98,6 +98,20 @@ async def manage(action, **extra):
     state = plan.summary()
     data = dict(action=action, account=state["active"], revision=state["revision"])
     return await plan.manage({**data, **extra})
+
+
+@pytest.mark.parametrize("claims", [{"aud": [CLIENT]}, {"aud": [CLIENT, "other"], "azp": CLIENT}, {"aud": CLIENT}])
+async def test_the_audience_may_be_a_list_as_openai_sends_it(issuer, claims):
+    assert (await issuer.register(claims=dict(claims, iat=int(time.time()) + 3)))["enabled"]
+
+
+@pytest.mark.parametrize(
+    "claims", [{"aud": ["other"]}, {"aud": []}, {"aud": [CLIENT, "other"]}, {"aud": [CLIENT, "other"], "azp": "other"}]
+)
+async def test_a_list_for_somebody_else_is_refused(issuer, claims):
+    with pytest.raises((ValueError, jwt.InvalidTokenError)):
+        await issuer.register(claims=claims)
+    assert not plan.summary()["accounts"]
 
 
 async def test_isolation_is_required(issuer, monkeypatch):

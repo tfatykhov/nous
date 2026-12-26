@@ -184,8 +184,12 @@ async def verify(token, issued, nonce):
             algorithms=["RS256"],
             audience=issued,
             issuer=ISSUER,
-            options={"require": ["exp", "sub", "nonce"], "strict_aud": True},
+            leeway=5,
+            options={"require": ["exp", "sub", "nonce", "aud"]},
         )
+    # OpenAI sends the audience as a list. One that also names others must have been issued to this client.
+    if claims["aud"] not in (issued, [issued]) and claims.get("azp") != issued:
+        raise jwt.InvalidAudienceError()
     if not claims["sub"] or not secrets.compare_digest(claims["nonce"], nonce):
         raise ValueError()
     return claims
@@ -442,5 +446,6 @@ async def manage(data):
 if __name__ == "__main__":
     try:
         print(json.dumps(asyncio.run(command(json.loads(sys.stdin.buffer.read(262144))))))
-    except (Exception, KeyboardInterrupt):
-        sys.exit("ChatGPT sign-in did not finish. Start again from Models.")
+    except (Exception, KeyboardInterrupt) as exc:
+        # Only the kind of error: its text could repeat a part of the answer.
+        sys.exit(f"ChatGPT sign-in did not finish ({type(exc).__name__}). Start again from Models.")
