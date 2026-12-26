@@ -185,7 +185,9 @@ async def _sse(address, key, data, scope):
     status = None
     reason = "Server unavailable"
     try:
-        async with compat.guarded_client(private, 8 * 1024 * 1024, origin=address, timeout=60) as client:
+        # A home server may need minutes to read a long conversation before its first word.
+        wait = httpx.Timeout(300 if private else 60, connect=10)
+        async with compat.guarded_client(private, 8 * 1024 * 1024, origin=address, timeout=wait) as client:
             headers = {"Authorization": "Bearer " + key} if key else {}
             req = client.build_request("POST", address + "/chat/completions", json=data, headers=headers)
             with compat.quiet_requests():

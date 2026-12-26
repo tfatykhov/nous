@@ -47,6 +47,19 @@ def mock_server(monkeypatch):
     return make
 
 
+@pytest.mark.parametrize(("address", "seconds"), [("http://10.1.2.3/v1", 300), ("https://models.example/v1", 60)])
+async def test_a_home_server_gets_time_to_read_a_long_conversation(monkeypatch, address, seconds):
+    waits = []
+
+    def client(*a, timeout, **kw):
+        waits.append(timeout)
+        return httpx.AsyncClient(transport=httpx.MockTransport(lambda req: sse(event({"content": "Hello"}, "stop"))))
+
+    monkeypatch.setattr(openai_compat, "guarded_client", client)
+    assert [c async for c in chat._sse(address, "", {}, None)]
+    assert waits[0].read == seconds and waits[0].connect == 10
+
+
 async def test_interleaved_stream_pairs_by_index_and_mints_ids(mock_server):
     def handle(req):
         data = json.loads(req.content)

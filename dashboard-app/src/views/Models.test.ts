@@ -144,6 +144,18 @@ describe('Editing models', () => {
     expect(screen.queryByText(/Text goes to/)).toBeNull();
   });
 
+  it('says that memory jobs and checks still read a chat that is kept at home', async () => {
+    const jobs = data.jobs.map((job: object) => ({ ...job, id: 'chat', label: 'Chat' }));
+    fetcher.mockResolvedValueOnce(Response.json({ ...data, jobs: jobs.slice(0, 1), profile: { ...data.profile, choices: {
+      chat: { model: 'desk/tiny', fallback: '', timeout: null, local_only: true }
+    } } }));
+    render(Models);
+    await fireEvent.click(await screen.findByText(/Choose by job/));
+    expect(screen.getByText(/covers the replies only/)).toBeTruthy();
+    await fireEvent.click(screen.getByLabelText(/Keep this job at home/));
+    expect(screen.queryByText(/covers the replies only/)).toBeNull();
+  });
+
   it('says why a save failed inside the sticky bar and keeps the edit', async () => {
     render(Models);
     const context = await screen.findByLabelText('Context in tokens') as HTMLInputElement;

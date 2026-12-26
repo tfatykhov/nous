@@ -214,6 +214,7 @@
         </label>
         <label class="check"><input type="checkbox" bind:checked={c.local_only}/> Keep this job at home even on failure</label>
         {#if c.local_only && !model}<p class="warn">Choose a home model to keep this job at home.</p>{/if}
+        {#if c.local_only && ['chat', 'subtask'].includes(job.id)}<p class="warn">This covers the replies only. Memory jobs and checks read the same text with their own models. Choose home models for them too to keep all of it at home.</p>{/if}
         {#if job.adjustable}
           <label>Time limit in seconds<input type="number" min="0.01" max="600" step="any" placeholder={String(job.limit)} bind:value={c.timeout}/></label>
         {/if}
