@@ -789,11 +789,11 @@ async def test_lru_eviction(mock_cognitive, mock_settings):
 
 
 def test_thinking_mode_defaults():
-    """Default settings: thinking off, budget=10000, effort=high."""
+    """Default settings: thinking off, budget=10000, effort=medium."""
     s = Settings(_env_file=None, ANTHROPIC_API_KEY="test-key")
     assert s.thinking_mode == "off"
     assert s.thinking_budget == 10000
-    assert s.effort == "high"
+    assert s.effort == "medium"
 
 
 def test_thinking_mode_literal_validation():
@@ -843,7 +843,7 @@ def test_payload_thinking_off(mock_cognitive, mock_settings):
     # mock_settings has thinking_mode="off" by default
     payload = r._build_api_payload("system", [{"role": "user", "content": "hi"}])
     assert "thinking" not in payload
-    assert "output_config" not in payload  # effort=high is default, omitted
+    assert "output_config" not in payload  # Sonnet 4.5 takes no effort
 
 
 def test_payload_thinking_adaptive():

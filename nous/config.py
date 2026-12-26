@@ -1551,7 +1551,7 @@ class Settings(BaseSettings):
     # agentic work on Opus 4.7/4.8. `extra` is not a real API value — it's a
     # human-facing alias for "extra high" that we normalize to `xhigh` below
     # so an operator's NOUS_EFFORT=extra loads instead of crashing startup.
-    effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
 
     # Context window override (0 = auto-detect from model name)
     context_window: int = Field(default=0, validation_alias="NOUS_CONTEXT_WINDOW")

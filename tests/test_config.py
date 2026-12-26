@@ -53,10 +53,10 @@ class TestEffortValidation:
         with pytest.raises(ValidationError):
             Settings(_env_file=None)
 
-    def test_default_is_high(self, monkeypatch):
+    def test_default_is_medium(self, monkeypatch):
         monkeypatch.delenv("NOUS_EFFORT", raising=False)
         s = Settings(_env_file=None)
-        assert s.effort == "high"
+        assert s.effort == "medium"
 
 
 class TestContextBudgetOverridesParsing:

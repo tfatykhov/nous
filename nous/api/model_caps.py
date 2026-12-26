@@ -76,6 +76,8 @@ def runner_effort(model: str, host: str) -> str | None:
     """Original runner behavior for jobs without a saved choice."""
     if is_legacy_haiku(model) or host == default_effort(model) == "high":
         return None
+    if re.search(r"claude-(?:sonnet-4-5|opus-4-1)", model):  # The API refuses effort on these.
+        return None
     return host
 
 
