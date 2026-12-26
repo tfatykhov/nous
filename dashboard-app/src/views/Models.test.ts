@@ -1,0 +1,78 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import Models from './Models.svelte';
+
+const gate = {
+  id: 'action_gate', label: 'Action safety check', group: 'Checks', model: 'desk/tiny', available: true,
+  limit: 5, adjustable: true, needsClaude: false, effect: 'If this check fails, the action goes ahead.',
+  counts: { timeouts: 2, failures: 2, fallbacks: 1 },
+};
+const home = { name: 'desk', address: 'http://192.168.1.4:8000/v1', enabled: true, free: true };
+const model = { server: 'desk', name: 'tiny', context: 4096, output: 512, enabled: true, input_price: null, output_price: null };
+const data = {
+  revision: 7, keys: ['desk'], canStoreKeys: true, textOnly: true, ignored: true, claude: true,
+  claudeModels: ['claude-example'], jobs: [gate], missing: ['Schedule 123 needs old/small'], events: [],
+  probes: { 'desk/tiny': { seconds: 9, tools: true, schema: null } },
+  profile: { servers: [home], models: [model], claude: true, default: '', choices: {} },
+};
+const fetcher = vi.fn();
+beforeEach(() => {
+  fetcher.mockReset().mockImplementation(async () => Response.json(data));
+  vi.stubGlobal('fetch', fetcher);
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe('Model settings', () => {
+  it('keeps owner data behind the login page and offers no failed write', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    render(Models);
+    await screen.findByText('Owner access needed');
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('explains missing credentials without disabling a home server', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ ...data, canStoreKeys: false, keys: [] }));
+    render(Models);
+    await screen.findByText(/mount the host credential file/);
+    expect(screen.queryByLabelText('Optional key')).toBeNull();
+    expect(screen.getByText(/Text search only/)).toBeTruthy();
+    expect(screen.getByText(/Schedule 123 needs/)).toBeTruthy();
+    expect(screen.getByText(/priority over/)).toBeTruthy();
+  });
+
+  it('shows slow checks and allows a second model only when there is time', async () => {
+    render(Models);
+    await fireEvent.click(await screen.findByText('Choose by job (1)'));
+    expect(screen.getByText(/usually time out/)).toBeTruthy();
+    expect(screen.getByText(/2 timeouts/)).toBeTruthy();
+    const options = screen.getByLabelText('If this fails') as HTMLSelectElement;
+    expect(options.options.length).toBe(2);
+    await fireEvent.input(screen.getByLabelText('Time limit in seconds'), { target: { value: '20' } });
+    expect(options.options.length).toBe(3);
+    await fireEvent.change(options, { target: { value: 'claude-example' } });
+    await fireEvent.input(screen.getByLabelText('Replace key'), { target: { value: 'invented' } });
+    await fireEvent.click(screen.getByText('Save models'));
+    await screen.findByText(/Saved. The next call/);
+    const sent = JSON.parse(fetcher.mock.calls[1][1].body);
+    expect(sent.revision).toBe(7);
+    expect(sent.keys).toEqual({ desk: 'invented' });
+    expect(sent.profile.choices.action_gate).toMatchObject({ timeout: 20, fallback: 'claude-example' });
+    expect((screen.getByLabelText('Replace key') as HTMLInputElement).value).toBe('');
+    expect(document.body.textContent).not.toContain('invented');
+  });
+
+  it('loads offered models and fills the server address without sending any pending key', async () => {
+    render(Models);
+    await screen.findByText('List models');
+    await fireEvent.change(screen.getByLabelText('Provider'), {target: {value:'Google Gemini'}});
+    expect((screen.getByLabelText('API address') as HTMLInputElement).value).toBe('https://generativelanguage.googleapis.com/v1beta/openai');
+    fetcher.mockResolvedValueOnce(Response.json({models: [{ ...model, name: 'other' }]}));
+    await fireEvent.click(screen.getByText('List models'));
+    await fireEvent.click(await screen.findByLabelText('other'));
+    expect(fetcher.mock.calls[1][0]).toBe('/settings/models/desk/discover');
+    expect(screen.getByRole('heading', {name: 'other'})).toBeTruthy();
+    await fireEvent.click(screen.getByText('Remove server'));
+    await waitFor(() => expect(screen.getByText(/Choose replacements for Action safety check/)).toBeTruthy());
+  });
+});

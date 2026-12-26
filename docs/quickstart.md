@@ -7,7 +7,7 @@ Deploy Nous from scratch. This guide covers Docker deployment (recommended), loc
 ## Prerequisites
 
 - **Docker** and **Docker Compose** (v2+)
-- **Anthropic API key** (or Max subscription OAT token)
+- Claude credentials for chat and tool use, or an OpenAI-compatible server for text jobs
 - **OpenAI API key** (optional, enables semantic search via embeddings)
 
 ---
@@ -21,13 +21,23 @@ git clone <repo-url> nous
 cd nous
 ```
 
-Create a `.env` file in the project root:
+Copy `.env.example` to `.env`. Choose one of the examples in the Models block before the first start.
+
+For a home server, leave keys blank and set these two lines. Replace the private address and model name with ones reachable from the Nous container. The example assumes a server already running on your network.
+
+```dotenv
+NOUS_MODEL_SERVER_URL=http://192.168.1.4:8000/v1
+NOUS_MODEL_SERVER_MODEL=tiny
+```
+
+For a cloud text provider use its HTTPS API base, model ID and `NOUS_MODEL_SERVER_KEY`. This server receives job text including private memories and potentially mail. For Claude, set `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`. Chat and work with tools still need Claude. Without an OpenAI embedding key, search uses text only.
+
+The server and default text model seed the database once. Subsequent choices under **Settings → Models** apply on the next call. Use the login proxy for owner access. The autonomy switch is independent. For key changes through the page, mount the [credential file](reference/environment-variables.md) and set `NOUS_MCP_CLIENT_KEY_FILE`. An environment key stays in the environment and works only at its original address.
+
+Other services are optional. Leave unused keys empty.
 
 ```bash
-# === REQUIRED ===
-ANTHROPIC_API_KEY=sk-ant-...          # Or use ANTHROPIC_AUTH_TOKEN instead
-
-# === RECOMMENDED ===
+# Optional services
 OPENAI_API_KEY=sk-...                 # Enables semantic search (embeddings)
 BRAVE_SEARCH_API_KEY=BSA...           # Enables web_search tool
 
@@ -196,7 +206,7 @@ These variables are **unprefixed** to share a single `.env` file with docker-com
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `ANTHROPIC_API_KEY` | `""` | **Required** | Anthropic API key for LLM inference. Used as `x-api-key` header. |
+| `ANTHROPIC_API_KEY` | `""` | For Claude | Anthropic API key for Claude inference. Used as `x-api-key` header. |
 | `OPENAI_API_KEY` | `""` | **Recommended** | OpenAI API key for embeddings (`text-embedding-3-small`). Without this, semantic search, deduplication, and vector similarity are disabled. Nous falls back to keyword-only search. |
 | `BRAVE_SEARCH_API_KEY` | `""` | **Recommended** | Brave Search API key. Enables the `web_search` agent tool. Without this, the tool is unavailable. |
 | `GITHUB_TOKEN` | `""` | Optional | GitHub personal access token. Used by knowledge extraction features. |
@@ -220,8 +230,8 @@ These variables are **unprefixed** to share a single `.env` file with docker-com
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `NOUS_MODEL` | `claude-sonnet-4-5-20250514` | Optional | Claude model for interactive chat. Any Anthropic model ID works. |
-| `NOUS_BACKGROUND_MODEL` | `claude-sonnet-4-5-20250514` | Optional | Model for background tasks (episode summarization, fact extraction, sleep reflection). Can use a cheaper model to reduce costs. |
+| `NOUS_MODEL` | `claude-sonnet-5-6` | Optional | Claude model for interactive chat. Any Anthropic model ID works. |
+| `NOUS_BACKGROUND_MODEL` | `claude-sonnet-5-6` | Optional | Model for background tasks (episode summarization, fact extraction, sleep reflection). Can use a cheaper model to reduce costs. |
 | `NOUS_MAX_TOKENS` | `4096` | Optional | Maximum output tokens per LLM response. |
 | `NOUS_MAX_TURNS` | `10` | Optional | Maximum tool-use loop iterations per conversation turn. Prevents runaway tool loops. |
 | `NOUS_API_BASE_URL` | `https://api.anthropic.com` | Optional | Anthropic API base URL. Change for proxies or custom endpoints. |

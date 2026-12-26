@@ -143,6 +143,9 @@
   {@const waiting = [...parentNotes(row, rows), restartNote(row)].filter(Boolean)}
   {@const described = `${waiting.length > 0 ? `set-p.${row.key} ` : ''}set-d.${row.key} set-f.${row.key}${appliesText(row) ? ` set-a.${row.key}` : ''}`}
   <li class="row indent-{indent}">
+    {#if row.models_page}
+      <a class="label" href="#/settings/models">{row.label} in Models</a>
+    {:else}
     <div class="what">
       {#if row.type === 'int' || row.type === 'float' || row.type === 'str'}
         <label class="label" for="set-i.{row.key}">{row.label}</label>
@@ -206,12 +209,14 @@
     {#if said}
       <p class="note" class:note-err={!said.ok} id="set-n.{row.key}" tabindex="-1" role={said.ok ? 'status' : 'alert'}>{said.text}</p>
     {/if}
+    {/if}
   </li>
 {/snippet}
 
 <div class="settings">
   {#if !commitments}
   <h1 class="page-h1">Settings</h1>
+  <a class="label" href="#/settings/models">Models</a>
   <header class="view-head">
     <p class="subtitle">{SUBTITLE}</p>
     <div class="head-right">

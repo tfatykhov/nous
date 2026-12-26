@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { currentRoute, initRouter } from '$lib/router';
+  import { currentRoute, currentSub, initRouter } from '$lib/router';
   import Nav from '$lib/ui/Nav.svelte';
   import CommandsBanner from '$lib/ui/CommandsBanner.svelte';
   import DagView from './views/DagView.svelte';
@@ -25,6 +25,7 @@
   import Limits from './views/Limits.svelte';
   import Integrations from './views/Integrations.svelte';
   import Settings from './views/Settings.svelte';
+  import Models from './views/Models.svelte';
   import About from './views/About.svelte';
   import { usePoll } from '$lib/poll';
   import { attentionPoll, attentionCounts } from '$lib/stores/attention';
@@ -221,6 +222,8 @@
     <Limits />
   {:else if $currentRoute === 'integrations'}
     <Integrations />
+  {:else if $currentRoute === 'settings' && $currentSub === 'models'}
+    <Models />
   {:else if $currentRoute === 'settings'}
     <Settings />
   {:else if $currentRoute === 'about'}

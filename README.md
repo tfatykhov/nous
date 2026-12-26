@@ -377,12 +377,14 @@ graph TB
 ```bash
 git clone https://github.com/tfatykhov/nous.git
 cd nous
-cp .env.example .env    # set ANTHROPIC_API_KEY; OPENAI_API_KEY enables embeddings
+cp .env.example .env    # choose a model in the Models block before starting
 docker compose up -d
 curl http://localhost:8000/health
 ```
 
-Then say hello:
+For text jobs you can set `NOUS_MODEL_SERVER_URL` and `NOUS_MODEL_SERVER_MODEL` in `.env` with an optional `NOUS_MODEL_SERVER_KEY`. The [Quickstart](docs/quickstart.md) includes a home-server example without paid keys. Open **Settings → Models** through your login proxy to change assignments. Without an embedding key, search uses text.
+
+Chat and work with tools still need Claude. With `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` set, try a chat request.
 
 ```bash
 curl -X POST http://localhost:8000/chat \

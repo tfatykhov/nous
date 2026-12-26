@@ -13,6 +13,7 @@ export type SettingType = 'bool' | 'int' | 'float' | 'str' | 'choice';
 export type SettingValue = boolean | number | string | null;
 
 export interface SettingRow {
+  models_page?: boolean;
   key: string;
   /** Its environment variable. */
   env: string;

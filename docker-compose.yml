@@ -75,7 +75,12 @@ services:
       # The agent's GitHub token: gh and git in the agent, and the built-in PR completion check
       # (python -m nous.dag.typed_checks), which needs it for a private repository.
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - NOUS_MODEL_SERVER_NAME=${NOUS_MODEL_SERVER_NAME:-home}
+      - NOUS_MODEL_SERVER_URL=${NOUS_MODEL_SERVER_URL:-}
+      - NOUS_MODEL_SERVER_MODEL=${NOUS_MODEL_SERVER_MODEL:-}
+      - NOUS_MODEL_SERVER_KEY=${NOUS_MODEL_SERVER_KEY:-}
+      - NOUS_ACTION_GATING_TIMEOUT_SECONDS=${NOUS_ACTION_GATING_TIMEOUT_SECONDS:-5}
       - ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - NOUS_AGENT_ID=${NOUS_AGENT_ID:-nous-default}
@@ -83,7 +88,7 @@ services:
       # Shown on the dashboard's About screen when set by whoever deploys (a commit hash, a build time).
       - NOUS_BUILD_COMMIT=${NOUS_BUILD_COMMIT:-}
       - NOUS_BUILD_TIME=${NOUS_BUILD_TIME:-}
-      - NOUS_MODEL=${NOUS_MODEL:-claude-sonnet-4-5-20250514}
+      - NOUS_MODEL=${NOUS_MODEL:-claude-sonnet-5-6}
       - NOUS_LOG_LEVEL=${NOUS_LOG_LEVEL:-info}
       - NOUS_MCP_ENABLED=${NOUS_MCP_ENABLED:-true}
       - NOUS_MAX_TURNS=${NOUS_MAX_TURNS:-10}
@@ -102,7 +107,7 @@ services:
       - NOUS_EXTRACTION_ENUMERATIVE_ENABLED=${NOUS_EXTRACTION_ENUMERATIVE_ENABLED:-false}
       - NOUS_ENUMERATIVE_MAX_FACTS_PER_EPISODE=${NOUS_ENUMERATIVE_MAX_FACTS_PER_EPISODE:-20}
       - NOUS_SLEEP_ENABLED=${NOUS_SLEEP_ENABLED:-true}
-      - NOUS_BACKGROUND_MODEL=${NOUS_BACKGROUND_MODEL:-claude-sonnet-4-5-20250514}
+      - NOUS_BACKGROUND_MODEL=${NOUS_BACKGROUND_MODEL:-claude-sonnet-5-6}
       - NOUS_SESSION_TIMEOUT=${NOUS_SESSION_TIMEOUT:-1800}
       - NOUS_SLEEP_TIMEOUT=${NOUS_SLEEP_TIMEOUT:-7200}
       - NOUS_SLEEP_CHECK_INTERVAL=${NOUS_SLEEP_CHECK_INTERVAL:-60}

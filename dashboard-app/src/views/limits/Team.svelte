@@ -534,7 +534,9 @@
           {@render changed(check)}
         </div>
       {/if}
-      {#if checkModel}
+      {#if checkModel?.models_page}
+        <a class="label" href="#/settings/models">{checkModel.label} in Models</a>
+      {:else if checkModel}
         <div class="part">
           <div class="add">
             <label class="label" for="team-check-model">{checkModel.label}</label>
@@ -609,7 +611,9 @@
       <p class="description" id="team-review-d">{review.description}</p>
       <p class="line">{review.applies}</p>
       {@render changed(review)}
-      {#if reviewModel}
+      {#if reviewModel?.models_page}
+        <a class="label" href="#/settings/models">{reviewModel.label} in Models</a>
+      {:else if reviewModel}
         <div class="part">
           <div class="add">
             <label class="label" for="team-review-model">{reviewModel.label}</label>
@@ -696,7 +700,9 @@
         {/if}
         {@render changed(modelsRow)}
       </div>
-      {#if fileModel}
+      {#if fileModel?.models_page}
+        <a class="label" href="#/settings/models">{fileModel.label} in Models</a>
+      {:else if fileModel}
         <div class="part">
           <div class="add">
             <label class="label" for="team-file-model">{fileModel.label}</label>

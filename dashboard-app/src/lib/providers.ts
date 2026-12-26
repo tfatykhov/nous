@@ -1,0 +1,41 @@
+import { apiRequest } from './api';
+
+export type Server = { name: string; address: string; enabled: boolean; free: boolean };
+export type Model = {
+  server: string; name: string; enabled: boolean; context: number | null; output: number | null;
+  input_price: number | null; output_price: number | null;
+};
+export type Choice = { model: string; fallback: string; timeout: number | null; local_only: boolean };
+export type Profile = { servers: Server[]; models: Model[]; claude: boolean; default: string; choices: Record<string, Choice> };
+export type Job = {
+  id: string; group: string; label: string; model: string; available: boolean; limit: number | null;
+  backup: string | null; adjustable: boolean; needsClaude: boolean; effect: string;
+  counts: { timeouts?: number; failures?: number; fallbacks?: number };
+};
+export type Probe = { seconds: number | null; tools: boolean | null; schema: boolean | null };
+export type Answer = {
+  revision: number; profile: Profile; jobs: Job[]; keys: string[]; canStoreKeys: boolean; claude: boolean;
+  probes: Record<string, Probe>; claudeModels: string[]; textOnly: boolean; ignored: boolean; missing: string[];
+  events: { at: string; purpose: string; model: string; fallback: string | null; reason: string }[];
+  browser: string; judge: string; embedding: string;
+};
+export const readModels = () => apiRequest<Answer>('/settings/models');
+export const saveModels = (revision: number, profile: Profile, keys: Record<string, string>, test?: string) =>
+  apiRequest<Answer>('/settings/models', 'PUT', { revision, profile, keys, test });
+export const discover = (name: string) =>
+  apiRequest<{ models: Model[] }>(`/settings/models/${encodeURIComponent(name)}/discover`, 'POST');
+export const presets: Record<string,string> = {
+  OpenAI: 'https://api.openai.com/v1',
+  OpenRouter: 'https://openrouter.ai/api/v1',
+  'Google Gemini': 'https://generativelanguage.googleapis.com/v1beta/openai',
+  Ollama: 'http://PRIVATE-IP:11434/v1',
+  vLLM: 'http://PRIVATE-IP:8000/v1',
+  Other: '',
+};
+export const id = (m: Model) => m.server + '/' + m.name;
+export const empty = (): Choice => ({ model: '', fallback: '', timeout: null, local_only: false });
+export const result = (v: boolean | null) => v == null ? 'Unknown' : v ? 'Yes' : 'No';
+export const seconds = (n: number) => n < .1 ? 'under 0.1 seconds' : `${Number(n.toFixed(1))} seconds`;
+export const price = (m: Model, free: boolean) => free ? 'Free at home' :
+  m.input_price == null || m.output_price == null ? 'Price unknown' :
+  `${m.input_price} dollars in, ${m.output_price} dollars out per million tokens`;
