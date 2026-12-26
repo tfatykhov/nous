@@ -52,9 +52,18 @@
   const destination = (model: string) => isPlan(model) ? 'OpenAI via your ChatGPT plan' : draft.servers.find(s => model.startsWith(s.name + '/'))?.address ?? (model === 'auto' ? 'Automatic choice' : 'Anthropic');
   const sourceName = (key: string) => key === 'default' ? 'Default model' : key === 'standard' ? 'Standard' : saved?.jobs.find(j => j.id === key)?.label ?? key;
 
-  function reason(job: Job, model: string) {
+  function staysHome(job: Job): boolean {
+    const own = draft.choices[job.id];
+    const group = draft.choices[job.group];
+    if (own.local_only || group.local_only) return true;
+    if (!job.inherits || own.model || (group.model && !reason(job, group.model, false))) return false;
+    const parent = saved?.jobs.find(j => j.id === job.inherits);
+    return !!parent && staysHome(parent);
+  }
+
+  function reason(job: Job, model: string, home = staysHome(job)) {
     if (isPlan(model) && job.planGroup === null) return 'cannot use ChatGPT';
-    if (draft.choices[job.id].local_only || draft.choices[job.group].local_only) {
+    if (home) {
       const server = model.split('/')[0];
       if (!saved?.homeServers?.includes(server) || draft.servers.find(s => s.name === server)?.address !==
           saved.profile.servers.find(s => s.name === server)?.address) return 'must stay at home';
@@ -96,12 +105,23 @@
       backup = '';
     }
     const explicit = !!backup;
-    if (!backup && model.includes('/') && !isPlan(model)) {
-      backup = [draft.default, draft.choices.Conversation?.model, saved?.standard]
-        .find(t => t && !isPlan(t) && !reason(job, t)) ?? '';
+    let noBackup = '';
+    if (!backup) {
+      if (job.explicitBackup) noBackup = 'Private checks need a backup chosen here or for the group.';
+      else if (isPlan(model)) noBackup = 'ChatGPT needs an explicit backup.';
+      else if (model.includes('/')) {
+        const candidates = [draft.default, draft.choices.Conversation?.model, saved?.standard];
+        backup = candidates.find(t => t && !isPlan(t) && !reason(job, t)) ?? '';
+        if (!backup && staysHome(job)) noBackup = 'This job must stay at home.';
+        else if (!backup && candidates.some(t => t && isPlan(t))) noBackup = 'ChatGPT never runs as an automatic backup.';
+      }
     }
-    if (backup === 'stop' || backup === model || !withinLimit(job, model, backup) || (!explicit && !enabled.includes(backup))) backup = '';
-    return {job, model, usual, source, skipped, backup, second: own.fallback || backup,
+    if (backup === 'stop') noBackup = 'The group stops on failure.';
+    else if (backup === model) noBackup = 'The backup is the same model.';
+    else if (backup && !withinLimit(job, model, backup)) noBackup = 'Both calls would exceed the time limit.';
+    else if (backup && !explicit && !enabled.includes(backup)) noBackup = 'The backup model is unavailable.';
+    if (noBackup) backup = '';
+    return {job, model, usual, source, skipped, backup, noBackup, second: own.fallback || backup,
       primaryKey: own.model ? job.id : source, backupKey: own.fallback ? job.id : explicit ? job.group : ''};
   }
   const routes = $derived(saved?.jobs.map(preview) ?? []);
@@ -113,14 +133,20 @@
   const conflicts = $derived(routes.filter(({job, model, second}) =>
     (job.available && model !== 'auto' && !enabled.includes(model)) ||
     (second && second !== 'stop' && !enabled.includes(second))).map(r => r.job.label));
+  function showJob(id: string) {
+    const menu = document.getElementById('job-' + id);
+    const group = menu?.closest('details');
+    if (group) group.open = true;
+    menu?.focus();
+  }
   function usualModels(jobs: Job[]) {
     const models = [...new Set(jobs.map(j => title(j.standard ?? j.model)))];
     return 'Standard: ' + models.join(', ');
   }
   const workers = $derived(routes.filter(r => r.job.id !== 'subtask' && r.job.sources?.includes('subtask')).map(r => r.job.label));
   function needs(key: string, group: string) {
-    return routes.filter(r => r.job.planGroup === group &&
-      ((r.primaryKey === key && isPlan(r.model)) || (r.backupKey === key && isPlan(r.second)))).map(r => r.job.label);
+    return routes.filter(r => (r.job.planGroups ?? [r.job.planGroup]).includes(group) &&
+      ((r.primaryKey === key && isPlan(r.model)) || (r.backupKey === key && isPlan(r.second)))).map(r => r.job);
   }
   function allow(group: string, where: string) {
     const revision = saved?.plan?.revision;
@@ -225,6 +251,10 @@
 
   async function list(server: string) {
     listed[server] = (await discover(server)).models;
+    for (const offered of listed[server]) {
+      const existing = draft.models.find(m => id(m) === id(offered));
+      if (existing && !existing.context && offered.context) existing.context = offered.context;
+    }
     filter[server] = '';
     message = listed[server].length ? 'Choose models and save your selection.' : 'No models listed. Enter a model name below.';
   }
@@ -262,7 +292,8 @@
     {#if provider.models.length}
       <optgroup label={provider.name}>
         {#each provider.models as target}
-          {@const why = job && reason(job, target)}
+          {@const why = job && reason(job, target, primary === undefined
+            ? draft.choices[job.id].local_only || draft.choices[job.group].local_only : staysHome(job))}
           {#if target !== primary && (!job || !primary || withinLimit(job, primary, target))}
             <option disabled={!!why} value={target}>{title(target)}{why ? ' (' + why + ')' : ''}</option>
           {/if}
@@ -282,7 +313,8 @@
             onchange={e => { e.currentTarget.checked = false; allow(group, 'permission-' + key); }}/>
             Let ChatGPT {action}
           </label>
-          <p>Needed for {jobs.join(', ')}. This immediately lets the account send this work to OpenAI and use plan limits or credits.</p>
+          <p>Needed for {jobs.map(j => j.label).join(', ')}. This immediately lets the account send this work to OpenAI and use plan limits or credits.</p>
+          {#if group === 'checks' && jobs.some(j => j.id === 'subtask')}<p>Companion actions use the worker model with Background checks permission.</p>{/if}
           {#if active.status !== 'ready'}<p>Open the ChatGPT plan provider to restore access first.</p>{/if}
         </div>
       {/if}
@@ -333,8 +365,8 @@
     <div>
       <h3>{job.label}</h3>
       {#if job.id === 'chat'}<p>Only your conversations use this choice.</p>{/if}
-      {#if job.id === 'team_lead'}<p>New team sessions and their follow-ups use this model. Existing sessions keep theirs.</p>{/if}
-      {#if job.id === 'subtask'}<p>Background jobs such as memory extraction and follow-ups use the worker model when they have no more specific choice.</p>
+      {#if job.id === 'team_lead'}<p>New team sessions use this model. Running sessions keep their model.</p>{/if}
+      {#if job.id === 'subtask'}<p>Background jobs such as memory extraction and follow-ups use the worker model when they have no more specific choice. Automatic selection by difficulty chooses among Claude models only.</p>
         {#if workers.length}<details><summary>Which jobs follow workers?</summary><p>{workers.join(', ')}.</p></details>{/if}
       {/if}
       <span>{title(current)}{!c.model ? ' from ' + sourceName(route.source) : ''}{resting ? ' (paused)' : ''}</span>
@@ -372,7 +404,7 @@
     <div class="fields">
       <label>
         Model
-        <select aria-label={'Model for ' + job.label} bind:value={c.model}>
+        <select id={'job-' + job.id} aria-label={'Model for ' + job.label} bind:value={c.model}>
           {@render options(c.model, sourceName(route.source) + ': ' + title(route.usual), job)}
         </select>
       </label>
@@ -381,11 +413,23 @@
           {@render options(c.fallback, route.backup ? 'Use ' + title(route.backup) : 'No backup available', job, current)}
         </select>
       </label>
+      {#if !c.fallback && route.noBackup}<p>No automatic backup. {route.noBackup}</p>{/if}
       {@render consent(job.id)}
+      {#if job.inherits && !c.local_only && !draft.choices[job.group].local_only && staysHome(job)}
+        <p>Kept at home by {sourceName(job.inherits)}.</p>
+      {/if}
       <label class="check"><input type="checkbox" bind:checked={c.local_only}/> Keep this job at home even on failure</label>
+      {#if c.local_only && job.id === 'chat'}
+        <p class="warn">This covers the replies only. Reflection, Compaction and Workflow summary can still send the conversation elsewhere. Choose a home model and turn on this switch for each job. Check memory jobs and checks too.</p>
+        <div class="line">
+          {#each routes.filter(r => ['reflection', 'compaction', 'dag_summary'].includes(r.job.id)) as other}
+            <Button variant="outline" class="min-h-11" onclick={() => showJob(other.job.id)}>Set {other.job.label}</Button>
+          {/each}
+        </div>
+      {/if}
       {#if detail}
         {#if c.local_only && !model}<p class="warn">Choose a home model to keep this job at home.</p>{/if}
-        {#if c.local_only && ['chat', 'subtask'].includes(job.id)}<p class="warn">This covers the replies only. Memory jobs and checks read the same text with their own models. Choose home models for them too to keep all of it at home.</p>{/if}
+        {#if c.local_only && job.id === 'subtask'}<p class="warn">This covers the replies only. Memory jobs and checks read the same text with their own models. Choose home models for them too to keep all of it at home.</p>{/if}
         {#if job.adjustable}
           <label>Time limit in seconds<input type="number" min="0.01" max="600" step="any" placeholder={String(job.limit)} bind:value={c.timeout}/></label>
         {/if}
@@ -578,6 +622,14 @@
       <section>
         <h2>Jobs</h2>
         <p>Choose a model for one job, a group or all jobs that can use it. A task or frame can have its own choice.</p>
+        <details>
+          <summary>How model settings apply</summary>
+          <p>Claude supports thinking controls and prompt cache settings. Known OpenAI and Gemini models use the closest supported effort at or below your choice. Only Claude takes a manual thinking budget. Some models always think.</p>
+          <p>Home servers and unrecognized models keep their reasoning defaults. If a model refuses effort, Nous tries once without it and remembers until restart.</p>
+          <p>ChatGPT plan accepts text and local tools only. Nous checks the answer limit locally as the reply arrives because the plan rejects a server limit. Other servers need attachment support for images and documents.</p>
+          <p>Tool loading, tool result limits, token budgets and job time limits apply across providers. Web searches use your search service and can leave home even when the model stays at home.</p>
+          <p>Nous shortens long conversations using the context size and compaction threshold. It skips ordinary status lines on calls that request thinking.</p>
+        </details>
         <label>Default model
           <select bind:value={draft.default}>
             {@render options(draft.default, 'Standard: ' + (saved.standard ?? 'Use existing settings'))}
@@ -597,7 +649,7 @@
                 {@render options(c.model, draft.default ? 'Default model: ' + title(draft.default) : usualModels(jobs))}
               </select></label>
               <label>If a job fails<select aria-label={'Backup for ' + group} bind:value={c.fallback}>
-                {@render options(c.fallback, draft.default && !isPlan(draft.default) ? 'Default when available: ' + title(draft.default) : 'Use each job’s backup', undefined, c.model)}
+                {@render options(c.fallback, 'Use each job’s backup', undefined, c.model)}
               </select></label>
             </div>
             {#each skipped as r}

@@ -154,7 +154,7 @@ export const SWITCH_WORDS = { on: 'On', off: 'Off' } as const;
 export const SAVES_AT_ONCE_TEXT =
   'The mode and each kind of call are saved when you choose them, and apply from the next model call (in On, from the next turn).';
 export const NO_DEFERRING_TEXT =
-  'On does nothing on this server: the model client in use cannot leave tools out (only the SDK client, NOUS_API_BACKEND=sdk, was tested), so every call is sent in full.';
+  'Claude needs the SDK client to load tools on demand. Other providers can still load tools as needed.';
 export const NUMBERS_TITLE = 'What it saved, or would have';
 /** Why calls in On were sent with every tool in full (the server's codes). */
 export const WHY_WORDS: Record<string, string> = {

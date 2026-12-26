@@ -157,18 +157,18 @@ describe('Limits and tools: tool loading', () => {
     expect(screen.getByText('On: 6 calls recorded, 5 sent with tools left out.')).toBeTruthy();
     expect(screen.getByText(/^They also carried 0\.4 tools loaded earlier in their turn on average, about 150 tokens/)).toBeTruthy();
     expect(screen.getByText('1 call sent with every tool in full: their turn began before On was chosen.')).toBeTruthy();
-    expect(screen.queryByText(/^On does nothing on this server/)).toBeNull(); // this server's client can
+    expect(screen.queryByText(/^Claude needs the SDK client/)).toBeNull(); // this server's client can
   });
 
   it('On on a server whose model client cannot leave tools out says so', async () => {
     current = answer({ mode: 'on', deferring_client: false });
     render(Limits);
-    expect(await screen.findByText(/^On does nothing on this server: the model client in use cannot leave tools out/)).toBeTruthy();
+    expect(await screen.findByText(/^Claude needs the SDK client/)).toBeTruthy();
     current = answer({ mode: 'watch', deferring_client: false });
     cleanup();
     render(Limits);
     await screen.findByRole('group', { name: 'Mode' });
-    expect(screen.queryByText(/^On does nothing on this server/)).toBeNull(); // only said in On
+    expect(screen.queryByText(/^Claude needs the SDK client/)).toBeNull(); // only said in On
   });
 
   it('a refused mode or kind change shows the server sentence and checks the saved choice again', async () => {

@@ -21,7 +21,7 @@ from typing import Any, Protocol
 from sqlalchemy import text
 
 from nous.observability.context_logger import ContextLogEntry
-from nous.observability.model_calls import MAIN_LOOP_PURPOSES, payload_preamble, system_sections
+from nous.observability.model_calls import MAIN_LOOP_PURPOSES, PURPOSES, payload_preamble, system_sections
 
 
 class ContextView(Protocol):
@@ -75,6 +75,7 @@ class TableContextLogEntry(ContextLogEntry):
     ``status`` (ok, error or cancelled), ``purpose`` (also in ``call_type``), ``attempts`` (HTTP attempts) and
     ``turn_id``. ``input_tokens_actual`` stays the uncached input."""
 
+    call_count: int = 1
     input_total_tokens: int | None = None
     status: str | None = None
     purpose: str | None = None
@@ -93,7 +94,8 @@ class TableContextLogEntry(ContextLogEntry):
 
 
 _COLUMNS = (
-    "id, started_at, purpose, model, session_id, turn_id, turn_number, frame_id, trace_id, status, stop_reason, "
+    "id, started_at, purpose, model, call_count, session_id, turn_id, turn_number, frame_id, trace_id, "
+    "status, stop_reason, "
     "CASE WHEN NOT usage_estimated THEN input_uncached END AS input_uncached, cache_read, cache_write, input_total, "
     "CASE WHEN NOT usage_estimated THEN output_tokens END AS output_tokens, duration_ms, attempts, section_tokens_est, "
     "total_tokens_est, context_window_size, utilization_pct, sections_present, tools_count, tool_names, "
@@ -152,6 +154,7 @@ def _entry(row: Any) -> TableContextLogEntry:
         cache_break_tokens_lost=row.cache_break_tokens_lost or 0,
         duration_ms=row.duration_ms,
         stop_reason=row.stop_reason,
+        call_count=row.call_count,
         input_total_tokens=None if all(p is None for p in parts) else row.input_total,
         status=row.status,
         purpose=row.purpose,
@@ -207,12 +210,12 @@ class TableContextView:
         self._ring = context_logger
 
     async def recent(
-        self, session_id: str | None, limit: int, exclude_purposes: frozenset[str]
+        self, session_id: str | None, limit: int, exclude_purposes: frozenset[str], *, all_jobs: bool = False
     ) -> list[TableContextLogEntry]:
         """The newest ``limit`` runner calls (of ``session_id``), the excluded purposes left out."""
         params: dict[str, Any] = {
             "agent_id": self._agent_id,
-            "purposes": [p for p in _MAIN_LOOP if p not in exclude_purposes],
+            "purposes": [p for p in (PURPOSES if all_jobs else _MAIN_LOOP) if p not in exclude_purposes],
             "limit": min(max(limit, 0), MAX_RECENT),
         }
         session = ""

@@ -9,14 +9,11 @@ have been left out, their estimated tokens, the estimated tokens of the list of 
 call read the tools from the prompt cache or wrote them, as a row of ``nous_system.tool_loading_watch`` keyed by the
 call's id, after the call's own ``model_call_log`` row.
 
-In ``on`` mode a turn of a switched-on kind opens a ``ToolWindow`` when every condition holds (``why_not``: the model
-client can defer, the call's model is in ``DEFERRING_MODELS``, something would be left out). Its requests send every
-tool the turn may use: the kept ones in full, the others with ``defer_loading``, and last Nous's own loader
-(``LOADER_NAME``, not a registered tool), whose description lists the deferred names. The loader answers with
-``tool_reference`` blocks, which the API expands into the tools' definitions. The array is fixed for the turn. A call
-of a deferred tool the model had not loaded is never run (``ToolWindow.answer``). The API refusing a request (a 400)
-or the window's own code failing sends the same tools in full for the rest of the turn. Every call of a switched-on
-kind records what it sent (``on_record``).
+In ``on`` mode a turn of a switched-on kind opens a ``ToolWindow`` when ``why_not`` allows it. Claude's tested
+SDK models use a fixed array with ``defer_loading`` and ``tool_reference`` results. For other providers the router
+renders the same window as a stable core and loader followed by the loaded definitions. In either case, the
+loader lists only names available to this turn. A tool not loaded when the request was sent never runs.
+Each call records its window state (``on_record``).
 
 A tool is kept in full when it is in the core set or pinned (``PINNED``): the harness's own per-turn tools, a tool a
 harness step forces, a tool the prompts tell the model to call by name, and ``commit``. A turn of internal authority,
@@ -39,6 +36,8 @@ from nous.api.execution_context import ExecutionContext
 from nous.api.tool_classes import MCP_TOOL_PREFIX
 from nous.autonomy.tool_guard import HARNESS_TOOLS
 from nous.brain.intentions import AUTHORITY_INTERNAL
+from nous.llm.capabilities import DEFERRING_MODELS as DEFERRING_MODELS
+from nous.llm.capabilities import native_loading, portable
 
 MODE_OFF = "off"
 MODE_WATCH = "watch"
@@ -168,13 +167,6 @@ LOADER_SCHEMA: Mapping[str, Any] = MappingProxyType(
     }
 )
 
-# On. The model ids a request may send deferred tools to. Each passed scripts/ops/tool_loading_smoke.py in production
-# through the SDK client (deferred definitions, the loader's references, adaptive thinking, streaming and the
-# aggregated stream): claude-sonnet-5-5 and claude-opus-5-5 the checks it holds, claude-fable-5-2, claude-opus-5-6 and
-# claude-sonnet-5-6 the whole script. An id is added here only after the smoke script passes on it.
-DEFERRING_MODELS: frozenset[str] = frozenset(
-    {"claude-fable-5-2", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6"}
-)
 # The loader's calls and not-loaded answers of a turn that are not counted as tool calls; each later one is.
 FREE_LOADS_PER_TURN = 8
 # The characters of a name the model sent that an answer repeats.
@@ -454,10 +446,9 @@ def why_not(
     """Why a call in On that sends ``tools`` to ``model`` cannot defer any, or None when it can: the model client
     cannot (only the SDK client was tested), the model is not in ``DEFERRING_MODELS``, a tool is already named like
     the loader (a request may not name two tools alike), or every tool is kept."""
-    if not deferring_client:
-        return WHY_CLIENT
-    if model not in DEFERRING_MODELS:
-        return WHY_MODEL
+    # Other providers receive ordinary definitions only, assembled by the router.
+    if not portable(model) and not native_loading(model, deferring_client):
+        return WHY_MODEL if deferring_client else WHY_CLIENT
     if any(tool.get("name") == LOADER_NAME for tool in tools or ()):
         return WHY_NAME
     kept = config.kept()
@@ -600,6 +591,16 @@ class ToolWindow:
         self.unloaded = frozenset() if self.broken else self.deferred - frozenset(self.loaded)
         self.loaded_at_request = len(self.loaded)
         return self.fallback if self.broken else self.tools
+
+    def portable_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep the core and loader prefix unchanged. Append only definitions this turn actually loaded."""
+        if self.broken or not tools:
+            return tools
+        deferred = {t["name"]: t for t in tools if _is_deferred(t)}
+        return [
+            *(t for t in tools if not _is_deferred(t)),
+            *(_definition(deferred[name]) for name in self.loaded if name in deferred),
+        ]
 
     def request_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The messages of the request about to be built: the turn's own, or after a fault a copy with words in place

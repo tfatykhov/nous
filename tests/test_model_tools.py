@@ -385,3 +385,150 @@ async def test_missing_token_counts_are_estimated_for_the_budget(db, mock_server
     row, = await _rows(db, api.directory.agent)
     assert row["usage_estimated"] and row["input_uncached"] == counts["input_tokens"]
     assert row["output_tokens"] == counts["output_tokens"]
+
+
+@pytest.mark.parametrize("from_claude", [True, False])
+async def test_midsession_backup_keeps_loaded_tools_in_both_directions(mock_server, from_claude):
+    from unittest.mock import AsyncMock
+
+    from nous.api.models import ApiResponse
+    from nous.api.tool_loading import ToolLoadingConfig, open_window
+
+    native = "claude-opus-5-5"
+    primary, backup = (native, FIRST) if from_claude else (FIRST, native)
+    calls = []
+
+    def provider(req):
+        body = json.loads(req.content)
+        calls.append(body)
+        if not from_claude:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}]})
+
+    api, _ = mock_server(provider)
+    api.directory.claude = True
+    api.directory.profile.choices["chat"] = Choice(model=primary, fallback=backup)
+    api.claude.supports_deferred_tools = True
+    api.claude.call = AsyncMock(
+        side_effect=RuntimeError("unavailable") if from_claude else None,
+        return_value=ApiResponse(content=[{"type": "text", "text": "done"}], stop_reason="end_turn", usage={}),
+    )
+    tools = [{"name": name, "input_schema": {"type": "object"}} for name in ("bash", "canvas", "paint")]
+    w = open_window(ToolLoadingConfig(mode="on"), "chat", tools)
+    w.request_tools()
+    loaded = w.answer("load_tools", {"names": ["paint"]})
+    messages = [
+        {"role": "assistant", "content": [{"type": "tool_use", "name": "load_tools", "id": "t", "input": {}}]},
+        {"role": "user", "content": [loaded.result("t")]},
+    ]
+    request = {**SAMPLE, "model": primary, "messages": messages, "tools": w.request_tools()}
+    original = json.dumps(request)
+    ctx = CallContext(purpose="chat", turn_model=TurnModel(), tool_window=w)
+    for _ in range(2):
+        await api.call(request, call_context=ctx)
+        assert ctx.turn_model.name == backup
+    assert json.dumps(request) == original
+    assert len(calls) == (2 if from_claude else 1)
+    for data in calls:
+        assert [t["function"]["name"] for t in data["tools"]] == ["bash", "load_tools", "paint"]
+        assert "tool_reference" not in str(data) and "Loaded: paint." in str(data)
+    for call in api.claude.call.call_args_list:
+        assert call.args[0]["messages"] == messages
+        assert call.args[0]["tools"] == request["tools"]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("code", ["exceed_context_size_error", "context_length_exceeded"])
+async def test_context_refusal_does_not_retry_or_echo_provider_text(mock_server, streaming, code, caplog):
+    sent = []
+
+    def provider(req):
+        sent.append(req)
+        error = {"type": code, "message": "invented-private", "n_ctx": 2048, "n_prompt_tokens": 4567}
+        return httpx.Response(400, json={"error": error})
+
+    api, ctx = mock_server(provider)
+    if streaming:
+        [event] = [ev async for ev in api.stream(PAYLOAD, call_context=ctx)]
+        assert event.failure == "context"
+        message = event.text
+    else:
+        with pytest.raises(openai_compat.ContextFull) as failure:
+            await api.call(PAYLOAD, call_context=ctx)
+        message = str(failure.value)
+    assert len(sent) == 1
+    assert "4,567" in message and "2,048" in message and "Limits and tools" in message
+    assert "invented-private" not in caplog.text + message
+    assert "Context limit exceeded" in caplog.text
+
+
+async def test_home_context_discovery_preserves_owner_entry(mock_server):
+    def models(req):
+        return httpx.Response(200, json={"data": [{"id": "tiny", "meta": {"n_ctx": 131072}}]})
+
+    api, _ = mock_server(models)
+    d = api.directory
+    assert (await d.discover("desk"))[0]["context"] == 131072
+    d.profile.model(FIRST).context = 8192
+    assert (await d.discover("desk"))[0]["context"] == 8192
+
+
+def test_backup_changed_after_a_native_turn_started(mock_server):
+    from nous.api.tool_loading import ToolLoadingConfig, open_window
+
+    api, _ = mock_server(lambda req: pytest.fail("unexpected request"))
+    api.directory.claude = True
+    api.claude.supports_deferred_tools = True
+    native = "claude-sonnet-5-6"
+    profile = api.directory.profile
+    profile.choices["chat"] = Choice(model=native, fallback="stop")
+    tools = [{"name": name, "input_schema": {"type": "object"}} for name in ("bash", "paint", "canvas")]
+    window = open_window(ToolLoadingConfig(mode="on"), "chat", tools)
+    ctx = CallContext(purpose="chat", tool_window=window)
+    sent = {**SAMPLE, "model": native, "tools": window.request_tools()}
+    [(first, _, _)] = api._turns(sent, ctx)
+    assert first is sent
+    loaded = window.answer("load_tools", {"names": ["paint"]})
+    sent["messages"] = [{"role": "user", "content": [loaded.result("t")]}]
+    sent["tools"] = window.request_tools()
+    for target in (FIRST, "claude-unverified"):
+        profile.choices["chat"] = Choice(model=native, fallback=target)
+        (_, _, _), (backup, _, _) = api._turns(sent, ctx)
+        assert [t["name"] for t in backup["tools"]] == ["bash", "load_tools", "paint"]
+        assert "defer_loading" not in str(backup) and "tool_reference" not in str(backup)
+        assert "tool_reference" in str(sent)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    "details,expected",
+    [
+        ({"cached_tokens": 0}, (12, 0, None)),
+        ({}, (12, None, None)),
+        ({"cached_tokens": 8}, (4, 8, None)),
+        ({"cached_tokens": 6, "cache_write_tokens": 4}, (2, 6, 4)),
+        ({"cache_write_tokens": 3}, (9, None, 3)),
+        ({"cached_tokens": 14, "cache_write_tokens": 2}, (0, 12, 0)),
+    ],
+)
+async def test_stream_split_usage_is_disjoint_and_preserves_coverage(db, mock_server, details, expected):
+    from test_model_call_recorder import _recorder, _rows
+
+    from nous.api.runner import billed_input
+    from nous.observability.model_calls import cache_state
+
+    def respond(req):
+        return sse(event({"content": "ok"}, "stop"), {"usage": USAGE}, {"usage": {"prompt_tokens_details": details}})
+
+    api, ctx = mock_server(respond)
+    writer, recorder = _recorder(db, api.directory.agent)
+    api.set_recorder(recorder)
+    counts = {}
+    async for part in api.stream(PAYLOAD, call_context=ctx):
+        counts.update(part.usage or {})
+    await writer.drain(5)
+    (row,) = await _rows(db, api.directory.agent)
+    assert (row["input_uncached"], row["cache_read"], row["cache_write"]) == expected
+    assert row["input_total"] == 12 and row["output_tokens"] == 7
+    assert billed_input(counts) == 12 - (expected[1] or 0)
+    assert cache_state(counts) == ("read" if expected[1] else "written" if expected[2] else None)

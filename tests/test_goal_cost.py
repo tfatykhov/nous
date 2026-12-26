@@ -148,3 +148,18 @@ async def test_an_ended_goal_gets_its_summary_until_it_settles(runner_env, tmp_p
         await s.commit()
     path.unlink()
     assert await cost.write_ended(w.db, w.env.settings) == 0  # past the window: never again
+
+
+async def test_missing_cache_counts_are_not_rendered_as_measured_zero(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    async with w.db.session() as s:
+        row = call(w, model="desk/tiny", session_id=f"intent-{w.root.id}")
+        row.cache_read = None
+        row.cache_write = 0
+        s.add(row)
+        await s.flush()
+        lines = await cost.goal_lines(s, w.agent, w.goal.id)
+        goal = await s.get(Goal, w.goal.id)
+    prices = {"desk/tiny": dict.fromkeys(cost.PRICE_KEYS, 1.0)}
+    summary = cost.render(goal, lines, prices, datetime.now(UTC))
+    assert "| coordinator, desk/tiny | 1 | 100 | 0 | Not reported | 50 | 0.00 |" in summary

@@ -831,3 +831,140 @@ async def test_switch_off_claude_keeps_compatible_tools_and_rejects_invalid_addr
             "/settings/models", headers={"X-Nous-Owner-Secret": USER_SECRET}, json={"profile": invalid, "revision": 1}
         )
     assert r.status_code == 400 and "private IP" in r.json()["error"]
+
+
+@pytest.mark.parametrize(
+    ("address", "name", "requested", "expected"),
+    [
+        ("https://api.openai.com/v1", "gpt-6.3-astra", "max", "xhigh"),
+        (None, "gpt-6.3-astra", "max", "max"),
+        (None, "gpt-6.3-astra", "xhigh", "xhigh"),
+        (None, "gpt-5.1", "xhigh", "high"),
+        (None, "zeta", "medium", None),
+        ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-neon", "medium", "medium"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-neon", "max", "xhigh"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-helium", "medium", "medium"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "xhigh", "high"),
+        ("http://192.168.1.4/v1", "gpt-5.5", "medium", None),
+        ("https://unrelated.example/v1", "gpt-5.5", "medium", None),
+        ("https://api.openai.com/v1", "other", "low", None),
+    ],
+)
+def test_known_effort_only(address, name, requested, expected):
+    payload = {**SAMPLE, "output_config": {"effort": requested}}
+    assert compat.effort(payload, {"model": name}, address) == expected
+
+
+def test_effort_when_off_or_default_high():
+    assert compat.effort({}, {"model": "gpt-5.5"}, None, "off") == "none"
+    assert compat.effort({}, {"model": "gpt-6.3-astra"}, None, "off") is None
+    assert compat.effort({"thinking": {"type": "adaptive"}}, {"model": "gpt-5.5"}, None) == "high"
+
+
+@pytest.mark.parametrize("purpose", ["chat", "episode_summarizer"])
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        {"error": {"param": "reasoning_effort", "message": USER_SECRET}},
+        [{"error": {"code": 400, "message": "Invalid reasoning_effort: max", "status": "INVALID_ARGUMENT"}}],  # Google
+        {"error": {"message": "Unsupported value"}},
+    ],
+)
+async def test_retry_effort_only_on_an_explicit_refusal_and_remember_per_model(fake, purpose, refusal):
+    sent = []
+
+    async def handler(req):
+        body = json.loads(req.content)
+        sent.append(body.get("reasoning_effort"))
+        if len(sent) == 1:
+            return httpx.Response(400, json=refusal)
+        return reply("done")
+
+    fake[1](handler)
+    d = Directory(settings(), None)
+    p = profile()
+    p.servers[1].address = "https://api.openai.com/v1"
+    p.models[1].name = "gpt-5.5"
+    p.models.append(Model(server="spare", name="gpt-5.4"))
+    p.choices[purpose] = Choice(fallback="stop")
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+    router = Router(d, None)
+    for model in ("gpt-5.5", "gpt-5.5", "gpt-5.4"):
+        await router.call({**SAMPLE, "model": "spare/" + model}, call_context=CallContext(purpose=purpose))
+    assert sent == ["high", None, None, "high"]
+
+
+@pytest.mark.parametrize(
+    "purpose", ["outside_judge", "promise_gate_classifier", "promise_repeat_check", "promise_backing_check"]
+)
+async def test_private_job_uses_owner_choice_and_no_implicit_backup(fake, purpose):
+    d = Directory(settings(outside_judge_model=SECOND, promise_gate_classifier_model=SECOND), None)
+    p = profile()
+    p.default = ""
+    d.publish(1, p, {}, {})
+    assert d.selected(purpose) == SECOND
+    p.choices[purpose] = Choice(model=FIRST)
+    d.publish(2, p, {}, {})
+    assert d.selected(purpose) == FIRST
+    assert d.fallback(purpose, FIRST) is None
+    p.choices["Checks"] = Choice(fallback=SECOND)
+    assert d.fallback(purpose, FIRST) == SECOND
+    p.choices[purpose].local_only = True
+    p.servers[1].address = "https://example.org/v1"
+    assert d.fallback(purpose, FIRST) is None
+    await call_background_llm_structured(
+        Router(d, None),
+        SECOND,
+        "pick",
+        "blue",
+        "select",
+        "pick one",
+        SCHEMA,
+        purpose=purpose,
+    )
+    assert [req.url.host for req in fake[0]] == ["192.168.1.4"]
+
+
+def test_job_model_accepts_plan_and_refuses_addresses():
+    assert settings(outside_judge_model="ChatGPT/zeta").outside_judge_model == "ChatGPT/zeta"
+    for value in ("https://example.org", "desk/", "desk/ two", "unknown", "claude-../bad model"):
+        with pytest.raises(ValueError):
+            settings(promise_gate_classifier_model=value)
+
+
+@pytest.mark.parametrize(
+    "usage,expected",
+    [
+        pytest.param(
+            {"prompt_tokens": 10936, "prompt_tokens_details": {"cached_tokens": 8860}},
+            {"input_tokens": 2076, "cache_read_input_tokens": 8860},
+            id="gemini",
+        ),
+        pytest.param({"prompt_tokens": 10909}, {"input_tokens": 10909}, id="gemini-absent"),
+        pytest.param(
+            {"prompt_tokens": 10895, "prompt_tokens_details": {"cached_tokens": 0}},
+            {"input_tokens": 10895, "cache_read_input_tokens": 0},
+            id="llama-cpp-zero",
+        ),
+        pytest.param(
+            {"prompt_tokens": 15000, "prompt_tokens_details": {"cached_tokens": 12000, "cache_write_tokens": 3000}},
+            {"input_tokens": 0, "cache_read_input_tokens": 12000, "cache_creation_input_tokens": 3000},
+            id="openai-compatible",
+        ),
+        pytest.param(
+            {"prompt_tokens": 20, "prompt_tokens_details": {"cached_tokens": False, "cache_write_tokens": -1}},
+            {"input_tokens": 20},
+            id="invalid-details",
+        ),
+    ],
+)
+def test_cache_measurements(usage, expected):
+    assert compat.usage_of({"usage": usage}) == expected
+
+
+def test_cached_count_without_input_is_preserved_with_a_budget_estimate():
+    usage = compat.usage_of({"usage": {"prompt_tokens_details": {"cached_tokens": 8}}})
+    assert usage == {"cache_read_input_tokens": 8}
+    compat.budget_usage(usage, "a" * 78, "b", None)
+    assert usage == {"cache_read_input_tokens": 8, "input_tokens": 12, "output_tokens": 1}

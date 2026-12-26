@@ -9,9 +9,16 @@ import uuid
 from contextlib import aclosing
 
 from nous.llm import chat, provider_log
+from nous.llm.capabilities import native_loading, portable
 from nous.llm.jobs import JOBS, LOOPS
-from nous.llm.openai_compat import OpenAICompatible, ProviderError, Unsupported
+from nous.llm.openai_compat import ContextFull, OpenAICompatible, ProviderError, Unsupported
 from nous.observability.model_calls import CallContext, current_fallback
+
+
+def _failure(exc):
+    if isinstance(exc, ContextFull):
+        return str(exc)
+    return "Timed out" if isinstance(exc, TimeoutError) else "Failed"
 
 
 def _charged(usage, prior):
@@ -78,6 +85,8 @@ class Router:
             raise ProviderError("This job needs an enabled Claude model")
 
     def _turns(self, payload, ctx):
+        from nous.api import tool_loading
+
         d = self.directory
         pinned = ctx.turn_model and ctx.turn_model.backup
         first = pinned or payload["model"]
@@ -112,7 +121,18 @@ class Router:
                     ctx.turn_model.backup = model
             if ctx.turn_model:
                 ctx.turn_model.name = model
-            yield sent, ctx, None if index else backup
+            current = ctx
+            # Keep the original references for a possible switch back to native Claude.
+            if portable(model) or (ctx.tool_window and not native_loading(model, self.supports_deferred_tools)):
+                sent = {**sent, "messages": tool_loading.references_outside(sent["messages"], None)}
+                if ctx.tool_window and sent.get("tools"):
+                    tools = ctx.tool_window.portable_tools(sent["tools"])
+                    sent["tools"] = tools
+                    if ctx.stats:
+                        names = [t["name"] for t in tools]
+                        stats = dataclasses.replace(ctx.stats, tools_count=len(tools), tool_names=names)
+                        current = dataclasses.replace(ctx, stats=stats)
+            yield sent, current, None if index else backup
 
     def stream(self, payload, *, call_context=None):
         ctx = call_context or current_fallback() or CallContext()
@@ -155,16 +175,17 @@ class Router:
                     ctx.job,
                     model,
                     next_model,
-                    "Timed out" if isinstance(exc, TimeoutError) else "Failed",
+                    _failure(exc),
                     current.group_id,
                 )
                 if not next_model:
                     from nous.llm.plan_session import PlanError
 
-                    if isinstance(exc, PlanError):
+                    if isinstance(exc, (PlanError, ContextFull)):
                         from nous.api.anthropic_client import StreamEvent
 
-                        yield StreamEvent(type="error", text=str(exc), failure="plan")
+                        failure = "context" if isinstance(exc, ContextFull) else "plan"
+                        yield StreamEvent(type="error", text=str(exc), failure=failure)
                         return
                     raise
 
@@ -194,7 +215,7 @@ class Router:
                     ctx.job,
                     model,
                     backup,
-                    "Timed out" if isinstance(exc, TimeoutError) else "Failed",
+                    _failure(exc),
                     current.group_id,
                 )
                 if not backup:
@@ -254,7 +275,7 @@ class Router:
                 d.note(job, model, None, "Unsupported request", ctx.group_id)
                 raise
             except Exception as exc:
-                reason = "Timed out" if isinstance(exc, TimeoutError) else "Failed"
+                reason = _failure(exc)
                 next_model = backup if not number and (has_room is None or has_room(1)) else None
                 d.note(job, model, next_model, reason, ctx.group_id)
                 if not next_model:

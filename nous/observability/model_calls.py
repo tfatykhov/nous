@@ -832,6 +832,10 @@ class ModelCallScope:
 
     def observe_usage(self, usage: dict[str,int]) -> None:
         """A provider may report billable tokens before a reply fails validation."""
+        # Compatible streams may deliver the inclusive total before cache details. Replace that
+        # earlier input snapshot when it is split, otherwise a max per field counts the cache twice.
+        if "input_tokens" in usage and any(k in usage for k in _INPUT_USAGE_KEYS[1:]):
+            self._usage.pop("input_tokens", None)
         self._merge_usage(usage, tuple(_USAGE_COLUMNS))
 
     def finish(self, response: Any) -> None:

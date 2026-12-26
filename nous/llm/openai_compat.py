@@ -8,6 +8,7 @@ import json
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import aclosing
 from urllib.parse import urlsplit
 
 import httpx
@@ -16,6 +17,7 @@ from referencing import Registry
 
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.llm import provider_log
+from nous.llm.capabilities import effort, split_input
 from nous.observability.model_calls import open_scope
 from nous.security.guarded_http import guarded_client, quiet_requests, url_problem
 
@@ -38,6 +40,56 @@ LEAST_OUTPUT = 2048
 
 class InputTooLong(ProviderError):
     """The embedding server explicitly refused the input length."""
+
+
+class ContextFull(ProviderError):
+    """Never include the provider's error text, which can contain the whole prompt."""
+
+    def __init__(self, size=None, limit=None):
+        super().__init__("Context limit exceeded")
+        self.size = size
+        self.limit = limit
+
+    def __str__(self):
+        size = f"about {self.size:,} tokens" if self.size else "too large"
+        limit = f"{self.limit:,} tokens" if self.limit else "not reported"
+        return (
+            f"The request is {size}. The model’s context limit is {limit}. "
+            "Choose a larger context in Models or enable tool loading in Limits and tools."
+        )
+
+
+def check_context(body):
+    if not isinstance(body, dict):
+        return
+    error = body.get("error", body)
+    if not isinstance(error, dict):
+        return
+    codes = ("context_length_exceeded", "exceed_context_size_error")
+    if error.get("type") in codes or error.get("code") in codes:
+
+        def count(key):
+            value = error.get(key)
+            return value if type(value) is int and 0 < value <= 100_000_000 else None
+
+        raise ContextFull(count("n_prompt_tokens"), count("n_ctx"))
+
+
+class EffortRefused(ProviderError):
+    """An explicit refusal before any output, safe to retry without effort."""
+
+
+def check_effort(body):
+    if not isinstance(body, dict):
+        return
+    error = body.get("error", body)
+    if not isinstance(error, dict):
+        return
+    message = str(error.get("message", "")).lower()
+    if error.get("param") in ("reasoning_effort", "reasoning.effort", "reasoning") or any(
+        field in message for field in ("reasoning_effort", "reasoning.effort")
+    ):
+        raise EffortRefused("Server refused reasoning effort")
 
 
 class CompletionLimitRequired(ProviderError):
@@ -84,11 +136,12 @@ def usage_of(result):
         for key, name in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
         if name in usage
     }
+    if not all(type(n) is int and n >= 0 for n in count.values()):
+        raise ProviderError("Invalid token counts")
     total = usage.get("total_tokens")
     if len(count) == 2 and type(total) is int:  # Gemini leaves its paid thinking out of completion_tokens
         count["output_tokens"] = max(count["output_tokens"], total - count["input_tokens"])
-    if not all(type(n) is int and n >= 0 for n in count.values()):
-        raise ProviderError("Invalid token counts")
+    split_input(count, usage.get("prompt_tokens_details"))
     return count
 
 
@@ -99,15 +152,29 @@ def budget_usage(usage, request, reply, scope):
     for field, value in (("input_tokens", request), ("output_tokens", reply)):
         if field not in usage:
             size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
-            usage[field] = max(1, (size + 3) // 4)
+            estimate = max(1, (size + 3) // 4)
+            if field == "input_tokens":
+                estimate -= usage.get("cache_read_input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)
+            usage[field] = max(0, estimate)
     if scope:
         scope.usage_estimated = True
         scope.observe_usage(usage)
 
 
 def check_limit(status, response, data, reason):
-    if status == 400 and data and "max_tokens" in data:
-        error = response.json().get("error", {})
+    if status in (400, 413, 422) and data:
+        try:
+            body = response.json()
+        except ValueError:
+            return
+        if isinstance(body, list) and body:  # Google wraps its error in a list.
+            body = body[0]
+        check_context(body)
+        if status in (400, 422) and "reasoning_effort" in data:
+            check_effort(body)
+        error = body.get("error") if isinstance(body, dict) else None
+        if status != 400 or "max_tokens" not in data or not isinstance(error, dict):
+            return
         message = error.get("message", "").lower().replace("'", "").replace('"', "")
         if (error.get("param") == "max_tokens" or "max_tokens" in message) and (
             "use max_completion_tokens instead" in message
@@ -156,7 +223,10 @@ async def request(address, key, path, data=None, scope=None):
                         ):
                             raise InputTooLong("The embedding input was too long", status=status)
                     check_limit(status, response, data, reason)
-    except (CompletionLimitRequired, InputTooLong):
+    except ContextFull:
+        reason = "Context limit exceeded"
+        raise
+    except (CompletionLimitRequired, InputTooLong, EffortRefused):
         raise
     except (httpx.TimeoutException, TimeoutError):
         reason = "Timed out"
@@ -278,12 +348,32 @@ class OpenAICompatible:
         self.recorder = recorder
         # Opaque provider state stays out of tool blocks, transcripts and call logs.
         self._google_signatures: OrderedDict[str, str] = OrderedDict()
+        self._refused_effort = set()
+
+    async def responses(self, payload, data, address, send):
+        key = (address, data["model"])
+        level = effort(payload, data, address, self.directory.settings.thinking_mode)
+        if level and key not in self._refused_effort:
+            data["reasoning_effort"] = level
+        started = False
+        try:
+            async with aclosing(send()) as events:
+                async for event in events:
+                    started = True
+                    yield event
+        except ProviderError as exc:
+            # A server may refuse effort in words we do not know: try once without it, before any output.
+            refused = isinstance(exc, EffortRefused) or str(exc) == "Server refused request"
+            if started or not refused or not data.pop("reasoning_effort", None):
+                raise
+            async with aclosing(send()) as events:
+                async for event in events:
+                    self._refused_effort.add(key)  # Only once it worked without effort.
+                    yield event
 
     async def call(self, payload, *, call_context=None):
         target = payload["model"]
         if target.startswith("ChatGPT/"):
-            from contextlib import aclosing
-
             from nous.llm import chat, plan_inference
 
             model = plan_inference.prepare(payload)
@@ -293,7 +383,10 @@ class OpenAICompatible:
                 open_scope(self.recorder, payload, call_context, "call") as scope,
                 provider_log.Call(scope, call_context, target) as log,
             ):
-                async with aclosing(plan_inference.chunks(self.directory, call_context, data, log)) as events:
+                def send_plan():
+                    return plan_inference.chunks(self.directory, call_context, data, log)
+
+                async with aclosing(self.responses(payload, data, None, send_plan)) as events:
                     async for chunk in events:
                         answer.add(chunk)
                 log.usage = answer.usage.copy()
@@ -309,15 +402,21 @@ class OpenAICompatible:
                     scope.finish(response)
                 return response
         server, model = self.directory.lookup(target)
-        # At the last moment before sending: a job may send twice, and the address may have changed in between.
-        if call_context and self.directory.stays_home(call_context.purpose) and not home(server.address):
-            raise ProviderError("The job must stay on the home network")
+        server, model = server.model_copy(), model.model_copy()
         data, tool = translate(payload, model.name, model.output)
         with (
             open_scope(self.recorder, payload, call_context, "call") as scope,
             provider_log.Call(scope, call_context, target) as log,
         ):
-            result = await complete(server.address, self.directory.key(server), data, log)
+            async def send():
+                if self.directory.lookup(target) != (server, model):
+                    raise ProviderError("Model settings changed")
+                if call_context and self.directory.stays_home(call_context.purpose) and not home(server.address):
+                    raise ProviderError("The job must stay on the home network")
+                yield await complete(server.address, self.directory.key(server), data, log)
+
+            async with aclosing(self.responses(payload, data, server.address, send)) as events:
+                result = await anext(events)
             response = parse(result, data, tool, log)
             response.usage = response.usage or {}
             budget_usage(response.usage, data, response.content, scope)

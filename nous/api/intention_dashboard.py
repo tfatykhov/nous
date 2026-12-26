@@ -308,7 +308,7 @@ _CONTEXT_LOG_ACTIVE_SQL = text(
 _CONTEXT_LOG_SUMS_SQL = text(
     "SELECT session_id, coalesce(sum(input_uncached), 0) AS input_uncached, "
     "coalesce(sum(output), 0) AS output, "
-    "coalesce(sum(cache_write), 0) AS cache_write, coalesce(sum(cache_read), 0) AS cache_read, count(*) AS calls "
+    "sum(cache_write) AS cache_write, sum(cache_read) AS cache_read, count(*) AS calls "
     "FROM ("
     "SELECT session_id, input_tokens_actual AS input_uncached, output_tokens AS output, "
     "cache_creation AS cache_write, cache_read "
@@ -360,7 +360,7 @@ async def _token_spend(session: AsyncSession, agent_id: str, *, since: datetime)
             cohort.add(rid)
     ids = sorted(cohort)
     parts = await continuation.root_token_parts(session, agent_id, ids)
-    sums: dict[UUID, dict[str, int]] = {}
+    sums: dict[UUID, dict[str, int | None]] = {}
     intents: dict[UUID, str] = {}
     if ids:
         logged = await session.execute(
@@ -371,8 +371,8 @@ async def _token_spend(session: AsyncSession, agent_id: str, *, since: datetime)
             sums[_root_of_session(row.session_id)] = {
                 "input_uncached": int(row.input_uncached),
                 "output": int(row.output),
-                "cache_write": int(row.cache_write),
-                "cache_read": int(row.cache_read),
+                "cache_write": int(row.cache_write) if row.cache_write is not None else None,
+                "cache_read": int(row.cache_read) if row.cache_read is not None else None,
                 "calls": int(row.calls),
             }
         intents = dict(
@@ -382,7 +382,7 @@ async def _token_spend(session: AsyncSession, agent_id: str, *, since: datetime)
                 )
             ).all()
         )
-    empty = {"input_uncached": 0, "output": 0, "cache_write": 0, "cache_read": 0, "calls": 0}
+    empty = {"input_uncached": 0, "output": 0, "cache_write": None, "cache_read": None, "calls": 0}
     rows = []
     for rid in ids:
         p, c = parts[rid], sums.get(rid, empty)
@@ -400,7 +400,10 @@ async def _token_spend(session: AsyncSession, agent_id: str, *, since: datetime)
     total_parts = continuation.TokenParts(
         *(sum(getattr(parts[i], f) for i in ids) for f in ("arrivals_in", "arrivals_out", "failed", "subtasks", "dags"))
     )
-    total_log = {k: sum(r["context_log"][k] for r in rows) for k in empty}
+    total_log = {}
+    for k, default in empty.items():
+        known = [r["context_log"][k] for r in rows if r["context_log"][k] is not None]
+        total_log[k] = sum(known) if known else default
     return {
         "basis": "lifetime_of_active_roots",
         "roots_counted": len(ids),

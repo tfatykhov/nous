@@ -15,7 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, PrivateAttr, field_validator, model_validator
+from pydantic import Field, PrivateAttr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from nous.worker_options import DEFAULT_SETS
@@ -1407,7 +1407,7 @@ class Settings(BaseSettings):
     # F118 outside judge (nous/judge/): a decision the agent resolved as success, partial or failure is judged later,
     # in a background queue, from its record and the tool calls that were run; the verdict is stored beside the
     # agent's own grade in nous_system.judge_verdicts and changes nothing else. off: nothing is built. An empty model
-    # is NOUS_BACKGROUND_MODEL; any other must be a Claude model. The limit counts each judge's model calls per
+    # is NOUS_BACKGROUND_MODEL; Models page choices override this default. The limit counts each judge's model calls per
     # UTC day (0: none).
     # With NOUS_OUTSIDE_JUDGE_SECOND=jev (and the mode shadow), a second judge, TypeSafe's Jev model, grades the same
     # decisions beside the built-in one, each writing its own rows under its own daily limit: the same record is also
@@ -2985,10 +2985,9 @@ class Settings(BaseSettings):
         default=900, ge=0, description="How long to wait after a new promise is due before following up."
     )
     promise_gate_classifier_enabled: bool = False  # stage 2 (nous/cognitive/promise_classifier.py), PR B1
-    # F111 PR B1: stage 2 classifies each gate row's one stored sentence (Anthropic only, through
-    # call_background_llm_structured). An empty value is the default model; a non-Claude model is refused at start.
+    # Stage 2 classifies one stored sentence. An explicit choice in Models takes precedence.
     promise_gate_classifier_model: str = Field(
-        default="claude-haiku-5-5", description="Claude model that judges promises and whether later work covers them."
+        default="claude-haiku-5-5", description="Model that judges promises and whether later work covers them."
     )
     promise_gate_classifier_timeout_seconds: int = Field(default=10, ge=1)  # asyncio.wait_for around each call
     promise_gate_classifier_max_concurrency: int = Field(default=2, ge=1)  # classifier calls in flight at once
@@ -4217,33 +4216,25 @@ class Settings(BaseSettings):
         must not stop the process, only the watcher."""
         return None if isinstance(v, str) and not v.strip() else v
 
-    @field_validator("promise_gate_classifier_model", mode="before")
+    @field_validator("promise_gate_classifier_model", "outside_judge_model", mode="before")
     @classmethod
-    def _validate_promise_gate_classifier_model(cls, v: object) -> object:
-        """F111: an empty value is the default model; anything that is not a Claude model is refused (stage 2 sends
-        the owner's redacted sentences to Anthropic only)."""
-        if isinstance(v, str) and not v.strip():
-            return "claude-haiku-5-5"
-        if not isinstance(v, str) or not v.strip().startswith("claude-"):
-            raise ValueError(f"promise_gate_classifier_model must be a Claude model (claude-...), got {v!r}")
-        return v.strip()
+    def _check_job_model(cls, v: object, info: ValidationInfo) -> str:
+        if isinstance(v, str):
+            name = v.strip()
+            if not name:
+                return "claude-haiku-5-5" if info.field_name == "promise_gate_classifier_model" else ""
+            # A configured model identifier only. The router checks availability and plan grants at use.
+            if len(name) <= 100 and re.fullmatch(
+                r"claude-[A-Za-z0-9._-]+|(?:ChatGPT|[a-z][a-z0-9_-]{0,30})/[a-zA-Z0-9_][a-zA-Z0-9._:/@+-]*", name
+            ):
+                return name
+        raise ValueError("Choose a Claude model or a server/model from Models.")
 
     @field_validator("outside_judge_mode", mode="before")
     @classmethod
     def _empty_outside_judge_mode(cls, v: object) -> object:
         """F118: an empty value is off. Any value other than off or shadow is refused at start."""
         return "off" if isinstance(v, str) and not v.strip() else v
-
-    @field_validator("outside_judge_model", mode="before")
-    @classmethod
-    def _validate_outside_judge_model(cls, v: object) -> object:
-        """F118: an empty value is the background model; anything that is not a Claude model is refused (the judge
-        sends its redacted record to Anthropic only)."""
-        if isinstance(v, str) and not v.strip():
-            return ""
-        if not isinstance(v, str) or not v.strip().startswith("claude-"):
-            raise ValueError(f"outside_judge_model must be a Claude model (claude-...) or empty, got {v!r}")
-        return v.strip()
 
     @field_validator("outside_judge_daily_calls", mode="before")
     @classmethod

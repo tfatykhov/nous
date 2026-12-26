@@ -15,6 +15,7 @@ from nous import worker_options
 from nous.llm import openai_compat as compat
 from nous.llm import plan_session, provider_log
 from nous.llm.jobs import (
+    EXPLICIT_BACKUP,
     GROUPS,
     INHERIT,
     JOBS,
@@ -27,6 +28,7 @@ from nous.llm.jobs import (
     Profile,
     Server,
     plan_group,
+    plan_groups,
     requirements,
 )
 from nous.security.credential_cipher import KeyFile, SecretUnavailable, aad_fields
@@ -151,15 +153,19 @@ class Directory:
             return self.defaults["chat"]
         return current
 
-    def incompatible(self, job, target, p, probes):
+    @staticmethod
+    def _unsupported(job, target, probes):
         if target.startswith("ChatGPT/") and not plan_group(job):
             return "use ChatGPT"
-        if self.stays_home(job, p) and not p.local(target):
-            return "stay at home"
         for feature in requirements(job):
             if probes.get(target, {}).get(feature) is False:
                 return {"tools": "call tools", "images": "read images", "schema": "use the required form"}[feature]
         return None
+
+    def incompatible(self, job, target, p, probes):
+        if self.stays_home(job, p, probes) and not p.local(target):
+            return "stay at home"
+        return self._unsupported(job, target, probes)
 
     def resolve(self, job, p, probes):
         for key in self.sources(job):
@@ -192,9 +198,18 @@ class Directory:
         for job, field in LIMITS.items():
             setattr(self.settings, field, self.limit(job) * (1000 if job == "critic" else 1))
 
-    def stays_home(self, job, profile=None):
+    def stays_home(self, job, profile=None, probes=None):
         p = profile or self.profile
-        return p.choice(job).local_only or p.choice(JOBS.get(job, "")).local_only
+        own, group = p.choice(job), p.choice(JOBS.get(job, ""))
+        if own.local_only or group.local_only:
+            return True
+        parent = INHERIT.get(job)
+        if not parent or own.model:
+            return False
+        # An eligible group model precedes the parent. If it is skipped, the parent still owns the route.
+        if group.model and not self._unsupported(job, group.model, self.probes if probes is None else probes):
+            return False
+        return self.stays_home(parent, p, probes)
 
     def lookup(self, target):
         model = self.profile.model(target)
@@ -290,7 +305,7 @@ class Directory:
         backup = c.fallback or group.fallback
         if backup and backup != "stop" and self.incompatible(job, backup, p, probes):
             backup = ""
-        if not backup and "/" in target and not target.startswith("ChatGPT/"):
+        if not backup and job not in EXPLICIT_BACKUP and "/" in target and not target.startswith("ChatGPT/"):
             # The plan is never an implicit backup, even when it is the page default.
             for candidate in (p.default, p.choice("Conversation").model, self.defaults["chat"]):
                 if not candidate or candidate.startswith("ChatGPT/") or self.incompatible(job, candidate, p, probes):
@@ -360,7 +375,7 @@ class Directory:
                 and c.model not in self.settings.worker_models
             ):
                 raise Conflict("Choose a model on the permitted worker list for goal review.")
-            if self.stays_home(job, p) and not p.local(target):
+            if self.stays_home(job, p, probes) and not p.local(target):
                 raise Conflict("Choose a home model for " + label + ".")
             second = self.fallback(job, target, p, probes)
             if c.fallback and c.fallback != "stop" and not second:
@@ -506,9 +521,12 @@ class Directory:
                     standard=self.standard(job, p),
                     sources=list(self.sources(job)),
                     planGroup=plan_group(job),
+                    planGroups=plan_groups(job),
+                    inherits=INHERIT.get(job),
                     requires=requirements(job),
                     available=(target == "auto" and self.claude and p.claude) or p.available(target, self.claude),
                     backup=self.fallback(job, target),
+                    explicitBackup=job in EXPLICIT_BACKUP,
                     limit=limit,
                     adjustable=job in LIMITS,
                     seconds=seconds,
@@ -585,13 +603,17 @@ class Directory:
         for row in result.get("data", [])[:2000]:
             if not isinstance(row, dict) or not isinstance(row.get("id"), str):
                 continue
+            meta = row.get("meta")
+            context = row.get("context_length") or row.get("max_model_len")
+            if not context and isinstance(meta, dict):
+                context = meta.get("n_ctx")
             price = row.get("pricing") or {}
             top = row.get("top_provider") or {}
             try:
                 model = Model(
                     server=name,
                     name=row["id"].removeprefix("models/"),
-                    context=amount(row.get("context_length") or row.get("max_model_len")),
+                    context=amount(context),
                     output=amount(row.get("max_output_tokens") or top.get("max_completion_tokens")),
                     input_price=amount(price.get("prompt"), 1e6),
                     output_price=amount(price.get("completion"), 1e6),
@@ -599,5 +621,8 @@ class Directory:
             except (AttributeError, ValueError):
                 continue
             if len(model.id) <= 100:
+                existing = self.profile.model(model.id)
+                if existing and existing.context:
+                    model.context = existing.context
                 out.append(model.model_dump())
         return out

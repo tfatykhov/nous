@@ -127,12 +127,26 @@ class Answer:
         self.ids = {}
         self.signatures = {}
         self.usage = {}
+        self._counts = {}
         self.reason = None
 
     def add(self, chunk):
         if "error" in chunk:
+            compat.check_context(chunk)
             raise ProviderError("Server error")
-        self.usage.update(compat.usage_of(chunk))
+        if raw := chunk.get("usage"):
+            # A streaming server can send the total and its breakdown in different events.
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                if key in raw:
+                    self._counts[key] = raw[key]
+            details = raw.get("prompt_tokens_details")
+            if isinstance(details, dict):
+                for field in ("cached_tokens", "cache_write_tokens"):
+                    if field in details:
+                        self._counts.setdefault("prompt_tokens_details", {})[field] = details[field]
+            counts = compat.usage_of({"usage": self._counts})
+            self.usage.clear()
+            self.usage.update(counts)
         if not chunk.get("choices"):
             return
         item = chunk["choices"][0]
@@ -172,8 +186,9 @@ class Answer:
             self.text.append(text)
             return text
 
-    def finish(self, data, key):
+    def finish(self, data, key, window=None):
         from nous.api.models import ApiResponse
+        from nous.api.tool_loading import LOADER_NAME
 
         try:
             text = "".join(self.text)
@@ -193,10 +208,23 @@ class Answer:
                     raise ValueError()
                 for index in range(len(self.calls)):
                     names, fragments = self.calls[index]
-                    name, args = "".join(names), json.loads("".join(fragments))
-                    if not isinstance(args, dict):
-                        raise ValueError()
-                    Draft202012Validator(offered[name], registry=Registry()).validate(args)
+                    name = "".join(names)
+                    if window and name in window.unloaded and not isinstance(choice, dict):
+                        # The turn's window refuses this call even if a parallel loader just loaded it.
+                        args = {}
+                    elif window and name == LOADER_NAME and name in offered:
+                        # A loader is answered by the window, never dispatched. Let it explain bad input.
+                        try:
+                            args = json.loads("".join(fragments))
+                        except ValueError:
+                            args = {}
+                        if not isinstance(args, dict):
+                            args = {}
+                    else:
+                        args = json.loads("".join(fragments))
+                        if not isinstance(args, dict):
+                            raise ValueError()
+                        Draft202012Validator(offered[name], registry=Registry()).validate(args)
                     blocks.append({"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": name, "input": args})
                     stop = "tool_use"
                 if not self.calls and "response_format" in data:
@@ -231,6 +259,7 @@ async def _sse(address, key, data, scope):
                     compat.check_limit(status, response, data, reason)
                     raise ProviderError(reason)
                 reason = "Stream interrupted"
+                first = True
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -240,10 +269,17 @@ async def _sse(address, key, data, scope):
                     chunk = json.loads(body)
                     if not isinstance(chunk, dict) or key and key in json.dumps(chunk, ensure_ascii=False):
                         raise ProviderError("Invalid stream")
+                    if first and "error" in chunk and "reasoning_effort" in data:
+                        compat.check_context(chunk)
+                        compat.check_effort(chunk)
+                    first = False
                     yield chunk
                 reason = None
             finally:
                 await response.aclose()
+    except compat.ContextFull:
+        reason = "Context limit exceeded"
+        raise
     except ProviderError:
         raise
     except (httpx.TimeoutException, TimeoutError):
@@ -290,7 +326,7 @@ def _end(response):
     from nous.api.anthropic_client import StreamEvent
 
     usage = response.usage or {}
-    yield StreamEvent(type="message_start", usage={k: v for k, v in usage.items() if k == "input_tokens"})
+    yield StreamEvent(type="message_start", usage={k: v for k, v in usage.items() if k != "output_tokens"})
     for index, block in enumerate(response.content):
         if block["type"] == "tool_use":
             yield StreamEvent(type="tool_start", tool_name=block["name"], tool_id=block["id"], block_index=index)
@@ -333,7 +369,7 @@ def fit(data, window, required):
             kept.add(name)
             room -= cost
     if room < 32 or tools and not kept:
-        raise ProviderError("The conversation and required tools exceed this model’s context")
+        raise compat.ContextFull(size + sum(tokens(tool) for tool in tools), window)
     data["max_tokens"] = min(room, data.get("max_tokens", 2048))
     if len(kept) < len(tools):
         data["tools"] = [t for t in tools if t["function"]["name"] in kept]
@@ -381,7 +417,10 @@ async def _run(client, payload, ctx, kind, scope):
             signatures = client._google_signatures
             _google_history(data["messages"], signatures)
     if model.context or d.settings.context_window:
-        notice = fit(data, d.settings._get_context_window(target), ctx.required_tools)
+        required = ctx.required_tools
+        if ctx.tool_window and not ctx.tool_window.broken:
+            required = required | ctx.tool_window.in_full | set(ctx.tool_window.loaded)
+        notice = fit(data, d.settings._get_context_window(target), required)
         if notice:
             d.note(ctx.job, target, None, notice, ctx.group_id)
     answer = Answer()
@@ -389,7 +428,12 @@ async def _run(client, payload, ctx, kind, scope):
     with provider_log.Call(scope, ctx, target) as log:
         log.usage = answer.usage
         try:
-            source = plan_inference.chunks(d, ctx, data, log) if plan else chunks(server.address, key, data, log, check)
+            def send():
+                if plan:
+                    return plan_inference.chunks(d, ctx, data, log)
+                return chunks(server.address, key, data, log, check)
+
+            source = client.responses(payload, data, None if plan else server.address, send)
             async with aclosing(source) as events:
                 async for chunk in events:
                     text = answer.add(chunk)
@@ -406,8 +450,11 @@ async def _run(client, payload, ctx, kind, scope):
                         yield StreamEvent(type="text_delta", text=text)
             log.usage = answer.usage.copy()
             compat.budget_usage(answer.usage, data, ["".join(answer.text), answer.calls], scope)
-            response = answer.finish(data, key)
+            response = answer.finish(data, key, ctx.tool_window)
         except ProviderError as exc:
+            if isinstance(exc, compat.ContextFull):
+                exc.size = exc.size or len(json.dumps(data, ensure_ascii=False)) // 4
+                exc.limit = exc.limit or model.context or d.settings.context_window
             exc.usage = answer.usage
             raise
         except TimeoutError:
