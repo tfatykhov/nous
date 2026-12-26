@@ -27,7 +27,7 @@
     if (first) { first = false; return; }
     void store.refresh();
   });
-  const fmt = (n: number) => n.toLocaleString('en-US');
+  const fmt = (n: number | null) => n == null ? 'Not reported' : n.toLocaleString('en-US');
   const when = (iso: string | null) => fmtUtc(iso);
   const pretty = (v: unknown) => JSON.stringify(v);
 </script>
@@ -117,7 +117,7 @@
       <p class="small muted">
         Lifetime totals of the {m.token_spend.roots_counted} roots active in the window. The context-log column covers
         continuation turns only (subtask and DAG sessions have their own ids), so it is not the whole of the budget
-        column. The budget does not count cached tokens (issue 744), which is what this page is evidence for.
+        column. The budget excludes cache reads and counts cache writes.
       </p>
       <div class="scroll table-scroll">
         <table>

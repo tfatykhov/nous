@@ -90,9 +90,11 @@ SECTIONS_KEYS = frozenset({"sections", "sections_text", "total_tokens_est", "sec
 DIFF_KEYS = frozenset(
     {"a", "b", "token_delta", "sections_added", "sections_removed", "tools_added", "tools_removed", "messages_delta"}
 )
-CACHE_KEYS = frozenset({"summary", "break_components", "sessions", "timeline"})
+CACHE_KEYS = frozenset({"provider_names", "providers", "summary", "break_components", "sessions", "timeline"})
 CACHE_SUMMARY_KEYS = frozenset(
     {
+        "reported",
+        "reported_input",
         "total_calls",
         "total_input_tokens",
         "total_cache_read",
@@ -105,7 +107,17 @@ CACHE_SUMMARY_KEYS = frozenset(
 )
 TABLE_CACHE_SUMMARY_KEYS = frozenset({"error_calls", "input_total"})
 CACHE_SESSION_KEYS = frozenset(
-    {"session_id", "calls", "input_tokens", "cache_read", "cache_created", "hit_rate", "breaks"}
+    {
+        "session_id",
+        "calls",
+        "input_tokens",
+        "cache_read",
+        "cache_created",
+        "hit_rate",
+        "breaks",
+        "reported",
+        "reported_input",
+    }
 )
 CACHE_TIMELINE_KEYS = frozenset(
     {
@@ -572,6 +584,7 @@ async def test_quiet_purposes_stay_out_of_chat_lists(db, monkeypatch):
                 "chat-1"
             ]
             assert (await http.get("/dashboard/cache")).json()["summary"]["total_calls"] == 1
+            assert (await http.get("/dashboard/cache?jobs=all")).json()["summary"]["total_calls"] == 3
             for ctx, purpose in ((check, "background_check"), (triage, "heartbeat")):
                 one = (await http.get("/context/log", params={"session_id": ctx.session_id})).json()["entries"]
                 assert [(e["call_type"], e["purpose"]) for e in one] == [(purpose, purpose)]
@@ -606,6 +619,7 @@ async def test_background_helper_calls_never_appear_in_context_log_endpoint(db, 
                 "chat"
             ]
             assert (await http.get("/dashboard/cache")).json()["summary"]["total_calls"] == 1
+            assert (await http.get("/dashboard/cache?jobs=all")).json()["summary"]["total_calls"] == 3
             for call_id in hidden:
                 assert (await http.get(f"/context/log/{call_id}")).status_code == 404
                 assert (await http.get(f"/context/log/{call_id}/payload")).status_code == 404

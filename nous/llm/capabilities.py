@@ -16,6 +16,13 @@ def portable(model: str | None) -> bool:
     return "/" in (model or "")
 
 
+def provider_name(model: str) -> str:
+    if portable(model):
+        server = model.partition("/")[0]
+        return "ChatGPT plan" if server == "ChatGPT" else server
+    return "Claude" if model.startswith("claude-") else "Other"
+
+
 def native_loading(model: str | None, sdk: bool) -> bool:
     return sdk and model in DEFERRING_MODELS
 
@@ -77,3 +84,21 @@ def effort(payload, data, address, mode=None):
     if requested in levels:
         return requested
     return levels[-1] if requested in ("max", "xhigh") else None
+
+
+def split_input(counts, details):
+    """OpenAI-compatible totals include cache reads and writes. Return disjoint counts like Claude.
+
+    Omitted or invalid measurements stay absent. A malformed breakdown cannot enlarge the reported total.
+    """
+    if not isinstance(details, dict):
+        return
+    for field, key in (
+        ("cached_tokens", "cache_read_input_tokens"),
+        ("cache_write_tokens", "cache_creation_input_tokens"),
+    ):
+        value = details.get(field)
+        if type(value) is int and value >= 0:
+            counts[key] = min(value, counts.get("input_tokens", value))
+            if "input_tokens" in counts:
+                counts["input_tokens"] -= counts[key]

@@ -131,9 +131,13 @@ class Call:
             fields = [f"Model job={name(self.job)}", name(self.model), f"{ms / 1000:.3f}s"]
             if type(status) is int:
                 fields.append(f"http={status}")
-            for label, key in (("in", "input_tokens"), ("out", "output_tokens")):
+            for label, key in (("in", "input_tokens"), ("out", "output_tokens"), ("cached", "cache_read_input_tokens")):
                 count = self.usage.get(key)
                 if type(count) is int and count >= 0:
+                    if label == "in":
+                        count += self.usage.get("cache_read_input_tokens", 0) + self.usage.get(
+                            "cache_creation_input_tokens", 0
+                        )
                     fields.append(f"{label}={count}")
             write(" ".join([*fields, failure or "OK"]), failed=bool(failure))
 

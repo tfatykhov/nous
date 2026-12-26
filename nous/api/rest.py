@@ -2415,116 +2415,21 @@ def create_app(
         if view is None:
             return JSONResponse({"error": "Context logging not enabled"}, status_code=503)
 
-        # Heartbeat and background checks left out: the numbers describe the chat prompt's cache. The model-call
-        # table's view reads the database: a fault is a 503 in this endpoint's error shape (the ring cannot fail).
+        from nous.api.cache_dashboard import cache_report
+
+        all_jobs = request.query_params.get("jobs") == "all"
         try:
-            entries = await view.recent(None, 200, QUIET_PURPOSES)
+            if all_jobs and view.reads_table:
+                entries = await view.recent(None, 200, frozenset(), all_jobs=True)
+            else:
+                entries = await view.recent(None, 200, frozenset() if all_jobs else QUIET_PURPOSES)
         except Exception:
             logger.warning("dashboard_cache: the model-call log read failed", exc_info=True)
             return JSONResponse({"error": "Model-call log unavailable"}, status_code=503)
 
-        # Filter to entries that have actual token data (API has responded). F108: from the model-call table, failed
-        # calls count too (they have no tokens); the ring's entries have no status.
-        calls = [e for e in entries if e.input_tokens_actual is not None or getattr(e, "status", None) == "error"]
-
-        total_calls = len(calls)
-        # Anthropic API reports input_tokens as non-cached only.
-        # Total input = input_tokens + cache_creation + cache_read.
-        total_cache_read = sum(e.cache_read_tokens or 0 for e in calls)
-        total_cache_created = sum(e.cache_creation_tokens or 0 for e in calls)
-        total_input = (
-            sum(e.input_tokens_actual or 0 for e in calls)
-            + total_cache_read + total_cache_created
-        )
-        total_breaks = sum(1 for e in calls if e.cache_break)
-        total_break_tokens = sum(e.cache_break_tokens_lost for e in calls if e.cache_break)
-
-        # Per-session aggregation
-        sessions: dict[str, dict] = {}
-        for e in calls:
-            sid = e.session_id
-            if sid not in sessions:
-                sessions[sid] = {"calls": 0, "input": 0, "cache_read": 0, "cache_created": 0, "breaks": 0}
-            s = sessions[sid]
-            s["calls"] += 1
-            s["cache_read"] += e.cache_read_tokens or 0
-            s["cache_created"] += e.cache_creation_tokens or 0
-            # Total input = non-cached + cache_creation + cache_read
-            s["input"] += (
-                (e.input_tokens_actual or 0)
-                + (e.cache_read_tokens or 0)
-                + (e.cache_creation_tokens or 0)
-            )
-            if e.cache_break:
-                s["breaks"] += 1
-
-        # Break component distribution
-        component_counts: dict[str, int] = {}
-        for e in calls:
-            if e.cache_break:
-                for comp in e.cache_break_components:
-                    component_counts[comp] = component_counts.get(comp, 0) + 1
-
-        # Per-call timeline (newest first, last 50)
-        timeline = []
-        for e in calls[:50]:
-            cache_read = e.cache_read_tokens or 0
-            cache_created = e.cache_creation_tokens or 0
-            # Total input = non-cached + cache_creation + cache_read
-            input_tok = (e.input_tokens_actual or 0) + cache_read + cache_created
-            hit_rate = round(cache_read / input_tok * 100, 1) if input_tok > 0 else 0
-            timeline.append({
-                "timestamp": e.timestamp,
-                "session_id": e.session_id,
-                "turn": e.turn_number,
-                "model": e.model,
-                "input_tokens": input_tok,
-                "cache_read": cache_read,
-                "cache_created": cache_created,
-                "hit_rate": hit_rate,
-                "cache_break": e.cache_break,
-                "break_components": e.cache_break_components if e.cache_break else [],
-                # F108: from the model-call table, the row names its call (the dashboard links to it). A ring id
-                # names no call, so the ring's rows go without one.
-                **({"id": str(e.id)} if view.reads_table else {}),
-            })
-
-        # Session list sorted by calls descending
-        session_list = []
-        for sid, s in sessions.items():
-            hit_rate = round(s["cache_read"] / s["input"] * 100, 1) if s["input"] > 0 else 0
-            session_list.append({
-                "session_id": sid,
-                "calls": s["calls"],
-                "input_tokens": s["input"],
-                "cache_read": s["cache_read"],
-                "cache_created": s["cache_created"],
-                "hit_rate": hit_rate,
-                "breaks": s["breaks"],
-            })
-        session_list.sort(key=lambda x: x["calls"], reverse=True)
-
-        summary = {
-            "total_calls": total_calls,
-            "total_input_tokens": total_input,
-            "total_cache_read": total_cache_read,
-            "total_cache_created": total_cache_created,
-            "overall_hit_rate": round(total_cache_read / total_input * 100, 1) if total_input > 0 else 0,
-            "total_breaks": total_breaks,
-            "break_rate": round(total_breaks / total_calls * 100, 1) if total_calls > 0 else 0,
-            "tokens_lost_to_breaks": total_break_tokens,
-        }
-        if view.reads_table:
-            # F108: the failed calls among total_calls, and the table's own input total (its generated column).
-            summary["error_calls"] = sum(1 for e in calls if e.status == "error")
-            summary["input_total"] = sum(e.input_total_tokens or 0 for e in calls)
-
-        return JSONResponse({
-            "summary": summary,
-            "break_components": component_counts,
-            "sessions": session_list,
-            "timeline": timeline,
-        })
+        directory = getattr(settings, "_model_providers", None)
+        profile = directory.profile if directory else None
+        return JSONResponse(cache_report(entries, view.reads_table, profile, request.query_params.get("provider")))
 
     # --- F038: DAG Orchestration dashboard ---
 

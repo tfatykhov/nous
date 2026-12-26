@@ -562,3 +562,13 @@ async def test_inherit_network_policy_for_primary_and_fallback(app, job, parent)
     p.choices[job] = Choice()
     p.choices[JOBS[job]] = Choice(model=SECOND)
     assert d.selected(job) == SECOND and not d.stays_home(job)
+
+
+async def test_responses_cache_details_round_trip(app):
+    last = done("Hi")
+    last["response"]["usage"]["input_tokens_details"] = {"cached_tokens": 5, "cache_write_tokens": 3}
+    app.events = [last]
+    result = await app.call(PAYLOAD, call_context=CHAT)
+    assert result.usage == dict(
+        input_tokens=1, output_tokens=4, cache_read_input_tokens=5, cache_creation_input_tokens=3
+    )

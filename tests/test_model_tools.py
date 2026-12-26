@@ -497,3 +497,38 @@ def test_backup_changed_after_a_native_turn_started(mock_server):
         assert [t["name"] for t in backup["tools"]] == ["bash", "load_tools", "paint"]
         assert "defer_loading" not in str(backup) and "tool_reference" not in str(backup)
         assert "tool_reference" in str(sent)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    "details,expected",
+    [
+        ({"cached_tokens": 0}, (12, 0, None)),
+        ({}, (12, None, None)),
+        ({"cached_tokens": 8}, (4, 8, None)),
+        ({"cached_tokens": 6, "cache_write_tokens": 4}, (2, 6, 4)),
+        ({"cache_write_tokens": 3}, (9, None, 3)),
+        ({"cached_tokens": 14, "cache_write_tokens": 2}, (0, 12, 0)),
+    ],
+)
+async def test_stream_split_usage_is_disjoint_and_preserves_coverage(db, mock_server, details, expected):
+    from test_model_call_recorder import _recorder, _rows
+
+    from nous.api.runner import billed_input
+    from nous.observability.model_calls import cache_state
+
+    def respond(req):
+        return sse(event({"content": "ok"}, "stop"), {"usage": USAGE}, {"usage": {"prompt_tokens_details": details}})
+
+    api, ctx = mock_server(respond)
+    writer, recorder = _recorder(db, api.directory.agent)
+    api.set_recorder(recorder)
+    counts = {}
+    async for part in api.stream(PAYLOAD, call_context=ctx):
+        counts.update(part.usage or {})
+    await writer.drain(5)
+    (row,) = await _rows(db, api.directory.agent)
+    assert (row["input_uncached"], row["cache_read"], row["cache_write"]) == expected
+    assert row["input_total"] == 12 and row["output_tokens"] == 7
+    assert billed_input(counts) == 12 - (expected[1] or 0)
+    assert cache_state(counts) == ("read" if expected[1] else "written" if expected[2] else None)

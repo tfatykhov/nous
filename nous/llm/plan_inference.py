@@ -109,7 +109,11 @@ def completed(response, sent, limit):
         choices=[dict(message=message, finish_reason="tool_calls" if calls else "stop")],
         usage={
             name: usage[k]
-            for k, name in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
+            for k, name in (
+                ("input_tokens", "prompt_tokens"),
+                ("output_tokens", "completion_tokens"),
+                ("input_tokens_details", "prompt_tokens_details"),
+            )
             if k in usage
         },
     )

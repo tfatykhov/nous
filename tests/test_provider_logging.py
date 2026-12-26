@@ -226,3 +226,13 @@ async def test_probe_timeout_and_unexpected_answer_keep_unknown(client, lines):
     [(level, text)] = lines()
     assert level == "INFO" and "marker" not in text
     assert "tools=unknown (Timed out) form=unknown (Unexpected answer) images=unknown (Unexpected answer)" in text
+
+
+@pytest.mark.parametrize("read", [0, 7])
+async def test_cached_tokens_logged_separately_with_inclusive_input(client, lines, read):
+    api, install = client
+    body = reply().json()
+    body["usage"]["prompt_tokens_details"] = {"cached_tokens": read}
+    install(lambda req: httpx.Response(200, json=body))
+    await api.compat.call(SAMPLE, call_context=CTX)
+    assert f"in=11 out=6 cached={read} OK" in lines()[0][1]

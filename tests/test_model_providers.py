@@ -931,3 +931,40 @@ def test_job_model_accepts_plan_and_refuses_addresses():
     for value in ("https://example.org", "desk/", "desk/ two", "unknown", "claude-../bad model"):
         with pytest.raises(ValueError):
             settings(promise_gate_classifier_model=value)
+
+
+@pytest.mark.parametrize(
+    "usage,expected",
+    [
+        pytest.param(
+            {"prompt_tokens": 10936, "prompt_tokens_details": {"cached_tokens": 8860}},
+            {"input_tokens": 2076, "cache_read_input_tokens": 8860},
+            id="gemini",
+        ),
+        pytest.param({"prompt_tokens": 10909}, {"input_tokens": 10909}, id="gemini-absent"),
+        pytest.param(
+            {"prompt_tokens": 10895, "prompt_tokens_details": {"cached_tokens": 0}},
+            {"input_tokens": 10895, "cache_read_input_tokens": 0},
+            id="llama-cpp-zero",
+        ),
+        pytest.param(
+            {"prompt_tokens": 15000, "prompt_tokens_details": {"cached_tokens": 12000, "cache_write_tokens": 3000}},
+            {"input_tokens": 0, "cache_read_input_tokens": 12000, "cache_creation_input_tokens": 3000},
+            id="openai-compatible",
+        ),
+        pytest.param(
+            {"prompt_tokens": 20, "prompt_tokens_details": {"cached_tokens": False, "cache_write_tokens": -1}},
+            {"input_tokens": 20},
+            id="invalid-details",
+        ),
+    ],
+)
+def test_cache_measurements(usage, expected):
+    assert compat.usage_of({"usage": usage}) == expected
+
+
+def test_cached_count_without_input_is_preserved_with_a_budget_estimate():
+    usage = compat.usage_of({"usage": {"prompt_tokens_details": {"cached_tokens": 8}}})
+    assert usage == {"cache_read_input_tokens": 8}
+    compat.budget_usage(usage, "a" * 78, "b", None)
+    assert usage == {"cache_read_input_tokens": 8, "input_tokens": 12, "output_tokens": 1}

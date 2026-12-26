@@ -4,10 +4,12 @@
 // ── /dashboard/cache (F036.1) ──────────────────────────────────────────────
 export interface CacheSummary {
   total_calls: number;
+  reported?: number;
+  reported_input?: number | null;
   total_input_tokens: number;
-  total_cache_read: number;
-  total_cache_created: number;
-  overall_hit_rate: number;
+  total_cache_read: number | null;
+  total_cache_created: number | null;
+  overall_hit_rate: number | null;
   total_breaks: number;
   break_rate: number;
   tokens_lost_to_breaks: number;
@@ -16,10 +18,10 @@ export interface CacheSummary {
 export interface CacheSession {
   session_id: string | null;
   calls: number;
-  input_tokens: number;
-  cache_read: number;
-  cache_created: number;
-  hit_rate: number;
+  input_tokens: number | null;
+  cache_read: number | null;
+  cache_created: number | null;
+  hit_rate: number | null;
   breaks: number;
 }
 
@@ -30,15 +32,27 @@ export interface CacheTimelineEntry {
   session_id: string | null;
   turn: number | null;
   model: string;
-  input_tokens: number;
-  cache_read: number;
-  cache_created: number;
-  hit_rate: number;
+  input_tokens: number | null;
+  cache_read: number | null;
+  cache_created: number | null;
+  hit_rate: number | null;
   cache_break: boolean;
   break_components: string[];
 }
 
+export interface CacheRow {
+  name: string;
+  calls: number;
+  reported: number;
+  input_tokens: number | null;
+  cache_read: number | null;
+  hit_rate: number | null;
+  mean_ms?: number;
+}
+
 export interface CacheData {
+  providers?: (CacheRow & { models: CacheRow[] })[];
+  provider_names?: string[];
   summary: CacheSummary;
   /** Component name → break count. Convert to array for charting. */
   break_components: Record<string, number>;
@@ -1601,7 +1615,7 @@ export interface TokenColumns {
   arrivals_in: number; arrivals_out: number; failed_tokens: number; subtask_tokens: number; dag_tokens: number; total: number;
 }
 export interface ContextLogColumns {
-  input_uncached: number; output: number; cache_write: number; cache_read: number; calls: number;
+  input_uncached: number; output: number; cache_write: number | null; cache_read: number | null; calls: number;
 }
 export interface IntentionMetrics {
   arrivals_by_decision_outcome: { decision: string | null; outcome: string; gated: boolean; count: number }[];

@@ -90,9 +90,9 @@ def test_empty_logger_returns_zeroes() -> None:
     summary = data["summary"]
     assert summary["total_calls"] == 0
     assert summary["total_input_tokens"] == 0
-    assert summary["total_cache_read"] == 0
-    assert summary["total_cache_created"] == 0
-    assert summary["overall_hit_rate"] == 0
+    assert summary["total_cache_read"] is None
+    assert summary["total_cache_created"] is None
+    assert summary["overall_hit_rate"] is None
     assert summary["total_breaks"] == 0
     assert summary["break_rate"] == 0
     assert summary["tokens_lost_to_breaks"] == 0
@@ -230,3 +230,37 @@ def test_context_logger_none_returns_503() -> None:
     resp = client.get("/dashboard/cache")
     assert resp.status_code == 503
     assert "not enabled" in resp.json()["error"].lower()
+
+
+def test_coverage_filters_and_unknowns_share_one_sample():
+    entries = [
+        _make_entry(model="gemini/lime", input_tokens=20, cache_read=80, cache_created=None),
+        _make_entry(model="gemini/lime", input_tokens=500, cache_read=None, cache_created=None),
+        _make_entry(model="gemini/plum", input_tokens=100, cache_read=0, cache_created=0),
+        _make_entry(model="ChatGPT/sky", input_tokens=60, cache_read=None, cache_created=None),
+        _make_entry(
+            model="local/fern",
+            input_tokens=10,
+            cache_read=90,
+            cache_created=0,
+            cache_break=True,
+            break_components=["tools"],
+        ),
+    ]
+    entries[-1].call_type = "heartbeat"
+    client = _make_client(entries)
+    data = client.get("/dashboard/cache").json()
+    groups = {row["name"]: row for row in data["providers"]}
+    assert "local" not in groups
+    assert groups["ChatGPT plan"]["hit_rate"] is None and groups["ChatGPT plan"]["cache_read"] is None
+    gemini = groups["gemini"]
+    assert (gemini["reported"], gemini["calls"], gemini["input_tokens"], gemini["hit_rate"]) == (2, 3, 700, 40.0)
+    assert [row["hit_rate"] for row in gemini["models"]] == [80.0, 0.0]
+    assert data["summary"]["overall_hit_rate"] == 40 and data["sessions"][0]["hit_rate"] == 40
+    assert data["timeline"][1]["cache_read"] is None and data["timeline"][1]["hit_rate"] is None
+    filtered = client.get("/dashboard/cache?provider=local&jobs=all").json()
+    assert filtered["summary"]["total_calls"] == filtered["sessions"][0]["calls"] == 1
+    assert filtered["timeline"][0]["model"] == "local/fern"
+    assert filtered["summary"]["overall_hit_rate"] == 90 and filtered["break_components"] == {"tools": 1}
+    assert [row["name"] for row in filtered["providers"]] == ["local"]
+    assert "gemini" in filtered["provider_names"]

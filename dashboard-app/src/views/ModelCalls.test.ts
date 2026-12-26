@@ -103,6 +103,7 @@ describe('Model calls list', () => {
     await waitFor(() => expect(container.querySelector('a.row')).toBeTruthy());
     const t = container.querySelector('a.row')!.textContent!;
     expect(t).not.toContain('NaN');
+    expect(t).toContain('Not reported');
     expect(t).toContain('— in');
     expect(t).toContain('— out');
     expect(t).toMatch(/Problem: Failed \(HTTP 529\)/);

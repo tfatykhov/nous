@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, within, waitFor } from '@testing-library/svelte';
+import { render, screen, cleanup, within, waitFor, fireEvent } from '@testing-library/svelte';
 import ModelCalls from '../ModelCalls.svelte';
 import Cache from '../Cache.svelte';
 import { readFileSync } from 'node:fs';
@@ -57,7 +57,7 @@ describe('Model calls Cache tab', () => {
 
   it('renders the Cache content under the Model calls header, the Cache sub view current', async () => {
     render(ModelCalls);
-    for (const name of ['Token breakdown', 'Break components', 'Efficiency timeline', 'Sessions', 'Recent calls']) {
+    for (const name of ['Token breakdown', 'What changed in the prompt', 'Efficiency timeline', 'Sessions', 'Recent calls']) {
       expect(await screen.findByRole('heading', { level: 2, name })).toBeTruthy();
     }
     expect(screen.getByRole('heading', { level: 1, name: 'Model calls' })).toBeTruthy();
@@ -67,6 +67,34 @@ describe('Model calls Cache tab', () => {
     expect(within(nav).getByRole('link', { name: 'Cache' }).getAttribute('aria-current')).toBe('page');
     expect(within(nav).getByRole('link', { name: 'Calls' }).getAttribute('aria-current')).toBeNull();
     expect(screen.queryByText(/this view is being migrated/)).toBeNull();
+  });
+
+  it('expands provider models and refreshes the whole sample after either filter changes', async () => {
+    const local = { name: 'local', calls: 2, reported: 1, input_tokens: 450, cache_read: 0, hit_rate: 0, mean_ms: 420 };
+    const models = [{ ...local, name: 'local/fern', reported: 0, cache_read: null, hit_rate: null }];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url);
+      const filtered = url.includes('provider=local');
+      return Response.json({ ...CACHE, provider_names: ['local', 'Claude'], providers: [{...local, models}],
+        timeline: [timelineRow({ model: filtered ? 'local/fern' : 'claude-test', cache_read: null, hit_rate: null })] });
+    }));
+    render(ModelCalls);
+    const toggle = await screen.findByRole('button', {name: 'local'});
+    const table = screen.getByRole('table', {name: 'Cache use by provider and model'});
+    expect(within(table).getByText('0%')).toBeTruthy();
+    expect(within(table).getByText('1 of 2')).toBeTruthy();
+    expect(within(table).getByText('0.42 s per call at home')).toBeTruthy();
+    await fireEvent.click(toggle);
+    expect(within(table).getByText('local/fern')).toBeTruthy();
+    expect(within(table).getAllByText('Not reported')).toHaveLength(2);
+    await fireEvent.change(screen.getByLabelText('Jobs'), { target: {value: 'all'} });
+    await waitFor(() => expect(urls.at(-1)).toContain('jobs=all'));
+    await fireEvent.change(screen.getByLabelText('Provider'), { target: {value: 'local'} });
+    await waitFor(() => expect(urls.at(-1)).toContain('provider=local&jobs=all'));
+    await screen.findByRole('heading', {name:'Recent calls'});
+    expect(recentCalls().textContent).toContain('local/fern');
+    expect(recentCalls().textContent).toContain('Not reported');
+    expect(recentCalls().textContent).not.toContain('claude-test');
   });
 
   it('reads the cache endpoint only: the call list is not mounted', async () => {

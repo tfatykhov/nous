@@ -17,7 +17,7 @@ from referencing import Registry
 
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.llm import provider_log
-from nous.llm.capabilities import effort
+from nous.llm.capabilities import effort, split_input
 from nous.observability.model_calls import open_scope
 from nous.security.guarded_http import guarded_client, quiet_requests, url_problem
 
@@ -136,11 +136,12 @@ def usage_of(result):
         for key, name in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
         if name in usage
     }
+    if not all(type(n) is int and n >= 0 for n in count.values()):
+        raise ProviderError("Invalid token counts")
     total = usage.get("total_tokens")
     if len(count) == 2 and type(total) is int:  # Gemini leaves its paid thinking out of completion_tokens
         count["output_tokens"] = max(count["output_tokens"], total - count["input_tokens"])
-    if not all(type(n) is int and n >= 0 for n in count.values()):
-        raise ProviderError("Invalid token counts")
+    split_input(count, usage.get("prompt_tokens_details"))
     return count
 
 
@@ -151,7 +152,10 @@ def budget_usage(usage, request, reply, scope):
     for field, value in (("input_tokens", request), ("output_tokens", reply)):
         if field not in usage:
             size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
-            usage[field] = max(1, (size + 3) // 4)
+            estimate = max(1, (size + 3) // 4)
+            if field == "input_tokens":
+                estimate -= usage.get("cache_read_input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)
+            usage[field] = max(0, estimate)
     if scope:
         scope.usage_estimated = True
         scope.observe_usage(usage)

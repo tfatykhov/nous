@@ -127,13 +127,26 @@ class Answer:
         self.ids = {}
         self.signatures = {}
         self.usage = {}
+        self._counts = {}
         self.reason = None
 
     def add(self, chunk):
         if "error" in chunk:
             compat.check_context(chunk)
             raise ProviderError("Server error")
-        self.usage.update(compat.usage_of(chunk))
+        if raw := chunk.get("usage"):
+            # A streaming server can send the total and its breakdown in different events.
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                if key in raw:
+                    self._counts[key] = raw[key]
+            details = raw.get("prompt_tokens_details")
+            if isinstance(details, dict):
+                for field in ("cached_tokens", "cache_write_tokens"):
+                    if field in details:
+                        self._counts.setdefault("prompt_tokens_details", {})[field] = details[field]
+            counts = compat.usage_of({"usage": self._counts})
+            self.usage.clear()
+            self.usage.update(counts)
         if not chunk.get("choices"):
             return
         item = chunk["choices"][0]
@@ -313,7 +326,7 @@ def _end(response):
     from nous.api.anthropic_client import StreamEvent
 
     usage = response.usage or {}
-    yield StreamEvent(type="message_start", usage={k: v for k, v in usage.items() if k == "input_tokens"})
+    yield StreamEvent(type="message_start", usage={k: v for k, v in usage.items() if k != "output_tokens"})
     for index, block in enumerate(response.content):
         if block["type"] == "tool_use":
             yield StreamEvent(type="tool_start", tool_name=block["name"], tool_id=block["id"], block_index=index)

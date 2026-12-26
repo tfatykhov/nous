@@ -61,8 +61,8 @@ class Line:
     model: str
     calls: int
     uncached: int
-    cache_write: int
-    cache_read: int
+    cache_write: int | None
+    cache_read: int | None
     output: int
     missing_usage: bool = False
 
@@ -107,8 +107,8 @@ async def goal_lines(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> list
             model,
             total(ModelCallLog.call_count),
             total(ModelCallLog.input_uncached),
-            total(ModelCallLog.cache_write),
-            total(ModelCallLog.cache_read),
+            func.sum(ModelCallLog.cache_write),
+            func.sum(ModelCallLog.cache_read),
             total(ModelCallLog.output_tokens),
             func.count().filter(
                 ModelCallLog.model.contains("/"),
@@ -127,7 +127,10 @@ async def goal_lines(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> list
         )
         .group_by(role, model)
     )
-    return [Line(str(r), str(m), *(int(x) for x in rest[:-1]), bool(rest[-1])) for r, m, *rest in rows]
+    return [
+        Line(str(r), str(m), *(int(x) if x is not None else None for x in rest[:-1]), bool(rest[-1]))
+        for r, m, *rest in rows
+    ]
 
 
 def prices(settings: Any) -> dict[str, dict[str, float]]:
@@ -160,7 +163,7 @@ def dollars(line: Line, price: Mapping[str, float] | None) -> float | None:
     """The estimated dollars of ``line`` at ``price`` per million tokens; None with no price."""
     if price is None or (line.missing_usage and any(price.values())):
         return None
-    tokens = (line.uncached, line.cache_write, line.cache_read, line.output)
+    tokens = (line.uncached, line.cache_write or 0, line.cache_read or 0, line.output)
     return sum(n * price[k] for n, k in zip(tokens, PRICE_KEYS, strict=True)) / 1_000_000
 
 
@@ -178,8 +181,10 @@ def render(goal: Goal, lines: Sequence[Line], price_list: Mapping[str, Mapping[s
     )
 
     def row(label: str, group: Sequence[Line]) -> str:
-        sums = [sum(getattr(line, k) for line in group) for k in ("calls", "uncached", "cache_write", "cache_read")]
-        sums.append(sum(line.output for line in group))
+        sums = []
+        for key in ("calls", "uncached", "cache_write", "cache_read", "output"):
+            counts = [getattr(line, key) for line in group if getattr(line, key) is not None]
+            sums.append(f"{sum(counts):,}" if counts or not group else "Not reported")
         known = [dollars(line, price_list.get(line.model)) for line in group]
         if not group:
             cost = "0.00"
@@ -189,7 +194,7 @@ def render(goal: Goal, lines: Sequence[Line], price_list: Mapping[str, Mapping[s
             cost = f"{sum(d for d in known if d is not None):,.2f}"
             if any(d is None for d in known):
                 cost += " + price unknown"
-        return f"| {label} | " + " | ".join(f"{n:,}" for n in sums) + f" | {cost} |"
+        return f"| {label} | " + " | ".join(sums) + f" | {cost} |"
 
     by_role = [row(r, [line for line in lines if line.role == r]) for r in ROLES]
     by_role.append(row("**all**", lines))

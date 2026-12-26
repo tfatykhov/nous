@@ -127,7 +127,8 @@
   const label = (purpose: string) => purpose.replaceAll('_', ' ');
   const fmt = (n: number) => n.toLocaleString('en-US');
   const cacheShare = (c: ModelCallRow) =>
-    c.cache_read != null && c.input_total ? `${Math.round((c.cache_read / c.input_total) * 100)}%` : '—';
+    c.cache_read == null ? 'Not reported (cache read)' : c.input_total
+      ? `${Math.round((c.cache_read / c.input_total) * 100)}% from cache` : `${c.cache_read} from cache`;
   const isBucket = (c: ModelCallRow) => BUCKET_KINDS.includes(c.call_kind) || c.call_count > 1;
   const href = (id: string) => routeHref('model-calls', ['c', id], modelCallQuery(filters));
   let windowDays = $derived(data?.window_days ?? 7);
@@ -194,7 +195,7 @@
               <span class="model mono">{c.model ?? '—'}</span>
               <span class="nums">
                 <span>{c.usage_estimated ? 'Estimated ' : ''}{fmtTokens(c.input_total)} in</span>
-                <span>{cacheShare(c)} from cache</span>
+                <span>{cacheShare(c)}</span>
                 <span>{fmtTokens(c.output_tokens)} out</span>
                 <span>{fmtDuration(c.duration_ms)}</span>
                 {#if isBucket(c)}<span>{fmt(c.call_count)} {c.call_count === 1 ? 'call' : 'calls'}</span>{/if}
