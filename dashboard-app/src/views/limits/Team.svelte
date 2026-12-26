@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { routeHref } from '$lib/router';
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import LimitsTab from './LimitsTab.svelte';
@@ -535,7 +536,7 @@
         </div>
       {/if}
       {#if checkModel?.models_page}
-        <a class="label" href="#/settings/models">{checkModel.label} in Models</a>
+        <a class="label" href={routeHref('settings', 'models')}>{checkModel.label} in Models</a>
       {:else if checkModel}
         <div class="part">
           <div class="add">
@@ -612,7 +613,7 @@
       <p class="line">{review.applies}</p>
       {@render changed(review)}
       {#if reviewModel?.models_page}
-        <a class="label" href="#/settings/models">{reviewModel.label} in Models</a>
+        <a class="label" href={routeHref('settings', 'models')}>{reviewModel.label} in Models</a>
       {:else if reviewModel}
         <div class="part">
           <div class="add">
@@ -701,7 +702,7 @@
         {@render changed(modelsRow)}
       </div>
       {#if fileModel?.models_page}
-        <a class="label" href="#/settings/models">{fileModel.label} in Models</a>
+        <a class="label" href={routeHref('settings', 'models')}>{fileModel.label} in Models</a>
       {:else if fileModel}
         <div class="part">
           <div class="add">
@@ -997,6 +998,7 @@
 {/if}
 
 <style>
+  a.label {display:inline-flex; align-items:center; min-height:2.75rem;}
   .view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
   .head-right { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
   .subtitle { font-size: 0.8125rem; color: var(--muted); margin: 0; max-width: 72ch; }

@@ -28,7 +28,11 @@ def model_routes(settings, guard):
                 if not isinstance(changes, dict) or not all(isinstance(v, str) for v in changes.values()):
                     raise ValueError()
                 await d.save(
-                    data["revision"], Profile.model_validate(data.get("profile")), changes, retest=data.get("test")
+                    data["revision"],
+                    Profile.model_validate(data.get("profile")),
+                    changes,
+                    retest=data.get("test"),
+                    actor=guard.proof(request),
                 )
             if request.method == "POST":
                 result = {"models": await d.discover(request.path_params["name"])}
@@ -37,7 +41,13 @@ def model_routes(settings, guard):
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
         except Conflict as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
-        except (ValueError, ValidationError, TypeError, RecursionError):
+        except ValidationError as exc:
+            if any(e["loc"][-1:] == ("address",) for e in exc.errors(include_input=False)):
+                return JSONResponse(
+                    {"error": "Use https, or the private IP address of a server at home."}, status_code=400
+                )
+            return JSONResponse({"error": "Check server names, models, limits and prices."}, status_code=400)
+        except (ValueError, TypeError, RecursionError):
             return JSONResponse({"error": "Check server names, addresses, models, limits and prices."}, status_code=400)
         except Exception:
             return JSONResponse(

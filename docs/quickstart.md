@@ -23,7 +23,7 @@ cd nous
 
 Copy `.env.example` to `.env`. Choose one of the examples in the Models block before the first start.
 
-For a home server, leave keys blank and set these two lines. Replace the private address and model name with ones reachable from the Nous container. The example assumes a server already running on your network.
+For a home server, leave keys blank and set these two lines. Use the server’s private IP and a model installed there. HTTP refuses Docker service names and 127.0.0.1. The example assumes a server already running on your network.
 
 ```dotenv
 NOUS_MODEL_SERVER_URL=http://192.168.1.4:8000/v1

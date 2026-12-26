@@ -28,7 +28,7 @@ from nous.llm.jobs import (
     Server,
 )
 from nous.security.credential_cipher import KeyFile, SecretUnavailable, aad_fields
-from nous.storage.models import DAGNode, ExecutionDAG, Schedule, Subtask
+from nous.storage.models import AutonomySettingLog, DAGNode, ExecutionDAG, Schedule, Subtask
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +60,9 @@ class Directory:
         }
         self.limits.update(brief_judge=30, outside_judge=60)
         self.revision = 0
+        self.invalid = False
+        self.start_retention = None
+        self.retention_task = None
         self.profile = Profile()
         self.sealed = {}
         self.probes = {}
@@ -79,7 +82,28 @@ class Directory:
                 .first()
             )
         if row:
-            self.publish(row.revision, Profile.model_validate(row.profile), row.credentials, row.probes)
+            try:
+                p = Profile.model_validate(row.profile)
+                if not isinstance(row.probes, dict) or not isinstance(row.credentials, dict):
+                    raise ValueError()
+                if (
+                    any(not p.server(m.server) for m in p.models)
+                    or any(
+                        not isinstance(v, dict)
+                        or (v.get("seconds") is not None and not isinstance(v["seconds"], (float, int)))
+                        for v in row.probes.values()
+                    )
+                    or any(
+                        not isinstance(v, list) or (v != ["environment"] and len(v) != 3)
+                        for v in row.credentials.values()
+                    )
+                ):
+                    raise ValueError()
+            except (ValueError, TypeError):
+                self.invalid = True
+                log.warning("Saved model settings are incompatible. Using the original Claude settings.")
+            else:
+                self.publish(row.revision, p, row.credentials, row.probes)
         elif self.seed.url:
             seed = self.seed
             name = seed.model or self.settings.model.removeprefix(seed.name + "/")
@@ -251,14 +275,19 @@ class Directory:
                 and model.output > model.context
             ):
                 raise Conflict("Check the server, model name and answer size.")
+        claude_off = not (self.claude and p.claude)
         for job, c in p.choices.items():
             if c.model == "stop" or job not in JOBS and job not in GROUPS or c.timeout and job not in LIMITS:
                 raise Conflict("Unknown job or time limit.")
             for target in (c.model, c.fallback):
+                if job in LOOPS and claude_off and target.startswith("claude-") and "/" not in target:
+                    continue
                 if target and target != "stop" and not p.available(target, self.claude):
                     raise Conflict("Choose an available model for " + LABELS.get(job, job.replace("_", " ")) + ".")
         missing = []
         for label, target in await self.stored():
+            if claude_off and target.startswith("claude-") and "/" not in target:
+                continue
             if self.profile.available(target, self.claude) and not p.available(target, self.claude):
                 missing.append(label)
         if p.default and not p.available(p.default, self.claude):
@@ -269,12 +298,18 @@ class Directory:
             c = p.choice(job)
             if (
                 target != "auto"
+                and not (claude_off and (job in LOOPS or target.startswith("claude-")))
                 and self.profile.available(self.selected(job), self.claude)
                 and not p.available(target, self.claude)
             ):
                 missing.append(label)
             if job in LOOPS:
-                if job == "goal_review" and c.model and c.model not in worker_options.model_list(self.settings):
+                if (
+                    not claude_off
+                    and job == "goal_review"
+                    and c.model
+                    and c.model not in worker_options.model_list(self.settings)
+                ):
                     raise Conflict("Choose a model on the permitted worker list for goal review.")
                 if "/" in c.model or c.fallback or c.local_only:
                     raise Conflict("This job still needs Claude for tools or media.")
@@ -289,8 +324,10 @@ class Directory:
         if missing:
             raise Conflict("Choose replacements first for " + ", ".join(missing) + ".")
 
-    async def save(self, revision, p, changes, *, retest=None, test_new=True, bootstrap=False):
+    async def save(self, revision, p, changes, *, retest=None, test_new=True, bootstrap=False, actor="owner"):
         async with self.lock:
+            if self.invalid:
+                raise Conflict("Saved model settings need repair before editing.")
             if revision != self.revision:
                 raise Conflict("Models changed. Reload the page.")
             await self.validate(p, {})
@@ -325,8 +362,35 @@ class Directory:
                 )
                 if not result.scalar():
                     raise Conflict("Models changed. Reload the page.")
+                if not bootstrap:
+                    old = self.profile
+                    changed = [
+                        field
+                        for field in ("default", "claude", "servers", "models")
+                        if getattr(old, field) != getattr(p, field)
+                    ]
+                    changed += [
+                        LABELS.get(k, k.replace("_", " "))
+                        for k in sorted(p.choices.keys() | old.choices.keys())
+                        if old.choice(k) != p.choice(k)
+                    ]
+                    if changes:
+                        changed.append("server credentials")
+                    if retest:
+                        changed.append("model test")
+                    s.add(
+                        AutonomySettingLog(
+                            agent_id=self.agent,
+                            key="models",
+                            actor=actor,
+                            old_value=f"Revision {revision}",
+                            new_value=f"Revision {revision + 1} — " + (", ".join(changed) or "saved"),
+                        )
+                    )
                 await s.commit()
             self.publish(revision + 1, p, sealed, probes)
+            if self.start_retention and self.retention_task is None:
+                self.retention_task = self.start_retention()
 
     def note(self, job, target, backup, reason, group):
         async def record():
@@ -400,7 +464,8 @@ class Directory:
         missing = [
             label + " needs " + target
             for label, target in await self.stored()
-            if not p.available(target, self.claude) or "/" in target
+            if (not p.available(target, self.claude) or "/" in target)
+            and not (target.startswith("claude-") and "/" not in target and not (self.claude and p.claude))
         ]
         seed = self.seed
         ignored = bool(
@@ -414,6 +479,7 @@ class Directory:
         )
         return dict(
             revision=self.revision,
+            invalid=self.invalid,
             profile=p.model_dump(),
             keys=list(self.sealed),
             canStoreKeys=bool(self.key_file.box()),

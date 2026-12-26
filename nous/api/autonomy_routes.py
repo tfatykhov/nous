@@ -192,7 +192,7 @@ def change_row(change: Change) -> dict[str, Any]:
     return {
         "id": change.id,
         "key": change.key,
-        "label": limit.label if limit is not None else None,
+        "label": limit.label if limit is not None else ("Models" if change.key == "models" else None),
         "tool": tool,
         "old": change.old,
         "new": change.new,

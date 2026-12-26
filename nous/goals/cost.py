@@ -64,6 +64,7 @@ class Line:
     cache_write: int
     cache_read: int
     output: int
+    missing_usage: bool = False
 
 
 async def goal_lines(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> list[Line]:
@@ -109,6 +110,10 @@ async def goal_lines(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> list
             total(ModelCallLog.cache_write),
             total(ModelCallLog.cache_read),
             total(ModelCallLog.output_tokens),
+            func.count().filter(
+                ModelCallLog.model.contains("/"),
+                or_(ModelCallLog.input_uncached.is_(None), ModelCallLog.output_tokens.is_(None)),
+            ),
         )
         .outerjoin(task, task.c.run_id == ModelCallLog.subtask_id)
         .where(
@@ -122,7 +127,7 @@ async def goal_lines(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> list
         )
         .group_by(role, model)
     )
-    return [Line(str(r), str(m), *(int(x) for x in rest)) for r, m, *rest in rows]
+    return [Line(str(r), str(m), *(int(x) for x in rest[:-1]), bool(rest[-1])) for r, m, *rest in rows]
 
 
 def prices(settings: Any) -> dict[str, dict[str, float]]:
@@ -153,7 +158,7 @@ def prices(settings: Any) -> dict[str, dict[str, float]]:
 
 def dollars(line: Line, price: Mapping[str, float] | None) -> float | None:
     """The estimated dollars of ``line`` at ``price`` per million tokens; None with no price."""
-    if price is None:
+    if price is None or (line.missing_usage and any(price.values())):
         return None
     tokens = (line.uncached, line.cache_write, line.cache_read, line.output)
     return sum(n * price[k] for n, k in zip(tokens, PRICE_KEYS, strict=True)) / 1_000_000

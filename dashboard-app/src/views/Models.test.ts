@@ -31,6 +31,14 @@ describe('Model settings', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the original Claude fallback without offering to overwrite an incompatible row', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ ...data, invalid: true }));
+    render(Models);
+    await screen.findByText(/could not read the saved model settings/);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('explains missing credentials without disabling a home server', async () => {
     fetcher.mockResolvedValueOnce(Response.json({ ...data, canStoreKeys: false, keys: [] }));
     render(Models);
@@ -74,5 +82,63 @@ describe('Model settings', () => {
     expect(screen.getByRole('heading', {name: 'other'})).toBeTruthy();
     await fireEvent.click(screen.getByText('Remove server'));
     await waitFor(() => expect(screen.getByText(/Choose replacements for Action safety check/)).toBeTruthy());
+  });
+});
+
+describe('Editing models', () => {
+  it('offers retry on a failed read without claiming owner access is missing', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({}, {status:503}));
+    render(Models);
+    await fireEvent.click(await screen.findByText('Try again'));
+    await screen.findByText('Add server');
+    expect(screen.queryByText('Save models')).toBeNull();
+  });
+
+  it('adds the server and lists its models without committing unrelated edits', async () => {
+    render(Models);
+    await screen.findByText('Add server');
+    const server = {...home,name:'openai',address:'https://api.openai.com/v1',free:false};
+    fetcher.mockResolvedValueOnce(Response.json({...data,revision:8,profile:{...data.profile,servers:[home,server]}}));
+    fetcher.mockResolvedValueOnce(Response.json({models:Array.from({length:16},(_,i)=>({...model,server:'openai',name:'test'+i}))}));
+    await fireEvent.input(screen.getByLabelText('Model name'),{target:{value:'pending'}});
+    await fireEvent.input(screen.getByLabelText(/Key for the new server/),{target:{value:'invented'}});
+    await fireEvent.click(screen.getByText('Add server'));
+    await fireEvent.input(await screen.findByLabelText('Search models'),{target:{value:'test14'}});
+    expect(screen.queryByLabelText('test1')).toBeNull();
+    expect(screen.getByLabelText('test14')).toBeTruthy();
+    expect(fetcher.mock.calls[2][0]).toBe('/settings/models/openai/discover');
+    const added=JSON.parse(fetcher.mock.calls[1][1].body);
+    expect(added.keys).toEqual({openai:'invented'});
+    expect(added.profile.models).toEqual([model]);
+    expect((screen.getByLabelText(/Key for the new server/) as HTMLInputElement).value).toBe('');
+    await fireEvent.click(await screen.findByText('Save models'));
+    await screen.findByText(/Saved. The next call/);
+    const saved=JSON.parse(fetcher.mock.calls[3][1].body);
+    expect(saved.profile.models[1].name).toBe('pending');
+    expect(saved.revision).toBe(8);
+    expect(saved.keys).toEqual({});
+  });
+
+  it('shows the limit without a probe time and replaces a removed choice with an explanation', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({...data,probes:{},profile:{...data.profile,choices:{action_gate:{
+      model:'desk/tiny',fallback:'',timeout:null,local_only:false
+    }}}}));
+    render(Models);
+    await fireEvent.click(await screen.findByText('Choose by job (1)'));
+    expect(screen.getByText(/No timed answer yet. This check waits 5 seconds/)).toBeTruthy();
+    await fireEvent.click(screen.getByText('Remove server'));
+    const select=screen.getByLabelText('Model for Action safety check') as HTMLSelectElement;
+    expect(select.selectedOptions[0].textContent).toContain('Removed: desk/tiny. Choose another');
+    expect(screen.queryByText(/Text goes to/)).toBeNull();
+  });
+
+  it('folds details of ordinary inherited jobs until a model is chosen', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({...data,jobs:[{...gate,counts:{},model:'claude-example'}]}));
+    render(Models);
+    await fireEvent.click(await screen.findByText('Choose by job (1)'));
+    expect(screen.queryByLabelText('If this fails')).toBeNull();
+    await fireEvent.change(screen.getByLabelText('Model for Action safety check'),{target:{value:'claude-example'}});
+    await fireEvent.click(screen.getByLabelText(/Keep this job at home/));
+    expect(screen.getByText(/Choose a home model/)).toBeTruthy();
   });
 });
