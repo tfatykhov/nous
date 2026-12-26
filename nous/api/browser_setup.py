@@ -334,6 +334,12 @@ class BrowserSetup:
                 return await self.assets(dict(scope, path=path.removeprefix("/dashboard/v2")), receive, send)
             except HTTPException as exc:
                 return await answer(exc.status_code, error="Dashboard file unavailable.")(scope, receive, send)
+        if self.real and request.method == "GET" and self.settings.mcp_client_enabled:
+            from nous.mcp_client.oauth import CALLBACK_PATH, CLIENT_METADATA_PATH
+
+            if path in (CALLBACK_PATH, CLIENT_METADATA_PATH):
+                return await self.real(scope, receive, send)
+
         if path == "/mcp" or path.startswith("/mcp/"):
             gate = getattr(self.real.state, "entry_gate", None) if self.real and self.settings.mcp_enabled else None
             if gate and gate.has_mcp_key(request):

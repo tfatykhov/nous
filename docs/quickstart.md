@@ -41,6 +41,8 @@ docker compose exec nous python -m nous.owner_login reset
 
 If first setup stops after writing the owner files but before the database records the claim, Nous treats that installation as externally managed and closes enrollment. For a fresh installation with no data to keep, stop Compose, remove only that project's `pgdata` and `nous-owner` volumes, then start Compose again.
 
+For Telegram on a browser installation, add `NOUS_OWNER_ROUTE_SECRET` to the bot and its matching `NOUS_OWNER_ROUTE_SECRET_SHA256` to Nous only after **Finish setup**. Providing the owner digest before then permanently marks the installation as externally managed.
+
 An upgrade, a used database or an installation with existing owner or provider credentials keeps its normal startup and access rules. Deleting a key or a variable does not reopen setup. The browser session grants owner access to the dashboard only on a browser-managed installation. It grants no MCP access.
 
 #### Automated or proxy-managed installation

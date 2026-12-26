@@ -1566,3 +1566,35 @@ def test_the_redirect_address_needs_an_https_base():
     assert oauth_module.redirect_uri("https://nous.example.com/") == REDIRECT
     for base in ("", "http://nous.example.com", "https://", "https://a@nous.example.com", "https://n.example.com/?x=1"):
         assert oauth_module.redirect_uri(base) is None, base
+
+
+async def test_browser_redirect_without_cookie_checks_one_use_state_and_metadata_only(make_env, db, tmp_path):
+    from nous.api.browser_setup import COOKIE, BrowserSetup
+    from nous.mcp_client.oauth import CALLBACK_PATH, CLIENT_METADATA_PATH
+    from nous.owner_login import OwnerFiles
+
+    env = await make_env(document=BASE + CLIENT_METADATA_PATH)
+    env.settings._browser_owner = True
+    env.settings.mcp_client_ui_secret_sha256 = ""
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    files = OwnerFiles(root)
+    _, session = files.claim("test")
+    app = BrowserSetup(env.settings, files, "test", "ready", None)
+    app.real = Starlette(routes=build_mcp_client_routes(
+        database=db, settings=env.settings, manager=env.manager, bus=env.bus,
+    ))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as client:
+        assert (await client.get(CLIENT_METADATA_PATH)).status_code == 200
+        assert (await client.get(CALLBACK_PATH)).status_code == 400
+        assert (await client.post(CALLBACK_PATH, json={})).status_code == 403
+        assert (await client.get("/integrations/mcp/servers")).status_code == 403
+        assert (await client.get(CALLBACK_PATH + "/")).status_code == 403
+        client.cookies.set(COOKIE, session)
+        start = await client.post("/integrations/mcp/oauth/start",headers={"origin":BASE},
+                                  json={"name":"alpha","url":ALPHA})
+        assert start.status_code == 200
+        params = env.world.authorize(start.json()["authorization_url"])
+        client.cookies.clear()
+        assert (await client.get(CALLBACK_PATH, params=params)).content == SIGNED_IN_PAGE
+        assert (await client.get(CALLBACK_PATH, params=params)).status_code == 400
