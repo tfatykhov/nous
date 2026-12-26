@@ -290,7 +290,7 @@
 <style>
   .filters {display:flex; gap:1rem; flex-wrap:wrap;}
   .filters label {display:grid; gap:.35rem; min-width:0; font-size:.875rem; font-weight:600;}
-  select {min-height:2.75rem; padding:.5rem .75rem; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:.5rem; max-width:100%;}
+  select {min-height:2.75rem; padding:.5rem .75rem; color:var(--text); background:var(--surface); border:1px solid var(--field-border); border-radius:var(--ctl-radius); max-width:100%;}
   .providers {margin-bottom:1rem;}
   .providers button::after {content:' +';}
   .providers button[aria-expanded=true]::after {content:' −';}
@@ -310,7 +310,7 @@
     th:first-child {grid-column:1/-1; max-width:none;}
     th, td {padding:0; text-align:left; border:0; overflow-wrap:anywhere;}
     td::before {content:attr(data-label); display:block; color:var(--muted); font-size:.75rem;}
-    .model {margin-left:.5rem; border-left:2px solid var(--border); padding-left:.75rem;}
+    .model {margin-left:1.25rem;}
     .model th {padding-left:0;}
     .view-head {flex-wrap:wrap;}
   }
