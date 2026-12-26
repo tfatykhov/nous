@@ -78,6 +78,7 @@ async def setup() -> None:
     from nous.brain.embeddings import EmbeddingProvider
     from nous.brain.graph_densifier import GraphDensifier
     from nous.brain.graph_linker import GraphLinker
+    from nous.brain.vector_slot import slot as vector_slot
     from nous.config import Settings
     from nous.storage.database import Database
 
@@ -107,10 +108,10 @@ async def setup() -> None:
             for content in contents:
                 vec = await emb.embed(content)
                 vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-                await sess.execute(text(
+                await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
                     "INSERT INTO heart.facts (agent_id, content, source, source_episode_id, "
-                    "confidence, active, embedding) VALUES (:a,:c,:src,:e,0.9,TRUE,CAST(:v AS vector))"
-                ), {"a": AGENT, "c": content, "src": f"baseline:{tag}", "e": epid, "v": vlit})
+                    "confidence, active, @vector) VALUES (:a,:c,:src,:e,0.9,TRUE,CAST(:v AS vector))"
+                )), {"a": AGENT, "c": content, "src": f"baseline:{tag}", "e": epid, "v": vlit})
         await sess.commit()
 
     print("=== c12 parallel override + metadata (so recency resolver fires) ===")
@@ -122,10 +123,10 @@ async def setup() -> None:
         for content, subj, d in C12:
             vec = await emb.embed(content)
             vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-            await sess.execute(text(
+            await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
                 "INSERT INTO heart.facts (agent_id, content, source, subject, event_date, "
-                "confidence, active, embedding) VALUES (:a,:c,'baseline:c12',:s,:d,0.9,TRUE,CAST(:v AS vector))"
-            ), {"a": AGENT, "c": content, "s": subj, "d": date.fromisoformat(d), "v": vlit})
+                "confidence, active, @vector) VALUES (:a,:c,'baseline:c12',:s,:d,0.9,TRUE,CAST(:v AS vector))"
+            )), {"a": AGENT, "c": content, "s": subj, "d": date.fromisoformat(d), "v": vlit})
         await sess.commit()
 
     print("=== c13 event_dates ===")
@@ -138,10 +139,10 @@ async def setup() -> None:
         async with db.session() as sess:
             vec = await emb.embed(C5_DECISION)
             vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-            did = (await sess.execute(text(
-                "INSERT INTO brain.decisions (agent_id, description, confidence, category, stakes, embedding) "
+            did = (await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
+                "INSERT INTO brain.decisions (agent_id, description, confidence, category, stakes, @vector) "
                 "VALUES (:a,:d,0.8,'process','medium',CAST(:v AS vector)) RETURNING id"
-            ), {"a": AGENT, "d": C5_DECISION, "v": vlit})).scalar_one()
+            )), {"a": AGENT, "d": C5_DECISION, "v": vlit})).scalar_one()
             await sess.commit()
         fid = psql(f"SELECT id FROM heart.facts WHERE agent_id='{AGENT}' AND content ILIKE '%{C5_FACT_MARKER}%behind schedule%' LIMIT 1")
         if fid:

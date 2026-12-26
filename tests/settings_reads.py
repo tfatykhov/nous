@@ -37,6 +37,7 @@ RECEIVERS = frozenset({"settings", "self._settings", "self.settings", "s", "_set
 DYNAMIC_ALLOWLIST = frozenset(
     {
         ("nous/llm/directory.py", "Directory.__init__"),  # fixed SETTING and LIMITS, host defaults only
+        ("nous/brain/rebuild.py", "Rebuild.publish"),  # fixed search cutoffs, excludes the active Settings editor
         ("nous/llm/directory.py", "Directory.publish"),  # same fixed keys after an owner save
         ("nous/api/goal_routes.py", "sandbox_of"),  # sandbox.MAKE_KEY, an entry
         ("nous/api/rest.py", "create_app._apply_heartbeat_config"),  # writes heartbeat_* by PUT /heartbeat/config

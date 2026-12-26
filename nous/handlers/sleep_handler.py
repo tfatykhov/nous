@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.brain import Brain
+from nous.brain.vector_slot import current
 from nous.cognitive.context import TIER1_FACT_CATEGORIES
 from nous.config import Settings
 from nous.events import Event, EventBus
@@ -566,6 +567,12 @@ class SleepHandler:
         a transparent pass-through — no import, no DB round-trip.
         ``phase_short_name`` is the label appended to 'sleep/' in the log.
         """
+
+        if current(self._heart._embeddings).watching and phase_short_name in {
+            "resolve_contradictions", "sweep_key_conflicts", "cluster_consolidation", "graph_densification",
+            "relink_open_episodes", "generalize", "profile_card", "entity_profile",
+        }:
+            return False
         if self._recorder is None:
             return await coro_factory()
 
@@ -598,7 +605,10 @@ class SleepHandler:
         self._sleeping = True
         self._currently_sleeping = True
         phases_completed: list[str] = []
+
         sleep_stats = {"facts_created": 0, "procedures_created": 0, "censors_retired": 0}
+        if current(self._heart._embeddings).watching:
+            sleep_stats["search_unchecked_since"] = self._heart._embeddings.since.isoformat()
 
         # F035.6: open the consolidation-audit envelope (default-off kill-switch).
         # When disabled, self._auditor stays None and every phase's audit guard
@@ -2782,6 +2792,12 @@ class SleepHandler:
                     sleep_stats[stat_key] = reembedded
             except Exception:
                 logger.warning("Re-embed backfill failed (%s)", stat_key, exc_info=True)
+
+        if current(self._heart._embeddings).generation:
+            try:
+                await self._heart._embeddings.directory.search.repair()
+            except Exception:
+                logger.warning("Search repair will retry at the next sleep cycle.")
 
         if not getattr(self._settings, "abandoned_recovery_enabled", True):
             return True

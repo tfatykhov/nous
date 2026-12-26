@@ -207,16 +207,19 @@ async def test_reembed_script_dry_run_counts_what_apply_rewrites(db, settings, s
     assert len(changed) == 1  # the active one; the retired one keeps its vector
 
 
-async def test_reembed_script_builds_the_provider_the_app_builds(settings):
+async def test_reembed_script_builds_the_provider_the_app_builds(settings, db):
     """The same key, model, dimensions and cache size as nous/main.py, so the vectors share its space."""
     configured = settings.model_copy(update={
         "openai_api_key": "sk-test-w2", "embedding_model": "text-embedding-3-large",
         "embedding_dimensions": 1024, "embedding_cache_size": 7,
     })
-    provider = reembed_write_quality.embedding_provider(configured)
+    live = await reembed_write_quality.load_for_script(db, configured, configured.agent_id)
+    provider = live.documents
     try:
         assert (provider.model, provider.dimensions, provider._cache_size) == ("text-embedding-3-large", 1024, 7)
         assert provider._client.headers["Authorization"] == "Bearer sk-test-w2"
     finally:
         await provider.close()
-    assert reembed_write_quality.embedding_provider(configured.model_copy(update={"openai_api_key": ""})) is None
+    assert not await reembed_write_quality.load_for_script(
+        db, configured.model_copy(update={"openai_api_key": ""}), configured.agent_id,
+    )

@@ -51,6 +51,8 @@ import logging
 import os
 from dataclasses import dataclass
 
+from nous.brain.vector_slot import slot as vector_slot
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("chunk_backfill")
 
@@ -130,6 +132,7 @@ async def _process_episode(
     repair deletes the existing dialogue chunks under the advisory lock
     and rebuilds the full set."""
     from sqlalchemy import text as sa_text
+
     from nous.heart.chunking import chunk_text, chunk_transcript
 
     # H-7: a normal run chunks like the live hook; a repair rebuilds what the
@@ -213,16 +216,17 @@ async def _process_episode(
             "FROM heart.episode_chunks "
             "WHERE agent_id = :agent_id AND episode_id = :ep"
         ), {"agent_id": agent_id, "ep": episode_id})).scalar() or 0)
+        live = await vector_slot(s, agent_id, *vectors, write=True)
         for offset, (content, vec) in enumerate(zip(chunks, vectors)):
             if not vec:
                 continue
             vec_lit = "[" + ",".join(f"{v:.6f}" for v in vec) + "]"
-            await s.execute(sa_text(
+            await s.execute(sa_text(live.sql(
                 "INSERT INTO heart.episode_chunks "
-                "(agent_id, episode_id, chunk_index, content, embedding) "
+                "(agent_id, episode_id, chunk_index, content, @vector) "
                 "VALUES (:agent_id, :ep, :idx, :content, CAST(:vec AS vector)) "
                 "ON CONFLICT (episode_id, chunk_index) DO NOTHING"
-            ), {
+            )), {
                 "agent_id": agent_id, "ep": episode_id,
                 "idx": next_idx + offset, "content": content, "vec": vec_lit,
             })
@@ -264,10 +268,11 @@ async def main() -> int:
     )
     args = parser.parse_args()
 
-    from nous.brain.embeddings import EmbeddingProvider
+    from sqlalchemy import text as sa_text
+
+    from nous.brain.rebuild import load_for_script
     from nous.config import Settings
     from nous.storage.database import Database
-    from sqlalchemy import text as sa_text
 
     settings = Settings()
     db = Database(settings)
@@ -303,7 +308,7 @@ async def main() -> int:
     turn_aware = getattr(settings, "episode_chunk_turn_aware", False) and not args.repair_dialogue
     print(f"  Chunker:             {'turn-aware (H-7)' if turn_aware else 'window'}")
     print(f"  Min transcript chars: {settings.episode_chunk_min_transcript_chars}")
-    print(f"  Embedder:            {settings.embedding_model} @ {settings.embedding_dimensions}d")
+    print("  Embedder:            saved model for each agent")
     print(f"  Dry run:             {args.dry_run}")
     if args.limit:
         print(f"  Limit:               {args.limit}")
@@ -313,14 +318,7 @@ async def main() -> int:
         await db.disconnect()
         return 0
 
-    if not settings.openai_api_key:
-        raise SystemExit("OPENAI_API_KEY required for embedding")
-
-    embedder = EmbeddingProvider(
-        api_key=settings.openai_api_key,
-        model=settings.embedding_model,
-        dimensions=settings.embedding_dimensions,
-    )
+    providers = {}
     stats = Stats()
 
     try:
@@ -354,6 +352,11 @@ async def main() -> int:
                 break
             for episode_id, agent_id, transcript in batch:
                 stats.episodes_seen += 1
+                if agent_id not in providers:
+                    providers[agent_id] = await load_for_script(db, settings, agent_id)
+                embedder = providers[agent_id]
+                if not embedder:
+                    raise SystemExit("Choose an embedding model for this agent first.")
                 handled = await _process_episode(
                     db, embedder, settings,
                     episode_id, agent_id, transcript,
@@ -375,7 +378,8 @@ async def main() -> int:
                 stats.chunks_written,
             )
     finally:
-        await embedder.close()
+        for embedder in providers.values():
+            await embedder.close()
         await db.disconnect()
 
     print()

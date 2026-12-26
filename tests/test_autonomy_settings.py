@@ -80,7 +80,8 @@ def test_main_applies_the_limits_right_after_the_runtime_config_and_hands_the_st
     source = inspect.getsource(main.create_components)
     loaded = source.index("runtime_cfg.load_from_db")
     applied = source.index("_load_autonomy(settings, database)")
-    assert loaded < applied < source.index("EmbeddingProvider(")
+    providers = source.index("Directory(settings, database)")
+    assert loaded < applied < providers < source.index("Rebuild(providers)")
     assert '"autonomy": autonomy' in source
     app_source = inspect.getsource(main.build_app)
     assert 'autonomy=_lazy_component(components, "autonomy")' in app_source

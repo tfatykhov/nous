@@ -216,11 +216,11 @@
 <div class="settings">
   {#if !commitments}
   <h1 class="page-h1">Settings</h1>
-  <a class="label" href={routeHref('settings', 'models')}>Models</a>
   <header class="view-head">
     <p class="subtitle">{SUBTITLE}</p>
     <div class="head-right">
       <p class="read-state" class:read-failed={$store.error !== null} role="status">{readLine}</p>
+      <Button href={routeHref('settings', 'models')} size="lg" class="px-4 max-md:min-h-11">Choose models</Button>
       <Button variant="outline" size="lg" class="px-4 max-md:min-h-11" onclick={() => void store.refresh()} disabled={$store.loading || busy !== null}>{$store.loading ? READING_TEXT : $store.error ? RETRY_LABEL : REFRESH_LABEL}</Button>
     </div>
   </header>

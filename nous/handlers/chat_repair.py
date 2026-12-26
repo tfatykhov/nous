@@ -32,7 +32,7 @@ from typing import Any
 from sqlalchemy import or_, select, text, update
 
 from nous.brain import Brain
-from nous.brain.embeddings import EmbeddingProvider
+from nous.brain.rebuild import load_for_script
 from nous.config import Settings, register_shared_settings
 from nous.handlers.episode_summarizer import EpisodeSummarizer
 from nous.handlers.fact_extractor import FactExtractor
@@ -224,16 +224,9 @@ async def _run(session_ids: Sequence[str], apply: bool) -> int:
         async with db.session() as s:
             await RuntimeConfig.get().load_from_db(s, settings.agent_id)
         await _load_autonomy(settings, db)  # the models and limits set in the dashboard
-        embeddings = None
-        if settings.openai_api_key:
-            embeddings = EmbeddingProvider(
-                api_key=settings.openai_api_key,
-                model=settings.embedding_model,
-                dimensions=settings.embedding_dimensions,
-                cache_size=settings.embedding_cache_size,
-            )
-        elif apply:
-            print("refused: without the embedding key nothing can be stored")
+        embeddings = await load_for_script(db, settings, settings.agent_id)
+        if apply and not embeddings:
+            print("Choose an embedding model before repairing stored text.")
             return 2
         await client.start()
         heart = Heart(db, settings, embeddings)

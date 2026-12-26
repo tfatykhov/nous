@@ -422,6 +422,8 @@ READER_VERIFY_LABELS = (
     "reader cannot read model providers",
     "reader cannot read model route events",
     "reader cannot read an embedding",
+    "reader cannot read staged vectors",
+    "reader cannot read search settings",
     "reader cannot read a push token",
     "reader cannot read a device digest",
     "reader cannot read the autonomy settings",
@@ -556,6 +558,8 @@ def test_a_check_waits_only_for_a_migration_after_106_that_exists():
         "reader reads the decision model": "169",
         "reader cannot read model providers": "170",
         "reader cannot read model route events": "170",
+        "reader cannot read staged vectors": "171",
+        "reader cannot read search settings": "171",
     }
     body = VERIFY.split("FOR c IN", 1)[1].split("AS t(label, run_as", 1)[0]
     migrations = {path.name.split("_", 1)[0] for path in (OPS.parents[1] / "sql" / "migrations").glob("*.sql")}

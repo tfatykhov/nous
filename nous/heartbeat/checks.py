@@ -17,6 +17,7 @@ from typing import Any, get_args
 
 from nous.brain import Brain, continuation
 from nous.brain.embeddings import EmbeddingProvider
+from nous.brain.vector_slot import current
 from nous.config import Settings
 from nous.heart import Heart
 from nous.heart.result_memory import CHUNK_MARKER
@@ -274,12 +275,16 @@ class SelfInitiatedCheck(BaseCheck):
         until restart): this run falls back to keywords, and the next check,
         one heartbeat interval later, retries.
         """
+        generation = current(self._embeddings).generation
+        if getattr(self, "_prototype_generation", 0) != generation:
+            self._prototype_cache = None
         if self._prototype_cache is not None:
             return self._prototype_cache
         if self._embeddings is None:
             return []
         try:
             self._prototype_cache = await self._embeddings.embed_batch(PENDING_PROTOTYPES)
+            self._prototype_generation = generation
         except Exception as exc:
             logger.warning("SelfInitiatedCheck: prototype embedding failed, retrying on the next check: %r", exc)
             return []
@@ -290,7 +295,8 @@ class SelfInitiatedCheck(BaseCheck):
 
         ``ledger``: the F116 filters' state for this run (None: every filter mode is off).
         """
-        if self._embeddings is None:
+        live = current(self._embeddings)
+        if not self._embeddings or live.watching:
             return []
 
         prototypes = await self._ensure_prototypes()
@@ -298,7 +304,7 @@ class SelfInitiatedCheck(BaseCheck):
             return []
 
         findings: list[Finding] = []
-        threshold = self.get_param_value("similarity_threshold")
+        threshold = live.cutoff("prototype", self.get_param_value("similarity_threshold"))
         max_items = int(self.get_param_value("max_pending_items"))
 
         # Search facts using each prototype query

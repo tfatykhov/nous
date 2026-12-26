@@ -207,7 +207,12 @@
               </span>
             </button>
             {#if isOpen}
+              {@const since = row.cycle.totals?.search_unchecked_since}
               <div class="report" id="report-{id}">
+                {#if typeof since === 'string'}
+                  <p class="report-msg">Search thresholds awaiting confirmation since {fmtUtc(since)}.
+                    Admission only observed. Automatic merges, graph links, clusters, profile changes and reminder matches paused.</p>
+                {/if}
                 {#if !detail || detail.loading}
                   <p class="report-msg loading">Loading what this sleep changed…</p>
                 {:else if detail.error}

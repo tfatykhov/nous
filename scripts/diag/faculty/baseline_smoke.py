@@ -64,6 +64,7 @@ async def main() -> None:
     from nous.api.retrieval_pipeline import run_recall_pipeline
     from nous.brain.brain import Brain
     from nous.brain.embeddings import EmbeddingProvider
+    from nous.brain.vector_slot import slot as vector_slot
     from nous.config import Settings
     from nous.heart.heart import Heart
     from nous.storage.database import Database
@@ -86,10 +87,10 @@ async def main() -> None:
         for content, src in smoke_facts():
             vec = await emb.embed(content)
             vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-            row = await sess.execute(text(
-                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, embedding) "
+            row = await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
+                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, @vector) "
                 "VALUES (:a, :c, :src, 0.9, TRUE, CAST(:v AS vector)) RETURNING id::text"
-            ), {"a": AGENT, "c": content, "src": src, "v": vlit})
+            )), {"a": AGENT, "c": content, "src": src, "v": vlit})
             ids[src] = row.scalar_one()
         await sess.commit()
     n_facts = psql(f"SELECT count(*) FROM heart.facts WHERE agent_id='{AGENT}'")

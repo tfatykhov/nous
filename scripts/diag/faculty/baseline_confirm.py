@@ -73,6 +73,7 @@ async def setup() -> None:
     from sqlalchemy import text
 
     from nous.brain.embeddings import EmbeddingProvider
+    from nous.brain.vector_slot import slot as vector_slot
     from nous.config import Settings
     from nous.storage.database import Database
 
@@ -85,10 +86,10 @@ async def setup() -> None:
         for content, subj, d in C12:
             vec = await emb.embed(content)
             vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-            await sess.execute(text(
-                "INSERT INTO heart.facts (agent_id, content, source, subject, event_date, confidence, active, embedding) "
+            await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
+                "INSERT INTO heart.facts (agent_id, content, source, subject, event_date, confidence, active, @vector) "
                 "VALUES (:a,:c,'confirm',:s,:d,0.9,TRUE,CAST(:v AS vector))"
-            ), {"a": AGENT, "c": content, "s": subj, "d": date.fromisoformat(d), "v": vlit})
+            )), {"a": AGENT, "c": content, "s": subj, "d": date.fromisoformat(d), "v": vlit})
         await sess.commit()
     await db.disconnect()
     # inject c11 nh_pim edge (Pim seed -> Galt target)

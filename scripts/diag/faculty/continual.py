@@ -228,6 +228,7 @@ async def _verify_and_backstop_async() -> list[int]:
     from sqlalchemy import text
 
     from nous.brain.embeddings import EmbeddingProvider
+    from nous.brain.vector_slot import slot as vector_slot
     from nous.config import Settings
     from nous.storage.database import Database
 
@@ -247,10 +248,10 @@ async def _verify_and_backstop_async() -> list[int]:
             content = RULES[i - 1]
             vec = await emb.embed(content)
             vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-            await sess.execute(text(
-                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, embedding) "
+            await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
+                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, @vector) "
                 "VALUES (:a, :c, 'continual_backstop', 0.9, TRUE, CAST(:v AS vector))"
-            ), {"a": AGENT, "c": content, "v": vlit})
+            )), {"a": AGENT, "c": content, "v": vlit})
         await sess.commit()
     await db.disconnect()
     try:

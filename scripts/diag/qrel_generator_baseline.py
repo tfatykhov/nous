@@ -84,15 +84,15 @@ from nous_eval.retrieval_runner import (  # noqa: E402
 
 _NODE_UNION = """
     SELECT id FROM (
-      SELECT id, embedding FROM heart.facts
-        WHERE agent_id=:a AND active AND embedding IS NOT NULL
-      UNION ALL SELECT id, embedding FROM heart.episode_chunks
-        WHERE agent_id=:a AND embedding IS NOT NULL
-      UNION ALL SELECT id, embedding FROM heart.episodes
-        WHERE agent_id=:a AND embedding IS NOT NULL
-      UNION ALL SELECT id, embedding FROM brain.decisions
-        WHERE agent_id=:a AND embedding IS NOT NULL
-    ) n ORDER BY n.embedding <=> CAST(:v AS vector) LIMIT :k
+      SELECT id, @vector FROM heart.facts
+        WHERE agent_id=:a AND active AND @vector IS NOT NULL
+      UNION ALL SELECT id, @vector FROM heart.episode_chunks
+        WHERE agent_id=:a AND @vector IS NOT NULL
+      UNION ALL SELECT id, @vector FROM heart.episodes
+        WHERE agent_id=:a AND @vector IS NOT NULL
+      UNION ALL SELECT id, @vector FROM brain.decisions
+        WHERE agent_id=:a AND @vector IS NOT NULL
+    ) n ORDER BY n.@vector <=> CAST(:v AS vector) LIMIT :k
 """
 
 
@@ -215,9 +215,10 @@ async def run(args, s) -> int:
             # Secondary diagnostic ONLY. Raw vector findability describes how
             # semantically easy the generator's questions are; it is NOT the
             # gate and no ceiling is derived from it.
+            from nous.brain.vector_slot import slot
             vec = await emb.embed(gen[0])
             async with db.session() as sess:
-                rows = await sess.execute(text(_NODE_UNION),
+                rows = await sess.execute(text((await slot(sess, s.agent_id, vec)).sql(_NODE_UNION)),
                                           {"a": s.agent_id, "v": str(vec),
                                            "k": args.vector_k})
                 vids = [str(r.id) for r in rows.all()]

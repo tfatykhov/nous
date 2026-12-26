@@ -23,6 +23,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Model settings', () => {
+  it('saves the embedding network restriction before offering any search changes', async () => {
+    const search = { generation: 0, textOnly: true, active: null, pending: null, labels: {}, limits: {} };
+    fetcher.mockResolvedValueOnce(Response.json({ ...data, search }));
+    render(Models);
+    await fireEvent.click(await screen.findByLabelText('Keep embeddings at home'));
+    expect(screen.queryByText('Choose an embedding model')).toBeNull();
+    await fireEvent.click(screen.getByText('Save models'));
+    await screen.findByText(/Saved. The next call/);
+    const sent = JSON.parse(fetcher.mock.calls[1][1].body);
+    expect(sent.profile.choices.embedding.local_only).toBe(true);
+  });
+
   it('keeps owner data behind the login page and offers no failed write', async () => {
     fetcher.mockResolvedValueOnce(Response.json({}, { status: 403 }));
     render(Models);

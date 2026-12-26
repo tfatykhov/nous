@@ -27,13 +27,14 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.brain.vector_slot import slot
 from nous.config import Settings
 from nous.heart.procedures import LEARNED_PARAMS, LEARNED_WHERE, ProcedureManager
 from nous.storage.database import Database
 
 # The semantic dedupe's population (LEARNED_WHERE) among one agent's active rows.
 _ACTIVE_LEARNED = f"agent_id = :agent_id AND active = true AND {LEARNED_WHERE}"
-_LEARNED = f"{_ACTIVE_LEARNED} AND embedding IS NOT NULL"
+
 
 
 # Below it the live catalog's pairs stop being clear duplicates (F102 spec, "Why 0.85").
@@ -65,6 +66,7 @@ def _rank(member: Member) -> tuple[float, int, datetime, str]:
 
 async def find_clusters(session: AsyncSession, agent_id: str, threshold: float) -> list[Cluster]:
     """This agent's near-duplicate clusters of auto-learned procedures at ``threshold``, largest first."""
+    column = (await slot(session, agent_id)).column
     params = {**LEARNED_PARAMS, "agent_id": agent_id}
     members = {
         row.id: Member(
@@ -77,16 +79,16 @@ async def find_clusters(session: AsyncSession, agent_id: str, threshold: float) 
         for row in (await session.execute(text(f"""
             SELECT id, name, coalesce(success_count, 0) AS s, coalesce(failure_count, 0) AS f,
                    activation_count, created_at
-            FROM heart.procedures WHERE {_LEARNED}
+            FROM heart.procedures WHERE {_ACTIVE_LEARNED} AND {column} IS NOT NULL
         """), params)).all()
     }
     pairs = {
         frozenset((row.a, row.b)): float(row.similarity)
         for row in (await session.execute(text(f"""
-            WITH learned AS (SELECT id, embedding FROM heart.procedures WHERE {_LEARNED})
-            SELECT x.id AS a, y.id AS b, 1 - (x.embedding <=> y.embedding) AS similarity
+            WITH learned AS (SELECT id, {column} FROM heart.procedures WHERE {_ACTIVE_LEARNED} AND {column} IS NOT NULL)
+            SELECT x.id AS a, y.id AS b, 1 - (x.{column} <=> y.{column}) AS similarity
             FROM learned x JOIN learned y ON x.id < y.id
-            WHERE 1 - (x.embedding <=> y.embedding) >= :threshold
+            WHERE 1 - (x.{column} <=> y.{column}) >= :threshold
         """), {**params, "threshold": threshold})).all()
     }
 
@@ -145,9 +147,12 @@ async def run(
     session: AsyncSession, manager: ProcedureManager, threshold: float, *, apply: bool = False
 ) -> tuple[list[Cluster], str]:
     """Find the clusters of ``manager``'s agent; with ``apply``, retire each duplicate. The caller commits."""
+    live = await slot(session, manager.agent_id)
+    if apply and live.watching:
+        raise ValueError("Confirm the new search thresholds before retiring procedures.")
     clusters = await find_clusters(session, manager.agent_id, threshold)
     unembedded = (await session.execute(
-        text(f"SELECT count(*) FROM heart.procedures WHERE {_ACTIVE_LEARNED} AND embedding IS NULL"),
+        text(f"SELECT count(*) FROM heart.procedures WHERE {_ACTIVE_LEARNED} AND {live.column} IS NULL"),
         {**LEARNED_PARAMS, "agent_id": manager.agent_id},
     )).scalar_one()
     if apply:

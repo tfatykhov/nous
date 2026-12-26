@@ -22,7 +22,8 @@ from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.brain.embeddings import _REEMBED_MAX_PER_CYCLE, EmbeddingProvider, reembed_rows
+from nous.brain.embeddings import _REEMBED_MAX_PER_CYCLE, EmbeddingProvider, embed_query, reembed_rows
+from nous.brain.vector_slot import slot as vector_slot
 from nous.heart.admission import AdmissionController, AdmissionResult
 from nous.heart.keys import is_keyable_entity, normalize_key
 from nous.heart.schemas import (
@@ -1091,7 +1092,8 @@ class FactManager:
         pairs = []
         if new.valid_to is None or new.valid_to == new.valid_from:
             pairs.append(await self._corrected_by(new, session))
-        if new.valid_to is None and new.embedding is not None:
+        live = await vector_slot(session, self.agent_id)
+        if not live.watching and new.valid_to is None and live.value(new) is not None:
             near = await session.scalars(
                 select(Fact)
                 .where(
@@ -1099,7 +1101,7 @@ class FactManager:
                     or_(Fact.valid_to.is_(None), Fact.valid_to == Fact.valid_from),
                     Fact.valid_from != new.valid_from,
                 )
-                .order_by(Fact.embedding.cosine_distance(new.embedding))
+                .order_by(live.orm(Fact).cosine_distance(live.value(new)))
                 .limit(5)
             )
             for corrector in near:
@@ -1396,7 +1398,7 @@ class FactManager:
             await self._emit_event(session, _CORRECTION_DEFER_EVENT, data)
         return None
 
-    def _start_successor(self, state: Fact, corrector: Fact, line: str, vector: list[float]) -> Fact:
+    async def _start_successor(self, session, state: Fact, corrector: Fact, line: str, vector: list[float]) -> Fact:
         """Q1(b): the derived open successor: ``line`` and its embedding, the corrector's day, episode and statement
         time (provenance: source ``start_correction``), the state's subject and class, and a full slot of the state
         or else the corrector."""
@@ -1405,6 +1407,8 @@ class FactManager:
              if all(k)),
             (None, None),
         )  # fmt: skip
+        live = await vector_slot(session, self.agent_id, write=True)
+        vector = await live.refresh(vector, self.embeddings, line)
         return Fact(
             agent_id=self.agent_id,
             content=line,
@@ -1418,7 +1422,7 @@ class FactManager:
             event_date=None,
             subject_key=slot[0],
             attribute_key=slot[1],
-            embedding=vector,
+            **live.values(vector),
             active=True,
         )
 
@@ -1464,7 +1468,7 @@ class FactManager:
             try:
                 async with session.begin_nested():
                     if line is not None:
-                        winner = self._start_successor(state, corrector, line, vector)
+                        winner = await self._start_successor(session, state, corrector, line, vector)
                         session.add(winner)
                         await session.flush()
                     else:
@@ -1678,7 +1682,7 @@ class FactManager:
                     .where(
                         Fact.agent_id == self.agent_id,
                         Fact.active == True,  # noqa: E712
-                        Fact.embedding.is_(None),
+                        (await vector_slot(session, self.agent_id)).orm(Fact).is_(None),
                     )
                     .order_by(Fact.learned_at.desc())
                     .limit(limit)
@@ -1687,10 +1691,11 @@ class FactManager:
         vectors = await reembed_rows(self.embeddings, [(row.id, row.content) for row in rows], "Fact")
         if vectors:
             async with self.db.session() as session:
+                live = await vector_slot(session, self.agent_id, *vectors.values(), write=True)
                 for fact_id, vector in vectors.items():
                     # Only fill a NULL: a vector written meanwhile is newer than ours.
                     await session.execute(
-                        update(Fact).where(Fact.id == fact_id, Fact.embedding.is_(None)).values(embedding=vector)
+                        update(Fact).where(Fact.id == fact_id, live.orm(Fact).is_(None)).values(**live.values(vector))
                     )
                 await session.commit()
         return len(vectors)
@@ -2123,6 +2128,11 @@ class FactManager:
             precomputed_embedding if precomputed_embedding is not None else await self._embed_with_retry(input.content)
         )
 
+        live = await vector_slot(session, self.agent_id, write=True)
+        embedding = await live.refresh(embedding, self.embeddings, input.content)
+        if live.watching:
+            check_contradictions = False
+
         # Near-duplicate detection: cosine similarity > threshold.
         # F075: pass candidate's event_date so _find_duplicate prefers same-date
         # matches over different-date ones above threshold.
@@ -2176,7 +2186,7 @@ class FactManager:
             ).limit(1))
             if existing is not None:
                 return self._to_detail(existing)
-        elif embedding is not None:
+        elif embedding is not None and not live.watching:
             # Codex r7: tell the selector which slot the D2 guard cares about
             # so a cross-slot near-duplicate (closer in embedding space, but
             # from an unrelated conflict slot) cannot mask a same-slot
@@ -2370,8 +2380,10 @@ class FactManager:
                 source_text,
                 session,
                 utility_override=utility_override,
+                **({"observe": live.watching, "threshold": live.cutoff("admission_threshold", None)}
+                   if live.generation else {}),
             )
-            if not admission_result.admitted:
+            if not admission_result.admitted and not live.watching:
                 logger.info(
                     "Fact rejected by admission: %s — %s",
                     input.content[:80],
@@ -2430,7 +2442,7 @@ class FactManager:
             source_decision_id=input.source_decision_id,
             contradiction_of=input.contradiction_of,
             tags=input.tags or None,
-            embedding=embedding,
+            **live.values(embedding),
             encoded_frame=encoded_frame,
             encoded_censors=encoded_censors,
             admission_score=admission_result.composite_score if admission_result else None,
@@ -2725,12 +2737,14 @@ class FactManager:
         scan_limit = 5 if exact_days else 1
         # Move rules: different starts above the band were never confirmed as duplicates, so they are judged here.
         sim_max_clause = (
-            "" if self._exact_days_on() else "AND 1 - (embedding <=> CAST(:embedding AS vector)) <= :sim_max"
+            "" if self._exact_days_on() else "AND 1 - (@vector <=> CAST(:embedding AS vector)) <= :sim_max"
         )
         params: dict = {
             "embedding": embedding_str,
             "agent_id": self.agent_id,
-            "sim_min": self.CONTRADICTION_SIMILARITY_MIN,
+            "sim_min": (await vector_slot(session, self.agent_id)).cutoff(
+                "contradiction_similarity_threshold", self.CONTRADICTION_SIMILARITY_MIN,
+            ),
             "sim_max": self.CONTRADICTION_SIMILARITY_MAX,
             "new_event_date": new_event_date,
             "temporal": self._temporal_supersession_on(),
@@ -2756,15 +2770,15 @@ class FactManager:
         # Codex r13 (F086): exemplar rows must NEVER be a contradiction CANDIDATE
         # (symmetric half of FIX 1). source IS DISTINCT FROM keeps NULL-source
         # normal facts in scope.
-        sql = text(f"""
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
             SELECT id, content,{period_cols}
-                   1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+                   1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
               AND active = true
-              AND embedding IS NOT NULL
+              AND @vector IS NOT NULL
               AND source IS DISTINCT FROM 'exemplar_extractor'
-              AND 1 - (embedding <=> CAST(:embedding AS vector)) > :sim_min
+              AND 1 - (@vector <=> CAST(:embedding AS vector)) > :sim_min
               {sim_max_clause}
               AND (CAST(:new_event_date AS date) IS NULL OR event_date IS NULL
                    OR event_date = CAST(:new_event_date AS date))
@@ -2774,7 +2788,7 @@ class FactManager:
                        AND (COALESCE(valid_to, DATE 'infinity') < CAST(:new_valid_from AS date)
                             OR COALESCE(CAST(:new_valid_to AS date), DATE 'infinity') < valid_from))
               {exclude_clause}
-            ORDER BY embedding <=> CAST(:embedding AS vector)
+            ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT {scan_limit}
         """)
 
@@ -3130,7 +3144,8 @@ class FactManager:
         new_interval = new_interval or Interval(None, None)
         excluded = set(exclude_ids or [])
         _supersession_threshold = self._settings.fact_supersession_threshold if self._settings else 0.80
-        distance = Fact.embedding.cosine_distance(embedding)
+        live = await vector_slot(session, self.agent_id, embedding)
+        distance = live.orm(Fact).cosine_distance(embedding)
         conditions = [
             Fact.agent_id == self.agent_id,
             Fact.active == True,  # noqa: E712
@@ -3227,8 +3242,8 @@ class FactManager:
                     if keep_both_ids is not None:
                         keep_both_ids.append(old.id)
                     continue
-            if old.embedding is not None:
-                similarity = self._cosine_similarity(embedding, old.embedding)
+            if live.value(old) is not None:
+                similarity = self._cosine_similarity(embedding, live.value(old))
                 if similarity > _supersession_threshold:
                     # F027: LLM disambiguation for ambiguous range. Fail
                     # closed: without a confident verdict both facts stay.
@@ -3952,18 +3967,18 @@ class FactManager:
         # FROM keeps NULL-source rows.
         exact_days = self._exact_days_on()
         content_col = "content, " if exact_days else ""
-        sql = text(f"""
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
             SELECT id, {content_col}event_date, valid_from, valid_to, subject_key, attribute_key,
-                   1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+                   1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
               AND active = true
-              AND embedding IS NOT NULL
+              AND @vector IS NOT NULL
               AND source IS DISTINCT FROM 'exemplar_extractor'
               {exclude_clause}
               {category_clause}
               {outside_clause}
-            ORDER BY embedding <=> CAST(:embedding AS vector)
+            ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT 20
         """)
 
@@ -4117,17 +4132,17 @@ class FactManager:
         # `hnsw.iterative_scan = strict_order` (pgvector >= 0.8) which keeps
         # scanning past filtered tuples until the LIMIT is satisfied.
         await set_local_ef_search(session, 100)
-        sql = text(f"""
-            SELECT 1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
+            SELECT 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
               AND active = true
-              AND embedding IS NOT NULL
+              AND @vector IS NOT NULL
               AND source IS DISTINCT FROM 'exemplar_extractor'
               {exclude_clause}
               {category_clause}
               {outside_clause}
-            ORDER BY embedding <=> CAST(:embedding AS vector)
+            ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT 1
         """)
 
@@ -5849,7 +5864,7 @@ class FactManager:
         session: AsyncSession,
         exclude_sources: Sequence[str] | None = None,
     ) -> list[FactSummary]:
-        if not self.embeddings:
+        if not self.embeddings or (await vector_slot(session, self.agent_id)).watching:
             return []
         try:
             embedding = await self.embeddings.embed(content)
@@ -5868,12 +5883,12 @@ class FactManager:
         if exclude_sources:
             exclude_clause = "  AND (source IS NULL OR NOT (source = ANY(CAST(:excl AS text[])))) "
             params["excl"] = list(exclude_sources)
-        sql = text(
-            "SELECT id, 1 - (embedding <=> CAST(:embedding AS vector)) AS similarity "
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(
+            "SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity "
             "FROM heart.facts "
             "WHERE agent_id = :agent_id "
             "  AND active = true "
-            "  AND embedding IS NOT NULL " + exclude_clause + "ORDER BY embedding <=> CAST(:embedding AS vector) "
+            "  AND @vector IS NOT NULL " + exclude_clause + "ORDER BY @vector <=> CAST(:embedding AS vector) "
             "LIMIT :limit"
         )
         rows = (await session.execute(sql, params)).all()
@@ -6031,7 +6046,7 @@ class FactManager:
         embed_exc: Exception | None = None
         if self.embeddings and (not use_variants or date_window is not None):
             try:
-                embedding = await self.embeddings.embed(query, fail_fast=True)
+                embedding = await embed_query(self.embeddings, query, fail_fast=True)
             except Exception as exc:
                 logger.warning("Embedding generation failed for fact search")
                 embed_exc = exc
@@ -6227,12 +6242,12 @@ class FactManager:
         if embedding is not None:
             params["query_embedding"] = "[" + ",".join(str(float(v)) for v in embedding) + "]"
             await set_local_ef_search(session, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
-            vector_sql = text(f"""
-                SELECT t.id, 1 - (t.embedding <=> CAST(:query_embedding AS vector)) AS score
+            vector_sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
+                SELECT t.id, 1 - (t.@vector <=> CAST(:query_embedding AS vector)) AS score
                 FROM heart.facts t
-                WHERE t.embedding IS NOT NULL
+                WHERE t.@vector IS NOT NULL
                   AND t.agent_id = :agent_id {filter_extra}
-                ORDER BY t.embedding <=> CAST(:query_embedding AS vector)
+                ORDER BY t.@vector <=> CAST(:query_embedding AS vector)
                 LIMIT :limit_expanded
             """)
             result = await session.execute(vector_sql, params)
@@ -6321,14 +6336,14 @@ class FactManager:
             )
         else:
             in_window = "t.event_date IS NOT NULL AND t.event_date BETWEEN :lo AND :hi"
-        sql = text(f"""
-            SELECT t.id, 1 - (t.embedding <=> CAST(:qvec AS vector)) AS score
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
+            SELECT t.id, 1 - (t.@vector <=> CAST(:qvec AS vector)) AS score
             FROM heart.facts t
             WHERE t.agent_id = :agent_id
               AND t.active = true
               AND {in_window}
-              AND t.embedding IS NOT NULL
-            ORDER BY t.embedding <=> CAST(:qvec AS vector)
+              AND t.@vector IS NOT NULL
+            ORDER BY t.@vector <=> CAST(:qvec AS vector)
             LIMIT :limit
         """)
         result = await session.execute(
@@ -6883,7 +6898,7 @@ class FactManager:
                         OR (e.data->>'fact1_id' = f2.id::text AND e.data->>'fact2_id' = f1.id::text)
                     )
               )"""
-        sql = text(f"""
+        sql = (await vector_slot(session, self.agent_id)).statement(f"""
             SELECT f1.id AS fact1_id, f2.id AS fact2_id,
                    f1.content AS content1, f2.content AS content2,
                    {period_cols}
@@ -6895,12 +6910,12 @@ class FactManager:
                    -- real later correction based on the wrong clock.
                    f1.learned_at AS date1, f2.learned_at AS date2,
                    f1.subject AS subject, f1.category AS category,
-                   1 - (f1.embedding <=> f2.embedding) AS similarity
+                   1 - (f1.@vector <=> f2.@vector) AS similarity
             FROM heart.facts f1
             JOIN heart.facts f2 ON f1.agent_id = f2.agent_id
               AND f1.id < f2.id
               AND f2.active = true
-              AND f2.embedding IS NOT NULL
+              AND f2.@vector IS NOT NULL
               AND f2.subject IS NOT NULL
               -- Codex r7 (F086): exemplar facts share the same subject (the
               -- utterance's first 200 chars) across different labels by design, so
@@ -6926,11 +6941,11 @@ class FactManager:
                         OR COALESCE(f2.valid_to, DATE 'infinity') < f1.valid_from))
                   OR (f1.event_date IS NOT NULL AND f2.event_date IS NOT NULL
                       AND f1.event_date <> f2.event_date)))
-              AND 1 - (f1.embedding <=> f2.embedding) > 0.75
-              AND 1 - (f1.embedding <=> f2.embedding) < 0.95
+              AND 1 - (f1.@vector <=> f2.@vector) > 0.75
+              AND 1 - (f1.@vector <=> f2.@vector) < 0.95
             WHERE f1.agent_id = :agent_id
               AND f1.active = true
-              AND f1.embedding IS NOT NULL
+              AND f1.@vector IS NOT NULL
               AND f1.subject IS NOT NULL
               AND f1.source IS DISTINCT FROM 'exemplar_extractor'
               AND f1.source IS DISTINCT FROM 'outside_report'
@@ -7267,14 +7282,14 @@ class FactManager:
             await set_local_ef_search(session, 100)
             rows = (
                 await session.execute(
-                    text(
+                    (await vector_slot(session, self.agent_id, query_embedding)).statement(
                         "SELECT id, content, "
-                        "       1 - (embedding <=> CAST(:v AS vector)) AS similarity "
+                        "       1 - (@vector <=> CAST(:v AS vector)) AS similarity "
                         "FROM heart.facts "
                         "WHERE agent_id = :agent_id "
                         "  AND active = true "
                         "  AND source = 'exemplar_extractor' "
-                        "  AND embedding IS NOT NULL " + exclude_clause + "ORDER BY embedding <=> CAST(:v AS vector) "
+                        "  AND @vector IS NOT NULL " + exclude_clause + "ORDER BY @vector <=> CAST(:v AS vector) "
                         "LIMIT :limit"
                     ),
                     params,

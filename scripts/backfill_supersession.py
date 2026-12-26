@@ -237,17 +237,10 @@ async def _run_backfill(
     db = Database(settings)
     await db.connect()
     try:
-        from nous.brain.embeddings import EmbeddingProvider
+        from nous.brain.rebuild import load_for_script
         from nous.heart.heart import Heart
 
-        embedder = None
-        if settings.openai_api_key:
-            embedder = EmbeddingProvider(
-                api_key=settings.openai_api_key,
-                model=settings.embedding_model,
-                dimensions=settings.embedding_dimensions,
-                cache_size=settings.embedding_cache_size,
-            )
+        embedder = await load_for_script(db, settings, agent_id)
 
         heart = Heart(
             database=db,

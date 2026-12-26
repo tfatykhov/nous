@@ -169,6 +169,9 @@ async def _snapshot(db: Database, agent_id: str) -> DensitySnapshot:
         )
         per_rel = {row.relation: int(row.n) for row in per_rel_rows}
 
+        from nous.brain.vector_slot import slot
+
+        column = (await slot(session, agent_id)).column
         orphan_per_type: dict[str, int] = {}
         for entity_type, (table, type_name, _content_col, extra) in _ENTITY_CONFIG.items():
             sql = text(
@@ -176,7 +179,7 @@ async def _snapshot(db: Database, agent_id: str) -> DensitySnapshot:
                 SELECT COUNT(*) AS n FROM {table} t
                 WHERE t.agent_id = :aid
                   AND {extra}
-                  AND t.embedding IS NOT NULL
+                  AND t.{column} IS NOT NULL
                   AND NOT EXISTS (
                       SELECT 1 FROM brain.graph_edges e
                       WHERE e.agent_id = :aid

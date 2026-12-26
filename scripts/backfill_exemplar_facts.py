@@ -378,21 +378,19 @@ async def _run_backfill(
 ) -> int:
     settings = Settings()
 
-    # Live mode requires an embedding key -- without it facts are stored
-    # with NULL embeddings and Leg-2 cosine dedup never runs, so re-runs
-    # duplicate the entire fact set (idempotency depends on embedding dedup).
-    if not dry_run and not settings.openai_api_key:
-        print(
-            "ERROR: live backfill requires OPENAI_API_KEY -- idempotency depends on embedding dedup.",
-            file=sys.stderr,
-        )
-        return 2
-
     threshold = density_threshold if density_threshold is not None else settings.exemplar_density_threshold
 
     db = Database(settings)
     await db.connect()
+    embedder = None
     try:
+        if not dry_run:
+            from nous.brain.rebuild import load_for_script
+
+            embedder = await load_for_script(db, settings, agent_id)
+            if error := embedder.backfill_error():
+                print(error, file=sys.stderr)
+                return 2
         # Watermark fetched from the DB's own clock (see fetch_db_now's
         # docstring), immediately after connect and before any write --
         # as close as possible to the first write this run could make.
@@ -425,15 +423,8 @@ async def _run_backfill(
             )
             return 0
 
-        from nous.brain.embeddings import EmbeddingProvider
         from nous.heart.heart import Heart
 
-        embedder = EmbeddingProvider(
-            api_key=settings.openai_api_key,
-            model=settings.embedding_model,
-            dimensions=settings.embedding_dimensions,
-            cache_size=settings.embedding_cache_size,
-        )
         heart = Heart(database=db, settings=settings, embedding_provider=embedder, owns_embeddings=False)
         # Override agent_id from CLI arg (Settings() reads it from env).
         heart.facts.agent_id = agent_id
@@ -489,6 +480,8 @@ async def _run_backfill(
         logger.exception("Backfill failed")
         return 2
     finally:
+        if embedder is not None:
+            await embedder.close()
         await db.disconnect()
 
 

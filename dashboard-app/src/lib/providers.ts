@@ -13,7 +13,19 @@ export type Job = {
   counts: { timeouts?: number; failures?: number; fallbacks?: number };
 };
 export type Probe = { seconds: number | null; tools: boolean | null; schema: boolean | null };
+export type SearchChoice = {
+  server: string; model: string; limit: number; query_prefix: string; document_prefix: string;
+};
+export type SearchSpec = SearchChoice & { address: string; width: number; shorten: boolean };
+type Legacy = { legacy: string };
+export type SearchState = {
+  generation: number; active: SearchSpec | null; pending: SearchSpec | Legacy | null; previous: boolean;
+  back?: SearchSpec | Legacy | null; resend?: number; attempt?: string | null;
+  since: string | null; total: number; built: number; error: string | null; textOnly: boolean;
+  watching: boolean; managed?: string[]; labels: Record<string, string>; limits: Record<string,number>; environment: boolean;
+};
 export type Answer = {
+  search?: SearchState;
   invalid?: boolean; revision: number; profile: Profile; jobs: Job[]; keys: string[]; canStoreKeys: boolean; claude: boolean;
   probes: Record<string, Probe>; claudeModels: string[]; textOnly: boolean; ignored: boolean; missing: string[];
   events: { at: string; purpose: string; model: string; fallback: string | null; reason: string }[];

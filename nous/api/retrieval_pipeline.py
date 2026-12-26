@@ -35,7 +35,9 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from nous.brain.embeddings import embed_query
 from nous.brain.graph_constants import is_associative
+from nous.brain.vector_slot import slot as vector_slot
 from nous.heart.exemplars import parse_label
 from nous.heart.facts import _TRACK_ACCESS_AWAITED_RETRY_MS
 from nous.heart.keys import extract_entity_candidates, normalize_key
@@ -1639,7 +1641,7 @@ async def _run_stages(
                 # cached, so fail_fast is what keeps an outage from costing
                 # this leg the full budget again.
                 embedder = getattr(heart, "_embeddings", None)
-                q_vec = (await embedder.embed(query, fail_fast=True)) if embedder is not None else None
+                q_vec = (await embed_query(embedder, query, fail_fast=True)) if embedder is not None else None
                 if q_vec:
                     # Marked only once BOTH gates pass (a non-empty exemplar
                     # store and a usable query vector); either failing means
@@ -2592,16 +2594,15 @@ async def _group_decisions(
     if len(ids) < 2 or _HISTORY_QUERY.search(query):
         return out
     threshold = float(getattr(settings, "recall_deep_decision_grouping_threshold", 0.90))
-    from sqlalchemy import text as sa_text
 
     try:
         async with brain.db.session() as s:
-            pairs = (await s.execute(sa_text(
-                "SELECT a.id, b.id, 1 - (a.embedding <=> b.embedding), a.created_at, b.created_at, "
+            pairs = (await s.execute((await vector_slot(s, brain.agent_id)).statement(
+                "SELECT a.id, b.id, 1 - (a.@vector <=> b.@vector), a.created_at, b.created_at, "
                 "       a.description, b.description, a.context, b.context "
                 "FROM brain.decisions a JOIN brain.decisions b ON b.agent_id = a.agent_id AND a.id < b.id "
                 "WHERE a.agent_id = :a AND a.id = ANY(CAST(:ids AS uuid[])) AND b.id = ANY(CAST(:ids AS uuid[])) "
-                "  AND (a.embedding <=> b.embedding) <= :d "
+                "  AND (a.@vector <=> b.@vector) <= :d "
                 "  AND COALESCE(a.outcome, 'pending') = COALESCE(b.outcome, 'pending') "
                 "  AND a.superseded_by IS NULL AND b.superseded_by IS NULL "
                 "  AND a.created_at IS NOT NULL AND b.created_at IS NOT NULL "
@@ -2737,35 +2738,35 @@ _RESTATING_SOURCES = ("reflection", "sleep_reflection")
 # than to the new one (cheap evidence that it asserts the old claim).
 _CORRECTED_PASSAGES_SQL = """
 WITH succ AS (
-    SELECT f.id, f.embedding, COALESCE(f.mentioned_at, f.learned_at) AS said_at, f.source_episode_id, f.event_date,
+    SELECT f.id, f.@vector, COALESCE(f.mentioned_at, f.learned_at) AS said_at, f.source_episode_id, f.event_date,
            (f.source = ANY(CAST(:corr_sources AS text[])) OR 'correction' = ANY(COALESCE(f.tags, '{}'))) AS is_corr
     FROM heart.facts f
-    WHERE f.agent_id = :a AND f.id = ANY(CAST(:fids AS uuid[])) AND f.active AND f.embedding IS NOT NULL
+    WHERE f.agent_id = :a AND f.id = ANY(CAST(:fids AS uuid[])) AND f.active AND f.@vector IS NOT NULL
         AND COALESCE(f.source, '') <> ALL(CAST(:restating AS text[]))
 ), pairs AS (
-    SELECT s.id AS succ_id, s.embedding AS s_emb, s.said_at, s.source_episode_id, s.is_corr, p.embedding AS p_emb,
+    SELECT s.id AS succ_id, s.@vector AS s_emb, s.said_at, s.source_episode_id, s.is_corr, p.@vector AS p_emb,
            p.source_episode_id AS p_episode, COALESCE(p.mentioned_at, p.learned_at) AS p_said_at
     FROM succ s
     JOIN heart.facts p ON p.agent_id = :a AND p.superseded_by = s.id AND NOT p.active
-        AND p.deactivation_reason IS DISTINCT FROM 'merged' AND p.embedding IS NOT NULL
+        AND p.deactivation_reason IS DISTINCT FROM 'merged' AND p.@vector IS NOT NULL
         AND (p.event_date IS NULL OR s.event_date IS NULL OR p.event_date = s.event_date)
 ), passages AS (
-    SELECT c.id, c.embedding, e.id AS episode_id, e.started_at, e.ended_at
+    SELECT c.id, c.@vector, e.id AS episode_id, e.started_at, e.ended_at
     FROM heart.episode_chunks c JOIN heart.episodes e ON e.id = c.episode_id
     WHERE c.agent_id = :a AND c.id = ANY(CAST(:cids AS uuid[])) AND c.source_kind = 'dialogue'
-        AND c.embedding IS NOT NULL
+        AND c.@vector IS NOT NULL
     UNION ALL
-    SELECT e.id, e.embedding, e.id, e.started_at, e.ended_at
+    SELECT e.id, e.@vector, e.id, e.started_at, e.ended_at
     FROM heart.episodes e
-    WHERE e.agent_id = :a AND e.id = ANY(CAST(:eids AS uuid[])) AND e.embedding IS NOT NULL
+    WHERE e.agent_id = :a AND e.id = ANY(CAST(:eids AS uuid[])) AND e.@vector IS NOT NULL
 )
 SELECT DISTINCT ON (x.id) x.id, pr.succ_id, pr.is_corr
 FROM passages x
 JOIN pairs pr ON x.ended_at < pr.said_at AND x.episode_id IS DISTINCT FROM pr.source_episode_id
     AND (pr.p_episode = x.episode_id
          OR (pr.p_episode IS NULL AND pr.p_said_at BETWEEN x.started_at AND x.ended_at))
-WHERE 1 - (x.embedding <=> pr.p_emb) >= :min AND (x.embedding <=> pr.p_emb) < (x.embedding <=> pr.s_emb)
-ORDER BY x.id, x.embedding <=> pr.p_emb
+WHERE 1 - (x.@vector <=> pr.p_emb) >= :min AND (x.@vector <=> pr.p_emb) < (x.@vector <=> pr.s_emb)
+ORDER BY x.id, x.@vector <=> pr.p_emb
 """
 
 
@@ -2827,9 +2828,10 @@ async def _apply_source_rules(
             fids = [str(r.id) for r in results if r.type == "fact" and section_shown(text_section(r), types)]
             if labels and fids:
                 min_sim = float(getattr(settings, "recall_deep_correction_label_min_similarity", 0.6))
+                live = await vector_slot(s, heart.agent_id)
                 corrected = {
                     str(row[0]): (str(row[1]), bool(row[2]))
-                    for row in await s.execute(sa_text(_CORRECTED_PASSAGES_SQL), {
+                    for row in await s.execute(live.statement(_CORRECTED_PASSAGES_SQL), {
                         "a": heart.agent_id, "fids": fids, "cids": cids, "eids": eids, "min": min_sim,
                         "corr_sources": list(_CORRECTION_SOURCES), "restating": list(_RESTATING_SOURCES),
                     })
@@ -2839,11 +2841,11 @@ async def _apply_source_rules(
             if per_episode and len(cids) > 1:
                 repeats = {
                     frozenset((str(row[0]), str(row[1])))
-                    for row in await s.execute(sa_text(
+                    for row in await s.execute((await vector_slot(s, heart.agent_id)).statement(
                         "SELECT a.id, b.id FROM heart.episode_chunks a JOIN heart.episode_chunks b "
                         "ON b.episode_id = a.episode_id AND b.id > a.id AND b.agent_id = a.agent_id "
                         "WHERE a.agent_id = :a AND a.id = ANY(CAST(:cids AS uuid[])) "
-                        "AND b.id = ANY(CAST(:cids AS uuid[])) AND 1 - (a.embedding <=> b.embedding) >= :t"
+                        "AND b.id = ANY(CAST(:cids AS uuid[])) AND 1 - (a.@vector <=> b.@vector) >= :t"
                     ), {"a": heart.agent_id, "cids": cids,
                         "t": float(getattr(settings, "recall_deep_chunk_repeat_threshold", 0.9))})
                 }
@@ -2963,7 +2965,7 @@ async def _query_gate(
         # The chunk and exemplar legs embed the same query: an LRU hit when
         # their embed succeeded. A failure is not cached, so fail_fast keeps an
         # outage from costing this gate the full budget again.
-        query_vec = await embedder.embed(query, fail_fast=True)
+        query_vec = await embed_query(embedder, query, fail_fast=True)
         if not query_vec:
             return activated
         nodes: dict[UUID, str] = {nid: ntype for nid, ntype, _a, _d in activated}
@@ -3065,7 +3067,7 @@ class _PathAAssociativeGate:
                 raise ValueError(f"unknown associative query gate mode {self.mode!r}")
             if not self._embedded:
                 self._embedded = True
-                self._query_vec = await embedder.embed(self.query, fail_fast=True)
+                self._query_vec = await embed_query(embedder, self.query, fail_fast=True)
             if not self._query_vec:
                 return {}, set()
             nodes = [(n.id, n.node_type) for n in assoc]
@@ -3134,7 +3136,7 @@ class _LinkedDecisionGate:
 
             if not self._embedded:
                 self._embedded = True
-                self._query_vec = await embedder.embed(self.query, fail_fast=True)
+                self._query_vec = await embed_query(embedder, self.query, fail_fast=True)
             if not self._query_vec:
                 return {}, set()
             nodes = [(n.id, "decision") for n in decisions] + [(seed_id, seed_type)]
@@ -3839,7 +3841,7 @@ async def _search_episode_chunks(
         query_vec = None
         if embedder is not None:
             try:
-                query_vec = await embedder.embed(query, fail_fast=True)
+                query_vec = await embed_query(embedder, query, fail_fast=True)
             except Exception as exc:
                 # A failed embed takes the keyword-only path below, as an empty one does.
                 logger.warning("Embedding generation failed for chunk search, searching keywords only")
@@ -3883,7 +3885,7 @@ async def _search_episode_chunks(
 
     if embedder is None:
         return []
-    query_vec = await embedder.embed(query, fail_fast=True)
+    query_vec = await embed_query(embedder, query, fail_fast=True)
     if not query_vec:
         return []
     # Vector path: both early returns above skip the query entirely, so
@@ -3894,11 +3896,11 @@ async def _search_episode_chunks(
     async with heart.db.session() as s:
         await set_local_ef_search(s, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
         # P1.1: include episode_id so the formatter can session-group chunks.
-        rows = (await s.execute(sa_text(
-            "SELECT id, content, 1 - (embedding <=> CAST(:v AS vector)) AS sim, episode_id "
+        rows = (await s.execute((await vector_slot(s, agent_id, query_vec)).statement(
+            "SELECT id, content, 1 - (@vector <=> CAST(:v AS vector)) AS sim, episode_id "
             "FROM heart.episode_chunks "
-            "WHERE agent_id = :a AND embedding IS NOT NULL "
-            "ORDER BY embedding <=> CAST(:v AS vector) "
+            "WHERE agent_id = :a AND @vector IS NOT NULL "
+            "ORDER BY @vector <=> CAST(:v AS vector) "
             "LIMIT :k"
         ), {"v": vec_lit, "a": agent_id, "k": limit})).all()
     return [(r[0], r[1], float(r[2]), r[3]) for r in rows]

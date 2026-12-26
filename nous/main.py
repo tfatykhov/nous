@@ -29,7 +29,7 @@ from nous.api.runner import AgentRunner
 from nous.api.tools import ToolDispatcher, register_commit_tool, register_nous_tools
 from nous.api.web_tools import register_web_tools
 from nous.brain import Brain, continuation
-from nous.brain.embeddings import EmbeddingProvider
+from nous.brain.rebuild import Rebuild
 from nous.cancellation import cancel_requested
 from nous.cognitive import CognitiveLayer
 from nous.config import Settings, register_shared_settings
@@ -971,7 +971,7 @@ async def create_components(settings: Settings) -> dict:
     Returns dict with all components for lifespan storage.
 
     1. Database - connection pool
-    2. EmbeddingProvider - optional (None if no API key)
+    2. Search provider, with text-only retrieval until a model is configured
     3. Brain - decision intelligence
     4. Heart - memory system (owns_embeddings=False per F4)
     5. CognitiveLayer - orchestrator
@@ -1009,14 +1009,8 @@ async def create_components(settings: Settings) -> dict:
 
     owner_updates = OwnerUpdates(database, settings)
 
-    embedding_provider = None
-    if settings.openai_api_key:
-        embedding_provider = EmbeddingProvider(
-            api_key=settings.openai_api_key,
-            model=settings.embedding_model,
-            dimensions=settings.embedding_dimensions,
-            cache_size=settings.embedding_cache_size,
-        )
+    search = Rebuild(providers)
+    embedding_provider = await search.load()
 
     # F108: the agent work view's recording. work_view_writer is the ONE bounded writer every work-view recorder
     # shares (the model-call recorder here, the tool-call recorder once the runner exists), so recording holds at most
@@ -2561,6 +2555,7 @@ async def create_components(settings: Settings) -> dict:
         "runner": runner,
         "dispatcher": dispatcher,
         "embedding_provider": embedding_provider,
+        "search_rebuild": search,
         "web_http": web_http,
         "bus": bus,
         "session_monitor": session_monitor,
@@ -2614,6 +2609,9 @@ async def create_components(settings: Settings) -> dict:
 async def shutdown_components(components: dict) -> None:
     """Graceful shutdown in reverse order."""
     logger.info("Shutting down Nous...")
+
+    if search := components.get("search_rebuild"):
+        await search.close()
 
     # F114: no goal session may start while the continuation runner winds down.
     goal_driver = components.get("goal_driver")

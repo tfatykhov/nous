@@ -49,9 +49,10 @@ import time
 
 from sqlalchemy import text
 
-from nous.brain.embeddings import EmbeddingProvider
 from nous.brain.graph_densifier import GraphDensifier
 from nous.brain.graph_linker import GraphLinker
+from nous.brain.rebuild import load_for_script
+from nous.brain.vector_slot import slot as vector_slot
 from nous.config import Settings
 from nous.storage.database import Database
 
@@ -92,11 +93,11 @@ async def _count_chunks_lacking_cross_episode_edges(
     without embeddings can't be cross-episode-linked and would otherwise
     inflate the count + occupy LIMIT slots indefinitely.
     """
-    sql = text(
+    sql = (
         """
         SELECT COUNT(*) FROM heart.episode_chunks c
         WHERE c.agent_id = :a
-          AND c.embedding IS NOT NULL
+          AND c.@vector IS NOT NULL
           AND EXISTS (
               SELECT 1 FROM brain.graph_edges e
               WHERE e.agent_id = :a
@@ -134,7 +135,8 @@ async def _count_chunks_lacking_cross_episode_edges(
         """
     )
     async with db.engine.begin() as conn:
-        r = await conn.execute(sql, {"a": agent_id})
+        live = await vector_slot(conn, agent_id)
+        r = await conn.execute(text(live.sql(sql)), {"a": agent_id})
         return int(r.scalar() or 0)
 
 
@@ -215,19 +217,7 @@ async def run_backfill(
             print("--dry-run set; not writing edges. Exiting.")
             return 0
 
-        # Codex PR #557 P2 (same latent bug here): EmbeddingProvider takes
-        # (api_key, model, dimensions, cache_size) — passing the Settings
-        # object binds it to api_key and every embed call auth-fails
-        # silently. Chunk passes work off STORED embeddings so this script's
-        # writes were unaffected, but the construction was still wrong.
-        embedder = None
-        if settings.openai_api_key:
-            embedder = EmbeddingProvider(
-                api_key=settings.openai_api_key,
-                model=settings.embedding_model,
-                dimensions=settings.embedding_dimensions,
-                cache_size=settings.embedding_cache_size,
-            )
+        embedder = await load_for_script(db, settings, agent_id)
         linker = GraphLinker(
             db=db, embedder=embedder, settings=settings, agent_id=agent_id,
         )

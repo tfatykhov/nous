@@ -312,7 +312,9 @@ class ProcedureLearner:
 
         Respects procedure_learning_enabled and procedure_max_per_sleep.
         """
-        if not self._settings.procedure_learning_enabled:
+        from nous.brain.vector_slot import current
+
+        if not self._settings.procedure_learning_enabled or current(self._embeddings).watching:
             return {
                 "enabled": False,
                 "decisions_learned": 0,

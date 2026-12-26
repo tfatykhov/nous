@@ -24,6 +24,14 @@ class ProviderError(Exception):
     """Only fixed messages cross the transport boundary."""
 
 
+# Thinking counts against the limit on most servers, so a job's limit of 64 can end before the first word.
+LEAST_OUTPUT = 2048
+
+
+class InputTooLong(ProviderError):
+    """The embedding server explicitly refused the input length."""
+
+
 class CompletionLimitRequired(ProviderError):
     """The server explicitly requested max_completion_tokens instead."""
 
@@ -78,6 +86,23 @@ async def request(address, key, path, data=None, scope=None):
                     reason = "Invalid response"
                 else:
                     reason = "Server refused request" if status in (400, 404, 405, 415, 422) else "Server error"
+                    if path == "/embeddings" and status in (400, 413, 422):
+                        # Never forward the server's message. It may echo private text.
+                        detail = response.text[:4096].lower()
+                        if status == 413 or any(
+                            phrase in detail
+                            for phrase in (
+                                "context_length_exceeded",
+                                "context length",
+                                "input too long",
+                                "input is too long",
+                                "maximum input length",
+                                "exceeds the maximum",
+                                "too many tokens",
+                                "token limit",
+                            )
+                        ):
+                            raise InputTooLong("The embedding input was too long")
                     if status == 400 and data and "max_tokens" in data:
                         error = response.json().get("error", {})
                         message = error.get("message", "").lower().replace("'", "").replace('"', "")
@@ -85,7 +110,7 @@ async def request(address, key, path, data=None, scope=None):
                             "use max_completion_tokens instead" in message
                         ):
                             raise CompletionLimitRequired(reason)
-    except CompletionLimitRequired:
+    except (CompletionLimitRequired, InputTooLong):
         raise
     except (httpx.TimeoutException, TimeoutError):
         reason = "Timed out"
@@ -100,12 +125,24 @@ async def request(address, key, path, data=None, scope=None):
 
 
 async def complete(address, key, data, scope=None):
-    try:
-        return await request(address, key, "/chat/completions", data, scope)
-    except CompletionLimitRequired:
-        alternate = data.copy()
-        alternate["max_completion_tokens"] = alternate.pop("max_tokens")
-        return await request(address, key, "/chat/completions", alternate, scope)
+    while True:
+        try:
+            return await request(address, key, "/chat/completions", data, scope)
+        except CompletionLimitRequired:
+            data = data.copy()
+            data["max_completion_tokens"] = data.pop("max_tokens")
+        except ProviderError as exc:
+            # Gemini refuses a form with long lists in lists. The answer is still checked against the full form.
+            shorter = _without_list_limits(data)
+            if str(exc) != "Server refused request" or shorter == data:
+                raise
+            data = shorter
+
+
+def _without_list_limits(value):
+    if isinstance(value, dict):
+        return {k: _without_list_limits(v) for k, v in value.items() if k != "maxItems" or not isinstance(v, int)}
+    return [_without_list_limits(v) for v in value] if isinstance(value, list) else value
 
 
 def closed(schema):
@@ -144,6 +181,7 @@ def translate(payload, model, limit):
     maximum = payload.get("max_tokens") or limit
     data = {"model": model, "messages": messages}
     if maximum:
+        maximum = max(maximum, LEAST_OUTPUT)
         data["max_tokens"] = min(maximum, limit or maximum)
     tools = payload.get("tools") or []
     fmt = payload.get("output_config", {}).get("format")
@@ -176,6 +214,9 @@ def parse(result, data, tool):
             for key, name in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
             if name in usage
         }
+        total = usage.get("total_tokens")
+        if len(count) == 2 and type(total) is int:  # Gemini leaves its paid thinking out of completion_tokens
+            count["output_tokens"] = max(count["output_tokens"], total - count["input_tokens"])
         if not all(type(n) is int and n >= 0 for n in count.values()):
             raise ProviderError("Invalid token counts")
         blocks = [{"type": "text", "text": content}]
@@ -224,7 +265,7 @@ async def probe(server, model, key):
         "additionalProperties": False,
     }
     tool = {"name": "choose", "description": "Pick blue", "parameters": schema}
-    base = {"model": model, "messages": [{"role": "user", "content": "Choose blue."}], "max_tokens": 64}
+    base = {"model": model, "messages": [{"role": "user", "content": "Choose blue."}], "max_tokens": LEAST_OUTPUT}
 
     async def check(mode):
         data = base.copy()

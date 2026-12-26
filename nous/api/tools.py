@@ -51,6 +51,7 @@ from nous.brain import continuation, intentions
 from nous.brain.brain import Brain
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.brain.schemas import GRADED_OUTCOMES, NON_PREDICTION_OUTCOMES, ReasonInput, RecordInput
+from nous.brain.vector_slot import slot as vector_slot
 from nous.cognitive.execution_ledger import redact_error_text
 from nous.config import Settings
 from nous.handlers.tool_notes import ToolNoteStore, is_tool_notes_procedure, render_notes
@@ -1897,22 +1898,20 @@ async def ingest_document_text(
             )
             start_idx = int(next_idx_row.scalar() or 0)
 
+            live = await vector_slot(session, heart.agent_id, write=True)
+            embeddings = await live.chunks(embeddings, heart._embeddings, chunks)
             inserted = 0
             for offset, (chunk_text, emb) in enumerate(zip(chunks, embeddings)):
-                if not emb:
-                    # Defensive — embed_batch should never return None,
-                    # but a single bad vector should not crash the batch.
-                    continue
-                vec_lit = "[" + ",".join(f"{v:.6f}" for v in emb) + "]"
+                vec_lit = "[" + ",".join(f"{v:.6f}" for v in emb) + "]" if emb else None
                 await session.execute(
-                    _sql_text(
+                    _sql_text(live.sql(
                         "INSERT INTO heart.episode_chunks "
-                        "(agent_id, episode_id, chunk_index, content, embedding, "
+                        "(agent_id, episode_id, chunk_index, content, @vector, "
                         " source_kind, source_ref) "
                         "VALUES (:a, :e, :i, :c, CAST(:emb AS vector), "
                         " 'document', :ref) "
                         "ON CONFLICT (episode_id, chunk_index) DO NOTHING"
-                    ),
+                    )),
                     {
                         "a": heart.agent_id,
                         "e": str(target_episode_id),

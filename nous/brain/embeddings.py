@@ -179,7 +179,10 @@ class EmbeddingProvider:
         # allowed after that time is still running.
         self._unavailable_until: float | None = None
         self._probe_in_flight = False
-        self._client = httpx.AsyncClient(
+        self._client = self._open_client(api_key)
+
+    def _open_client(self, api_key):
+        return httpx.AsyncClient(
             base_url="https://api.openai.com/v1",
             headers={"Authorization": f"Bearer {api_key}"},
             # The per-call budgets (asyncio.timeout) are the real bound. This
@@ -246,11 +249,11 @@ class EmbeddingProvider:
         with its final status, its ``usage.total_tokens`` and its time, retries included."""
         recorder = self._recorder
         if recorder is None:
-            return (await self._post_with_retry(payload, batch=batch)).json()
+            return await self._send(payload, batch=batch)
         started = time.perf_counter()
         status, tokens = "error", None
         try:
-            body = (await self._post_with_retry(payload, batch=batch)).json()
+            body = await self._send(payload, batch=batch)
             status, tokens = "ok", _total_tokens(body)
             return body
         except asyncio.CancelledError:
@@ -264,6 +267,14 @@ class EmbeddingProvider:
                 duration_ms=(time.perf_counter() - started) * 1000,
                 status=status,
             )
+
+    async def _send(self, payload: dict, *, batch: bool) -> Any:
+        return (await self._post_with_retry(payload, batch=batch)).json()
+
+    _prepare = staticmethod(_capped)
+    @property
+    def _batch_items(self):
+        return _MAX_BATCH_ITEMS
 
     async def _post_with_retry(self, payload: dict, *, batch: bool = False) -> httpx.Response:
         """POST to the embeddings endpoint within one wall-clock budget.
@@ -349,7 +360,7 @@ class EmbeddingProvider:
         so they always try. Text over _EMBED_CHAR_CAP chars is cut first; the
         cache keys on what is sent.
         """
-        text = _capped(text)
+        text = self._prepare(text)
         key = self._cache_key(text)
         cached = self._cache_get(key)
         if cached is not None:
@@ -380,7 +391,7 @@ class EmbeddingProvider:
         """
         if not texts:
             return []
-        texts = [_capped(t) for t in texts]
+        texts = [self._prepare(t) for t in texts]
         keys = [self._cache_key(t) for t in texts]
         # Per-call memo so duplicate texts within one batch count a single
         # hit/miss (review P2: cache_misses must track API-item count).
@@ -417,7 +428,7 @@ class EmbeddingProvider:
                     batch_bytes = byte_lens[start]
                     while (
                         end < len(miss_texts)
-                        and end - start < _MAX_BATCH_ITEMS
+                        and end - start < self._batch_items
                         and batch_bytes + byte_lens[end] <= _MAX_BATCH_BYTES
                     ):
                         batch_bytes += byte_lens[end]
@@ -458,3 +469,10 @@ class EmbeddingProvider:
     async def close(self) -> None:
         """Close the underlying httpx client."""
         await self._client.aclose()
+
+
+async def embed_query(provider, value, *, batch=False, **kwargs):
+    """Legacy providers use the same input for both kinds."""
+    if getattr(type(provider), "separate_queries", False):
+        kwargs["query"] = True
+    return await (provider.embed_batch if batch else provider.embed)(value, **kwargs)

@@ -142,17 +142,6 @@ async def _run_backfill(
         )
         return 2
 
-    # Live mode also requires an embedding key — without it facts are stored with
-    # NULL embeddings and Leg-2 cosine dedup never runs, so re-runs duplicate the
-    # entire fact set (idempotency depends on embedding dedup).
-    if not dry_run and not settings.openai_api_key:
-        print(
-            "ERROR: live backfill requires OPENAI_API_KEY — "
-            "idempotency depends on embedding dedup.",
-            file=sys.stderr,
-        )
-        return 2
-
     # Force R1 knobs on for this process.
     settings = settings.model_copy(update={
         "extraction_enumerative_enabled": True,
@@ -163,12 +152,21 @@ async def _run_backfill(
     })
     thr = settings.enumerative_density_threshold
 
-    watermark = datetime.now(UTC).isoformat()
-    print(f"ROLLBACK KEY (created_at watermark): {watermark}")
-
     db = Database(settings)
     await db.connect()
+    embedder = None
     try:
+        if not dry_run:
+            from nous.brain.rebuild import load_for_script
+
+            # Repeated backfills depend on vector deduplication.
+            embedder = await load_for_script(db, settings, agent_id)
+            if error := embedder.backfill_error():
+                print(error, file=sys.stderr)
+                return 2
+
+        watermark = datetime.now(UTC).isoformat()
+        print(f"ROLLBACK KEY (created_at watermark): {watermark}")
         async with db.session() as session:
             episodes = await select_backfill_episodes(
                 session, agent_id, since, max_episodes
@@ -184,17 +182,7 @@ async def _run_backfill(
 
         # Live run: construct Heart + EnumerativeExtractor + LLM client.
         from nous.api.anthropic_client import create_client
-        from nous.brain.embeddings import EmbeddingProvider
         from nous.heart.heart import Heart
-
-        embedder = None
-        if settings.openai_api_key:
-            embedder = EmbeddingProvider(
-                api_key=settings.openai_api_key,
-                model=settings.embedding_model,
-                dimensions=settings.embedding_dimensions,
-                cache_size=settings.embedding_cache_size,
-            )
 
         heart = Heart(
             database=db,
@@ -230,6 +218,8 @@ async def _run_backfill(
         logger.exception("Backfill failed")
         return 2
     finally:
+        if embedder is not None:
+            await embedder.close()
         await db.disconnect()
 
 

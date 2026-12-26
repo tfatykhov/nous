@@ -382,7 +382,7 @@ docker compose up -d
 curl http://localhost:8000/health
 ```
 
-For text jobs you can set `NOUS_MODEL_SERVER_URL` and `NOUS_MODEL_SERVER_MODEL` in `.env` with an optional `NOUS_MODEL_SERVER_KEY`. The [Quickstart](docs/quickstart.md) includes a home-server example without paid keys. Open **Settings → Models** through your login proxy to change assignments. Without an embedding key, search uses text.
+For text jobs you can set `NOUS_MODEL_SERVER_URL` and `NOUS_MODEL_SERVER_MODEL` in `.env` with an optional `NOUS_MODEL_SERVER_KEY`. The [Quickstart](docs/quickstart.md) includes a home-server example without paid keys. Open **Settings → Models** through your login proxy to change assignments. Memory search can use a separate embedding server or OpenAI. Without either, it uses text only.
 
 Chat and work with tools still need Claude. With `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` set, try a chat request.
 

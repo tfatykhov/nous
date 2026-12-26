@@ -17,6 +17,7 @@ from uuid import UUID
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.brain.vector_slot import current, slot as vector_slot
 from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.handlers import (
@@ -504,18 +505,16 @@ class EpisodeSummarizer:
                 {"agent_id": agent_id, "ep": str(episode_id)},
             )
             start_idx = int(next_idx_row.scalar() or 0)
+            live = await vector_slot(s, agent_id, write=True)
+            vectors = await live.chunks(vectors, embedder, chunks)
             for offset, (content, vec) in enumerate(zip(chunks, vectors)):
-                if not vec:
-                    # Defensive — shouldn't happen given the length check above,
-                    # but a single None in the batch is still skippable.
-                    continue
-                vec_lit = "[" + ",".join(f"{v:.6f}" for v in vec) + "]"
-                await s.execute(sa_text(
+                vec_lit = "[" + ",".join(f"{v:.6f}" for v in vec) + "]" if vec else None
+                await s.execute(sa_text(live.sql(
                     "INSERT INTO heart.episode_chunks "
-                    "(agent_id, episode_id, chunk_index, content, embedding) "
+                    "(agent_id, episode_id, chunk_index, content, @vector) "
                     "VALUES (:agent_id, :ep, :idx, :content, CAST(:vec AS vector)) "
                     "ON CONFLICT (episode_id, chunk_index) DO NOTHING"
-                ), {
+                )), {
                     "agent_id": agent_id, "ep": str(episode_id),
                     "idx": start_idx + offset, "content": content, "vec": vec_lit,
                 })
@@ -600,11 +599,10 @@ class EpisodeSummarizer:
 
     async def _link_similar_episodes(self, episode_id: UUID, summary_text: str) -> int:
         """F040: Find and link semantically similar episodes."""
-        if not self._graph_linker or not self._embedder or not summary_text:
+        if not self._graph_linker or not self._embedder or not summary_text or current(self._embedder).watching:
             return 0
         try:
             from nous.brain.graph_linker import common_template_text
-            from sqlalchemy import text as sa_text
 
             template = common_template_text("episode", summary_text)
             ep_emb = await self._embedder.embed(template)
@@ -613,15 +611,15 @@ class EpisodeSummarizer:
             threshold = getattr(self._settings, "graph_threshold_episode_episode", 0.75)
 
             async with self._graph_linker.db.session() as session:
-                sql = sa_text("""
+                sql = (await vector_slot(session, self._graph_linker.agent_id, ep_emb)).statement("""
                     SELECT id,
-                           1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+                           1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM heart.episodes
                     WHERE agent_id = :agent_id
                       AND id != :episode_id
-                      AND embedding IS NOT NULL
-                      AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :threshold
-                    ORDER BY embedding <=> CAST(:embedding AS vector)
+                      AND @vector IS NOT NULL
+                      AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
+                    ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 3
                 """)
                 result = await session.execute(sql, {

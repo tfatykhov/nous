@@ -204,7 +204,7 @@ async def test_write_only_owner_choices_and_live_reload(db, tmp_path, fake, capl
         assert data == {
             "model": "tiny",
             "messages": [{"role": "system", "content": "Sort words"}, {"role": "user", "content": "Blue"}],
-            "max_tokens": 64,
+            "max_tokens": 64,  # the model's own limit wins over the room for thinking
         }
         assert await call_background_llm_structured(
             api, FIRST, "Choose", "Blue", "choose", "Pick", SCHEMA, purpose="fact_dedup"
@@ -338,7 +338,7 @@ async def test_boot_without_paid_keys(fresh_database, monkeypatch, tmp_path, fak
     monkeypatch.setattr(httpx.AsyncClient, "send", isolated)
     components = await main.create_components(s)
     try:
-        assert components["embedding_provider"] is None
+        assert not components["embedding_provider"]
         api = components["api_client"]
         assert isinstance(api, Router) and not api.started
         assert s.model == "home/tiny"
@@ -571,6 +571,39 @@ async def test_a_home_job_stays_home_when_the_fallback_moves_during_the_first_ca
     with pytest.raises(compat.ProviderError, match="home network"):
         await compat.OpenAICompatible(d).call({**SAMPLE, "model": SECOND}, call_context=CTX)
     assert sent == ["192.168.1.4"]
+
+
+def test_room_for_thinking_and_its_tokens_are_counted():
+    data, tool = compat.translate({**SAMPLE, "max_tokens": 64}, "tiny", None)
+    assert data["max_tokens"] == compat.LEAST_OUTPUT
+    assert compat.translate({**SAMPLE, "max_tokens": 9000}, "tiny", None)[0]["max_tokens"] == 9000
+    answer = reply().json()
+    answer["usage"]["total_tokens"] = 100  # 11 in, 6 of the answer, 83 of thinking
+    assert compat.parse(answer, data, tool).usage == {"input_tokens": 11, "output_tokens": 89}
+    answer["usage"]["total_tokens"] = 0
+    assert compat.parse(answer, data, tool).usage == {"input_tokens": 11, "output_tokens": 6}
+
+
+async def test_a_refused_form_is_sent_once_more_without_list_limits(fake):
+    _, install = fake
+    sent = []
+
+    async def handler(req):
+        sent.append(json.loads(req.content))
+        return httpx.Response(400, json={"error": {"message": "too many states"}})
+
+    install(handler)
+    items = {
+        "type": "array",
+        "maxItems": 2,
+        "items": {"type": "object", "properties": {"maxItems": {"type": "string"}}},
+    }
+    form = {"response_format": {"json_schema": {"schema": items}}}
+    with pytest.raises(compat.ProviderError):
+        await compat.complete("https://example.org/v1", "", form)
+    assert len(sent) == 2 and sent[0] == form
+    kept = sent[1]["response_format"]["json_schema"]["schema"]
+    assert "maxItems" not in kept and "maxItems" in kept["items"]["properties"]
 
 
 def test_only_strict_when_every_object_is_closed_and_required():

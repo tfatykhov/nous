@@ -27,6 +27,21 @@ def _make_heart(mmr_enabled: bool = True, mmr_weight: float = 0.7) -> Heart:
 
 class TestRecallWithMMR:
     @pytest.mark.asyncio
+    async def test_switch_between_candidates_and_query_keeps_score_order(self):
+        from nous.brain.vector_slot import Vector
+
+        heart = _make_heart()
+        facts = [FactSummary(id=uuid4(), content="fact", subject="s", category="c",
+                             confidence=0.8, active=True, score=score) for score in (0.3, 0.9)]
+        heart.facts.search = AsyncMock(return_value=facts)
+        old = {r.id: Vector([1.0, 0.0, 0.0], heart.agent_id, 1) for r in facts}
+        with patch("nous.heart.heart.batch_fetch_embeddings", return_value=old), \
+             patch("nous.heart.heart.mmr_rerank") as rerank:
+            results = await heart._recall("test query", 10, ["fact"], AsyncMock())
+        rerank.assert_not_called()
+        assert [r.id for r in results] == [facts[1].id, facts[0].id]
+
+    @pytest.mark.asyncio
     async def test_mmr_disabled_uses_score_sort(self):
         """When MMR is disabled, _recall returns score-sorted results."""
         heart = _make_heart(mmr_enabled=False)
