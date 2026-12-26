@@ -57,7 +57,17 @@ async def test_a_home_server_gets_time_to_read_a_long_conversation(monkeypatch, 
 
     monkeypatch.setattr(openai_compat, "guarded_client", client)
     assert [c async for c in chat._sse(address, "", {}, None)]
-    assert waits[0].read == seconds and waits[0].connect == 10
+    with pytest.raises(openai_compat.ProviderError):  # the made-up answer is a stream, only the wait matters here
+        await openai_compat.request(address, "", "/chat/completions", {})
+    assert [(w.read, w.connect) for w in waits] == [(seconds, 10)] * 2
+
+
+async def test_a_pinned_claude_backup_drops_thinking_for_a_forced_tool(mock_server):
+    api, ctx = mock_server(lambda req: sse(), backup="claude-other")
+    ctx.turn_model.backup = "claude-other"
+    forced = {**PAYLOAD, "thinking": {"type": "adaptive"}, "tool_choice": {"type": "tool", "name": "paint"}}
+    [(sent, _, _)] = api._turns(forced, ctx)
+    assert sent["model"] == "claude-other" and "thinking" not in sent and "thinking" in forced
 
 
 async def test_interleaved_stream_pairs_by_index_and_mints_ids(mock_server):

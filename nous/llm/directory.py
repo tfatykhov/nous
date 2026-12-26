@@ -425,8 +425,9 @@ class Directory:
                 row.purpose: dict(row._mapping)
                 for row in await s.execute(
                     text("""
-              SELECT purpose,count(*) AS failures,count(*) FILTER(WHERE reason='Timed out') AS timeouts,
-              count(fallback) AS fallbacks FROM nous_system.model_route_events
+              SELECT purpose,count(*) FILTER(WHERE reason NOT LIKE 'Small context%') AS failures,
+              count(*) FILTER(WHERE reason='Timed out') AS timeouts,count(fallback) AS fallbacks,
+              count(*) FILTER(WHERE reason LIKE 'Small context%') AS trimmed FROM nous_system.model_route_events
               WHERE agent_id=:agent AND at>=now()-interval '24 hours' GROUP BY purpose
             """),
                     {"agent": self.agent},
@@ -437,7 +438,7 @@ class Directory:
                 for r in await s.execute(
                     text("""
               SELECT at::text AS at,purpose,model,fallback,reason FROM nous_system.model_route_events
-              WHERE agent_id=:agent ORDER BY at DESC LIMIT 100
+              WHERE agent_id=:agent AND reason NOT LIKE 'Small context%' ORDER BY at DESC LIMIT 100
             """),
                     {"agent": self.agent},
                 )

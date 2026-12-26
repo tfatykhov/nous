@@ -168,7 +168,7 @@
   {@const model = draft.models.find(m => id(m) === current)}
   {@const resting = !liveClaude.length && !enabled.length && current.startsWith('claude-')}
   {@const missing = !resting && current !== 'auto' && !enabled.includes(current)}
-  {@const detail = !resting && !missing && (job.needsTools || job.id === 'file_analysis' || c.model || c.fallback || c.local_only || c.timeout || job.counts.failures ||
+  {@const detail = !resting && !missing && (job.needsTools || job.id === 'file_analysis' || c.model || c.fallback || c.local_only || c.timeout || job.counts.failures || job.counts.trimmed ||
     (model && limit && (!speed || speed >= limit)))}
   <div class="job" class:compact={!detail}>
     <div>
@@ -193,6 +193,9 @@
       {/if}
       {#if job.counts.failures}
         <p class="warn">Last day. {job.counts.failures} failures, {job.counts.timeouts} timeouts, {job.counts.fallbacks} fallbacks.</p>
+      {/if}
+      {#if job.counts.trimmed}
+        <p class="warn">Last day. {job.counts.trimmed} requests went out without some tools, because they did not fit into the model's context.</p>
       {/if}
       {/if}
     </div>

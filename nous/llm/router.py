@@ -102,8 +102,8 @@ class Router:
                                 continue
                             message = {**message, "content": blocks}
                         sent["messages"].append(message)
-                    if (sent.get("tool_choice") or {}).get("type") in ("any", "tool"):
-                        sent.pop("thinking", None)
+                if "/" not in model and (sent.get("tool_choice") or {}).get("type") in ("any", "tool"):
+                    sent.pop("thinking", None)
                 if index and ctx.turn_model:
                     ctx.turn_model.backup = model
             if ctx.turn_model:

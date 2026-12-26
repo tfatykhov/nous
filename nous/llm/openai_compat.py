@@ -50,6 +50,11 @@ def home(address: str) -> bool:
         return False
 
 
+def patience(address: str) -> httpx.Timeout:
+    """A home server may need minutes to read a long conversation before its first word."""
+    return httpx.Timeout(300 if home(address) else 60, connect=10)
+
+
 def validate_address(address: str) -> str:
     address = address.strip().rstrip("/")
     private = home(address)
@@ -99,7 +104,8 @@ async def request(address, key, path, data=None, scope=None):
     reason = "Server unavailable"
     try:
         with quiet_requests():
-            async with guarded_client(private, 8 * 1024 * 1024, origin=address, timeout=60) as client:
+            timeout = patience(address) if path == "/chat/completions" else 60
+            async with guarded_client(private, 8 * 1024 * 1024, origin=address, timeout=timeout) as client:
                 headers = {"Authorization": "Bearer " + key} if key else {}
                 response = await client.request(
                     "GET" if data is None else "POST", address + path, json=data, headers=headers

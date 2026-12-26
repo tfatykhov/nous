@@ -763,12 +763,16 @@ async def test_private_audit_and_failure_expiry(db, tmp_path):
         await s.execute(
             text("""INSERT INTO nous_system.model_route_events(agent_id,at,purpose,model,reason)
              VALUES(:a,now()-interval '9 days','critic','desk/tiny','Failed'),
-                   (:a,now(),'critic','desk/tiny','Failed')"""),
+                   (:a,now(),'critic','desk/tiny','Failed'),
+                   (:a,now(),'critic','desk/tiny','Small context. Tools kept: paint')"""),
             dict(a=d.agent),
         )
         await s.commit()
     assert await sweep_model_routes(db, d.agent, 7) == 1
-    assert len((await d.summary())["events"]) == 1
+    result = await d.summary()
+    assert len(result["events"]) == 1
+    counts = next(job["counts"] for job in result["jobs"] if job["id"] == "critic")
+    assert counts["failures"] == counts["trimmed"] == 1
 
 
 @pytest.mark.postgres_only

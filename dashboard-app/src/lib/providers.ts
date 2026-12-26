@@ -10,7 +10,7 @@ export type Profile = { servers: Server[]; models: Model[]; claude: boolean; def
 export type Job = {
   id: string; group: string; label: string; model: string; available: boolean; limit: number | null;
   backup: string | null; adjustable: boolean; needsTools: boolean; effect: string;
-  counts: { timeouts?: number; failures?: number; fallbacks?: number };
+  counts: { timeouts?: number; failures?: number; fallbacks?: number; trimmed?: number };
 };
 export type Probe = { seconds: number | null; tools: boolean | null; schema: boolean | null; images?: boolean | null; stream?: boolean | null };
 export type SearchChoice = {

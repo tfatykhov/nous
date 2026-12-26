@@ -156,6 +156,14 @@ describe('Editing models', () => {
     expect(screen.queryByText(/covers the replies only/)).toBeNull();
   });
 
+  it('counts requests that left out tools apart from failures', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ ...data, jobs: [{ ...gate, counts: { failures: 0, trimmed: 3 } }] }));
+    render(Models);
+    await fireEvent.click(await screen.findByText(/Choose by job/));
+    expect(screen.getByText(/3 requests went out without some tools/)).toBeTruthy();
+    expect(screen.queryByText(/0 failures/)).toBeNull();
+  });
+
   it('says why a save failed inside the sticky bar and keeps the edit', async () => {
     render(Models);
     const context = await screen.findByLabelText('Context in tokens') as HTMLInputElement;
