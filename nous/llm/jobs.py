@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from nous.llm.openai_compat import home, validate_address
@@ -204,7 +206,11 @@ class Model(Entry):
         return self.server + "/" + self.name
 
 
+Effort = Literal["", "low", "medium", "high", "xhigh", "max"]
+
+
 class Choice(Entry):
+    effort: Effort = ""
     model: str = ""
     fallback: str = ""  # empty inherits, 'stop' explicitly stops
     local_only: bool = False
@@ -215,6 +221,7 @@ class Profile(Entry):
     # Loaded only from the owner's protected, server-listed catalog.
     _plan: tuple[str, ...] = PrivateAttr(default=())
     default: str = ""
+    effort: Effort = ""
     claude: bool | None = True  # None detaches the host sign-in from the page.
     chatgpt: bool = True
     servers: list[Server] = Field(default_factory=list, max_length=32)
@@ -239,6 +246,10 @@ class Profile(Entry):
         model = self.model(target)
         server = self.server(target.partition("/")[0])
         return bool(model and server and model.enabled and server.enabled)
+
+    def effort_for(self, job):
+        # Model inheritance (group, workers, etc.) never copies another job's effort.
+        return self.choice(job).effort or self.effort
 
     def choice(self, job):
         return self.choices.get(job, Choice())

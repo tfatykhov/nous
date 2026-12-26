@@ -101,7 +101,7 @@ services:
       - NOUS_MAX_TURNS=${NOUS_MAX_TURNS:-10}
       - NOUS_THINKING_MODE=${NOUS_THINKING_MODE:-off}
       - NOUS_THINKING_BUDGET=${NOUS_THINKING_BUDGET:-10000}
-      - NOUS_EFFORT=${NOUS_EFFORT:-high}
+      - NOUS_EFFORT=${NOUS_EFFORT:-medium}
       - NOUS_WORKSPACE_DIR=${NOUS_WORKSPACE_DIR:-/tmp/nous-workspace}
       - CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR:-/tmp/nous-workspace/claude-jobs/.claude-home/.claude}
       - CSTP_TOKEN=${CSTP_TOKEN:-}

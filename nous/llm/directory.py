@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+from typing import get_args
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -14,6 +15,7 @@ from sqlalchemy import select, text
 from nous import worker_options
 from nous.llm import openai_compat as compat
 from nous.llm import plan_session, provider_log
+from nous.llm.capabilities import claude_effort, effort
 from nous.llm.jobs import (
     EXPLICIT_BACKUP,
     GROUPS,
@@ -21,9 +23,12 @@ from nous.llm.jobs import (
     JOBS,
     LABELS,
     LIMITS,
+    LOOPS,
+    MEDIA_JOBS,
     SETTING,
     STOPS,
     TOOL_JOBS,
+    Effort,
     Model,
     Profile,
     Server,
@@ -70,6 +75,7 @@ class Directory:
         self.profile = Profile()
         self.sealed = {}
         self.probes = {}
+        self.refused_effort = set()
         self.lock = asyncio.Lock()
         self.events = set()
         self.seed = Seed()
@@ -337,6 +343,10 @@ class Directory:
                 raise Conflict("Check the server, model name and answer size.")
         claude_off = not (self.claude and p.claude)
         for job, c in p.choices.items():
+            if job == "browser_task" and not (c.model or c.fallback or c.timeout or c.local_only):
+                continue  # Its toolset requires a dedicated Claude model.
+            if c.effort and job not in JOBS:
+                raise Conflict("Choose effort for an individual job.")
             if job == "embedding" and not (c.model or c.fallback or c.timeout):
                 # Search owns the model and rebuild. Only its network policy lives here.
                 continue
@@ -427,7 +437,7 @@ class Directory:
                     old = self.profile
                     changed = [
                         field
-                        for field in ("default", "claude", "chatgpt", "servers", "models")
+                        for field in ("default", "effort", "claude", "chatgpt", "servers", "models")
                         if getattr(old, field) != getattr(p, field)
                     ]
                     changed += [
@@ -480,6 +490,39 @@ class Directory:
         if self.events:
             await asyncio.gather(*list(self.events))
 
+    def _efforts(self, target):
+        """Give the editor the same translations as the wire, including tool-dependent limits."""
+        from nous.api.model_caps import is_legacy_haiku, runner_effort
+
+        sent = runner_effort(target, self.settings.effort)
+        levels = [level for level in get_args(Effort) if level]
+        if "/" not in target:
+            return dict({k: claude_effort(target, k) for k in levels}, runner=sent, utility=sent, simple=None)
+
+        server, _, model = target.partition("/")
+        address = None if server == "ChatGPT" else self.profile.server(server).address
+        if (address, model) in self.refused_effort:
+            return {}
+        mode = self.settings.thinking_mode
+        utility = {"output_config": {"effort": sent}} if sent else {}
+        loop = utility.copy()
+        if mode != "off" and not is_legacy_haiku(target):
+            loop["thinking"] = {"type": "adaptive" if mode == "adaptive" else "enabled"}
+
+        def options(tools):
+            data = {"model": model, "tools": tools}
+            result = {k: effort({}, data, address, mode, choice=k) for k in levels}
+            result["runner"] = effort(loop, data, address, mode)
+            return result
+
+        result = options(False)
+        with_tools = options(True)
+        if result != with_tools:
+            result["tools"] = with_tools
+        result["utility"] = effort(utility, {"model": model}, address, mode)
+        result["simple"] = effort({}, {"model": model}, address, mode)
+        return result
+
     async def summary(self):
         await self.drain()
         async with self.db.session() as s:
@@ -531,6 +574,11 @@ class Directory:
                     adjustable=job in LIMITS,
                     seconds=seconds,
                     needsTools=job in TOOL_JOBS,
+                    effortSource="runner"
+                    if job in LOOPS - MEDIA_JOBS
+                    else "utility"
+                    if job in ("reflection", "compaction", "action_gate")
+                    else "simple",
                     effect=STOPS.get(job, "The job ends without a result."),
                     counts=totals.get(job, {}),
                 )
@@ -551,6 +599,11 @@ class Directory:
                 and seed.name + "/" + seed.model != p.default
             )
         )
+        claude_models = sorted(
+            set(worker_options.model_choices(self.settings))
+            | {v for v in self.defaults.values() if v and v.startswith("claude-")}
+        )
+        targets = {v for v in claude_models if "/" not in v} | set(p._plan) | {m.id for m in p.models}
         return dict(
             revision=self.revision,
             plan=plan,
@@ -562,10 +615,9 @@ class Directory:
             canStoreKeys=bool(self.key_file.box()),
             probes=self.probes,
             claude=self.claude,
-            claudeModels=sorted(
-                set(worker_options.model_choices(self.settings))
-                | {v for v in self.defaults.values() if v and v.startswith("claude-")}
-            ),
+            claudeModels=claude_models,
+            hostEffort=self.settings.effort,
+            efforts={target: self._efforts(target) for target in targets},
             jobs=choices,
             missing=missing,
             ignored=ignored,

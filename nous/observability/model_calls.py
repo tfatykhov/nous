@@ -450,6 +450,7 @@ class CallContext:
     review: bool = False
     required_tools: frozenset[str] = frozenset()
     plan_origin: str | None = None
+    effort: str = ""  # Requested by the owner, before translating for each attempt.
 
     @property
     def job(self) -> str:

@@ -726,6 +726,7 @@ async def test_an_untouched_switch_is_not_saved_so_an_older_version_still_reads_
         query = text("SELECT profile FROM nous_system.model_providers WHERE agent_id=:agent")
         stored = (await s.execute(query, dict(agent=config.agent_id))).scalar()
     assert "chatgpt" not in stored and "claude" not in stored
+    assert "effort" not in stored and "effort" not in stored["choices"]["critic"]
     again = Directory(config, db)
     await again.load()
     assert again.profile.model_dump() == d.profile.model_dump() and not again.invalid
@@ -893,6 +894,7 @@ async def test_retry_effort_only_on_an_explicit_refusal_and_remember_per_model(f
     for model in ("gpt-5.5", "gpt-5.5", "gpt-5.4"):
         await router.call({**SAMPLE, "model": "spare/" + model}, call_context=CallContext(purpose=purpose))
     assert sent == ["high", None, None, "high"]
+    assert d._efforts("spare/gpt-5.5") == {}
 
 
 @pytest.mark.parametrize(
@@ -968,3 +970,119 @@ def test_cached_count_without_input_is_preserved_with_a_budget_estimate():
     assert usage == {"cache_read_input_tokens": 8}
     compat.budget_usage(usage, "a" * 78, "b", None)
     assert usage == {"cache_read_input_tokens": 8, "input_tokens": 12, "output_tokens": 1}
+
+
+@pytest.mark.postgres_only
+async def test_effort_save_reload_clear_and_log(db):
+    d = Directory(settings(effort="medium", thinking_mode="adaptive"), db)
+    d.claude = True
+    p = Profile(effort="max", choices={"critic": Choice(effort="low")})
+    await d.save(0, p, {})
+    assert d.profile.effort_for("critic") == "low"
+    assert d.profile.effort_for("reflection") == "max" and d.settings.effort == "medium"
+    async with db.session() as s:
+        change = (
+            await s.execute(
+                text("SELECT new_value FROM nous_system.autonomy_settings_log WHERE agent_id=:a"), {"a": d.agent}
+            )
+        ).scalar_one()
+    assert "effort" in change and "Conversation review" in change
+    again = Directory(d.settings, db)
+    again.claude = True
+    await again.load()
+    assert again.profile.effort_for("critic") == "low" and again.profile.effort == "max"
+    await again.save(1, Profile(), {})
+    summary = await again.summary()
+    assert summary["hostEffort"] == "medium"
+    assert summary["profile"]["effort"] == ""
+    levels = summary["efforts"]["claude-opus-5-6"]
+    assert levels["runner"] == levels["utility"] == "medium" and levels["simple"] is None
+    jobs = {job["id"]: job["effortSource"] for job in summary["jobs"]}
+    assert {k for k, v in jobs.items() if v == "utility"} == {"action_gate", "compaction", "reflection"}
+    assert {k for k, v in jobs.items() if v == "runner"} == {
+        "chat",
+        "mcp",
+        "subtask",
+        "team_lead",
+        "goal_review",
+        "continuation",
+        "heartbeat",
+        "background_check",
+        "dag_summary",
+    }
+    assert len(jobs) == 46
+
+
+async def test_effort_validation():
+    with pytest.raises(ValueError):
+        Profile(effort="unbounded")
+    with pytest.raises(ValueError):
+        Choice(effort="unbounded")
+    for key in ("embedding", "Checks"):
+        with pytest.raises(Conflict):
+            await Directory(settings(), None).validate(Profile(choices={key: Choice(effort="medium")}), {})
+
+
+@pytest.mark.parametrize(
+    ("model", "choice", "expected"),
+    [
+        ("claude-haiku-4-5", "max", None),
+        ("claude-future", "medium", None),
+        ("claude-haiku-5-5", "xhigh", "xhigh"),
+        ("claude-opus-4-5-20251101", "max", "high"),
+        ("claude-sonnet-4-6", "xhigh", "high"),
+        ("claude-sonnet-4-6", "max", "max"),
+    ],
+)
+async def test_utility_effort_and_preview_keep_format(model, choice, expected):
+    d = Directory(settings(), None)
+    d.claude = True
+    client = MagicMock(call=AsyncMock())
+    api = Router(d, client)
+    fmt = {"format": {"type": "json_schema", "schema": SCHEMA}}
+    request = {**SAMPLE, "model": model, "output_config": fmt}
+    d.publish(1, Profile(), {}, {})
+    await api.call(request, call_context=CTX)
+    assert client.call.await_args.args[0] is request
+    d.publish(2, Profile(effort=choice), {}, {})
+    await api.call(request, call_context=CTX)
+    config = client.call.await_args.args[0]["output_config"]
+    assert config.get("effort") == d._efforts(model)[choice] == expected
+    assert config["format"] == fmt["format"] and "effort" not in fmt
+
+
+async def test_utility_backup_translates_original_choice_even_after_save(fake):
+    d = Directory(settings(thinking_mode="off"), None)
+    p = Profile(
+        effort="low",
+        servers=[
+            Server(name="first", address="https://api.openai.com/v1"),
+            Server(name="next", address="https://generativelanguage.googleapis.com/v1beta/openai"),
+        ],
+        models=[Model(server="first", name="gpt-5.1"), Model(server="next", name="gemini-4-neon")],
+    )
+    p.choices[CTX.job] = Choice(effort="max", fallback=p.models[1].id)
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+    sent = []
+
+    def respond(req):
+        sent.append(json.loads(req.content).get("reasoning_effort"))
+        if len(sent) == 1:
+            d.publish(2, p.model_copy(update={"choices": {}}), {}, {})
+            return httpx.Response(503)
+        return reply()
+
+    fake[1](respond)
+    api = Router(d, None)
+    request = {"model": p.models[0].id, "messages": SAMPLE["messages"]}
+    for _ in range(2):
+        await api.call(request, call_context=CTX)
+    assert sent == ["high", "xhigh", "low"]
+    assert "output_config" not in request
+    assert d._efforts(p.models[0].id)["max"] == "high"
+    assert d._efforts(p.models[1].id)["max"] == "xhigh"
+    assert d._efforts("ChatGPT/gpt-5.1")["simple"] == "none"
+    p.models[0].name = "gpt-6-sol"
+    preview = d._efforts(p.models[0].id)
+    assert preview["max"] == "xhigh" and preview["tools"]["max"] == "none"

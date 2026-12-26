@@ -1,5 +1,6 @@
 """Model protocol differences shared by the runner, transports and usage accounting."""
 
+import re
 from urllib.parse import urlsplit
 
 # On. The model ids a request may send deferred tools to. Each passed scripts/ops/tool_loading_smoke.py in production
@@ -27,7 +28,21 @@ def native_loading(model: str | None, sdk: bool) -> bool:
     return sdk and model in DEFERRING_MODELS
 
 
-def effort(payload, data, address, mode=None):
+def claude_effort(model, choice):
+    """Native Messages API levels, including dated ids. 4.6 supports max but skips xhigh."""
+    model = re.sub(r"-\d{8}$", "", model)
+    if model == "claude-opus-4-5":
+        return "high" if choice in ("xhigh", "max") else choice
+    if model in ("claude-opus-4-6", "claude-sonnet-4-6", "claude-mythos-preview"):
+        return "high" if choice == "xhigh" else choice
+    if re.fullmatch(
+        r"claude-(?:opus-4-[78]|(?:opus|sonnet)-5(?:-[56])?|haiku-5-5|(?:fable|mythos)-5(?:-[12])?)", model
+    ):
+        return choice
+    return None
+
+
+def effort(payload, data, address, mode=None, *, choice=""):
     """Only send levels supported at a known endpoint. Never infer capability from a local model name."""
     plan = address is None
     url = urlsplit(address or "")
@@ -75,8 +90,9 @@ def effort(payload, data, address, mode=None):
     else:
         return None
     thinking = (payload.get("thinking") or {}).get("type")
-    requested = (payload.get("output_config") or {}).get("effort")
-    if thinking == "disabled" or (not thinking and mode == "off"):
+    requested = choice or (payload.get("output_config") or {}).get("effort")
+    # An explicit Models choice opts into reasoning here. Preserve the host policy for untouched jobs.
+    if thinking == "disabled" or (not choice and not thinking and mode == "off"):
         return "none" if off else None
     if not requested and thinking not in ("adaptive", "enabled"):
         return None

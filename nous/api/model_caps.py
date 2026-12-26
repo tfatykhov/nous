@@ -72,6 +72,15 @@ def default_effort(model: str) -> str:
     return "medium" if _MEDIUM_EFFORT_DEFAULT.search(model.lower()) else "high"
 
 
+def runner_effort(model: str, host: str) -> str | None:
+    """Original runner behavior for jobs without a saved choice."""
+    if is_legacy_haiku(model) or host == default_effort(model) == "high":
+        return None
+    if re.search(r"claude-(?:sonnet-4-5|opus-4-1)", model):  # The API refuses effort on these.
+        return None
+    return host
+
+
 def with_default_thinking(payload: dict[str, Any]) -> dict[str, Any]:
     """``payload`` itself, or a copy with ``thinking`` disabled when its model would otherwise think unasked.
 

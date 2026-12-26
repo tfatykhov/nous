@@ -433,7 +433,7 @@ async def _run(client, payload, ctx, kind, scope):
                     return plan_inference.chunks(d, ctx, data, log)
                 return chunks(server.address, key, data, log, check)
 
-            source = client.responses(payload, data, None if plan else server.address, send)
+            source = client.responses(payload, data, None if plan else server.address, send, ctx)
             async with aclosing(source) as events:
                 async for chunk in events:
                     text = answer.add(chunk)
@@ -451,6 +451,10 @@ async def _run(client, payload, ctx, kind, scope):
             log.usage = answer.usage.copy()
             compat.budget_usage(answer.usage, data, ["".join(answer.text), answer.calls], scope)
             response = answer.finish(data, key, ctx.tool_window)
+            if plan and ctx.turn_model and ctx.turn_model.plan and ctx.turn_model.plan.pending:
+                local = _history([{"role": "assistant", "content": response.content}], False, False)
+                assistant = plan_inference.request_body({"model": model.name, "messages": local})["input"]
+                ctx.turn_model.plan.confirm(assistant)
         except ProviderError as exc:
             if isinstance(exc, compat.ContextFull):
                 exc.size = exc.size or len(json.dumps(data, ensure_ascii=False)) // 4

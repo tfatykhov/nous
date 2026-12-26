@@ -348,11 +348,11 @@ class OpenAICompatible:
         self.recorder = recorder
         # Opaque provider state stays out of tool blocks, transcripts and call logs.
         self._google_signatures: OrderedDict[str, str] = OrderedDict()
-        self._refused_effort = set()
+        self._refused_effort = directory.refused_effort
 
-    async def responses(self, payload, data, address, send):
+    async def responses(self, payload, data, address, send, ctx):
         key = (address, data["model"])
-        level = effort(payload, data, address, self.directory.settings.thinking_mode)
+        level = effort(payload, data, address, self.directory.settings.thinking_mode, choice=ctx.effort if ctx else "")
         if level and key not in self._refused_effort:
             data["reasoning_effort"] = level
         started = False
@@ -386,7 +386,7 @@ class OpenAICompatible:
                 def send_plan():
                     return plan_inference.chunks(self.directory, call_context, data, log)
 
-                async with aclosing(self.responses(payload, data, None, send_plan)) as events:
+                async with aclosing(self.responses(payload, data, None, send_plan, call_context)) as events:
                     async for chunk in events:
                         answer.add(chunk)
                 log.usage = answer.usage.copy()
@@ -415,7 +415,7 @@ class OpenAICompatible:
                     raise ProviderError("The job must stay on the home network")
                 yield await complete(server.address, self.directory.key(server), data, log)
 
-            async with aclosing(self.responses(payload, data, server.address, send)) as events:
+            async with aclosing(self.responses(payload, data, server.address, send, call_context)) as events:
                 result = await anext(events)
             response = parse(result, data, tool, log)
             response.usage = response.usage or {}

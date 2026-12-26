@@ -123,7 +123,10 @@ class TurnModel:
 
     name: str | None = None
     backup: str | None = None
+    effort: str | None = None  # Empty keeps the original per-call behavior, None is not yet pinned.
     visible: bool = False
+    plan_rules: tuple[str, ...] = field(default=(), repr=False)
+    plan: Any = field(default=None, repr=False, compare=False)  # Private transport state for this turn only.
 
 
 @dataclass

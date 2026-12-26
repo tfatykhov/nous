@@ -483,6 +483,9 @@ async def test_plan_gets_only_attached_definitions_and_words_for_references(app)
         ["load_tools", "paint"],
     ]
     assert app.requests[-1]["input"][-1]["output"] == "Loaded: paint."
+    before, after = app.requests
+    assert after["input"][:len(before["input"])] == before["input"]
+    assert after["tools"][0]["tools"][:-1] == before["tools"][0]["tools"]
     assert "tool_reference" not in str(app.requests) and "defer_loading" not in str(app.requests)
 
 
@@ -572,3 +575,13 @@ async def test_responses_cache_details_round_trip(app):
     assert result.usage == dict(
         input_tokens=1, output_tokens=4, cache_read_input_tokens=5, cache_creation_input_tokens=3
     )
+
+
+async def test_saved_effort_on_plan_stream(app, issuer):  # noqa: F811
+    issuer.models.append({"slug": "gpt-6.3-astra", "visibility": "list", "display_name": "Astra"})
+    await manage("models")
+    app.directory.profile.effort = "low"
+    app.directory.profile.choices["chat"].effort = "max"
+    payload = {"model": "ChatGPT/gpt-6.3-astra", "messages": PAYLOAD["messages"]}
+    assert [ev async for ev in app.stream(payload, call_context=CHAT)]
+    assert app.requests[-1]["reasoning"] == {"effort": "max"}

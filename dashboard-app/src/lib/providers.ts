@@ -5,9 +5,10 @@ export type Model = {
   server: string; name: string; enabled: boolean; context: number | null; output: number | null;
   input_price: number | null; output_price: number | null;
 };
-export type Choice = { model: string; fallback: string; timeout: number | null; local_only: boolean };
-export type Profile = { servers: Server[]; models: Model[]; claude: boolean | null; chatgpt: boolean; default: string; choices: Record<string, Choice> };
+export type Choice = { effort?: string; model: string; fallback: string; timeout: number | null; local_only: boolean };
+export type Profile = { effort?: string; servers: Server[]; models: Model[]; claude: boolean | null; chatgpt: boolean; default: string; choices: Record<string, Choice> };
 export type Job = {
+  effortSource?: 'runner' | 'utility' | 'simple';
   id: string; group: string; label: string; model: string; available: boolean; limit: number | null;
   standard: string; sources: string[]; planGroup: string | null; requires: ('tools' | 'images' | 'schema')[];
   planGroups?: string[]; inherits?: string | null;
@@ -40,7 +41,10 @@ export type Plan = {
 };
 export const managePlan = (revision: number, account: string, action: string, change = {}) =>
   apiRequest<{ plan: Plan; warning: string }>('/settings/models/chatgpt', 'POST', { revision, account, action, ...change });
+type Levels = Record<string, string | null>;
 export type Answer = {
+  hostEffort?: string;
+  efforts?: Record<string, Levels & { tools?: Levels }>;
   standard: string; homeServers: string[]; plan?: Plan;
   search?: SearchState;
   invalid?: boolean; revision: number; profile: Profile; jobs: Job[]; keys: string[]; canStoreKeys: boolean; claude: boolean;
