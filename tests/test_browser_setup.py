@@ -128,6 +128,10 @@ async def test_old_empty_database_or_failed_check_starts_as_usual(install, files
     async with conn.transaction():
         await conn.execute("SELECT * FROM nous_system.browser_setup FOR UPDATE")
         assert not await asyncio.wait_for(setup.inspect_install(s, files), 1)
+        # Once a browser owner exists, a failed check must not start Nous without their sign-in.
+        files.claim("claimed earlier")
+        with pytest.raises(SystemExit):
+            await asyncio.wait_for(setup.inspect_install(s, files), 1)
     assert not await setup.inspect_install(s, files)
 
 

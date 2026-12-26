@@ -108,6 +108,9 @@ async def inspect_install(settings, files):
                 return None
             return row.installation, row.phase
     except Exception:
+        if files.login.exists():
+            # A browser owner exists. The ordinary app would open their routes without a sign-in.
+            raise SystemExit("Cannot check the browser owner. Start again when the database answers.") from None
         log.info("Browser enrollment unavailable. Continuing normal startup.")
         return None
     finally:
