@@ -120,10 +120,10 @@ async def read(response, ref, generation, key, limit, effort=False):
         await response.aread()
         try:
             check_context(response.json())
-            if effort and response.status_code in (400, 422):
-                check_effort(response.json())
         except ValueError:
             pass
+        if effort and response.status_code in (400, 422):
+            raise EffortRefused("Server refused request")
         await session.rejected(ref, generation, session.response_code(response), response.status_code)
     sent = ""
     pending = ""

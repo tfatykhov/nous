@@ -166,6 +166,7 @@ nous/
 │   │   ├── executor.py         # browser_toolset member calls -> Playwright; confirmation guard
 │   │   ├── loop.py             # Inner agent loop, pinned model, own /v1/messages caller (F108: module-level set_recorder records each step as a browser_step call)
 │   │   └── tools.py            # browser_task registration
+│   ├── llm/                    # Model providers: `jobs.py` (every job and its group), `directory.py` (saved choices, which model and backup a job gets), `router.py` (one client for all), `capabilities.py` (what a provider can do: tool loading, effort, cache counts)
 │   ├── a2ui/                   # F092 companion surfaces
 │   │   ├── service.py          # SurfaceService: authoritative state + outbox deltas
 │   │   ├── transport.py        # Resumable SSE (`Last-Event-ID` wins over `?since=`)

@@ -351,16 +351,20 @@ class OpenAICompatible:
         level = effort(payload, data, address, self.directory.settings.thinking_mode)
         if level and key not in self._refused_effort:
             data["reasoning_effort"] = level
+        started = False
         try:
             async with aclosing(send()) as events:
                 async for event in events:
+                    started = True
                     yield event
-        except EffortRefused:
-            if not data.pop("reasoning_effort", None):
+        except ProviderError as exc:
+            # A server may refuse effort in words we do not know: try once without it, before any output.
+            refused = isinstance(exc, EffortRefused) or str(exc) == "Server refused request"
+            if started or not refused or not data.pop("reasoning_effort", None):
                 raise
-            self._refused_effort.add(key)
             async with aclosing(send()) as events:
                 async for event in events:
+                    self._refused_effort.add(key)  # Only once it worked without effort.
                     yield event
 
     async def call(self, payload, *, call_context=None):

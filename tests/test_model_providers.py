@@ -867,6 +867,7 @@ def test_effort_when_off_or_default_high():
     [
         {"error": {"param": "reasoning_effort", "message": USER_SECRET}},
         [{"error": {"code": 400, "message": "Invalid reasoning_effort: max", "status": "INVALID_ARGUMENT"}}],  # Google
+        {"error": {"message": "Unsupported value"}},
     ],
 )
 async def test_retry_effort_only_on_an_explicit_refusal_and_remember_per_model(fake, purpose, refusal):

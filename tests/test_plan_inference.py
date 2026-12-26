@@ -493,7 +493,7 @@ async def test_plan_context_error_is_explained_once_without_provider_text(app):
     assert len(app.requests) == 1
 
 
-@pytest.mark.parametrize("stream_error", [False, True])
+@pytest.mark.parametrize("stream_error", [False, True, None])
 async def test_plan_effort_is_nested_and_only_negotiated_once(app, issuer, monkeypatch, stream_error):  # noqa: F811
     issuer.models.append({"slug": "gpt-6.3-astra", "visibility": "list", "display_name": "Astra"})
     await manage("models")
@@ -504,6 +504,8 @@ async def test_plan_effort_is_nested_and_only_negotiated_once(app, issuer, monke
         if len(sent) == 1:
             if stream_error:
                 return sse({"type": "error", "param": "reasoning.effort"})
+            if stream_error is None:  # Words we do not know.
+                return httpx.Response(400, json={"detail": "Unsupported value"})
             return httpx.Response(400, json={"error": {"param": "reasoning.effort"}})
         return sse(done("OK"))
 
