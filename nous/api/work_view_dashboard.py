@@ -1177,7 +1177,7 @@ ORDER BY calls DESC, m.purpose
 
 # What _model_call_out reads of a model_call_log row ``m``: a list item's columns (the detail reads them too).
 _MODEL_CALL_COLUMNS = f"""m.id, m.started_at, m.purpose, m.label_source, m.call_kind, m.model, m.status, m.http_status,
-       m.stop_reason, m.input_uncached, m.cache_read, m.cache_write, {input_total_sql("m")} AS input_total,
+       m.stop_reason, m.usage_estimated, m.input_uncached, m.cache_read, m.cache_write, {input_total_sql("m")} AS input_total,
        m.output_tokens, m.duration_ms, m.attempts, m.call_count, m.session_id, m.turn_id, m.turn_number, m.is_fallback,
        left(m.error_text, :error_chars) AS error"""
 
@@ -1243,6 +1243,7 @@ def _model_call_out(row: Mapping[str, Any]) -> dict[str, Any]:
         "status": row["status"],
         "http_status": row["http_status"],
         "stop_reason": row["stop_reason"],
+        **({"usage_estimated": True} if row["usage_estimated"] else {}),
         "input_uncached": row["input_uncached"],
         "cache_read": row["cache_read"],
         "cache_write": row["cache_write"],

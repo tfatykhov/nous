@@ -34,6 +34,7 @@
   let tiles = $derived(
     call
       ? [
+          ...(call.usage_estimated ? [{ label: 'Token counts', value: 'Include estimates' }] : []),
           { label: 'Uncached input', value: fmtTokens(call.input_uncached) },
           { label: 'Cache read', value: fmtTokens(call.cache_read) },
           { label: 'Cache write', value: fmtTokens(call.cache_write) },

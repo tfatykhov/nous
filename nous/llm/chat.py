@@ -357,6 +357,7 @@ async def _run(client, payload, ctx, kind, scope):
                     if len(answer.text) == 1:
                         yield StreamEvent(type="text_block_start")
                     yield StreamEvent(type="text_delta", text=text)
+        compat.budget_usage(answer.usage, data, ["".join(answer.text), answer.calls], scope)
         response = answer.finish(data, key)
     except ProviderError as exc:
         exc.usage = answer.usage

@@ -190,7 +190,7 @@
               </span>
               <span class="model mono">{c.model ?? '—'}</span>
               <span class="nums">
-                <span>{fmtTokens(c.input_total)} in</span>
+                <span>{c.usage_estimated ? 'Estimated ' : ''}{fmtTokens(c.input_total)} in</span>
                 <span>{cacheShare(c)} from cache</span>
                 <span>{fmtTokens(c.output_tokens)} out</span>
                 <span>{fmtDuration(c.duration_ms)}</span>

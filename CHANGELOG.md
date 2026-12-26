@@ -2,6 +2,10 @@
 
 All notable changes to Nous. Release notes for each version also live on the [GitHub releases page](https://github.com/tfatykhov/nous/releases).
 
+## Unreleased
+
+- Existing model profiles now apply saved default and group choices to chat and tasks on the first start after upgrading.
+
 # v1.7.0 — Chat on the Web and Android
 
 **768 commits, 137 pull requests, 833 files changed since v1.6.0** (December 17 → December 25, 2026)

@@ -2217,6 +2217,7 @@ export interface ModelCallRow {
   status: string;
   http_status: number | null;
   stop_reason: string | null;
+  usage_estimated?: boolean;
   input_uncached: number | null;
   cache_read: number | null;
   cache_write: number | null;

@@ -86,6 +86,19 @@ def usage_of(result):
     return count
 
 
+def budget_usage(usage, request, reply, scope):
+    """Keep reported counts. Fill gaps using the context estimator's four characters per token."""
+    if "input_tokens" in usage and "output_tokens" in usage:
+        return
+    for field, value in (("input_tokens", request), ("output_tokens", reply)):
+        if field not in usage:
+            size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+            usage[field] = max(1, (size + 3) // 4)
+    if scope:
+        scope.usage_estimated = True
+        scope.observe_usage(usage)
+
+
 def check_limit(status, response, data, reason):
     if status == 400 and data and "max_tokens" in data:
         error = response.json().get("error", {})
@@ -266,6 +279,8 @@ class OpenAICompatible:
         with open_scope(self.recorder, payload, call_context, "call") as scope:
             result = await complete(server.address, self.directory.key(server), data, scope)
             response = parse(result, data, tool)
+            response.usage = response.usage or {}
+            budget_usage(response.usage, data, response.content, scope)
             if scope:
                 scope.finish(response)
             return response

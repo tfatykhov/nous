@@ -3205,6 +3205,7 @@ class ModelCallLog(Base):
     http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     stop_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage_estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     input_uncached: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cache_read: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cache_write: Mapped[int | None] = mapped_column(Integer, nullable=True)

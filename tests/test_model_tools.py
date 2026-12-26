@@ -348,5 +348,40 @@ async def test_bill_rejected_reply_and_backup_separately(db, mock_server, stream
     await writer.drain(5)
     rows = await _rows(db, api.directory.agent)
     assert len(rows) == 2 and {r["model"] for r in rows} == {FIRST, SECOND}
+    assert not any(r["usage_estimated"] for r in rows)
     assert all(r["input_uncached"] == 12 and r["output_tokens"] == 7 for r in rows)
     assert {r["status"] for r in rows} == {"error", "ok"}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("mode", ["call", "stream", "partial", "no-options"])
+async def test_missing_token_counts_are_estimated_for_the_budget(db, mock_server, mode):
+    from test_model_call_recorder import _recorder, _rows
+
+    def respond(req):
+        if mode == "no-options" and "stream_options" in json.loads(req.content):
+            return httpx.Response(400, json={"error": {"param": "stream_options"}})
+        message = {"content": "This short reply still costs tokens."}
+        if mode == "call":
+            return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": "stop"}]})
+        chunks = [event(message, "stop")]
+        if mode == "partial":
+            chunks.append({"choices": [], "usage": {"prompt_tokens": 567}})
+        return sse(*chunks)
+
+    api, ctx = mock_server(respond)
+    writer, recorder = _recorder(db, api.directory.agent)
+    api.set_recorder(recorder)
+    if mode == "call":
+        counts = (await api.call(PAYLOAD, call_context=ctx)).usage
+    else:
+        counts = {}
+        async for part in api.stream(PAYLOAD, call_context=ctx):
+            counts.update(part.usage or {})
+    assert counts["input_tokens"] > 0 and counts["output_tokens"] > 0
+    if mode == "partial":
+        assert counts["input_tokens"] == 567
+    await writer.drain(5)
+    row, = await _rows(db, api.directory.agent)
+    assert row["usage_estimated"] and row["input_uncached"] == counts["input_tokens"]
+    assert row["output_tokens"] == counts["output_tokens"]
