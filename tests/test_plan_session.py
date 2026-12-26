@@ -40,6 +40,7 @@ class Issuer:
         self.models = [
             {"slug": "zeta", "visibility": "list", "display_name": "Zeta"},
             {"slug": "other", "visibility": "hidden"},
+            {"visibility": "list"},
             {"slug": "alpha", "visibility": "list", "display_name": "A"},
         ]
         self.replacement = httpx.Response(200, json=record(access_token="rotated", refresh_token="next"))
@@ -106,7 +107,14 @@ async def test_the_audience_may_be_a_list_as_openai_sends_it(issuer, claims):
 
 
 @pytest.mark.parametrize(
-    "claims", [{"aud": ["other"]}, {"aud": []}, {"aud": [CLIENT, "other"]}, {"aud": [CLIENT, "other"], "azp": "other"}]
+    "claims",
+    [
+        {"aud": ["other"]},
+        {"aud": []},
+        {"aud": [CLIENT, "other"]},
+        {"aud": [CLIENT, "other"], "azp": "other"},
+        {"aud": CLIENT, "azp": "other"},
+    ],
 )
 async def test_a_list_for_somebody_else_is_refused(issuer, claims):
     with pytest.raises((ValueError, jwt.InvalidTokenError)):
@@ -251,6 +259,18 @@ def renew(barrier, calls):
             assert v.current()["tokens"]["access_token"] == "replacement"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("extra", [{}, {"token_type": "Bearer", "expires_in": 86400}, {"expires_in": "3600"}])
+async def test_a_renewal_keeps_its_new_tokens_whatever_else_it_says(issuer, extra):
+    await issuer.register(expires_in=30, scope="openid offline_access chatgpt.tokens.use.direct")
+    issuer.replacement = httpx.Response(200, json=dict(access_token="rotated", refresh_token="next", **extra))
+    async with plan.locked() as v:
+        await plan.refresh(v, v.current())
+    async with plan.locked() as v:
+        account = v.current()
+    assert account["tokens"]["refresh_token"] == "next" and plan.status(account) == "ready"
+    assert 3500 < account["expires"] - time.time() <= 3600
 
 
 async def test_two_processes_refresh_only_once(issuer):

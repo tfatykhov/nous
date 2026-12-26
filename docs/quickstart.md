@@ -54,7 +54,7 @@ Use this preview only on a machine you control yourself. Hosted services are out
 3. Choose **Check sign-in**, then **List models**. Select a chat model and **Save models**. On first setup **Finish setup** sends a short test request. Background permissions start off. Enabling a permission allows the corresponding jobs to use plan credits when assigned that model, including as a backup.
 4. Use **Continue with ChatGPT** for an existing registration or **Add account** for another. After 30 days without renewal, sign in again. **Disconnect** erases local credentials and attempts to revoke the session. Check ChatGPT settings if revocation could not be confirmed.
 
-Requests send the instructions, conversation history, relevant memories and local tool results to OpenAI. This option supports text and local tools only. Nous stops at the local answer limit using a conservative byte count, so some answers can end early. A plan limit pauses requests until you [review usage](https://chatgpt.com/settings/usage) and resume. Only a backup you chose can run, before the first visible answer or tool call.
+Requests send the instructions, conversation history, relevant memories and local tool results to OpenAI. This option supports text and local tools only. Nous stops an answer at the job's answer limit, counted as four bytes of text for each token, so a very long answer can end early. A plan limit pauses requests until you [review usage](https://chatgpt.com/settings/usage) and resume. Only a backup you chose can run, before the first visible answer or tool call.
 
 #### Automated or proxy-managed installation
 

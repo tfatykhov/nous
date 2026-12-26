@@ -120,8 +120,8 @@ async def test_body_tool_validation_and_history(app):
     [
         [delta("Hi")],
         [delta("Hi"), done("No")],
-        [delta("a" * 101)],
-        [done("b" * 101)],
+        [delta("a" * 401)],
+        [done("b" * 401)],
         [dict(type="response.failed", response={"error": {"code": "no"}})],
         [dict(type="response.incomplete")],
         [done()],
@@ -134,6 +134,14 @@ async def test_never_accept_partial_oversized_or_reflected_secret(app, bad):
         await app.call(PAYLOAD, call_context=CHAT)
     assert TOKEN not in str(error.value)
     assert len(app.requests) == 1
+
+
+async def test_reasoning_does_not_use_up_the_answer_limit(app):
+    answer = done("a" * 400)
+    answer["response"]["usage"]["output_tokens"] = 5000
+    app.events = [delta("a" * 400), answer]
+    result = await app.call(PAYLOAD, call_context=CHAT)
+    assert result.usage["output_tokens"] == 5000
 
 
 async def test_limit_midstream_stops_even_chosen_backup(app):
