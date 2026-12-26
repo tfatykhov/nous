@@ -13,6 +13,7 @@ from sqlalchemy import text
 from nous.brain.embeddings import _FAIL_FAST_WINDOW_S, EmbeddingProvider, EmbeddingUnavailableError
 from nous.brain.vector_slot import Slot, Vector
 from nous.llm import openai_compat as compat
+from nous.llm import provider_log
 from nous.llm.directory import Conflict, Seed
 from nous.llm.jobs import Entry, Model, Server
 
@@ -82,6 +83,12 @@ def unpack(body, count, width=None):
 
 
 async def probe(choice, directory):
+    label = f"Embedding test {provider_log.name(choice.server)}/{provider_log.name(choice.model)}"
+    with provider_log.warn_on_failure(label):
+        return await _probe(choice, directory)
+
+
+async def _probe(choice, directory):
     server, key = server_key(directory, choice.server)
     inputs = [choice.prepare("A blue circle"), choice.prepare("Where is the red triangle?", query=True)]
     data = {"model": choice.model, "input": inputs}
@@ -131,7 +138,10 @@ class Compatible(EmbeddingProvider):
         await check_script_revision(self.directory)
         server, key = credentials(self.directory, spec)
         try:
-            body = await compat.request(server.address, key, "/embeddings", data)
+            with provider_log.warn_on_failure("Embedding " + provider_log.name(spec.id)):
+                body = await compat.request(server.address, key, "/embeddings", data)
+                tokens = (body.get("usage") or {}).get("total_tokens")
+                return unpack(body, len(inputs), spec.width), tokens if type(tokens) is int else None
         except compat.InputTooLong:
             # Isolate the offending text. Keep its prefix and at least one character.
             if len(inputs) > 1:
@@ -144,8 +154,6 @@ class Compatible(EmbeddingProvider):
             if len(content) < 2:
                 raise
             return await self._vectors([prefix + content[: len(content) // 2]])
-        tokens = (body.get("usage") or {}).get("total_tokens")
-        return unpack(body, len(inputs), spec.width), tokens if type(tokens) is int else None
 
     async def _send(self, payload, *, batch):
         inputs = payload["input"]

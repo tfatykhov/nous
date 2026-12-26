@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry
 
 from nous.llm import openai_compat as compat
+from nous.llm import provider_log
 from nous.llm.openai_compat import ProviderError, Unsupported
 from nous.observability.model_calls import open_scope
 
@@ -385,31 +386,34 @@ async def _run(client, payload, ctx, kind, scope):
             d.note(ctx.job, target, None, notice, ctx.group_id)
     answer = Answer()
     tail = ""
-    try:
-        source = plan_inference.chunks(d, ctx, data, scope) if plan else chunks(server.address, key, data, scope, check)
-        async with aclosing(source) as events:
-            async for chunk in events:
-                text = answer.add(chunk)
-                if scope and chunk.get("usage"):
-                    scope.observe_usage(answer.usage)
-                if text and kind == "stream":
-                    if key:
-                        tail += text
-                        if key in tail:
-                            raise ProviderError("Invalid stream")
-                        tail = tail[-len(key) :]
-                    if len(answer.text) == 1:
-                        yield StreamEvent(type="text_block_start")
-                    yield StreamEvent(type="text_delta", text=text)
-        compat.budget_usage(answer.usage, data, ["".join(answer.text), answer.calls], scope)
-        response = answer.finish(data, key)
-    except ProviderError as exc:
-        exc.usage = answer.usage
-        raise
-    except TimeoutError:
-        raise
-    except Exception:
-        raise ProviderError("Invalid reply") from None
+    with provider_log.Call(scope, ctx, target) as log:
+        log.usage = answer.usage
+        try:
+            source = plan_inference.chunks(d, ctx, data, log) if plan else chunks(server.address, key, data, log, check)
+            async with aclosing(source) as events:
+                async for chunk in events:
+                    text = answer.add(chunk)
+                    if scope and chunk.get("usage"):
+                        scope.observe_usage(answer.usage)
+                    if text and kind == "stream":
+                        if key:
+                            tail += text
+                            if key in tail:
+                                raise ProviderError("Invalid stream")
+                            tail = tail[-len(key) :]
+                        if len(answer.text) == 1:
+                            yield StreamEvent(type="text_block_start")
+                        yield StreamEvent(type="text_delta", text=text)
+            log.usage = answer.usage.copy()
+            compat.budget_usage(answer.usage, data, ["".join(answer.text), answer.calls], scope)
+            response = answer.finish(data, key)
+        except ProviderError as exc:
+            exc.usage = answer.usage
+            raise
+        except TimeoutError:
+            raise
+        except Exception:
+            raise ProviderError("Invalid reply") from None
     if signatures is not None and answer.signatures:
         # Key by the fresh local ID that survives streaming and history copies,
         # never an ID supplied by the server. Only validated calls reach here.

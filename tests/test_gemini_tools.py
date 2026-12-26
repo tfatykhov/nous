@@ -149,7 +149,9 @@ async def test_call_fragments_by_id_and_unidentifiable_call_rejected(mock_server
         await api.call_streaming_aggregated(PAYLOAD, call_context=ctx)
 
 
-@pytest.mark.parametrize("origin,signature", [(GOOGLE, "x" * 8193), ("https://example.org", SIGNATURE)])
+@pytest.mark.parametrize(
+    "origin,signature", [(GOOGLE, "x" * 8193), ("https://example.org", SIGNATURE)], ids=["oversized", "other-server"]
+)
 async def test_oversized_or_foreign_signature_is_not_forwarded(mock_server, origin, signature):  # noqa: F811
     sent = []
 

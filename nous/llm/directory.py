@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 
 from nous import worker_options
 from nous.llm import openai_compat as compat
-from nous.llm import plan_session
+from nous.llm import plan_session, provider_log
 from nous.llm.jobs import (
     GROUPS,
     INHERIT,
@@ -420,6 +420,11 @@ class Directory:
                 self.retention_task = self.start_retention()
 
     def note(self, job, target, backup, reason, group):
+        if backup and ("/" in target or "/" in backup):
+            provider_log.write(
+                f"Backup job={provider_log.name(job)} {provider_log.name(target)} -> {provider_log.name(backup)}"
+            )
+
         async def record():
             try:
                 async with asyncio.timeout(3), self.db.session() as s:
@@ -531,6 +536,13 @@ class Directory:
         )
 
     async def discover(self, name):
+        label = "List models " + provider_log.name(name)
+        with provider_log.warn_on_failure(label):
+            models = await self._discover(name)
+        provider_log.write(f"{label} count={len(models)}")
+        return models
+
+    async def _discover(self, name):
         server = self.profile.server(name)
         if not server or not server.enabled:
             raise Conflict("Enable this server first.")
