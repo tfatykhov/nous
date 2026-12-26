@@ -6,6 +6,8 @@ import json
 import time
 from contextlib import aclosing
 
+import httpx
+
 from nous.llm import plan_session as session
 from nous.llm.jobs import JOBS, Model
 from nous.llm.plan_session import RESOURCE, PlanError
@@ -106,7 +108,8 @@ def completed(response, sent, limit):
         raise PlanError("ChatGPT returned inconsistent text.")
     usage = response.get("usage") or {}
     count = len(final.encode()) + sum(len(c["function"]["arguments"].encode()) for c in calls)
-    if count > limit or usage.get("output_tokens", 0) > limit:
+    # Not output_tokens: it also counts the reasoning, and the owner has already seen this answer.
+    if count > limit:
         raise PlanError("ChatGPT reached this job’s answer limit.")
     message = dict(content="" if sent else final, tool_calls=calls)
     return dict(
@@ -136,8 +139,7 @@ async def read(response, ref, generation, key, limit):
         if kind in ("error", "response.failed", "response.incomplete"):
             await session.rejected(ref, generation, session.failure(event.get("response", event)))
         if kind in ("response.output_text.delta", "response.function_call_arguments.delta"):
-            # No server-side cap on this route. A UTF-8 byte is a conservative
-            # upper bound of one token, including for partial tool arguments.
+            # No server-side cap on this route: stop here, also inside partial tool arguments.
             delta = event["delta"]
             size += len(delta.encode())
             if size > limit:
@@ -163,6 +165,7 @@ async def read(response, ref, generation, key, limit):
     raise PlanError("ChatGPT did not finish this answer.")
 
 
+# About four bytes of text are one token.
 async def chunks(directory, ctx, data, scope):
     start = time.monotonic()
     status = None
@@ -170,7 +173,9 @@ async def chunks(directory, ctx, data, scope):
     group = group_for(ctx)
     body = request_body(data)
     try:
-        async with guarded_client(frozenset(), 8 * 1024 * 1024, timeout=60, origin=RESOURCE) as client:
+        async with guarded_client(
+            frozenset(), 8 * 1024 * 1024, timeout=httpx.Timeout(60, read=300), origin=RESOURCE
+        ) as client:
             async with session.locked() as vault:
                 account = vault.current()
                 session.check(account, group, data["model"])
@@ -187,7 +192,7 @@ async def chunks(directory, ctx, data, scope):
                     response = await client.send(req, stream=True)
             try:
                 status = response.status_code
-                async with aclosing(read(response, ref, generation, key, data.get("max_tokens", 8192))) as events:
+                async with aclosing(read(response, ref, generation, key, 4 * data.get("max_tokens", 8192))) as events:
                     async for event in events:
                         yield event
                 reason = None

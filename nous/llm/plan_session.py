@@ -135,7 +135,7 @@ async def locked(create=False):
 def status(account):
     if not account.get("tokens") or time.time() >= account["renew_until"]:
         return "offline"
-    if not {"resource.invoke", "chatgpt.tokens.use.direct"} <= set(account["tokens"]["scope"].split()):
+    if "chatgpt.tokens.use.direct" not in account["tokens"]["scope"].split():
         return "limited"
     return account["status"]
 
@@ -184,8 +184,12 @@ async def verify(token, issued, nonce):
             algorithms=["RS256"],
             audience=issued,
             issuer=ISSUER,
-            options={"require": ["exp", "sub", "nonce"], "strict_aud": True},
+            leeway=5,
+            options={"require": ["exp", "sub", "nonce", "aud"]},
         )
+    # OpenAI sends the audience as a list. One that also names others must have been issued to this client.
+    if claims.get("azp", issued if claims["aud"] in (issued, [issued]) else None) != issued:
+        raise jwt.InvalidAudienceError()
     if not claims["sub"] or not secrets.compare_digest(claims["nonce"], nonce):
         raise ValueError()
     return claims
@@ -199,13 +203,14 @@ def replace_tokens(account, record):
         tokens[name] = record[name]
     if (
         not all(isinstance(v, str) and v.strip() for v in tokens.values())
-        or record["token_type"].lower() != "bearer"
-        or type(record["expires_in"]) is not int
-        or not 0 < record["expires_in"] <= 3600
+        or record.get("token_type", "Bearer").lower() != "bearer"
     ):
         raise ValueError()
+    # The old refresh token is already used up: never drop the new one over its lifetime. OpenAI's is one hour.
+    seconds = record.get("expires_in")
+    seconds = min(seconds, 3600) if type(seconds) is int and seconds > 0 else 3600
     now = time.time()
-    account.update(tokens=tokens, expires=now + record["expires_in"], renew_until=now + 30 * 86400)
+    account.update(tokens=tokens, expires=now + seconds, renew_until=now + 30 * 86400)
 
 
 async def command(data):
@@ -374,7 +379,7 @@ async def catalog(vault, account):
     await refresh(vault, account)
     check(account, "chat")
     token = account["tokens"]["access_token"]
-    async with public_service_client(RESOURCE, 1048576, 12) as client:
+    async with public_service_client(RESOURCE, 8 * 1048576, 12) as client:
         response = await client.get(RESOURCE + "/models", headers={"Authorization": "Bearer " + token})
         if response.status_code != 200:
             reject(vault, account, response_code(response), response.status_code)
@@ -382,7 +387,7 @@ async def catalog(vault, account):
     account["models"] = [
         {"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
         for m in models
-        if m.get("visibility") == "list" and re.fullmatch("[a-zA-Z0-9._+-]{1,91}", m["slug"])
+        if m.get("visibility") == "list" and re.fullmatch("[a-zA-Z0-9._+-]{1,91}", m.get("slug", ""))
     ]
 
 
@@ -442,5 +447,6 @@ async def manage(data):
 if __name__ == "__main__":
     try:
         print(json.dumps(asyncio.run(command(json.loads(sys.stdin.buffer.read(262144))))))
-    except (Exception, KeyboardInterrupt):
-        sys.exit("ChatGPT sign-in did not finish. Start again from Models.")
+    except (Exception, KeyboardInterrupt) as exc:
+        # Only the kind of error: its text could repeat a part of the answer.
+        sys.exit(f"ChatGPT sign-in did not finish ({type(exc).__name__}). Start again from Models.")

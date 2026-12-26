@@ -40,6 +40,7 @@ class Issuer:
         self.models = [
             {"slug": "zeta", "visibility": "list", "display_name": "Zeta"},
             {"slug": "other", "visibility": "hidden"},
+            {"visibility": "list"},
             {"slug": "alpha", "visibility": "list", "display_name": "A"},
         ]
         self.replacement = httpx.Response(200, json=record(access_token="rotated", refresh_token="next"))
@@ -80,7 +81,7 @@ class Issuer:
     async def register(self, client=CLIENT, ref=None, claims=None, **kwargs):
         nonce = secrets.token_urlsafe(32)
         pending = await plan.command(dict(action="prepare", nonce=nonce, account=ref))
-        token = self.sign(nonce, aud=client, **(claims or {}))
+        token = self.sign(nonce, **{"aud": client, **(claims or {})})
         data = dict(action="import", client=client, ticket=pending["ticket"], record=record(id_token=token, **kwargs))
         return await plan.command(data)
 
@@ -98,6 +99,27 @@ async def manage(action, **extra):
     state = plan.summary()
     data = dict(action=action, account=state["active"], revision=state["revision"])
     return await plan.manage({**data, **extra})
+
+
+@pytest.mark.parametrize("claims", [{"aud": [CLIENT]}, {"aud": [CLIENT, "other"], "azp": CLIENT}, {"aud": CLIENT}])
+async def test_the_audience_may_be_a_list_as_openai_sends_it(issuer, claims):
+    assert (await issuer.register(claims=dict(claims, iat=int(time.time()) + 3)))["enabled"]
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"aud": ["other"]},
+        {"aud": []},
+        {"aud": [CLIENT, "other"]},
+        {"aud": [CLIENT, "other"], "azp": "other"},
+        {"aud": CLIENT, "azp": "other"},
+    ],
+)
+async def test_a_list_for_somebody_else_is_refused(issuer, claims):
+    with pytest.raises((ValueError, jwt.InvalidTokenError)):
+        await issuer.register(claims=claims)
+    assert not plan.summary()["accounts"]
 
 
 async def test_isolation_is_required(issuer, monkeypatch):
@@ -237,6 +259,18 @@ def renew(barrier, calls):
             assert v.current()["tokens"]["access_token"] == "replacement"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("extra", [{}, {"token_type": "Bearer", "expires_in": 86400}, {"expires_in": "3600"}])
+async def test_a_renewal_keeps_its_new_tokens_whatever_else_it_says(issuer, extra):
+    await issuer.register(expires_in=30, scope="openid offline_access chatgpt.tokens.use.direct")
+    issuer.replacement = httpx.Response(200, json=dict(access_token="rotated", refresh_token="next", **extra))
+    async with plan.locked() as v:
+        await plan.refresh(v, v.current())
+    async with plan.locked() as v:
+        account = v.current()
+    assert account["tokens"]["refresh_token"] == "next" and plan.status(account) == "ready"
+    assert 3500 < account["expires"] - time.time() <= 3600
 
 
 async def test_two_processes_refresh_only_once(issuer):
