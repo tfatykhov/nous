@@ -48,3 +48,39 @@ async def test_verdict_does_not_close_an_open_episode(heart, session):
     updated = await heart.get_episode(episode.id, session=session)
     assert updated.outcome is None
     assert updated.ended_at is None
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("unresolved", "resolved", "success"),
+        ("partial", "unresolved", "failure"),
+        ("resolved", "unresolved", "failure"),
+        ("unresolved", "unresolved", "failure"),
+        ("partial", "informational", "partial"),
+    ],
+)
+async def test_revised_summary_revises_its_verdict(heart, session, first, second, expected):
+    episode = await _start(heart, session)
+    await heart.end_episode(episode.id, outcome="success", session=session)
+    for verdict in (first, second):
+        await heart.update_episode_summary(episode.id, {"outcome": verdict}, session=session)
+    updated = await heart.get_episode(episode.id, session=session)
+    assert updated.outcome == expected
+    assert updated.structured_summary["outcome"] == second
+
+
+@pytest.mark.parametrize(
+    ("trigger", "explicit", "matching", "revised"),
+    [
+        ("user_message", "partial", "partial", "unresolved"),
+        ("user_message", "failure", "unresolved", "resolved"),
+        ("subtask_result", "success", "resolved", "unresolved"),
+    ],
+)
+async def test_a_matching_summary_does_not_own_an_explicit_close(heart, session, trigger, explicit, matching, revised):
+    episode = await heart.start_episode(EpisodeInput(summary="Test run", trigger=trigger), session=session)
+    await heart.end_episode(episode.id, outcome=explicit, session=session)
+    for verdict in (matching, revised):
+        await heart.update_episode_summary(episode.id, {"outcome": verdict}, session=session)
+    assert (await heart.get_episode(episode.id, session=session)).outcome == explicit
