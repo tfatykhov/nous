@@ -191,11 +191,13 @@ async def main() -> None:
     probe_vec = await emb.embed("query plan probe text")
     vec_lit = "[" + ",".join(str(float(v)) for v in probe_vec) + "]"
     async with db.session() as sess:
-        plan_rows = (await sess.execute(text(
-            "EXPLAIN SELECT id, event_date, 1 - (embedding <=> CAST(:v AS vector)) AS similarity "
-            "FROM heart.facts WHERE agent_id = :a AND active = true AND embedding IS NOT NULL "
-            "ORDER BY embedding <=> CAST(:v AS vector) LIMIT 5"
-        ), {"v": vec_lit, "a": AGENT})).all()
+        from nous.brain.vector_slot import slot
+        live = await slot(sess, AGENT, probe_vec)
+        plan_rows = (await sess.execute(text(live.sql(
+            "EXPLAIN SELECT id, event_date, 1 - (@vector <=> CAST(:v AS vector)) AS similarity "
+            "FROM heart.facts WHERE agent_id = :a AND active = true AND @vector IS NOT NULL "
+            "ORDER BY @vector <=> CAST(:v AS vector) LIMIT 5"
+        )), {"v": vec_lit, "a": AGENT})).all()
     plan = "\n".join(r[0] for r in plan_rows)
     report(
         "S10 dedup probe plan is index-served",

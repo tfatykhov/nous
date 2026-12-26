@@ -13,6 +13,8 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.brain.vector_slot import slot as vector_slot
+from nous.brain.embeddings import embed_query
 from nous.utils import note_stage_error, text_overlap
 
 from nous.brain.embeddings import _REEMBED_MAX_PER_CYCLE, EmbeddingProvider, reembed_rows
@@ -119,7 +121,7 @@ class EpisodeManager:
             trigger=input.trigger,
             participants=input.participants or None,
             tags=input.tags or None,
-            embedding=embedding,
+            **(await vector_slot(session, self.agent_id, write=True)).values(embedding),
             user_id=input.user_id,
             user_display_name=input.user_display_name,
             session_id=input.session_id,  # F022 follow-up
@@ -171,7 +173,8 @@ class EpisodeManager:
                 embed_text = f"{episode.title or ''} {episode.summary or ''}".strip()
                 if embed_text:
                     try:
-                        episode.embedding = await self.embeddings.embed(embed_text)
+                        vector = await self.embeddings.embed(embed_text)
+                        (await vector_slot(session, self.agent_id, write=True)).assign(episode, vector)
                     except Exception:
                         logger.warning(
                             "Failed to refresh episode embedding after summary; keeping the old vector",
@@ -264,7 +267,8 @@ class EpisodeManager:
                 f"{episode.title or ''} {episode.summary} {outcome} {' '.join(lessons_learned or [])}"
             ).strip()
             try:
-                episode.embedding = await self.embeddings.embed(embed_text)
+                vector = await self.embeddings.embed(embed_text)
+                (await vector_slot(session, self.agent_id, write=True)).assign(episode, vector)
             except Exception:
                 logger.warning("Embedding regeneration failed for episode end")
 
@@ -311,7 +315,7 @@ class EpisodeManager:
                     .where(
                         Episode.agent_id == self.agent_id,
                         Episode.ended_at.is_not(None),
-                        Episode.embedding.is_(None),
+                        (await vector_slot(session, self.agent_id)).orm(Episode).is_(None),
                         # F060.2 closes content-less rows as 'abandoned'; search
                         # excludes them, so a vector would serve nothing.
                         Episode.outcome.is_distinct_from("abandoned"),
@@ -335,12 +339,13 @@ class EpisodeManager:
         )
         if vectors:
             async with self.db.session() as session:
+                live = await vector_slot(session, self.agent_id, *vectors.values(), write=True)
                 for episode_id, vector in vectors.items():
                     # Only fill a NULL: a vector written meanwhile is newer than ours.
                     await session.execute(
                         update(Episode)
-                        .where(Episode.id == episode_id, Episode.embedding.is_(None))
-                        .values(embedding=vector)
+                        .where(Episode.id == episode_id, live.orm(Episode).is_(None))
+                        .values(**live.values(vector))
                     )
                 await session.commit()
         return len(vectors)
@@ -570,7 +575,7 @@ class EpisodeManager:
         embed_exc: Exception | None = None
         if self.embeddings and not use_variants:
             try:
-                embedding = await self.embeddings.embed(query, fail_fast=True)
+                embedding = await embed_query(self.embeddings, query, fail_fast=True)
             except Exception as exc:
                 logger.warning("Embedding generation failed for episode search")
                 embed_exc = exc

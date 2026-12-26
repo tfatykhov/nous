@@ -303,7 +303,9 @@ def _spy_constructions(monkeypatch) -> dict[str, list[Any]]:
             bound = inspect.signature(BoundedWriter.__init__).bind(self, *args, **kwargs)
             bound.apply_defaults()
             self.built_concurrency = bound.arguments["concurrency"]
-            built["writers"].append(self)
+            # An isolated boot can also import ActionWatch while the spy is installed.
+            if bound.arguments["name"] == "work_view":
+                built["writers"].append(self)
 
     class _Recorder(ModelCallRecorder):
         def __init__(self, *args: Any, **kwargs: Any) -> None:

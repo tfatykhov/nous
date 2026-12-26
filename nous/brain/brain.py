@@ -20,6 +20,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
+from nous.brain.vector_slot import slot as vector_slot
+from nous.brain.embeddings import embed_query
 from nous.brain.bridge import BridgeExtractor
 from nous.brain.calibration import CalibrationEngine
 from nous.brain.graph_constants import RETRIEVAL_EXCLUDED_RELATIONS
@@ -515,7 +517,7 @@ class Brain:
             category=input.category,
             stakes=input.stakes,
             quality_score=quality_score,
-            embedding=embedding,
+            **(await vector_slot(session, self.agent_id, write=True)).values(embedding),
             session_id=input.session_id,
             model=input.model,
         )
@@ -656,7 +658,8 @@ class Brain:
         if self.embeddings:
             embed_text = _decision_embed_text(decision.description, decision.context, decision.pattern)
             try:
-                decision.embedding = await self.embeddings.embed(embed_text)
+                vector = await self.embeddings.embed(embed_text)
+                (await vector_slot(session, self.agent_id, write=True)).assign(decision, vector)
                 embedded = True
             except Exception:
                 logger.warning("Embedding re-generation failed during update; keeping the old vector", exc_info=True)
@@ -727,7 +730,10 @@ class Brain:
             rows = (
                 await session.execute(
                     select(Decision.id, Decision.description, Decision.context, Decision.pattern)
-                    .where(Decision.agent_id == self.agent_id, Decision.embedding.is_(None))
+                    .where(
+                        Decision.agent_id == self.agent_id,
+                        (await vector_slot(session, self.agent_id)).orm(Decision).is_(None),
+                    )
                     .order_by(Decision.created_at.desc())
                     .limit(limit)
                 )
@@ -739,12 +745,13 @@ class Brain:
         )
         if vectors:
             async with self.db.session() as session:
+                live = await vector_slot(session, self.agent_id, *vectors.values(), write=True)
                 for decision_id, vector in vectors.items():
                     # Only fill a NULL: a vector written meanwhile is newer than ours.
                     await session.execute(
                         update(Decision)
-                        .where(Decision.id == decision_id, Decision.embedding.is_(None))
-                        .values(embedding=vector)
+                        .where(Decision.id == decision_id, live.orm(Decision).is_(None))
+                        .values(**live.values(vector))
                     )
                 await session.commit()
         return len(vectors)
@@ -944,7 +951,7 @@ class Brain:
         query_embedding = None
         if self.embeddings:
             try:
-                query_embedding = await self.embeddings.embed(query_text, fail_fast=True)
+                query_embedding = await embed_query(self.embeddings, query_text, fail_fast=True)
             except Exception as exc:
                 logger.warning("Embedding generation failed for query, falling back to keyword-only")
                 note_stage_error(stage_errors, stage_error_msgs, "decision_embed_fallback", exc)
@@ -1010,14 +1017,14 @@ class Brain:
 
             # Vector search
             await set_local_ef_search(session, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
-            vector_sql = text(f"""
-                SELECT d.id, 1 - (d.embedding <=> CAST(:query_embedding AS vector)) AS score
+            vector_sql = text((await vector_slot(session, self.agent_id, query_embedding)).sql(f"""
+                SELECT d.id, 1 - (d.@vector <=> CAST(:query_embedding AS vector)) AS score
                 FROM brain.decisions d
                 {bridge_join}
-                WHERE d.embedding IS NOT NULL {filter_clauses}
-                ORDER BY d.embedding <=> CAST(:query_embedding AS vector)
+                WHERE d.@vector IS NOT NULL {filter_clauses}
+                ORDER BY d.@vector <=> CAST(:query_embedding AS vector)
                 LIMIT :limit_expanded
-            """)
+            """))
             v_result = await session.execute(vector_sql, params)
             vector_results = [(row.id, float(row.score)) for row in v_result.all()]
 
@@ -2386,23 +2393,24 @@ class Brain:
 
         # Get the decision's embedding
         decision = await session.get(Decision, decision_id)
-        if decision is None or decision.embedding is None:
+        live = await vector_slot(session, self.agent_id)
+        if live.watching or decision is None or live.value(decision) is None:
             return []
 
         # Format embedding as pgvector string: [0.1,0.2,...] without spaces
-        embedding_str = "[" + ",".join(str(float(v)) for v in decision.embedding) + "]"
+        embedding_str = "[" + ",".join(str(float(v)) for v in live.value(decision)) + "]"
 
         # Find similar decisions by cosine similarity
-        sql = text("""
-            SELECT id, 1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+        sql = text(live.sql("""
+            SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM brain.decisions
             WHERE agent_id = :agent_id
               AND id != :decision_id
-              AND embedding IS NOT NULL
-              AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :threshold
-            ORDER BY embedding <=> CAST(:embedding AS vector)
+              AND @vector IS NOT NULL
+              AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
+            ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT :max_links
-        """)
+        """))
         result = await session.execute(
             sql,
             {

@@ -15,7 +15,8 @@ from uuid import UUID
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.brain.embeddings import EmbeddingProvider
+from nous.brain.embeddings import EmbeddingProvider, embed_query
+from nous.brain.vector_slot import slot as vector_slot
 from nous.heart.schemas import CensorDetail, CensorInput, CensorMatch
 from nous.heart.search import set_local_ef_search
 from nous.storage.database import Database
@@ -168,7 +169,7 @@ class CensorManager:
             provenance=input.provenance,
             refuse_keep_tools=input.refuse_keep_tools,
             created_by="manual",
-            embedding=embedding,
+            **(await vector_slot(session, self.agent_id, write=True)).values(embedding),
         )
         session.add(censor)
         await session.flush()
@@ -219,6 +220,7 @@ class CensorManager:
         *,
         stops_only: bool = False,
     ) -> list[CensorMatch]:
+        live = await vector_slot(session, self.agent_id)
         matches: list[tuple[Censor, float]] = []
         # False when the semantic leg did not run (no provider, embed or SQL failure): then a
         # "regex" match only says the regex matched, not that the cosine missed.
@@ -229,7 +231,7 @@ class CensorManager:
             try:
                 # fail_fast: this runs every turn; during an outage the keyword
                 # match below still enforces, without waiting out the budget.
-                embedding = await self.embeddings.embed(text_input, fail_fast=True)
+                embedding = await embed_query(self.embeddings, text_input, fail_fast=True)
                 # A savepoint (I-5): a SQL error here rolls back only this read,
                 # so the keyword match below still runs on a usable session.
                 async with session.begin_nested():
@@ -284,7 +286,8 @@ class CensorManager:
                 CensorMatch(
                     id=censor.id,
                     trigger_pattern=censor.trigger_pattern,
-                    action=censor.action,
+                    action="refuse" if live.watching and matched_by == "semantic" and censor.action == "steer"
+                    else censor.action,
                     reason=censor.reason,
                     domain=censor.domain,
                     score=similarity,
@@ -308,6 +311,7 @@ class CensorManager:
         stops_only: bool = False,
     ) -> list[tuple[Censor, float]]:
         """Find censors with cosine similarity > 0.7."""
+        live = await vector_slot(session, self.agent_id, embedding)
         embedding_str = "[" + ",".join(str(float(v)) for v in embedding) + "]"
 
         action_clause = "AND action IN ('refuse', 'abort')" if stops_only else ""
@@ -315,7 +319,7 @@ class CensorManager:
         params: dict = {
             "embedding": embedding_str,
             "agent_id": self.agent_id,
-            "threshold": 0.7,
+            "threshold": live.cutoff("censor", 0.7),
         }
         if domain:
             domain_clause = "AND (domain = :domain OR domain IS NULL)"
@@ -329,17 +333,17 @@ class CensorManager:
         # is tiny (~50 rows/agent), so the exact scan the audit's D9 flagged
         # as a perf concern costs microseconds here; the read-only
         # _semantic_search below keeps the index-served form instead.
-        sql = text(f"""
-            SELECT id, 1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+        sql = text(live.sql(f"""
+            SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.censors
             WHERE agent_id = :agent_id
               AND active = true
               {action_clause}
-              AND embedding IS NOT NULL
-              AND 1 - (embedding <=> CAST(:embedding AS vector)) > :threshold
+              AND @vector IS NOT NULL
+              AND 1 - (@vector <=> CAST(:embedding AS vector)) > :threshold
               {domain_clause}
             ORDER BY similarity DESC
-        """)
+        """))
 
         result = await session.execute(sql, params)
         rows = result.all()
@@ -429,7 +433,7 @@ class CensorManager:
         if not self.embeddings:
             return keyword
         try:
-            embedding = await self.embeddings.embed(query, fail_fast=True)
+            embedding = await embed_query(self.embeddings, query, fail_fast=True)
         except Exception:
             logger.warning("Embedding failed for censor search, using the regex match only")
             return keyword
@@ -469,17 +473,17 @@ class CensorManager:
         # ef_search raised above any plausible :limit so post-filters can't
         # evict true matches from the approximate candidate set (review P2).
         await set_local_ef_search(session, 120)
-        sql = text(f"""
-            SELECT id, 1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+        sql = text((await vector_slot(session, self.agent_id, embedding)).sql(f"""
+            SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.censors
             WHERE agent_id = :agent_id
               AND active = true
-              AND embedding IS NOT NULL
-              AND 1 - (embedding <=> CAST(:embedding AS vector)) > :threshold
+              AND @vector IS NOT NULL
+              AND 1 - (@vector <=> CAST(:embedding AS vector)) > :threshold
               {domain_clause}
-            ORDER BY embedding <=> CAST(:embedding AS vector)
+            ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT :limit
-        """)
+        """))
 
         result = await session.execute(sql, params)
         rows = result.all()
@@ -590,7 +594,8 @@ class CensorManager:
                 censor.trigger_pattern, censor.reason, censor.action_instruction, self._embed_text_mode,
             )
             try:
-                censor.embedding = await self.embeddings.embed(embed_text)
+                vector = await self.embeddings.embed(embed_text)
+                (await vector_slot(session, self.agent_id, write=True)).assign(censor, vector)
                 count += 1
             except Exception:
                 logger.warning("Re-embed failed for censor %s", censor.id)
@@ -803,7 +808,8 @@ class CensorManager:
         )
         if self.embeddings and new_text != old_text:
             try:
-                censor.embedding = await self.embeddings.embed(new_text)
+                vector = await self.embeddings.embed(new_text)
+                (await vector_slot(session, self.agent_id, write=True)).assign(censor, vector)
             except Exception:
                 logger.warning("Embedding refresh failed for censor %s update", censor_id)
         if domain is not SENTINEL:

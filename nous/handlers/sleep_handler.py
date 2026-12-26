@@ -566,6 +566,13 @@ class SleepHandler:
         a transparent pass-through — no import, no DB round-trip.
         ``phase_short_name`` is the label appended to 'sleep/' in the log.
         """
+        from nous.brain.vector_slot import current
+
+        if current(self._heart._embeddings).watching and phase_short_name in {
+            "resolve_contradictions", "sweep_key_conflicts", "cluster_consolidation", "graph_densification",
+            "relink_open_episodes", "generalize", "profile_card", "entity_profile",
+        }:
+            return False
         if self._recorder is None:
             return await coro_factory()
 
@@ -598,7 +605,11 @@ class SleepHandler:
         self._sleeping = True
         self._currently_sleeping = True
         phases_completed: list[str] = []
+        from nous.brain.vector_slot import current
+
         sleep_stats = {"facts_created": 0, "procedures_created": 0, "censors_retired": 0}
+        if current(self._heart._embeddings).watching:
+            sleep_stats["search_unchecked_since"] = self._heart._embeddings.since.isoformat()
 
         # F035.6: open the consolidation-audit envelope (default-off kill-switch).
         # When disabled, self._auditor stays None and every phase's audit guard

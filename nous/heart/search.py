@@ -22,6 +22,9 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.brain.vector_slot import Vector
+from nous.brain.vector_slot import slot as vector_slot
+
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
     """Cosine similarity between two vectors (pure Python — no numpy dependency).
@@ -751,13 +754,13 @@ async def hybrid_search(
         # Vector search
         params["query_embedding"] = "[" + ",".join(str(float(v)) for v in embedding) + "]"
         await set_local_ef_search(session, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
-        vector_sql = text(f"""
-            SELECT t.id, 1 - (t.embedding <=> CAST(:query_embedding AS vector)) AS score
+        vector_sql = text((await vector_slot(session, agent_id, embedding)).sql(f"""
+            SELECT t.id, 1 - (t.@vector <=> CAST(:query_embedding AS vector)) AS score
             FROM {table} t
-            WHERE t.embedding IS NOT NULL {filter_clauses}
-            ORDER BY t.embedding <=> CAST(:query_embedding AS vector)
+            WHERE t.@vector IS NOT NULL {filter_clauses}
+            ORDER BY t.@vector <=> CAST(:query_embedding AS vector)
             LIMIT :limit_expanded
-        """)
+        """))
         result = await session.execute(vector_sql, params)
         vector_results = [(row.id, float(row.score)) for row in result.all()]
 
@@ -1305,13 +1308,14 @@ async def batch_fetch_embeddings(
 
         # Build parameterized IN clause
         placeholders = ", ".join(f":id_{i}" for i in range(len(ids)))
-        sql = text(f"""
-            SELECT id, embedding::text
+        live = await vector_slot(session, agent_id)
+        sql = text(live.sql(f"""
+            SELECT id, @vector::text AS embedding
             FROM {table}
             WHERE id IN ({placeholders})
               AND agent_id = :agent_id
-              AND embedding IS NOT NULL
-        """)
+              AND @vector IS NOT NULL
+        """))
         params: dict = {f"id_{i}": uid for i, uid in enumerate(ids)}
         params["agent_id"] = agent_id
 
@@ -1324,6 +1328,6 @@ async def batch_fetch_embeddings(
                 emb = emb_str
             else:
                 continue
-            embeddings[row.id] = emb
+            embeddings[row.id] = Vector(emb, agent_id, live.generation)
 
     return embeddings

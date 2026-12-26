@@ -48,7 +48,8 @@ from uuid import UUID
 from sqlalchemy import text
 
 from nous.brain.brain import Brain
-from nous.brain.embeddings import EmbeddingProvider
+from nous.brain.rebuild import load_for_script
+from nous.brain.vector_slot import slot as vector_slot
 from nous.config import Settings
 from nous.storage.database import Database
 
@@ -63,14 +64,14 @@ async def _all_decision_ids(
     circuits on them at brain.py:1516."""
     sql = (
         "SELECT id FROM brain.decisions "
-        "WHERE agent_id = :a AND embedding IS NOT NULL "
+        "WHERE agent_id = :a AND @vector IS NOT NULL "
         "ORDER BY created_at ASC"
     )
     if limit is not None:
         sql += " LIMIT :lim"
     async with db.engine.begin() as conn:
         result = await conn.execute(
-            text(sql),
+            text((await vector_slot(conn, agent_id)).sql(sql)),
             {"a": agent_id, "lim": limit} if limit is not None else {"a": agent_id},
         )
         return [row.id for row in result.all()]
@@ -112,7 +113,7 @@ async def run_backfill(
             print("Nothing to backfill.")
             return 0
 
-        embedder = EmbeddingProvider(settings)
+        embedder = await load_for_script(db, settings, agent_id)
         # Codex P1: Brain reads agent_id from settings (Brain.__init__),
         # and _auto_link filters/inserts under self.agent_id. If we pass
         # the env-default Settings here, the script silently writes

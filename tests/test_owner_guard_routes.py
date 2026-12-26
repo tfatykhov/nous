@@ -630,6 +630,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | JUDGE_SECOND_ROUTE_SET
         | TOOL_LOADING_ROUTE_SET
         | {("GET", "/settings/models"), ("PUT", "/settings/models"), ("POST", "/settings/models/{name}/discover")}
+        | {("GET", "/settings/models/search"), ("POST", "/settings/models/search")}
     )
     # The chat routes also admit a phone the owner allowed: OwnerGuard.chat_route, not the owner-only guard.
     chat_guarded = {

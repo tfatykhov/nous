@@ -210,6 +210,7 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "builds its own payload with the preamble at block 0",
     ),
+    ("nous/brain/rebuild.py", "Rebuild.preview", "s.stream"): (1, "SQLAlchemy source rows for length checks"),
     ("nous/api/model_routes.py", "model_routes.models", "request.stream"): (1, "owner settings request body"),
     ("nous/llm/router.py", "Router.call", "self.claude.call"): (1, "unchanged request"),
     ("nous/llm/router.py", "Router.route", "client.call"): (1, "original system blocks, even on fallback"),

@@ -861,6 +861,7 @@ Open **Settings → Models** with owner access. Saving takes effect on the next 
 | Job model | Inherit | Takes priority within the group. An explicit choice for a task or frame takes priority over the job. |
 | Group or job fallback | Inherit | Choose a second model or stop. The job choice takes precedence. Requests share one time and call allowance. |
 | Keep this job at home | Off | Both models must be on the private network. |
+| Keep embeddings at home | Off | Require a private IP before every search, indexing or rebuild request. This also blocks the original OpenAI provider and its retries. Text search remains available. |
 | Time limit | Existing job limit | Seconds including fallback. Promise checks share the promise detection limit. A timed-out action safety check allows the action. |
 
 **List models** reads the saved server’s model list. **Save and test** sends invented text to measure response time, a required tool call and a structured answer. Tests may incur charges. Review the destination before assigning a job. Requests can contain chat, mail, profile and memory text.

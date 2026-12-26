@@ -27,8 +27,9 @@ if TYPE_CHECKING:
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.brain.embeddings import EmbeddingProvider
+from nous.brain.embeddings import EmbeddingProvider, embed_query
 from nous.brain.intentions import IntentionStore
+from nous.brain.vector_slot import slot as vector_slot
 from nous.config import Settings
 from nous.events import Event, EventBus, emit_after_commit
 from nous.heart.admission import AdmissionConfig, AdmissionController
@@ -1253,7 +1254,7 @@ class Heart:
             if len(variants) > 1:
                 try:
                     # A read path: during an outage, fall back at once (below).
-                    embeddings = await self._embeddings.embed_batch(variants, fail_fast=True)
+                    embeddings = await embed_query(self._embeddings, variants, batch=True, fail_fast=True)
                     variant_pairs = list(zip(variants, embeddings))
                 except Exception as exc:
                     logger.warning(
@@ -1464,7 +1465,8 @@ class Heart:
                 )
 
                 # Generate query embedding for MMR relevance term
-                query_embedding = await self._embeddings.embed(query, fail_fast=True)
+                query_embedding = await embed_query(self._embeddings, query, fail_fast=True)
+                (await vector_slot(session, self.agent_id)).check(query_embedding)
 
                 pre_mmr_order = [r.id for r in merged[:limit]]
                 merged = mmr_rerank(

@@ -17,7 +17,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
-from nous.brain.embeddings import _EMBED_CHAR_CAP, EmbeddingProvider
+from nous.brain.embeddings import _EMBED_CHAR_CAP, EmbeddingProvider, embed_query
+from nous.brain.vector_slot import slot as vector_slot
 from nous.heart.schemas import (
     JOB_LESSON_KIND,
     STRATEGY_CARD_KIND,
@@ -343,7 +344,7 @@ class ProcedureManager:
             core_concepts=input.core_concepts or None,
             implementation_notes=input.implementation_notes or None,
             tags=input.tags or None,
-            embedding=embedding,
+            **(await vector_slot(session, self.agent_id, write=True)).values(embedding),
             active=input.active if input.active is not None else True,
             # F064.4: always-persist semantic — runtime_metadata is None
             # when the manifest didn't declare any of the new fields, but
@@ -428,7 +429,7 @@ class ProcedureManager:
             and all(list(getattr(procedure, field) or []) == getattr(input, field) for field in _LIST_FIELDS)
             and (not sets_metadata or procedure.runtime_metadata == input.runtime_metadata)
         )
-        embedding = procedure.embedding
+        embedding = (await vector_slot(session, self.agent_id)).value(procedure)
         if self.embeddings and not (unchanged and embedding is not None):
             embed_text = _build_embed_text(
                 input.name, input.description, input.core_patterns,
@@ -461,7 +462,7 @@ class ProcedureManager:
         procedure.kind = input.kind
         if input.active is not None:
             procedure.active = input.active
-        procedure.embedding = embedding
+        (await vector_slot(session, self.agent_id, write=True)).assign(procedure, embedding)
         if unchanged:
             await session.flush()
             return self._to_detail(procedure)
@@ -694,7 +695,7 @@ class ProcedureManager:
         procedure.description = snapshot.description
         for field in _LIST_FIELDS:
             setattr(procedure, field, list(getattr(snapshot, field) or []) or None)
-        await self._reembed(procedure)
+        await self._reembed(procedure, session)
         procedure.updated_at = datetime.now(UTC)
         await self._bump_version(procedure, session, "restore", reason=f"restored version {version}")
         logger.info("Procedure %s restored to the body of version %d (now version %d)",
@@ -898,7 +899,7 @@ class ProcedureManager:
         embed_exc: Exception | None = None
         if self.embeddings and not use_variants:
             try:
-                embedding = await self.embeddings.embed(query, fail_fast=True)
+                embedding = await embed_query(self.embeddings, query, fail_fast=True)
             except Exception as exc:
                 logger.warning("Embedding generation failed for procedure search")
                 embed_exc = exc
@@ -1089,7 +1090,7 @@ class ProcedureManager:
             if not self.embeddings:
                 return []
             try:
-                embedding = await self.embeddings.embed(query)
+                embedding = await embed_query(self.embeddings, query)
             except Exception:
                 logger.warning("Embedding generation failed for %s", probe)
                 return []
@@ -1099,16 +1100,16 @@ class ProcedureManager:
         # agent_id/active and ``where`` are post-applied to the approximate walk.
         from nous.heart.search import set_local_ef_search
         await set_local_ef_search(session, 100)
-        rows = (await session.execute(text(f"""
-            SELECT id, 1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+        rows = (await session.execute(text((await vector_slot(session, self.agent_id, embedding)).sql(f"""
+            SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.procedures
             WHERE agent_id = :agent_id
               AND active = true
-              AND embedding IS NOT NULL
+              AND @vector IS NOT NULL
               AND {where}
-            ORDER BY embedding <=> CAST(:embedding AS vector)
+            ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT :limit
-        """), {
+        """)), {
             **params,
             "embedding": embedding_str,
             "agent_id": self.agent_id,
@@ -1167,7 +1168,7 @@ class ProcedureManager:
     ) -> list[JobLesson]:
         query = (
             select(Procedure)
-            .options(defer(Procedure.embedding))
+            .options(defer(Procedure.embedding), defer(Procedure.embedding_b))
             .where(Procedure.agent_id == self.agent_id)
             .where(Procedure.kind == JOB_LESSON_KIND)
         )
@@ -1229,7 +1230,7 @@ class ProcedureManager:
         if not ids or not self.embeddings:
             return {}
         try:
-            vector = await self.embeddings.embed(query)
+            vector = await embed_query(self.embeddings, query)
         except Exception:
             logger.warning("Embedding generation failed for procedure similarities")
             return {}
@@ -1238,17 +1239,19 @@ class ProcedureManager:
         # row gets one.
         if not any(vector):
             return {}
-        stmt = (
-            select(Procedure.id, Procedure.embedding)
-            .where(Procedure.agent_id == self.agent_id)
-            .where(Procedure.id.in_(ids))
-            .where(Procedure.embedding.is_not(None))
-        )
+        async def fetch(session):
+            column = (await vector_slot(session, self.agent_id, vector)).orm(Procedure)
+            return (await session.execute(
+                select(Procedure.id, column.label("embedding"))
+                .where(Procedure.agent_id == self.agent_id)
+                .where(Procedure.id.in_(ids))
+                .where(column.is_not(None))
+            )).all()
         if session is None:
             async with self.db.session() as session:
-                rows = (await session.execute(stmt)).all()
+                rows = await fetch(session)
         else:
-            rows = (await session.execute(stmt)).all()
+            rows = await fetch(session)
         return {row.id: cosine_similarity(vector, list(row.embedding)) for row in rows if any(row.embedding)}
 
     # ------------------------------------------------------------------
@@ -1626,7 +1629,8 @@ class ProcedureManager:
                 proc.implementation_notes, self._embed_evidence,
             )
             try:
-                proc.embedding = await self.embeddings.embed(embed_text)
+                vector = await self.embeddings.embed(embed_text)
+                (await vector_slot(session, self.agent_id, write=True)).assign(proc, vector)
                 count += 1
             except Exception:
                 logger.warning("Re-embed failed for procedure %s", proc.id)
@@ -1788,14 +1792,15 @@ class ProcedureManager:
         self._record_version(procedure, session, change_source, reason=reason, input=input)
         await session.flush()
 
-    async def _reembed(self, procedure: Procedure) -> None:
+    async def _reembed(self, procedure: Procedure, session: AsyncSession) -> None:
         """Re-embed the restored body ``procedure`` holds; NULL on failure, as _update_body stores it."""
         if self.embeddings:
-            procedure.embedding = await self._embed_with_retry(_build_embed_text(
+            vector = await self._embed_with_retry(_build_embed_text(
                 procedure.name, procedure.description, procedure.core_patterns,
                 procedure.goals, procedure.core_tools, procedure.core_concepts,
                 procedure.implementation_notes, self._embed_evidence,
             ))
+            (await vector_slot(session, self.agent_id, write=True)).assign(procedure, vector)
 
     async def _lock_creates(self, session: AsyncSession) -> None:
         """Serialize this agent's deduped and keyed creates until the transaction ends.
@@ -1868,18 +1873,24 @@ class ProcedureManager:
         alone, as for a same-named row without a vector); else the nearest one at or above
         the threshold. ``log`` off for a dry run.
         """
+        live = await vector_slot(session, self.agent_id, embedding)
+        if live.watching:
+            return None
+        threshold = live.cutoff("procedure_dedupe_threshold", self._dedupe_threshold)
         postgres = _is_postgres(session)
         if (same_name := await self._same_name_procedure(input.name, session)) is not None:
             if embedding is None or not postgres:
                 return same_name, "name lock: same normalized name"
             # That one row's cosine, computed directly (not through the approximate index walk).
             score = (await session.execute(
-                text("SELECT 1 - (embedding <=> CAST(:embedding AS vector)) FROM heart.procedures WHERE id = :id"),
+                text(live.sql(
+                    "SELECT 1 - (@vector <=> CAST(:embedding AS vector)) FROM heart.procedures WHERE id = :id"
+                )),
                 {"embedding": "[" + ",".join(str(float(v)) for v in embedding) + "]", "id": same_name},
             )).scalar_one_or_none()
             if score is None:
                 return same_name, "name lock: same normalized name, no vector to compare"
-            if score >= self._dedupe_threshold:
+            if score >= threshold:
                 return same_name, f"name lock: same normalized name, cosine {score:.3f}"
             if log:
                 logger.info("Procedure dedupe: %r is named like %s but not alike (cosine %.3f)", input.name,
@@ -1895,7 +1906,7 @@ class ProcedureManager:
         nearest = await self._nearest_summaries(
             "", LEARNED_WHERE, LEARNED_PARAMS, 1, session, probe="procedure dedupe probe", embedding=embedding,
         )
-        if nearest and nearest[0].score is not None and nearest[0].score >= self._dedupe_threshold:
+        if nearest and nearest[0].score is not None and nearest[0].score >= threshold:
             return nearest[0].id, f"semantic: cosine {nearest[0].score:.3f}"
         return None
 
@@ -1974,7 +1985,7 @@ class ProcedureManager:
             for field, value in body.items():
                 setattr(procedure, field, value or None)
             if prepared is not None and prepared[:2] == (procedure.id, procedure.version):
-                procedure.embedding = prepared[2]
+                (await vector_slot(session, self.agent_id, write=True)).assign(procedure, prepared[2])
             elif self.embeddings:
                 logger.info("Procedure dedupe: no embedding of the merged body for version %d of %s; its vector "
                             "is kept (no embedding call under the create lock)", procedure.version, procedure.id)

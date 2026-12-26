@@ -48,16 +48,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.api.tools import _CREATE_CENSOR_SCHEMA, _LEARN_FACT_SCHEMA, _RECORD_DECISION_SCHEMA
 from nous.brain.brain import _decision_embed_text
+from nous.brain.rebuild import load_for_script
+from nous.brain.vector_slot import slot as vector_slot
 from nous.config import Settings
 from nous.heart.censors import _censor_embed_text
 from nous.heart.procedures import _build_embed_text
 from nous.storage.database import Database
 from nous.tool_markup import calls_in, params_in, strip_tool_markup
-
-try:
-    from scripts.ops.reembed_write_quality import embedding_provider
-except ImportError:  # run as a file: scripts/ops is sys.path[0]
-    from reembed_write_quality import embedding_provider
 
 # A cheap SQL prefilter: every text strip_tool_markup can change holds one of these.
 _CANDIDATE = r"</|<(antml:)?(invoke|function_calls|parameter)\M"
@@ -265,7 +262,8 @@ async def _write(session: AsyncSession, change: Change, agent_id: str, vector: l
         sets.append(f"{col} = CAST(:new{i} AS jsonb)" if col == t.json_column else f"{col} = :new{i}")
     if vector is not None:
         params["vec"] = "[" + ",".join(f"{v:.6f}" for v in vector) + "]"
-        sets.append("embedding = CAST(:vec AS vector)")
+        live = await vector_slot(session, agent_id, vector, write=True)
+        sets.append(live.sql("@vector = CAST(:vec AS vector)"))
     result = await session.execute(
         text(f"UPDATE {t.name} SET {', '.join(sets)} WHERE id = :id AND agent_id = :a AND {_fingerprint(t)} = :fp"),
         params,
@@ -338,12 +336,13 @@ def _print_report(report: Report, apply: bool, include_calls: bool) -> None:
 
 async def main_async(agent_id: str, *, tables: list[str], apply: bool, include_calls: bool) -> None:
     settings = Settings().model_copy(update={"agent_id": agent_id})
-    provider = embedding_provider(settings)
-    if apply and provider is None:
-        raise SystemExit("--apply needs OPENAI_API_KEY: a cleaned row is re-embedded")
     db = Database(settings)
     await db.connect()
+    provider = None
     try:
+        provider = await load_for_script(db, settings, agent_id)
+        if apply and not provider:
+            raise SystemExit("Choose an embedding model before cleaning stored text.")
         report = await run(db, settings, provider, tables=tables, apply=apply, include_calls=include_calls)
     finally:
         if provider is not None:

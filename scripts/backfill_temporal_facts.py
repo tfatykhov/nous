@@ -38,6 +38,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.brain.vector_slot import slot as vector_slot
 from nous.api.runner import create_client
 from nous.config import Settings
 from nous.handlers import call_background_llm_structured
@@ -94,20 +95,21 @@ async def _fetch_chunk_context(
     """
     if episode_id is None or not has_embedding:
         return None
+    live = await vector_slot(session, agent_id)
     result = await session.execute(
-        text(
+        text(live.sql(
             """
             SELECT content
             FROM heart.episode_chunks
             WHERE agent_id = :agent_id
               AND episode_id = :episode_id
-              AND embedding IS NOT NULL
-            ORDER BY embedding <=> (
-                SELECT embedding FROM heart.facts WHERE id = :fact_id
+              AND @vector IS NOT NULL
+            ORDER BY @vector <=> (
+                SELECT @vector FROM heart.facts WHERE id = :fact_id AND agent_id = :agent_id
             )
             LIMIT 1
             """
-        ),
+        )),
         {"agent_id": agent_id, "episode_id": episode_id, "fact_id": fact_id},
     )
     row = result.first()
@@ -231,11 +233,12 @@ async def _process_batch(
     if cursor is not None:
         cursor_clause = "AND (learned_at, id) < (:cur_la, :cur_id)"
         params["cur_la"], params["cur_id"] = cursor
+    column = (await vector_slot(session, agent_id)).column
     result = await session.execute(
         text(
             f"""
             SELECT id, subject, content,
-                   (embedding IS NOT NULL) AS has_embedding,
+                   ({column} IS NOT NULL) AS has_embedding,
                    source_episode_id, learned_at
             FROM heart.facts
             WHERE agent_id = :agent_id
@@ -344,12 +347,9 @@ async def run_temporal_backfill(
     # Build happened_before edges over the freshly-dated facts.
     from nous.brain.graph_densifier import GraphDensifier
     from nous.brain.graph_linker import GraphLinker
-    from nous.brain.embeddings import EmbeddingProvider
+    from nous.brain.rebuild import load_for_script
 
-    embedder = EmbeddingProvider(
-        api_key=settings.openai_api_key,
-        model=settings.embedding_model,
-    )
+    embedder = await load_for_script(db, settings, agent_id)
     linker = GraphLinker(db, embedder, settings, agent_id)
     densifier = GraphDensifier(db, linker, embedder, settings, agent_id)
     edges = await densifier._build_happened_before_edges()

@@ -325,17 +325,22 @@ class DeliberationEngine:
         if not recent:
             return False
 
+        from nous.brain.vector_slot import current
+
+        live = current(self._brain.embeddings)
+        if live.watching:
+            return False
         # Try embedding-based comparison
         if self._brain.embeddings:
             try:
                 desc_embedding = await self._brain.embeddings.embed(description)
                 had_comparison = False
                 for decision in recent:
-                    stored = await self._get_decision_embedding(decision.id, session=session)
+                    stored = await self._get_decision_embedding(decision.id, session=session, vector=desc_embedding)
                     if stored is not None:
                         had_comparison = True
                         sim = self._cosine_similarity(desc_embedding, stored)
-                        if sim > _DEDUP_EMBEDDING_THRESHOLD:
+                        if sim > live.cutoff("decision", _DEDUP_EMBEDDING_THRESHOLD):
                             return True
                 # Only skip keyword fallback if we actually compared embeddings
                 if had_comparison:
@@ -357,17 +362,19 @@ class DeliberationEngine:
         return False
 
     async def _get_decision_embedding(
-        self, decision_id: UUID, session: AsyncSession | None = None,
+        self, decision_id: UUID, session: AsyncSession | None = None, *, vector=None,
     ) -> list[float] | None:
         """Fetch stored embedding for a decision."""
         if session is None:
             async with self._brain.db.session() as session:
-                result = await session.execute(
-                    sa_select(DecisionModel.embedding).where(DecisionModel.id == decision_id)
-                )
-                return result.scalar_one_or_none()
+                return await self._get_decision_embedding(decision_id, session, vector=vector)
+        from nous.brain.vector_slot import slot
+
+        live = await slot(session, self._brain.agent_id, vector)
         result = await session.execute(
-            sa_select(DecisionModel.embedding).where(DecisionModel.id == decision_id)
+            sa_select(live.orm(DecisionModel)).where(
+                DecisionModel.id == decision_id, DecisionModel.agent_id == self._brain.agent_id
+            )
         )
         return result.scalar_one_or_none()
 

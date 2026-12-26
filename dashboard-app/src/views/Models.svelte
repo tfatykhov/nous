@@ -6,6 +6,7 @@
   import { readModels, saveModels, discover, presets, empty, id, result, price, seconds,
     type Profile, type Server, type Model, type Answer, type Job } from '$lib/providers';
   import type { ApiAnswerError } from '$lib/api';
+  import SearchModel from './SearchModel.svelte';
 
   let saved = $state<Answer>();
   let draft = $state<Profile>({ servers: [], models: [], choices: {}, default: '', claude: true });
@@ -45,6 +46,7 @@
       profile.choices[job.group] ??= empty();
       profile.choices[job.id] ??= empty();
     }
+    if (data.search) profile.choices.embedding ??= empty();
     return profile;
   }
 
@@ -367,9 +369,25 @@
         {/each}
       </section>
       <section>
+        <h2>Memory search</h2>
+        {#if saved.search}
+          <label class="check"><input type="checkbox" bind:checked={draft.choices.embedding.local_only}/> Keep embeddings at home</label>
+          {#if draft.choices.embedding.local_only}
+            <p>After saving, only private network addresses can receive questions or stored texts. Cloud rebuilds pause and cloud search falls back to text.</p>
+          {/if}
+          {#if draft.choices.embedding.local_only !== (saved.profile.choices.embedding?.local_only ?? false)}
+            <p>Save models before changing search.</p>
+          {:else}
+            {#key saved.revision}
+              <SearchModel initial={saved.search} servers={saved.profile.servers} revision={saved.revision} legacy={saved.embedding} />
+            {/key}
+          {/if}
+        {:else}
+          <p>{saved.textOnly ? 'Text search only.' : saved.embedding + '.'}</p>
+        {/if}
+      </section>
+      <section>
         <h2>Other services</h2>
-        <p>Memory search. {saved.textOnly ? 'Text search only. No embedding key is configured.' : saved.embedding + '.'}
-          Changing embedding models needs a rebuild of every stored vector. This choice is locked for now.</p>
         <p>Search reranking runs locally. Browser tasks use {saved.browser} through Claude{!saved.claude || !saved.profile.claude ? ' (unavailable)' : ''}. The optional second judge uses {saved.judge}.</p>
       </section>
     </fieldset>

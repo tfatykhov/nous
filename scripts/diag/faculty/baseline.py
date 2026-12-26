@@ -47,8 +47,7 @@ os.environ.update({
     "DB_USER": "nous", "DB_PASSWORD": "nous_eval", "NOUS_AGENT_ID": "nous-baseline-eval",
 })
 
-from scripts.diag.faculty.baseline_corpus import (  # noqa: E402
-    CELLS, GLORPTAX_PROBE, NO_HANDLE_PAIRS, full_facts)
+from scripts.diag.faculty.baseline_corpus import CELLS, GLORPTAX_PROBE, NO_HANDLE_PAIRS, full_facts  # noqa: E402
 
 AGENT = "nous-baseline-eval"
 GATE_K = 10
@@ -74,6 +73,7 @@ async def main() -> None:
     from nous.api.retrieval_pipeline import run_recall_pipeline
     from nous.brain.brain import Brain
     from nous.brain.embeddings import EmbeddingProvider
+    from nous.brain.vector_slot import slot as vector_slot
     from nous.config import Settings
     from nous.heart.heart import Heart
     from nous.storage.database import Database
@@ -95,10 +95,10 @@ async def main() -> None:
         for content, srcsess in full_facts():
             vec = await emb.embed(content)
             vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-            row = await sess.execute(text(
-                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, embedding) "
+            row = await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
+                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, @vector) "
                 "VALUES (:a, :c, :src, 0.9, TRUE, CAST(:v AS vector)) RETURNING id::text"
-            ), {"a": AGENT, "c": content, "src": f"baseline:{srcsess}", "v": vlit})
+            )), {"a": AGENT, "c": content, "src": f"baseline:{srcsess}", "v": vlit})
             ids[content] = row.scalar_one()
         await sess.commit()
     n_facts = psql(f"SELECT count(*) FROM heart.facts WHERE agent_id='{AGENT}'")

@@ -21,10 +21,12 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from nous import judge as judge_slot
 from nous.api.tools import create_nous_tools
 from nous.brain.brain import Brain
+from nous.brain.vector_slot import slot
 from nous.config import Settings
 from nous.judge.service import OutsideJudge
 from nous.judge.slot import JudgeInput, JudgeOutput
@@ -295,6 +297,7 @@ _CHANGED = {
     "outcome": "'noise'",
     "superseded_by": "id",
     "embedding": "array_fill(0.5::real, ARRAY[1536])::vector",
+    "embedding_b": "array_fill(0.5::real, ARRAY[1536])::vector",
 }
 _BY_TYPE = {
     "text": "coalesce({c}, '') || 'x'",
@@ -303,6 +306,7 @@ _BY_TYPE = {
     "real": "coalesce({c}, 0.5) / 2",
     "timestamp with time zone": "coalesce({c}, now()) + interval '1 second'",
     "integer": "coalesce({c}, 0) + 1",
+    "bigint": "coalesce({c}, 0) + 1",
     "boolean": "NOT coalesce({c}, false)",
     "jsonb": "'{{\"changed\": true}}'::jsonb",
 }
@@ -311,7 +315,7 @@ _BY_TYPE = {
 async def test_the_whole_row_snapshot_catches_a_write_to_any_column(db, env):
     """The snapshot the shadow parity test compares is every column of the row: a write to any one changes it."""
     [decision_id] = await _decisions(db, env["agent"], 1)
-    async with db.engine.connect() as conn:
+    async with db.session() as conn:
         trans = await conn.begin()
         try:
             columns = (
@@ -323,6 +327,7 @@ async def test_the_whole_row_snapshot_catches_a_write_to_any_column(db, env):
                 )
             ).all()
             before = await conn.scalar(text(_WHOLE_ROWS), {"ids": [decision_id]})
+            assert set(before) == {c.column_name for c in columns}
             changed = []
             for column, data_type, generated in columns:
                 if column == "id" or generated == "ALWAYS":
@@ -330,6 +335,20 @@ async def test_the_whole_row_snapshot_catches_a_write_to_any_column(db, env):
                 value = _CHANGED.get(column) or _BY_TYPE.get(data_type, "").format(c=column)
                 assert value, f"no test value for {column} ({data_type})"
                 savepoint = await conn.begin_nested()
+                if column == "agent_id":
+                    # The search generation belongs to one agent for the lifetime of the row.
+                    with pytest.raises(DBAPIError, match="Cannot transfer embedding ownership"):
+                        await conn.execute(
+                            text(f"UPDATE brain.decisions SET agent_id = {value} WHERE id = :id"), {"id": decision_id}
+                        )
+                    await savepoint.rollback()
+                    continue
+                if column == "embedding_b":
+                    await conn.execute(
+                        text("UPDATE nous_system.embedding_state SET pending='{}' WHERE agent_id=:agent"),
+                        {"agent": env["agent"]},
+                    )
+                    await slot(conn, env["agent"], building=True)
                 await conn.execute(
                     text(f"UPDATE brain.decisions SET {column} = {value} WHERE id = :id"), {"id": decision_id}
                 )

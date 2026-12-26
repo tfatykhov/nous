@@ -69,8 +69,9 @@ class Directory:
         self.lock = asyncio.Lock()
         self.events = set()
         self.seed = Seed()
+        self.search = None
 
-    async def load(self):
+    async def load(self, *, seed_environment=True):
         async with self.db.session() as s:
             row = (
                 (
@@ -104,7 +105,7 @@ class Directory:
                 log.warning("Saved model settings are incompatible. Using the original Claude settings.")
             else:
                 self.publish(row.revision, p, row.credentials, row.probes)
-        elif self.seed.url:
+        elif seed_environment and self.seed.url:
             seed = self.seed
             name = seed.model or self.settings.model.removeprefix(seed.name + "/")
             server = Server(name=seed.name, address=seed.url)
@@ -281,6 +282,9 @@ class Directory:
                 raise Conflict("Check the server, model name and answer size.")
         claude_off = not (self.claude and p.claude)
         for job, c in p.choices.items():
+            if job == "embedding" and not (c.model or c.fallback or c.timeout):
+                # Search owns the model and rebuild. Only its network policy lives here.
+                continue
             if c.model == "stop" or job not in JOBS and job not in GROUPS or c.timeout and job not in LIMITS:
                 raise Conflict("Unknown job or time limit.")
             for target in (c.model, c.fallback):
@@ -347,6 +351,8 @@ class Directory:
                 if test_new and server.enabled and model.enabled and (model.id == retest or model.id not in probes):
                     probes[model.id] = await compat.probe(server, model.name, self.key(server, sealed))
             await self.validate(p, probes)
+            if self.search:
+                await self.search.validate_servers(p)
             async with self.db.session() as s:
                 result = await s.execute(
                     text("""
@@ -497,11 +503,12 @@ class Directory:
             missing=missing,
             ignored=ignored,
             events=recent,
-            textOnly=not self.settings.openai_api_key,
+            search=await self.search.summary() if self.search else None,
+            textOnly=not self.search.live if self.search else not self.settings.openai_api_key,
             browser=self.settings.browser_task_model,
             judge=self.settings.outside_judge_jev_model,
             review=self.settings.goal_review_model,
-            embedding=self.settings.embedding_model,
+            embedding=self.search.live.model if self.search else self.settings.embedding_model,
         )
 
     async def discover(self, name):

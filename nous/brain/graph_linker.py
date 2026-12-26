@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nous.brain.edge_provenance import classify  # F065
 from nous.brain.embeddings import EmbeddingProvider
 from nous.brain.schemas import GraphEdgeInfo
+from nous.brain.vector_slot import current
+from nous.brain.vector_slot import slot as vector_slot
 from nous.config import Settings
 from nous.storage.database import Database
 from nous.storage.models import GraphEdge
@@ -178,7 +180,7 @@ class GraphLinker:
         session: AsyncSession,
     ) -> list[GraphEdgeInfo]:
         """Find and link a new fact to related decisions via common-template re-embedding."""
-        if not self.embedder or not self.settings.cross_type_linking_enabled:
+        if not self.embedder or current(self.embedder).watching or not self.settings.cross_type_linking_enabled:
             return []
 
         # F022 audit (2026-04-30): empty/near-empty source content was the
@@ -204,18 +206,18 @@ class GraphLinker:
             cutoff = datetime.min.replace(tzinfo=UTC)  # no cutoff — keeps SQL shape identical
         # F022 audit fix: gate candidate decisions on description length so
         # rows with empty/near-empty bodies never enter the link set.
-        sql = text("""
+        sql = text((await vector_slot(session, self.agent_id, fact_embedding)).sql("""
             SELECT id, description,
-                   1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+                   1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM brain.decisions
             WHERE agent_id = :agent_id
-              AND embedding IS NOT NULL
+              AND @vector IS NOT NULL
               AND created_at >= :cutoff
-              AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :threshold
+              AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
               AND length(coalesce(description, '')) >= :min_chars
-            ORDER BY embedding <=> CAST(:embedding AS vector)
+            ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT 5
-        """)
+        """))
         result = await session.execute(sql, {
             "embedding": embedding_str,
             "agent_id": self.agent_id,
@@ -279,7 +281,7 @@ class GraphLinker:
         session: AsyncSession,
     ) -> list[GraphEdgeInfo]:
         """Find and link a new fact to similar existing facts via embedding similarity."""
-        if not self.embedder or not self.settings.cross_type_linking_enabled:
+        if not self.embedder or current(self.embedder).watching or not self.settings.cross_type_linking_enabled:
             return []
 
         # F022 audit guard: short source content cannot anchor a reliable
@@ -298,19 +300,19 @@ class GraphLinker:
         embedding_str = "[" + ",".join(str(float(v)) for v in fact_embedding) + "]"
 
         # Gate candidates on content length to mirror the source-side guard.
-        sql = text("""
+        sql = text((await vector_slot(session, self.agent_id, fact_embedding)).sql("""
             SELECT id, content,
-                   1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+                   1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
               AND active = true
               AND id != :fact_id
-              AND embedding IS NOT NULL
-              AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :threshold
+              AND @vector IS NOT NULL
+              AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
               AND length(coalesce(content, '')) >= :min_chars
-            ORDER BY embedding <=> CAST(:embedding AS vector)
+            ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT 5
-        """)
+        """))
         result = await session.execute(sql, {
             "embedding": embedding_str,
             "agent_id": self.agent_id,

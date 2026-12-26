@@ -429,6 +429,8 @@ Respond with ONLY a number between 0.0 and 1.0."""
         session,  # AsyncSession | None — not used yet, reserved for future
         *,
         utility_override: float | None = None,
+        observe: bool = False,
+        threshold: float | None = None,
     ) -> AdmissionResult:
         """Score a candidate fact for admission.
 
@@ -438,6 +440,7 @@ Respond with ONLY a number between 0.0 and 1.0."""
         """
         # Check bypass first
         source = fact_input.source
+        threshold = self.config.threshold if threshold is None else threshold
         if source in self.config.bypass_sources:
             # W-7: bypass behavior is unchanged (the <30-char content floor
             # already runs upstream in Heart._learn, and a deliberate fix
@@ -455,7 +458,7 @@ Respond with ONLY a number between 0.0 and 1.0."""
             return AdmissionResult(
                 admitted=True,
                 composite_score=1.0,
-                threshold=self.config.threshold,
+                threshold=threshold,
                 scores={},
                 explanation=f"Bypassed: source '{source}' is in bypass list",
                 bypassed=True,
@@ -482,30 +485,30 @@ Respond with ONLY a number between 0.0 and 1.0."""
             composite = min(1.0, composite + 0.15)
 
         # Shadow mode: always admit, log what would have happened
-        if self.config.shadow_mode:
-            would_reject = composite < self.config.threshold
+        if observe or self.config.shadow_mode:
+            would_reject = composite < threshold
             dims = ", ".join(f"{k}={v:.2f}" for k, v in scores.items())
             action = "SHADOW_WOULD_REJECT" if would_reject else "SHADOW_WOULD_ADMIT"
-            explanation = f"{action} (score={composite:.3f}, threshold={self.config.threshold}): {dims}"
+            explanation = f"{action} (score={composite:.3f}, threshold={threshold}): {dims}"
             logger.info("Admission shadow: %s — %s", fact_input.content[:80], explanation)
             return AdmissionResult(
                 admitted=True,
                 composite_score=composite,
-                threshold=self.config.threshold,
+                threshold=threshold,
                 scores=scores,
                 explanation=explanation,
                 shadow_mode=True,
             )
 
-        admitted = composite >= self.config.threshold
+        admitted = composite >= threshold
         dims = ", ".join(f"{k}={v:.2f}" for k, v in scores.items())
         action = "ADMIT" if admitted else "REJECT"
-        explanation = f"{action} (score={composite:.3f}, threshold={self.config.threshold}): {dims}"
+        explanation = f"{action} (score={composite:.3f}, threshold={threshold}): {dims}"
 
         return AdmissionResult(
             admitted=admitted,
             composite_score=composite,
-            threshold=self.config.threshold,
+            threshold=threshold,
             scores=scores,
             explanation=explanation,
         )

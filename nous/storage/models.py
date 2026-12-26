@@ -227,6 +227,7 @@ class Decision(Base):
     session_id: Mapped[str | None] = mapped_column(String(100))
     reviewer: Mapped[str | None] = mapped_column(String(50))
     embedding = mapped_column(Vector(1536), nullable=True)
+    embedding_b = mapped_column(Vector(1536), nullable=True)
     # search_tsv is GENERATED ALWAYS — do not map, read-only DB-side
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -1419,6 +1420,7 @@ class Episode(Base):
     surprise_level: Mapped[float | None] = mapped_column(Float)
     lessons_learned = mapped_column(ARRAY(Text), nullable=True)
     embedding = mapped_column(Vector(1536), nullable=True)
+    embedding_b = mapped_column(Vector(1536), nullable=True)
     tags = mapped_column(ARRAY(Text), nullable=True)
     # search_tsv is GENERATED ALWAYS — do not map, read-only DB-side
     active: Mapped[bool | None] = mapped_column(Boolean, server_default="true")
@@ -1463,6 +1465,7 @@ class EpisodeChunk(Base):
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding = mapped_column(Vector(1536), nullable=True)
+    embedding_b = mapped_column(Vector(1536), nullable=True)
     # search_tsv is GENERATED ALWAYS — read-only DB-side
     # F069 (migration 052): distinguishes F067 dialogue transcript chunks
     # from F069 document-body chunks (and reserves 'code' for future).
@@ -1512,6 +1515,7 @@ class Fact(Base):
     superseded_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("heart.facts.id"))
     contradiction_of: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("heart.facts.id"))
     embedding = mapped_column(Vector(1536), nullable=True)
+    embedding_b = mapped_column(Vector(1536), nullable=True)
     tags = mapped_column(ARRAY(Text), nullable=True)
     # search_tsv is GENERATED ALWAYS — do not map, read-only DB-side
     active: Mapped[bool | None] = mapped_column(Boolean, server_default="true")
@@ -1613,6 +1617,7 @@ class Procedure(Base):
     related_procedures = mapped_column(ARRAY(UUID(as_uuid=True)), nullable=True)
     censor_ids = mapped_column(ARRAY(UUID(as_uuid=True)), nullable=True)
     embedding = mapped_column(Vector(1536), nullable=True)
+    embedding_b = mapped_column(Vector(1536), nullable=True)
     tags = mapped_column(ARRAY(Text), nullable=True)
     # Reasoning Maps L1 (migration 079): 'strategy' marks distilled strategy cards.
     kind: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -1797,6 +1802,7 @@ class Censor(Base):
     last_false_positive: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     escalation_threshold: Mapped[int | None] = mapped_column(Integer, server_default="3")
     embedding = mapped_column(Vector(1536), nullable=True)
+    embedding_b = mapped_column(Vector(1536), nullable=True)
     active: Mapped[bool | None] = mapped_column(Boolean, server_default="true")
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())

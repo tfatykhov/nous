@@ -5037,7 +5037,7 @@ async def test_phase_sweep_no_inactive_winner(heart, caplog):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_enumerative_backfill_live_fails_without_embedding_key(monkeypatch):
+async def test_enumerative_backfill_live_fails_without_embedding_key(monkeypatch, capsys):
     """FIX 3: live backfill exits with code 2 before printing a rollback key
     when OPENAI_API_KEY is absent.
 
@@ -5075,6 +5075,7 @@ async def test_enumerative_backfill_live_fails_without_embedding_key(monkeypatch
     assert exit_code == 2, f"Expected exit code 2, got {exit_code}"
     err = captured_stderr.getvalue()
     assert "OPENAI_API_KEY" in err, f"Expected OPENAI_API_KEY in stderr; got: {err!r}"
+    assert "ROLLBACK KEY" not in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

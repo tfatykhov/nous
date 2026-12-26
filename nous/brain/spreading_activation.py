@@ -21,6 +21,7 @@ from nous.brain.graph_constants import (
     no_conflict_sql,
     spreading_exclusion_sql,
 )
+from nous.brain.vector_slot import slot as vector_slot
 from nous.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -520,11 +521,11 @@ async def query_cosines(
         return out
     vec_lit = "[" + ",".join(f"{v:.6f}" for v in query_vec) + "]"
     for ntype, ids in by_type.items():
-        result = await session.execute(text(f"""
-            SELECT id, 1 - (embedding <=> CAST(:v AS vector)) AS cos
+        result = await session.execute(text((await vector_slot(session, agent_id, query_vec)).sql(f"""
+            SELECT id, 1 - (@vector <=> CAST(:v AS vector)) AS cos
             FROM {_EMBEDDING_TABLES[ntype]}
-            WHERE agent_id = :agent_id AND id = ANY(CAST(:ids AS uuid[])) AND embedding IS NOT NULL
-        """), {"v": vec_lit, "agent_id": agent_id, "ids": ids})
+            WHERE agent_id = :agent_id AND id = ANY(CAST(:ids AS uuid[])) AND @vector IS NOT NULL
+        """)), {"v": vec_lit, "agent_id": agent_id, "ids": ids})
         for row in result.all():
             if row.id in out:
                 out[row.id] = float(row.cos)

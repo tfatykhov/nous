@@ -65,6 +65,10 @@ class ConversationDeduplicator:
             ]
 
         # Try embedding-based dedup first
+        from nous.brain.vector_slot import current
+
+        if current(self._embeddings).watching:
+            return [DeduplicationResult(mid, content, 0.0, False) for mid, content in memories]
         if self._embeddings is not None:
             try:
                 return await self._check_with_embeddings(

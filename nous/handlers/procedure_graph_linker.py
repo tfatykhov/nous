@@ -17,6 +17,8 @@ from sqlalchemy import text
 
 from nous.brain.embeddings import EmbeddingProvider
 from nous.brain.graph_linker import GraphLinker, common_template_text
+from nous.brain.vector_slot import current
+from nous.brain.vector_slot import slot as vector_slot
 from nous.config import Settings
 from nous.events import Event, EventBus
 
@@ -52,7 +54,7 @@ class ProcedureGraphLinker:
         description = event.data.get("description", "")
         domain = event.data.get("domain", "")
 
-        if not proc_id_str or not description or not self._embedder:
+        if not proc_id_str or not description or not self._embedder or current(self._embedder).watching:
             return
 
         try:
@@ -78,17 +80,17 @@ class ProcedureGraphLinker:
                 edges_created = 0
 
                 # 1. Find related facts (informed_by)
-                fact_sql = text("""
+                fact_sql = text((await vector_slot(session, self._linker.agent_id, proc_emb)).sql("""
                     SELECT id,
-                           1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+                           1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM heart.facts
                     WHERE agent_id = :agent_id
                       AND active = true
-                      AND embedding IS NOT NULL
-                      AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :threshold
-                    ORDER BY embedding <=> CAST(:embedding AS vector)
+                      AND @vector IS NOT NULL
+                      AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
+                    ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 5
-                """)
+                """))
                 fact_result = await session.execute(fact_sql, {
                     "embedding": emb_str,
                     "agent_id": self._linker.agent_id,
@@ -109,16 +111,16 @@ class ProcedureGraphLinker:
                             edges_created += 1
 
                 # 2. Find related decisions (caused_by)
-                decision_sql = text("""
+                decision_sql = text((await vector_slot(session, self._linker.agent_id, proc_emb)).sql("""
                     SELECT id,
-                           1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+                           1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM brain.decisions
                     WHERE agent_id = :agent_id
-                      AND embedding IS NOT NULL
-                      AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :threshold
-                    ORDER BY embedding <=> CAST(:embedding AS vector)
+                      AND @vector IS NOT NULL
+                      AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
+                    ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 5
-                """)
+                """))
                 decision_result = await session.execute(decision_sql, {
                     "embedding": emb_str,
                     "agent_id": self._linker.agent_id,

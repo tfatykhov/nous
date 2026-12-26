@@ -21,6 +21,8 @@ from nous.brain.brain import Brain
 from nous.brain.embeddings import EmbeddingProvider
 from nous.brain.graph_constants import episode_live_sql
 from nous.brain.graph_linker import GraphLinker, common_template_text
+from nous.brain.vector_slot import current
+from nous.brain.vector_slot import slot as vector_slot
 from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.storage.models import GraphEdge
@@ -70,7 +72,7 @@ class DecisionGraphLinker:
             logger.debug("F040: Invalid decision_id in decision_recorded event: %s", decision_id_str)
             return
 
-        if not self._embedder:
+        if not self._embedder or current(self._embedder).watching:
             return
 
         try:
@@ -94,18 +96,18 @@ class DecisionGraphLinker:
                     cutoff = datetime.now(UTC) - timedelta(days=_window_days)
                 else:
                     cutoff = datetime.min.replace(tzinfo=UTC)  # no cutoff — keeps SQL shape identical
-                fact_sql = text("""
+                fact_sql = text((await vector_slot(session, self._linker.agent_id, dec_emb)).sql("""
                     SELECT id, content,
-                           1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+                           1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM heart.facts
                     WHERE agent_id = :agent_id
                       AND active = true
-                      AND embedding IS NOT NULL
+                      AND @vector IS NOT NULL
                       AND learned_at >= :cutoff
-                      AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :threshold
-                    ORDER BY embedding <=> CAST(:embedding AS vector)
+                      AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
+                    ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 5
-                """)
+                """))
                 fact_result = await session.execute(fact_sql, {
                     "embedding": emb_str,
                     "agent_id": self._linker.agent_id,
@@ -140,18 +142,18 @@ class DecisionGraphLinker:
                 # 2. Find episodes discussing this topic
                 ep_threshold = self._settings.graph_threshold_fact_episode
                 # Live, not active: closing an episode sets active false as its final embedding is written.
-                ep_sql = text(f"""
+                ep_sql = text((await vector_slot(session, self._linker.agent_id, dec_emb)).sql(f"""
                     SELECT id, summary,
-                           1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
+                           1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM heart.episodes
                     WHERE agent_id = :agent_id
                       AND {episode_live_sql()}
-                      AND embedding IS NOT NULL
+                      AND @vector IS NOT NULL
                       AND started_at >= :cutoff
-                      AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :threshold
-                    ORDER BY embedding <=> CAST(:embedding AS vector)
+                      AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
+                    ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 5
-                """)
+                """))
                 ep_result = await session.execute(ep_sql, {
                     "embedding": emb_str,
                     "agent_id": self._linker.agent_id,

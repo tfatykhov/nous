@@ -106,7 +106,7 @@ async def sample_pool(db: Any, agent: str, gold_type: str, *, n: int, n_second: 
     sql = {
         "fact": (
             "SELECT id::text AS id, content, category FROM heart.facts WHERE agent_id = :a AND active "
-            "AND superseded_by IS NULL AND embedding IS NOT NULL AND length(content) BETWEEN 40 AND 400 "
+            "AND superseded_by IS NULL AND @vector IS NOT NULL AND length(content) BETWEEN 40 AND 400 "
             "AND (coalesce(category, '') IN ('rule', 'person', 'preference')) = :second "
             "ORDER BY md5(id::text || :seed) LIMIT :n"
         ),
@@ -114,18 +114,21 @@ async def sample_pool(db: Any, agent: str, gold_type: str, *, n: int, n_second: 
             "SELECT id::text AS id, summary AS content, CASE WHEN coalesce(cardinality(tags), 0) > 0 "
             "THEN 'tagged' ELSE 'untagged' END AS category FROM heart.episodes WHERE agent_id = :a "
             "AND (active OR ended_at IS NOT NULL) AND outcome IS DISTINCT FROM 'abandoned' "
-            "AND embedding IS NOT NULL AND length(summary) BETWEEN 120 AND 3000 "
+            "AND @vector IS NOT NULL AND length(summary) BETWEEN 120 AND 3000 "
             "AND (coalesce(cardinality(tags), 0) > 0) = :second ORDER BY md5(id::text || :seed) LIMIT :n"
         ),
         "decision": (
             "SELECT id::text AS id, description AS content, coalesce(context, '') AS context, "
             "coalesce(category, '') AS category FROM brain.decisions WHERE agent_id = :a "
-            "AND superseded_by IS NULL AND embedding IS NOT NULL AND length(description) BETWEEN 40 AND 600 "
+            "AND superseded_by IS NULL AND @vector IS NOT NULL AND length(description) BETWEEN 40 AND 600 "
             "ORDER BY md5(id::text || :seed) LIMIT :n"
         ),
     }[gold_type]
     rows = []
     async with db.session() as s:
+        from nous.brain.vector_slot import slot
+
+        sql = (await slot(s, agent)).sql(sql)
         for second, k in ((False, n), (True, n_second)):
             if k > 0 and not (gold_type == "decision" and second):
                 rows += (await s.execute(text(sql), {"a": agent, "seed": str(seed), "n": k, "second": second})).all()

@@ -38,23 +38,24 @@ import asyncio
 
 from sqlalchemy import text
 
+from nous.brain.vector_slot import slot as vector_slot
 from nous.cognitive.deliberation import _CAPTURE_REASON_MARK, _CAPTURE_REASON_PREFIX
 from nous.config import Settings
 from nous.storage.database import Database
 
 _SQL = text("""
     WITH deliberated AS (
-        SELECT d.id, d.created_at, d.embedding
+        SELECT d.id, d.created_at, d.@vector
         FROM brain.decisions d
         WHERE d.agent_id = :agent_id
-          AND d.embedding IS NOT NULL
+          AND d.@vector IS NOT NULL
           AND EXISTS (SELECT 1 FROM brain.decision_reasons r
                       WHERE r.decision_id = d.id AND r.text LIKE :marker)
     ),
     placeholder_edges AS (
         SELECT DISTINCT ON (g.id)
                g.id, g.relation, g.ltp_count,
-               1 - (dl.embedding <=> COALESCE(od.embedding, f.embedding, ep.embedding)) AS cosine,
+               1 - (dl.@vector <=> COALESCE(od.@vector, f.@vector, ep.@vector)) AS cosine,
                CASE g.relation WHEN 'related_to' THEN CAST(:t_related AS float8)
                                WHEN 'evidence_for' THEN CAST(:t_evidence AS float8)
                                ELSE CAST(:t_discussed AS float8) END AS threshold
@@ -99,8 +100,9 @@ async def report(agent_id: str, window_minutes: int) -> None:
     await db.connect()
     try:
         async with db.engine.connect() as conn:
-            await conn.execute(text("SET TRANSACTION READ ONLY"))
-            rows = (await conn.execute(_SQL, {
+            await conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            live = await vector_slot(conn, agent_id)
+            rows = (await conn.execute(text(live.sql(_SQL.text)), {
                 "agent_id": agent_id,
                 "marker": f"{_CAPTURE_REASON_PREFIX}%{_CAPTURE_REASON_MARK}%",
                 "window": window_minutes,

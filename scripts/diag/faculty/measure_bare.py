@@ -45,7 +45,10 @@ os.environ.update({
 })
 
 from scripts.diag.faculty.corpus import (  # noqa: E402
-    CONCEPT_BRIDGE, CONTROL_POSITIVE, PREDICTIONS, direct_load_facts,
+    CONCEPT_BRIDGE,
+    CONTROL_POSITIVE,
+    PREDICTIONS,
+    direct_load_facts,
 )
 
 AGENT = "nous-faculty-eval"
@@ -71,6 +74,7 @@ async def main() -> None:
     from nous.brain.embeddings import EmbeddingProvider
     from nous.brain.graph_densifier import GraphDensifier
     from nous.brain.graph_linker import GraphLinker
+    from nous.brain.vector_slot import slot as vector_slot
     from nous.config import Settings
     from nous.heart.heart import Heart
     from nous.storage.database import Database
@@ -107,10 +111,10 @@ async def main() -> None:
         for content, src in facts:
             vec = await emb.embed(content)
             vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-            await sess.execute(text(
-                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, embedding) "
+            await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
+                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, @vector) "
                 "VALUES (:a, :c, :src, 0.9, TRUE, CAST(:v AS vector))"
-            ), {"a": AGENT, "c": content, "src": src, "v": vlit})
+            )), {"a": AGENT, "c": content, "src": src, "v": vlit})
         await sess.commit()
     # Give the current system its co-mention shot (expect 0 between single-token-concept pairs).
     linker = GraphLinker(db, emb, s_meas, AGENT)

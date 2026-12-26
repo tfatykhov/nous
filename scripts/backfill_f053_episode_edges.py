@@ -57,9 +57,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import text
 
-from nous.brain.embeddings import EmbeddingProvider
 from nous.brain.graph_densifier import GraphDensifier
 from nous.brain.graph_linker import GraphLinker
+from nous.brain.rebuild import load_for_script
+from nous.brain.vector_slot import slot as vector_slot
 from nous.config import Settings
 from nous.storage.database import Database
 
@@ -78,11 +79,12 @@ async def _count_orphan_episodes(db: Database, agent_id: str) -> int:
     excl = autobehavior_exclusion_sql("e.")
     live = episode_live_sql("t.")
     async with db.engine.begin() as conn:
+        column = (await vector_slot(conn, agent_id)).column
         r = await conn.execute(
             text(
                 f"SELECT COUNT(*) FROM heart.episodes t "
                 f"WHERE t.agent_id = :a AND {live} "
-                f"  AND t.embedding IS NOT NULL "
+                f"  AND t.{column} IS NOT NULL "
                 f"  AND NOT EXISTS ("
                 f"    SELECT 1 FROM brain.graph_edges e "
                 f"    WHERE e.agent_id = :a AND {excl} AND ("
@@ -105,23 +107,10 @@ async def run(
     db = Database(settings)
     await db.connect()
     try:
-        # Codex PR #557 P2: EmbeddingProvider takes (api_key, model,
-        # dimensions, cache_size) — passing the Settings object binds it to
-        # api_key and every embed call auth-fails silently (caught/skipped),
-        # so --densify would report success while skipping the cross-type
-        # healing. Mirror main.py's construction; without a key the
-        # same-type pass still works off stored embeddings.
-        embedder = None
-        if settings.openai_api_key:
-            embedder = EmbeddingProvider(
-                api_key=settings.openai_api_key,
-                model=settings.embedding_model,
-                dimensions=settings.embedding_dimensions,
-                cache_size=settings.embedding_cache_size,
-            )
-        elif densify and not dry_run:
+        embedder = await load_for_script(db, settings, agent_id)
+        if not embedder and densify and not dry_run:
             print(
-                "WARN: OPENAI_API_KEY not set — --densify will run the "
+                "WARN: No embedding model — --densify will run the "
                 "same-type pass off stored embeddings only; the episode→fact "
                 "cross-type pass needs an embedder and will be skipped.",
                 file=sys.stderr,

@@ -88,6 +88,7 @@ async def _ingest() -> None:
     from sqlalchemy import text
 
     from nous.brain.embeddings import EmbeddingProvider
+    from nous.brain.vector_slot import slot as vector_slot
     from nous.config import Settings
     from nous.storage.database import Database
 
@@ -108,10 +109,10 @@ async def _ingest() -> None:
         for content, src in facts:
             vec = await emb.embed(content)
             vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-            await sess.execute(text(
-                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, embedding) "
+            await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
+                "INSERT INTO heart.facts (agent_id, content, source, confidence, active, @vector) "
                 "VALUES (:a, :c, :src, 0.9, TRUE, CAST(:v AS vector))"
-            ), {"a": AGENT, "c": content, "src": src, "v": vlit})
+            )), {"a": AGENT, "c": content, "src": src, "v": vlit})
         await sess.commit()
     await db.disconnect()
     out(f"direct-inserted {len(facts)} abstract facts; triggering sleep...")

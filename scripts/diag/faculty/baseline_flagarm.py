@@ -69,6 +69,7 @@ async def main() -> None:
     from nous.api.retrieval_pipeline import run_recall_pipeline
     from nous.brain.brain import Brain
     from nous.brain.embeddings import EmbeddingProvider
+    from nous.brain.vector_slot import slot as vector_slot
     from nous.config import Settings
     from nous.heart.heart import Heart
     from nous.storage.database import Database
@@ -86,10 +87,10 @@ async def main() -> None:
         for f in SETUP:
             vec = await emb.embed(f["content"])
             vlit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-            await sess.execute(text(
+            await sess.execute(text((await vector_slot(sess, AGENT, vec, write=True)).sql(
                 "UPDATE heart.facts SET content=:c, subject=:s, event_date=:d, "
-                "embedding=CAST(:v AS vector) WHERE agent_id=:a AND source=:src"
-            ), {"c": f["content"], "s": f["subject"], "d": date.fromisoformat(f["date"]),
+                "@vector=CAST(:v AS vector) WHERE agent_id=:a AND source=:src"
+            )), {"c": f["content"], "s": f["subject"], "d": date.fromisoformat(f["date"]),
                 "v": vlit, "a": AGENT, "src": f["src"]})
             print(f"  set [{f['role']:11}] {f['content']}  (event_date={f['date']}, subject='{f['subject']}')")
         await sess.commit()

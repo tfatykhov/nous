@@ -338,7 +338,7 @@ async def test_boot_without_paid_keys(fresh_database, monkeypatch, tmp_path, fak
     monkeypatch.setattr(httpx.AsyncClient, "send", isolated)
     components = await main.create_components(s)
     try:
-        assert components["embedding_provider"] is None
+        assert not components["embedding_provider"]
         api = components["api_client"]
         assert isinstance(api, Router) and not api.started
         assert s.model == "home/tiny"

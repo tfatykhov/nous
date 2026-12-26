@@ -19,6 +19,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.brain.vector_slot import Vector, current, slot as vector_slot
 from nous.brain._entity_config import _ENTITY_CONFIG
 from nous.brain.graph_constants import (
     autobehavior_exclusion_sql,
@@ -143,24 +144,24 @@ def _orient(
 _CROSS_EPISODE_EF_SEARCH = 40
 _CROSS_EPISODE_CHUNKS_SQL = (
     "SELECT other.id, other.episode_id, "
-    "  1 - (other.embedding <=> CAST(:emb AS vector)) AS sim "
+    "  1 - (other.@vector <=> CAST(:emb AS vector)) AS sim "
     "FROM heart.episode_chunks other "
     "WHERE other.agent_id = :a "
     "  AND other.id != :chunk_id "
     "  AND other.episode_id != :ep_id "
-    "  AND other.embedding IS NOT NULL "
-    "ORDER BY other.embedding <=> CAST(:emb AS vector) "
+    "  AND other.@vector IS NOT NULL "
+    "ORDER BY other.@vector <=> CAST(:emb AS vector) "
     "LIMIT {top_k}"
 )
 _CROSS_EPISODE_FACTS_SQL = (
-    "SELECT f.id, 1 - (f.embedding <=> CAST(:emb AS vector)) AS sim "
+    "SELECT f.id, 1 - (f.@vector <=> CAST(:emb AS vector)) AS sim "
     "FROM heart.facts f "
     "WHERE f.agent_id = :a "
     "  AND f.active = true "
     "  AND f.source_episode_id IS NOT NULL "
     "  AND f.source_episode_id != :ep_id "
-    "  AND f.embedding IS NOT NULL "
-    "ORDER BY f.embedding <=> CAST(:emb AS vector) "
+    "  AND f.@vector IS NOT NULL "
+    "ORDER BY f.@vector <=> CAST(:emb AS vector) "
     "LIMIT {top_k}"
 )
 
@@ -330,7 +331,7 @@ class GraphDensifier:
             return []
 
         table, type_name, content_col, extra_where = config
-        embedding_clause = "AND t.embedding IS NOT NULL" if require_embedding else ""
+        embedding_clause = "AND t.@vector IS NOT NULL" if require_embedding else ""
         orphan_excl = autobehavior_exclusion_sql("e.")  # 2b
         params: dict[str, object] = {
             "agent_id": self._agent_id,
@@ -343,7 +344,7 @@ class GraphDensifier:
             params["excl"] = [str(uid) for uid in exclude_ids]
             exclude_clause = "AND t.id::text != ALL(CAST(:excl AS text[]))"
 
-        sql = text(f"""
+        sql = text((await vector_slot(session, self._agent_id)).sql(f"""
             SELECT t.id, {content_col} AS content
             FROM {table} t
             WHERE t.agent_id = :agent_id
@@ -370,7 +371,7 @@ class GraphDensifier:
               )
             ORDER BY t.created_at DESC NULLS LAST
             LIMIT :lim
-        """)
+        """))
         result = await session.execute(sql, params)
         return [(row.id, row.content or "") for row in result.all()]
 
@@ -401,15 +402,16 @@ class GraphDensifier:
         threshold = _get_threshold(self._settings, entity_type, entity_type)
 
         # Fetch the orphan's stored embedding for vector search
-        emb_sql = text(f"SELECT embedding::text FROM {table} WHERE id = :orphan_id")
+        live = await vector_slot(session, self._agent_id)
+        emb_sql = text(live.sql(f"SELECT @vector::text FROM {table} WHERE id = :orphan_id"))
         emb_result = await session.execute(emb_sql, {"orphan_id": orphan_id})
         emb_row = emb_result.first()
 
         orphan_embedding: list[float] | None = None
-        if emb_row and emb_row.embedding:
+        if emb_row and emb_row[0]:
             import json
-            raw = emb_row.embedding
-            orphan_embedding = json.loads(raw) if isinstance(raw, str) else raw
+            raw = emb_row[0]
+            orphan_embedding = Vector(json.loads(raw) if isinstance(raw, str) else raw, self._agent_id, live.generation)
 
         # Hybrid search: vector + keyword via RRF
         # brain.decisions has no `active` column — disable active filter for
@@ -476,10 +478,10 @@ class GraphDensifier:
 
             # Check actual embedding similarity if we have the orphan embedding
             if orphan_embedding:
-                sim_sql = text(f"""
-                    SELECT 1 - (embedding <=> CAST(:emb AS vector)) AS similarity
-                    FROM {table} WHERE id = :cand_id AND embedding IS NOT NULL
-                """)
+                sim_sql = text(live.sql(f"""
+                    SELECT 1 - (@vector <=> CAST(:emb AS vector)) AS similarity
+                    FROM {table} WHERE id = :cand_id AND @vector IS NOT NULL
+                """))
                 emb_str = "[" + ",".join(str(float(v)) for v in orphan_embedding) + "]"
                 sim_result = await session.execute(sim_sql, {
                     "emb": emb_str,
@@ -545,16 +547,16 @@ class GraphDensifier:
             # The same-type leg's hybrid_search widened the HNSW horizon for the
             # rest of this transaction. This linking query keeps the defaults.
             await reset_local_ef_search(session)
-            sql = text(f"""
+            sql = text((await vector_slot(session, self._agent_id, source_embedding)).sql(f"""
                 SELECT t.id
                 FROM {target_table} t
                 WHERE t.agent_id = :agent_id
                   AND {target_where}
-                  AND t.embedding IS NOT NULL
-                  AND 1 - (t.embedding <=> CAST(:embedding AS vector)) >= :pre_threshold
-                ORDER BY t.embedding <=> CAST(:embedding AS vector)
+                  AND t.@vector IS NOT NULL
+                  AND 1 - (t.@vector <=> CAST(:embedding AS vector)) >= :pre_threshold
+                ORDER BY t.@vector <=> CAST(:embedding AS vector)
                 LIMIT 5
-            """)
+            """))
             result = await session.execute(sql, {
                 "agent_id": self._agent_id,
                 "embedding": embedding_str,
@@ -677,6 +679,8 @@ class GraphDensifier:
         ce_stats: dict[str, int] | None = None,
     ) -> int:
         """Find orphan facts and connect them to similar facts and decisions."""
+        if current(self._embedder).watching:
+            return 0
         if not self._settings.graph_backfill_enabled:
             return 0
         limit = max_count or self._settings.graph_backfill_max_facts
@@ -712,6 +716,8 @@ class GraphDensifier:
         ce_stats: dict[str, int] | None = None,
     ) -> int:
         """Find orphan decisions and connect them to similar decisions and facts."""
+        if current(self._embedder).watching:
+            return 0
         if not self._settings.graph_backfill_enabled:
             return 0
         limit = max_count or self._settings.graph_backfill_max_decisions
@@ -747,6 +753,8 @@ class GraphDensifier:
         ce_stats: dict[str, int] | None = None,
     ) -> int:
         """Find orphan episodes and connect them to similar episodes and facts."""
+        if current(self._embedder).watching:
+            return 0
         if not self._settings.graph_backfill_enabled:
             return 0
         limit = max_count or self._settings.graph_backfill_max_episodes
@@ -797,6 +805,8 @@ class GraphDensifier:
         that requires hybrid search across the full chunks table and is
         deferred to F070.1 along with the persistent-dedup column.
         """
+        if current(self._embedder).watching:
+            return 0
         if not self._settings.chunk_consolidation_enabled:
             return 0
         if not self._settings.graph_backfill_enabled:
@@ -1013,20 +1023,20 @@ class GraphDensifier:
         edge per fact above ``threshold``. Returns count of edges created.
         """
         rows = (await session.execute(
-            text(
+            text((await vector_slot(session, self._agent_id)).sql(
                 "SELECT f.id, "
-                "  1 - (c.embedding <=> f.embedding) AS sim "
+                "  1 - (c.@vector <=> f.@vector) AS sim "
                 "FROM heart.episode_chunks c, heart.facts f "
                 "WHERE c.id = :chunk_id "
                 "  AND c.agent_id = :a "
                 "  AND f.agent_id = :a "
                 "  AND f.active = true "
                 "  AND f.source_episode_id = :ep_id "
-                "  AND f.embedding IS NOT NULL "
-                "  AND c.embedding IS NOT NULL "
-                "  AND (1 - (c.embedding <=> f.embedding)) >= :thresh "
+                "  AND f.@vector IS NOT NULL "
+                "  AND c.@vector IS NOT NULL "
+                "  AND (1 - (c.@vector <=> f.@vector)) >= :thresh "
                 "ORDER BY sim DESC"
-            ),
+            )),
             {
                 "chunk_id": chunk_id, "ep_id": episode_id,
                 "a": self._agent_id, "thresh": threshold,
@@ -1101,17 +1111,17 @@ class GraphDensifier:
         # without an embedding, the cosine yields NULL → sim=0 → blocked
         # by the threshold gate below.
         siblings = (await session.execute(
-            text(
+            text((await vector_slot(session, self._agent_id)).sql(
                 "SELECT id, chunk_index, source_kind, source_ref, "
-                "  1 - (embedding <=> ("
-                "    SELECT embedding FROM heart.episode_chunks "
+                "  1 - (@vector <=> ("
+                "    SELECT @vector FROM heart.episode_chunks "
                 "    WHERE id = :i AND agent_id = :a"
                 "  )) AS sim "
                 "FROM heart.episode_chunks "
                 "WHERE episode_id = :ep_id "
                 "  AND agent_id = :a "
                 "  AND id != :i"
-            ),
+            )),
             {"i": chunk_id, "ep_id": episode_id, "a": self._agent_id},
         )).all()
 
@@ -1214,12 +1224,12 @@ class GraphDensifier:
             exclude_clause = (
                 "AND c.id::text != ALL(CAST(:excl AS text[]))"
             )
-        sql = text(
+        sql = text((await vector_slot(session, self._agent_id)).sql(
             f"""
             SELECT c.id, c.content, c.episode_id
             FROM heart.episode_chunks c
             WHERE c.agent_id = :a
-              AND c.embedding IS NOT NULL
+              AND c.@vector IS NOT NULL
               {exclude_clause}
               AND EXISTS (
                   SELECT 1 FROM brain.graph_edges e
@@ -1264,7 +1274,7 @@ class GraphDensifier:
             ORDER BY c.created_at DESC NULLS LAST
             LIMIT :lim
             """
-        )
+        ))
         result = await session.execute(sql, params)
         return [(row.id, row.content or "", row.episode_id) for row in result.all()]
 
@@ -1286,18 +1296,19 @@ class GraphDensifier:
         afterwards for the rest of the transaction. A chunk without an
         embedding has no neighbours.
         """
+        live = await vector_slot(session, self._agent_id)
         emb = (await session.execute(
-            text(
-                "SELECT embedding::text FROM heart.episode_chunks "
-                "WHERE id = :i AND agent_id = :a AND embedding IS NOT NULL"
-            ),
+            text(live.sql(
+                "SELECT @vector::text FROM heart.episode_chunks "
+                "WHERE id = :i AND agent_id = :a AND @vector IS NOT NULL"
+            )),
             {"i": chunk_id, "a": self._agent_id},
         )).scalar()
         if emb is None:
             return []
         await set_local_ef_search(session, _CROSS_EPISODE_EF_SEARCH)
         rows = (await session.execute(
-            text(sql.format(top_k=int(top_k))),
+            text(live.sql(sql.format(top_k=int(top_k)))),
             {**params, "emb": emb, "a": self._agent_id},
         )).all()
         await reset_local_ef_search(session)
@@ -1461,6 +1472,8 @@ class GraphDensifier:
         Returns ``(0, [])`` when ``chunk_consolidation_enabled`` or
         ``graph_backfill_enabled`` is False.
         """
+        if current(self._embedder).watching:
+            return 0, []
         if not self._settings.chunk_consolidation_enabled:
             return 0, []
         if not self._settings.graph_backfill_enabled:
@@ -1481,6 +1494,8 @@ class GraphDensifier:
         exhausted, so chunks with no neighbour above threshold do not hold
         the newest-first window every cycle.
         """
+        if current(self._embedder).watching:
+            return 0
         s = self._settings
         if not (
             s.chunk_cross_episode_live_enabled
@@ -1501,6 +1516,8 @@ class GraphDensifier:
         ce_stats: dict[str, int] | None = None,
     ) -> int:
         """Find orphan procedures and connect them to similar nodes."""
+        if current(self._embedder).watching:
+            return 0
         if not self._settings.graph_backfill_enabled:
             return 0
         limit = max_count or self._settings.graph_backfill_max_procedures
@@ -1687,6 +1704,8 @@ class GraphDensifier:
         Returns the number of edges newly inserted (excluding ON CONFLICT
         DO NOTHING hits — those are no-ops on re-run).
         """
+        if current(self._embedder).watching:
+            return 0
         threshold = float(
             getattr(self._settings, "happened_before_relatedness_threshold", 0.0) or 0.0
         )
@@ -1695,14 +1714,14 @@ class GraphDensifier:
         lateral_rel = ""
         if threshold > 0:
             params["rel_threshold"] = threshold
-            outer_emb = "AND a.embedding IS NOT NULL"
+            outer_emb = "AND a.@vector IS NOT NULL"
             lateral_rel = (
-                "AND b.embedding IS NOT NULL "
-                "AND (1 - (a.embedding <=> b.embedding)) >= :rel_threshold"
+                "AND b.@vector IS NOT NULL "
+                "AND (1 - (a.@vector <=> b.@vector)) >= :rel_threshold"
             )
         async with self.db.session() as session:
             result = await session.execute(
-                text(
+                text((await vector_slot(session, self._agent_id)).sql(
                     f"""
                     INSERT INTO brain.graph_edges
                         (source_id, source_type, target_id, target_type,
@@ -1730,7 +1749,7 @@ class GraphDensifier:
                       {outer_emb}
                     ON CONFLICT (source_id, target_id, relation) DO NOTHING
                     """
-                ),
+                )),
                 params,
             )
             await session.commit()
@@ -1762,6 +1781,8 @@ class GraphDensifier:
         Returns the number of edges actually inserted: a pair that hits ON CONFLICT is
         not counted (F106; before, every attempted insert counted).
         """
+        if current(self._embedder).watching:
+            return 0
         if plan is None:
             plan = await self.plan_cooccurrence_changes()
         if dry_run:
@@ -1870,10 +1891,11 @@ class GraphDensifier:
         # The pair cosine, computed once per pair (OFFSET 0 keeps the planner from
         # inlining it into each use) and read by the floor, the ceiling and the order.
         pair_cos = (
-            "CROSS JOIN LATERAL (SELECT 1 - (fa.embedding <=> fb.embedding) AS cos OFFSET 0) pc "
+            "CROSS JOIN LATERAL (SELECT 1 - (fa.@vector <=> fb.@vector) AS cos OFFSET 0) pc "
         )
 
         async with self.db.session() as session:
+            pair_cos = (await vector_slot(session, self._agent_id)).sql(pair_cos)
             edge_rows = (await session.execute(
                 text(
                     "SELECT CAST(e.id AS text), CAST(e.source_id AS text), "
@@ -2065,6 +2087,8 @@ class GraphDensifier:
 
         Returns the number of new co-mention edges inserted.
         """
+        if current(self._embedder).watching:
+            return 0
         if plan is None:
             plan = await self.plan_comention_changes()
         if dry_run:
@@ -2339,15 +2363,15 @@ class GraphDensifier:
         ordered = sorted(pairs)
         async with self.db.session() as session:
             rows = (await session.execute(
-                text(
+                text((await vector_slot(session, self._agent_id)).sql(
                     "SELECT CAST(p.a AS text), CAST(p.b AS text), "
-                    "1 - (fa.embedding <=> fb.embedding) "
+                    "1 - (fa.@vector <=> fb.@vector) "
                     "FROM unnest(CAST(:left_ids AS uuid[]), CAST(:right_ids AS uuid[])) "
                     "AS p(a, b) "
                     "JOIN heart.facts fa ON fa.id = p.a AND fa.agent_id = :a "
                     "JOIN heart.facts fb ON fb.id = p.b AND fb.agent_id = :a "
-                    "WHERE fa.embedding IS NOT NULL AND fb.embedding IS NOT NULL"
-                ),
+                    "WHERE fa.@vector IS NOT NULL AND fb.@vector IS NOT NULL"
+                )),
                 {
                     "a": self._agent_id,
                     "left_ids": [a for a, _ in ordered],
@@ -2431,6 +2455,8 @@ class GraphDensifier:
         tries to bridge large components via hub-to-hub similarity.
         Rate-limited to once per 7 days.
         """
+        if current(self._embedder).watching:
+            return 0
         if not self._embedder:
             return 0
 
