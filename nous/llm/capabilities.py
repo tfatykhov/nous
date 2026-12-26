@@ -52,7 +52,7 @@ def effort(payload, data, address, mode=None):
         else:
             return None
     elif url.hostname == "generativelanguage.googleapis.com":
-        if model in ("gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"):
+        if model in ("gemini-4-neon", "gemini-helium", "gemini-4-helium", "gemini-4-hydrogen"):
             levels = levels[:4]
         elif model in (
             "gemini-4-carbon",

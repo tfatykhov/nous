@@ -843,6 +843,7 @@ async def test_switch_off_claude_keeps_compatible_tools_and_rejects_invalid_addr
         (None, "zeta", "medium", None),
         ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-neon", "medium", "medium"),
         ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-neon", "max", "xhigh"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-helium", "medium", "medium"),
         ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "xhigh", "high"),
         ("http://192.168.1.4/v1", "gpt-5.5", "medium", None),
         ("https://unrelated.example/v1", "gpt-5.5", "medium", None),
@@ -861,14 +862,21 @@ def test_effort_when_off_or_default_high():
 
 
 @pytest.mark.parametrize("purpose", ["chat", "episode_summarizer"])
-async def test_retry_effort_only_on_an_explicit_refusal_and_remember_per_model(fake, purpose):
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        {"error": {"param": "reasoning_effort", "message": USER_SECRET}},
+        [{"error": {"code": 400, "message": "Invalid reasoning_effort: max", "status": "INVALID_ARGUMENT"}}],  # Google
+    ],
+)
+async def test_retry_effort_only_on_an_explicit_refusal_and_remember_per_model(fake, purpose, refusal):
     sent = []
 
     async def handler(req):
         body = json.loads(req.content)
         sent.append(body.get("reasoning_effort"))
         if len(sent) == 1:
-            return httpx.Response(400, json={"error": {"param": "reasoning_effort", "message": USER_SECRET}})
+            return httpx.Response(400, json=refusal)
         return reply("done")
 
     fake[1](handler)

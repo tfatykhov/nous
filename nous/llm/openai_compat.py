@@ -163,6 +163,8 @@ def check_limit(status, response, data, reason):
             body = response.json()
         except ValueError:
             return
+        if isinstance(body, list) and body:  # Google wraps its error in a list.
+            body = body[0]
         check_context(body)
         if status in (400, 422) and "reasoning_effort" in data:
             check_effort(body)
