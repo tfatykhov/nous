@@ -10,6 +10,7 @@ import httpx
 
 from nous.llm import plan_session as session
 from nous.llm.jobs import Model, plan_group
+from nous.llm.openai_compat import ContextFull, check_context
 from nous.llm.plan_session import RESOURCE, PlanError
 from nous.security.guarded_http import guarded_client, quiet_requests
 
@@ -115,6 +116,10 @@ def completed(response, sent, limit):
 async def read(response, ref, generation, key, limit):
     if response.status_code != 200:
         await response.aread()
+        try:
+            check_context(response.json())
+        except ValueError:
+            pass
         await session.rejected(ref, generation, session.response_code(response), response.status_code)
     sent = ""
     pending = ""
@@ -127,6 +132,7 @@ async def read(response, ref, generation, key, limit):
             raise PlanError("Invalid ChatGPT reply.")
         kind = event["type"]
         if kind in ("error", "response.failed", "response.incomplete"):
+            check_context(event.get("response", event))
             await session.rejected(ref, generation, session.failure(event.get("response", event)))
         if kind in ("response.output_text.delta", "response.function_call_arguments.delta"):
             # No server-side cap on this route: stop here, also inside partial tool arguments.
@@ -195,6 +201,9 @@ async def chunks(directory, ctx, data, log):
                 reason = None
             finally:
                 await response.aclose()
+    except ContextFull:
+        reason = "Context limit exceeded"
+        raise
     except PlanError:
         raise
     except Exception:

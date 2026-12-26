@@ -457,3 +457,37 @@ async def test_home_only_checked_again_after_refresh(app, monkeypatch):
     with pytest.raises(plan_session.PlanError, match="home"):
         await app.call(PAYLOAD, call_context=CHAT)
     assert not app.requests
+
+
+async def test_plan_gets_only_attached_definitions_and_words_for_references(app):
+    from nous.api.tool_loading import ToolLoadingConfig, open_window
+
+    tools = [TOOL, {**TOOL, "name": "canvas"}]
+    window = open_window(ToolLoadingConfig(mode="on", core=()), "chat", tools)
+    ctx = CallContext(purpose="chat", plan_origin="chat", tool_window=window)
+    app.events = [
+        done("", dict(type="function_call", namespace="nous", name="load_tools", arguments='{"names":["paint"]}'))
+    ]
+    response = await app.call({**PAYLOAD, "tools": window.request_tools()}, call_context=ctx)
+    [call] = response.content
+    answer = window.answer(call["name"], call["input"])
+    history = [
+        *PAYLOAD["messages"],
+        {"role": "assistant", "content": [call]},
+        {"role": "user", "content": [answer.result(call["id"])]},
+    ]
+    app.events = [done("ok")]
+    await app.call({**PAYLOAD, "tools": window.request_tools(), "messages": history}, call_context=ctx)
+    assert [[t["name"] for t in r["tools"][0]["tools"]] for r in app.requests] == [
+        ["load_tools"],
+        ["load_tools", "paint"],
+    ]
+    assert app.requests[-1]["input"][-1]["output"] == "Loaded: paint."
+    assert "tool_reference" not in str(app.requests) and "defer_loading" not in str(app.requests)
+
+
+async def test_plan_context_error_is_explained_once_without_provider_text(app):
+    app.events = httpx.Response(400, json={"error": {"code": "context_length_exceeded", "message": "private"}})
+    [event] = [e async for e in app.stream(PAYLOAD, call_context=CHAT)]
+    assert event.failure == "context" and "Models" in event.text and "private" not in event.text
+    assert len(app.requests) == 1

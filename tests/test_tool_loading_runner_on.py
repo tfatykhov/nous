@@ -1034,3 +1034,78 @@ async def test_after_a_load_a_call_no_longer_counts_the_loaded_definition_as_sav
     assert (before["loaded"], before["loaded_tokens_est"]) == (0, 0)
     assert (after["loaded"], after["loaded_tokens_est"]) == (1, definition)
     assert before["index_tokens_est"] == after["index_tokens_est"]
+
+
+@pytest.mark.parametrize("path", ["run_turn", "stream_chat"])
+async def test_portable_loader_in_a_real_loop_with_a_small_provider(monkeypatch, path):
+    from unittest.mock import MagicMock
+
+    from nous.llm import openai_compat
+    from nous.llm.directory import Directory
+    from nous.llm.jobs import Choice
+    from nous.llm.router import Router
+    from tests.test_model_providers import FIRST, profile
+    from tests.test_model_tools import event, sse
+
+    _on()
+    settings = _settings(model=FIRST)
+    p = profile()
+    p.choices["chat"] = Choice(model=FIRST, fallback="stop")
+    d = Directory(settings, None)
+    d.publish(1, p, {}, {})
+    settings._model_providers = d
+    d.note = MagicMock()
+    router = Router(d, MagicMock(records_calls=True, supports_deferred_tools=False))
+    sent = []
+    watched = []
+    steps = iter(
+        [
+            [(LOADER_NAME, "{")],
+            [(LOADER_NAME, '{"names":["not_real","read_email","dag_create","send_email"]}'), ("send_email", "{}")],
+            [("send_email", "{}"), ("dag_create", "{}")],
+            [],
+            [],
+        ]
+    )
+
+    def reply(req):
+        data = json.loads(req.content)
+        sent.append(data)
+        if len(json.dumps(data["tools"])) > 25000:
+            return httpx.Response(400, json={"error": {"type": "exceed_context_size_error"}})
+        calls = [
+            dict(index=i, function=dict(name=name, arguments=value)) for i, (name, value) in enumerate(next(steps))
+        ]
+        delta = {"tool_calls": calls} if calls else {"content": "Done."}
+        stop = "tool_calls" if calls else "stop"
+        if data.get("stream"):
+            return sse(event(delta, stop))
+        return httpx.Response(200, json={"choices": [{"message": delta, "finish_reason": stop}]})
+
+    def setup(r):
+        r.set_api_client(router)
+        record = r._tool_loading_record
+
+        def capture(*args):
+            found = record(*args)
+            watched.append(found)
+            return found
+
+        monkeypatch.setattr(r, "_tool_loading_record", capture)
+
+    monkeypatch.setattr(
+        openai_compat, "guarded_client", lambda *a, **kw: httpx.AsyncClient(transport=httpx.MockTransport(reply))
+    )
+    offered = (*OFFERED, *(f"example_{i}" for i in range(280)))
+    turn = await _turn(path, [], settings, setup=setup, offered=offered, turns=2)
+    assert not turn.raised and len(sent) == 5
+    arrays = [[t["function"]["name"] for t in req["tools"]] for req in sent]
+    assert arrays[0] == arrays[1] == arrays[4] == ["bash", "recall_deep", "db_query", LOADER_NAME]
+    assert arrays[2] == arrays[3] == [*arrays[0], "dag_create", "send_email"]
+    assert sent[0]["tools"] == sent[2]["tools"][:4]
+    assert "tool_reference" not in str(sent) and "defer_loading" not in str(sent)
+    assert "Nothing was loaded" in str(sent[1]["messages"])
+    assert "Loaded: dag_create, send_email." in str(sent[2]["messages"])
+    assert "Not available: not_real, read_email" in str(sent[2]["messages"])
+    assert turn.dispatched == ["send_email", "dag_create"]
+    assert [w["loaded"] for w in watched] == [0, 0, 2, 2, 0]

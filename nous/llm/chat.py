@@ -131,6 +131,7 @@ class Answer:
 
     def add(self, chunk):
         if "error" in chunk:
+            compat.check_context(chunk)
             raise ProviderError("Server error")
         self.usage.update(compat.usage_of(chunk))
         if not chunk.get("choices"):
@@ -172,8 +173,9 @@ class Answer:
             self.text.append(text)
             return text
 
-    def finish(self, data, key):
+    def finish(self, data, key, window=None):
         from nous.api.models import ApiResponse
+        from nous.api.tool_loading import LOADER_NAME
 
         try:
             text = "".join(self.text)
@@ -193,10 +195,23 @@ class Answer:
                     raise ValueError()
                 for index in range(len(self.calls)):
                     names, fragments = self.calls[index]
-                    name, args = "".join(names), json.loads("".join(fragments))
-                    if not isinstance(args, dict):
-                        raise ValueError()
-                    Draft202012Validator(offered[name], registry=Registry()).validate(args)
+                    name = "".join(names)
+                    if window and name in window.unloaded and not isinstance(choice, dict):
+                        # The turn's window refuses this call even if a parallel loader just loaded it.
+                        args = {}
+                    elif window and name == LOADER_NAME and name in offered:
+                        # A loader is answered by the window, never dispatched. Let it explain bad input.
+                        try:
+                            args = json.loads("".join(fragments))
+                        except ValueError:
+                            args = {}
+                        if not isinstance(args, dict):
+                            args = {}
+                    else:
+                        args = json.loads("".join(fragments))
+                        if not isinstance(args, dict):
+                            raise ValueError()
+                        Draft202012Validator(offered[name], registry=Registry()).validate(args)
                     blocks.append({"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": name, "input": args})
                     stop = "tool_use"
                 if not self.calls and "response_format" in data:
@@ -244,6 +259,9 @@ async def _sse(address, key, data, scope):
                 reason = None
             finally:
                 await response.aclose()
+    except compat.ContextFull:
+        reason = "Context limit exceeded"
+        raise
     except ProviderError:
         raise
     except (httpx.TimeoutException, TimeoutError):
@@ -333,7 +351,7 @@ def fit(data, window, required):
             kept.add(name)
             room -= cost
     if room < 32 or tools and not kept:
-        raise ProviderError("The conversation and required tools exceed this model’s context")
+        raise compat.ContextFull(size + sum(tokens(tool) for tool in tools), window)
     data["max_tokens"] = min(room, data.get("max_tokens", 2048))
     if len(kept) < len(tools):
         data["tools"] = [t for t in tools if t["function"]["name"] in kept]
@@ -381,7 +399,10 @@ async def _run(client, payload, ctx, kind, scope):
             signatures = client._google_signatures
             _google_history(data["messages"], signatures)
     if model.context or d.settings.context_window:
-        notice = fit(data, d.settings._get_context_window(target), ctx.required_tools)
+        required = ctx.required_tools
+        if ctx.tool_window and not ctx.tool_window.broken:
+            required = required | ctx.tool_window.in_full | set(ctx.tool_window.loaded)
+        notice = fit(data, d.settings._get_context_window(target), required)
         if notice:
             d.note(ctx.job, target, None, notice, ctx.group_id)
     answer = Answer()
@@ -406,8 +427,11 @@ async def _run(client, payload, ctx, kind, scope):
                         yield StreamEvent(type="text_delta", text=text)
             log.usage = answer.usage.copy()
             compat.budget_usage(answer.usage, data, ["".join(answer.text), answer.calls], scope)
-            response = answer.finish(data, key)
+            response = answer.finish(data, key, ctx.tool_window)
         except ProviderError as exc:
+            if isinstance(exc, compat.ContextFull):
+                exc.size = exc.size or len(json.dumps(data, ensure_ascii=False)) // 4
+                exc.limit = exc.limit or model.context or d.settings.context_window
             exc.usage = answer.usage
             raise
         except TimeoutError:

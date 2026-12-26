@@ -385,3 +385,89 @@ async def test_missing_token_counts_are_estimated_for_the_budget(db, mock_server
     row, = await _rows(db, api.directory.agent)
     assert row["usage_estimated"] and row["input_uncached"] == counts["input_tokens"]
     assert row["output_tokens"] == counts["output_tokens"]
+
+
+@pytest.mark.parametrize("from_claude", [True, False])
+async def test_midsession_backup_keeps_loaded_tools_in_both_directions(mock_server, from_claude):
+    from unittest.mock import AsyncMock
+
+    from nous.api.models import ApiResponse
+    from nous.api.tool_loading import ToolLoadingConfig, open_window
+
+    native = "claude-opus-5-5"
+    primary, backup = (native, FIRST) if from_claude else (FIRST, native)
+    calls = []
+
+    def provider(req):
+        body = json.loads(req.content)
+        calls.append(body)
+        if not from_claude:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}]})
+
+    api, _ = mock_server(provider)
+    api.directory.claude = True
+    api.directory.profile.choices["chat"] = Choice(model=primary, fallback=backup)
+    api.claude.supports_deferred_tools = True
+    api.claude.call = AsyncMock(
+        side_effect=RuntimeError("unavailable") if from_claude else None,
+        return_value=ApiResponse(content=[{"type": "text", "text": "done"}], stop_reason="end_turn", usage={}),
+    )
+    tools = [{"name": name, "input_schema": {"type": "object"}} for name in ("bash", "canvas", "paint")]
+    w = open_window(ToolLoadingConfig(mode="on"), "chat", tools)
+    w.request_tools()
+    loaded = w.answer("load_tools", {"names": ["paint"]})
+    messages = [
+        {"role": "assistant", "content": [{"type": "tool_use", "name": "load_tools", "id": "t", "input": {}}]},
+        {"role": "user", "content": [loaded.result("t")]},
+    ]
+    request = {**SAMPLE, "model": primary, "messages": messages, "tools": w.request_tools()}
+    original = json.dumps(request)
+    ctx = CallContext(purpose="chat", turn_model=TurnModel(), tool_window=w)
+    for _ in range(2):
+        await api.call(request, call_context=ctx)
+        assert ctx.turn_model.name == backup
+    assert json.dumps(request) == original
+    assert len(calls) == (2 if from_claude else 1)
+    for data in calls:
+        assert [t["function"]["name"] for t in data["tools"]] == ["bash", "load_tools", "paint"]
+        assert "tool_reference" not in str(data) and "Loaded: paint." in str(data)
+    for call in api.claude.call.call_args_list:
+        assert call.args[0]["messages"] == messages
+        assert call.args[0]["tools"] == request["tools"]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("code", ["exceed_context_size_error", "context_length_exceeded"])
+async def test_context_refusal_does_not_retry_or_echo_provider_text(mock_server, streaming, code, caplog):
+    sent = []
+
+    def provider(req):
+        sent.append(req)
+        error = {"type": code, "message": "invented-private", "n_ctx": 2048, "n_prompt_tokens": 4567}
+        return httpx.Response(400, json={"error": error})
+
+    api, ctx = mock_server(provider)
+    if streaming:
+        [event] = [ev async for ev in api.stream(PAYLOAD, call_context=ctx)]
+        assert event.failure == "context"
+        message = event.text
+    else:
+        with pytest.raises(openai_compat.ContextFull) as failure:
+            await api.call(PAYLOAD, call_context=ctx)
+        message = str(failure.value)
+    assert len(sent) == 1
+    assert "4,567" in message and "2,048" in message and "Limits and tools" in message
+    assert "invented-private" not in caplog.text + message
+    assert "Context limit exceeded" in caplog.text
+
+
+async def test_home_context_discovery_preserves_owner_entry(mock_server):
+    def models(req):
+        return httpx.Response(200, json={"data": [{"id": "tiny", "meta": {"n_ctx": 131072}}]})
+
+    api, _ = mock_server(models)
+    d = api.directory
+    assert (await d.discover("desk"))[0]["context"] == 131072
+    d.profile.model(FIRST).context = 8192
+    assert (await d.discover("desk"))[0]["context"] == 8192

@@ -2835,6 +2835,12 @@ class AgentRunner:
                             _ctx, turn_context.frame.frame_id, is_subtask=is_subtask, tool_filter=tool_filter,
                             refuse_active=getattr(turn_context, "refuse_active", False), extra_tools=extra_tools,
                         )
+                        preview = self._tool_loading_context(
+                            CallContext(), _ctx, turn_context.frame.frame_id, tool_filter
+                        )
+                        preview = self._open_tool_window(preview, definitions, model)
+                        if preview.tool_window:
+                            definitions = preview.tool_window.portable_tools(preview.tool_window.tools)
                         system_tokens += tool_loading.tokens_est(definitions)
                     history_tokens = self._compactor.estimator.estimate_messages(messages)
                     if self._compactor.should_compact(system_tokens, history_tokens, model):
@@ -3558,12 +3564,6 @@ class AgentRunner:
         nothing against ``tools`` (every tool the turn may use) on ``model``. Else ``call_context`` itself, and the
         turn is as today. Decided once, at the turn's start: the turn's array is fixed from then on. A fault gives
         ``call_context`` with ``tool_loading.WHY_FAULT`` as the reason its calls record, and is logged once."""
-        directory = getattr(self._settings, "_model_providers", None)
-        if isinstance(call_context, CallContext) and ("/" in model or (
-            directory and directory.revision and "/" in (directory.fallback(call_context.job, model) or "")
-        )):
-            # A switch in either direction must see portable tool history throughout the turn.
-            return dataclasses.replace(call_context, tool_loading_why=tool_loading.WHY_MODEL)
         kind = getattr(call_context, "tool_loading_kind", None)
         if kind is None or not tools:
             return call_context
@@ -4046,7 +4046,8 @@ class AgentRunner:
                 system_tokens = self._compactor.estimator.estimate(_flat_prompt)
                 model = self._settings.model
                 if "/" in model:
-                    system_tokens += tool_loading.tokens_est(tools)
+                    definitions = window.portable_tools(window.tools) if window else tools
+                    system_tokens += tool_loading.tokens_est(definitions)
                 history_tokens = self._compactor.estimator.estimate_messages(messages)
                 if self._compactor.should_compact(system_tokens, history_tokens, model):
                     lock = self._compaction_locks.setdefault(session_id, asyncio.Lock())
@@ -5822,7 +5823,10 @@ class AgentRunner:
         async def request(kwargs: dict[str, Any], context: Any, tool_window: Any) -> Any:
             """One model request of the loop. In a review role's run, the preflight first, and the model refusing it
             as too long is ReviewRunEnded, not a failure."""
-            review_preflight(kwargs)
+            if ctx.review and tool_window and "/" in (kwargs.get("model_override") or self._settings.model):
+                review_preflight({**kwargs, "tools": tool_window.portable_tools(tool_window.tools)})
+            else:
+                review_preflight(kwargs)
             try:
                 if tool_window is None:
                     return await self._call_api(**kwargs, call_context=context)

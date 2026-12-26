@@ -17,6 +17,7 @@ _deadline = ContextVar("provider_deadline", default=None)
 _REASONS = {
     "Server unavailable",
     "Server refused request",
+    "Context limit exceeded",
     "Server error",
     "Invalid response",
     "Timed out",

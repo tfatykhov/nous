@@ -585,13 +585,17 @@ class Directory:
         for row in result.get("data", [])[:2000]:
             if not isinstance(row, dict) or not isinstance(row.get("id"), str):
                 continue
+            meta = row.get("meta")
+            context = row.get("context_length") or row.get("max_model_len")
+            if not context and isinstance(meta, dict):
+                context = meta.get("n_ctx")
             price = row.get("pricing") or {}
             top = row.get("top_provider") or {}
             try:
                 model = Model(
                     server=name,
                     name=row["id"].removeprefix("models/"),
-                    context=amount(row.get("context_length") or row.get("max_model_len")),
+                    context=amount(context),
                     output=amount(row.get("max_output_tokens") or top.get("max_completion_tokens")),
                     input_price=amount(price.get("prompt"), 1e6),
                     output_price=amount(price.get("completion"), 1e6),
@@ -599,5 +603,8 @@ class Directory:
             except (AttributeError, ValueError):
                 continue
             if len(model.id) <= 100:
+                existing = self.profile.model(model.id)
+                if existing and existing.context:
+                    model.context = existing.context
                 out.append(model.model_dump())
         return out

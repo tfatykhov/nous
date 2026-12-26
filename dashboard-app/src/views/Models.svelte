@@ -225,6 +225,10 @@
 
   async function list(server: string) {
     listed[server] = (await discover(server)).models;
+    for (const offered of listed[server]) {
+      const existing = draft.models.find(m => id(m) === id(offered));
+      if (existing && !existing.context && offered.context) existing.context = offered.context;
+    }
     filter[server] = '';
     message = listed[server].length ? 'Choose models and save your selection.' : 'No models listed. Enter a model name below.';
   }

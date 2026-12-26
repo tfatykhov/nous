@@ -40,6 +40,39 @@ class InputTooLong(ProviderError):
     """The embedding server explicitly refused the input length."""
 
 
+class ContextFull(ProviderError):
+    """Never include the provider's error text, which can contain the whole prompt."""
+
+    def __init__(self, size=None, limit=None):
+        super().__init__("Context limit exceeded")
+        self.size = size
+        self.limit = limit
+
+    def __str__(self):
+        size = f"about {self.size:,} tokens" if self.size else "too large"
+        limit = f"{self.limit:,} tokens" if self.limit else "not reported"
+        return (
+            f"The request is {size}. The model’s context limit is {limit}. "
+            "Choose a larger context in Models or enable tool loading in Limits and tools."
+        )
+
+
+def check_context(body):
+    if not isinstance(body, dict):
+        return
+    error = body.get("error", body)
+    if not isinstance(error, dict):
+        return
+    codes = ("context_length_exceeded", "exceed_context_size_error")
+    if error.get("type") in codes or error.get("code") in codes:
+
+        def count(key):
+            value = error.get(key)
+            return value if type(value) is int and 0 < value <= 100_000_000 else None
+
+        raise ContextFull(count("n_prompt_tokens"), count("n_ctx"))
+
+
 class CompletionLimitRequired(ProviderError):
     """The server explicitly requested max_completion_tokens instead."""
 
@@ -106,8 +139,15 @@ def budget_usage(usage, request, reply, scope):
 
 
 def check_limit(status, response, data, reason):
-    if status == 400 and data and "max_tokens" in data:
-        error = response.json().get("error", {})
+    if status in (400, 413, 422) and data:
+        try:
+            body = response.json()
+        except ValueError:
+            return
+        check_context(body)
+        error = body.get("error") if isinstance(body, dict) else None
+        if status != 400 or "max_tokens" not in data or not isinstance(error, dict):
+            return
         message = error.get("message", "").lower().replace("'", "").replace('"', "")
         if (error.get("param") == "max_tokens" or "max_tokens" in message) and (
             "use max_completion_tokens instead" in message
@@ -156,6 +196,9 @@ async def request(address, key, path, data=None, scope=None):
                         ):
                             raise InputTooLong("The embedding input was too long", status=status)
                     check_limit(status, response, data, reason)
+    except ContextFull:
+        reason = "Context limit exceeded"
+        raise
     except (CompletionLimitRequired, InputTooLong):
         raise
     except (httpx.TimeoutException, TimeoutError):

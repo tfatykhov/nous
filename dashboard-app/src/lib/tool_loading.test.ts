@@ -37,7 +37,7 @@ describe('tool loading: the words', () => {
     expect(MODE_HELP.on).toMatch(/^In a kind switched on below, the tools outside the core set are left out of each model call/);
     expect(MODE_HELP.on).toContain('What a turn may use is as before.');
     expect(SAVES_AT_ONCE_TEXT).toContain('(in On, from the next turn)');
-    expect(NO_DEFERRING_TEXT).toMatch(/^On does nothing on this server/);
+    expect(NO_DEFERRING_TEXT).toMatch(/^Claude needs the SDK client/);
     expect(Object.keys(WHY_WORDS).sort()).toEqual(['client', 'fault', 'model', 'name', 'nothing', 'turn']);
     expect(WHY_WORDS.name).toBe('a tool they could use is already named load_tools, like the loader');
     expect(WHY_WORDS.fault).toBe('tool loading failed when their turn began');
