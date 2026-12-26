@@ -603,7 +603,7 @@ async def test_an_entry_row_has_exactly_the_fields_the_screen_reads(rig):  # noq
     r = await rig()
     listed = (await _send(r.app, "GET", "/autonomy/entries", headers=OWNER)).json()
     for row in listed["entries"]:
-        assert set(row) == fields("EntryRow")
+        assert set(row) | {"models_page"} == fields("EntryRow")  # sent only for a row the Models page owns
     assert set(listed) | {"message"} == fields("EntriesAnswer")
     kinds = re.search(r"export type EntryKind = ([^;]*);", source).group(1)
     assert set(re.findall(r"'(\w+)'", kinds)) == {entry.kind for entry in ENTRIES}
