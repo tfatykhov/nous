@@ -534,7 +534,7 @@ class Directory:
             try:
                 model = Model(
                     server=name,
-                    name=row["id"],
+                    name=row["id"].removeprefix("models/"),
                     context=amount(row.get("context_length") or row.get("max_model_len")),
                     output=amount(row.get("max_output_tokens") or top.get("max_completion_tokens")),
                     input_price=amount(price.get("prompt"), 1e6),
