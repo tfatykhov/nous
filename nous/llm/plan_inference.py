@@ -1,0 +1,202 @@
+"""ChatGPT plan transport. Full Responses history, no remote conversation state."""
+
+from __future__ import annotations
+
+import json
+import time
+from contextlib import aclosing
+
+from nous.llm import plan_session as session
+from nous.llm.jobs import JOBS, Model
+from nous.llm.plan_session import RESOURCE, PlanError
+from nous.security.guarded_http import guarded_client, quiet_requests
+
+
+def group_for(ctx):
+    if session.owner_request.get() is False or not ctx:
+        raise PlanError("This request cannot use a ChatGPT plan.")
+    job = ctx.job
+    origin = ctx.plan_origin
+    if origin in ("guest", "mcp") or job not in JOBS or job in ("mcp", "file_analysis", "pdf_transcription"):
+        raise PlanError("This job cannot use a ChatGPT plan.")
+    if origin == "team" or job in ("brief_judge", "outside_judge"):
+        return "team"
+    if job == "chat":
+        if origin == "chat" or (origin == "interactive" and session.owner_request.get()):
+            return "chat"
+        if origin != "agent_action":
+            raise PlanError("ChatGPT needs a verified owner chat.")
+    if job in ("heartbeat", "background_check", "email_classify") or JOBS[job] == "Checks":
+        return "checks"
+    if JOBS[job] == "Work":
+        return "scheduled"
+    if origin == "agent_action":
+        return "checks"
+    return "memory"
+
+
+def request_body(data):
+    items = []
+    body = dict(model=data["model"], store=False, stream=True, input=items)
+    for message in data["messages"]:
+        role, content = message["role"], message["content"]
+        if role == "system":
+            body["instructions"] = content
+        elif role == "tool":
+            items.append(dict(type="function_call_output", call_id=message["tool_call_id"], output=content))
+        else:
+            if isinstance(content, list):
+                if any(p["type"] != "text" for p in content):
+                    raise PlanError("ChatGPT plan requests support text and local tools only.")
+                content = "\n".join(p["text"] for p in content)
+            if content:
+                items.append(dict(role=role, content=content))
+            for call in message.get("tool_calls", []):
+                items.append(dict(type="function_call", namespace="nous", call_id=call["id"], **call["function"]))
+    if data.get("tools"):
+        functions = [dict(type="function", **item["function"], strict=False) for item in data["tools"]]
+        choice = data.get("tool_choice", "auto")
+        if isinstance(choice, dict):
+            functions = [t for t in functions if t["name"] == choice["function"]["name"]]
+            if not functions:
+                raise PlanError("The required tool is unavailable.")
+            choice = "required"
+        body["tools"] = [dict(type="namespace", name="nous", description="Tools run locally by Nous.", tools=functions)]
+        body["tool_choice"] = choice
+        if data.get("parallel_tool_calls") is False:
+            body["parallel_tool_calls"] = False
+    if "response_format" in data:
+        fmt = data["response_format"]["json_schema"]
+        body["text"] = {"format": {"type": "json_schema", "strict": False, **fmt}}
+    return body
+
+
+def prepare(payload):
+    def media(content):
+        return isinstance(content, list) and any(
+            b["type"] in ("image", "document") or b["type"] == "tool_result" and media(b.get("content"))
+            for b in content
+        )
+
+    if any(media(m["content"]) for m in payload["messages"]):
+        raise PlanError("ChatGPT plan requests support text and local tools only.")
+    slug = payload["model"].removeprefix("ChatGPT/")
+    return Model(server="ChatGPT", name=slug, output=payload.get("max_tokens"))
+
+
+def completed(response, sent, limit):
+    if response.get("status", "completed") != "completed":
+        raise PlanError("ChatGPT did not finish this answer.")
+    calls = []
+    text = []
+    for item in response["output"]:
+        if item["type"] == "message":
+            for part in item["content"]:
+                if part["type"] != "output_text":
+                    raise PlanError("ChatGPT declined this request.")
+                text.append(part["text"])
+        elif item["type"] == "function_call":
+            if item.get("namespace") != "nous" or item.get("status", "completed") != "completed":
+                raise PlanError("Invalid ChatGPT tool call.")
+            calls.append(dict(type="function", function=dict(name=item["name"], arguments=item["arguments"])))
+        elif item["type"] != "reasoning":
+            raise PlanError("Unsupported ChatGPT output.")
+    final = "".join(text)
+    if sent and sent != final:
+        raise PlanError("ChatGPT returned inconsistent text.")
+    usage = response.get("usage") or {}
+    count = len(final.encode()) + sum(len(c["function"]["arguments"].encode()) for c in calls)
+    if count > limit or usage.get("output_tokens", 0) > limit:
+        raise PlanError("ChatGPT reached this job’s answer limit.")
+    message = dict(content="" if sent else final, tool_calls=calls)
+    return dict(
+        choices=[dict(message=message, finish_reason="tool_calls" if calls else "stop")],
+        usage={
+            name: usage[k]
+            for k, name in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
+            if k in usage
+        },
+    )
+
+
+async def read(response, ref, generation, key, limit):
+    if response.status_code != 200:
+        await response.aread()
+        await session.rejected(ref, generation, session.response_code(response), response.status_code)
+    sent = ""
+    pending = ""
+    size = 0
+    async for line in response.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        event = json.loads(line[5:])
+        if key in json.dumps(event, ensure_ascii=False):
+            raise PlanError("Invalid ChatGPT reply.")
+        kind = event["type"]
+        if kind in ("error", "response.failed", "response.incomplete"):
+            await session.rejected(ref, generation, session.failure(event.get("response", event)))
+        if kind in ("response.output_text.delta", "response.function_call_arguments.delta"):
+            # No server-side cap on this route. A UTF-8 byte is a conservative
+            # upper bound of one token, including for partial tool arguments.
+            delta = event["delta"]
+            size += len(delta.encode())
+            if size > limit:
+                raise PlanError("ChatGPT reached this job’s answer limit.")
+            if kind == "response.output_text.delta" and delta:
+                # Never publish a reflected bearer split across stream events.
+                pending += delta
+                if key in pending:
+                    raise PlanError("Invalid ChatGPT reply.")
+                prefix = min(len(pending), len(key) - 1)
+                while prefix and not pending.endswith(key[:prefix]):
+                    prefix -= 1
+                safe, pending = pending[: len(pending) - prefix], pending[len(pending) - prefix :]
+                if safe:
+                    sent += safe
+                    yield {"choices": [{"delta": {"content": safe}}]}
+        elif kind == "response.completed":
+            result = completed(event["response"], sent + pending, limit)
+            if pending:
+                yield {"choices": [{"delta": {"content": pending}}]}
+            yield result
+            return
+    raise PlanError("ChatGPT did not finish this answer.")
+
+
+async def chunks(directory, ctx, data, scope):
+    start = time.monotonic()
+    status = None
+    reason = "ChatGPT unavailable"
+    group = group_for(ctx)
+    body = request_body(data)
+    try:
+        async with guarded_client(frozenset(), 8 * 1024 * 1024, timeout=60, origin=RESOURCE) as client:
+            async with session.locked() as vault:
+                account = vault.current()
+                session.check(account, group, data["model"])
+                await session.refresh(vault, account)
+                session.check(account, group, data["model"])
+                if directory.stays_home(ctx.job):
+                    raise PlanError("The job must stay on the home network.")
+                ref, generation = vault.data["active"], account["generation"]
+                key = account["tokens"]["access_token"]
+                req = client.build_request(
+                    "POST", RESOURCE + "/responses", headers={"Authorization": "Bearer " + key}, json=body
+                )
+                with quiet_requests():
+                    response = await client.send(req, stream=True)
+            try:
+                status = response.status_code
+                async with aclosing(read(response, ref, generation, key, data.get("max_tokens", 8192))) as events:
+                    async for event in events:
+                        yield event
+                reason = None
+            finally:
+                await response.aclose()
+    except PlanError:
+        raise
+    except Exception:
+        raise PlanError(session.UNAVAILABLE) from None
+    finally:
+        if scope:
+            scope.attempt(status, reason, None, 1000 * (time.monotonic() - start))

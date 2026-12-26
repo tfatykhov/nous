@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from nous.llm.openai_compat import home, validate_address
 
@@ -175,6 +175,8 @@ class Choice(Entry):
 
 
 class Profile(Entry):
+    # Loaded only from the owner's protected, server-listed catalog.
+    _plan: tuple[str, ...] = PrivateAttr(default=())
     default: str = ""
     claude: bool = True
     servers: list[Server] = Field(default_factory=list, max_length=32)
@@ -192,6 +194,8 @@ class Profile(Entry):
         return bool(server and home(server.address))
 
     def available(self, target, claude):
+        if target in self._plan:
+            return True
         if "/" not in target:
             return bool(claude and self.claude and target.startswith("claude-"))
         model = self.model(target)

@@ -86,6 +86,19 @@ def usage_of(result):
     return count
 
 
+def budget_usage(usage, request, reply, scope):
+    """Keep reported counts. Fill gaps using the context estimator's four characters per token."""
+    if "input_tokens" in usage and "output_tokens" in usage:
+        return
+    for field, value in (("input_tokens", request), ("output_tokens", reply)):
+        if field not in usage:
+            size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+            usage[field] = max(1, (size + 3) // 4)
+    if scope:
+        scope.usage_estimated = True
+        scope.observe_usage(usage)
+
+
 def check_limit(status, response, data, reason):
     if status == 400 and data and "max_tokens" in data:
         error = response.json().get("error", {})
@@ -258,6 +271,29 @@ class OpenAICompatible:
 
     async def call(self, payload, *, call_context=None):
         target = payload["model"]
+        if target.startswith("ChatGPT/"):
+            from contextlib import aclosing
+
+            from nous.llm import chat, plan_inference
+
+            model = plan_inference.prepare(payload)
+            data, tool = translate(payload, model.name, model.output)
+            answer = chat.Answer()
+            with open_scope(self.recorder, payload, call_context, "call") as scope:
+                async with aclosing(plan_inference.chunks(self.directory, call_context, data, scope)) as events:
+                    async for chunk in events:
+                        answer.add(chunk)
+                budget_usage(answer.usage, data, "".join(answer.text), scope)
+                response = answer.finish(data, "")
+                if tool:
+                    value = json.loads(response.content[0]["text"])
+                    response.content[:] = [
+                        {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": tool["name"], "input": value}
+                    ]
+                    response.stop_reason = "tool_use"
+                if scope:
+                    scope.finish(response)
+                return response
         server, model = self.directory.lookup(target)
         # At the last moment before sending: a job may send twice, and the address may have changed in between.
         if call_context and self.directory.stays_home(call_context.purpose) and not home(server.address):
@@ -266,6 +302,8 @@ class OpenAICompatible:
         with open_scope(self.recorder, payload, call_context, "call") as scope:
             result = await complete(server.address, self.directory.key(server), data, scope)
             response = parse(result, data, tool)
+            response.usage = response.usage or {}
+            budget_usage(response.usage, data, response.content, scope)
             if scope:
                 scope.finish(response)
             return response

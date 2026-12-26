@@ -6,6 +6,7 @@
   import { readModels, saveModels, discover, presets, empty, id, result, price, seconds,
     type Profile, type Server, type Model, type Answer, type Job } from '$lib/providers';
   import { apiRequest, type ApiAnswerError } from '$lib/api';
+  import ChatGPT from './ChatGPT.svelte';
   import SearchModel from './SearchModel.svelte';
 
   let { setup = false }: { setup?: boolean } = $props();
@@ -27,9 +28,16 @@
   let address = $state(presets.OpenAI);
   const groups = $derived([...new Set(saved?.jobs.map(j => j.group))]);
   const liveClaude = $derived(draft.claude && saved?.claude ? saved.claudeModels.filter(m => m.startsWith('claude-') && !m.includes('/')) : []);
-  const enabled = $derived([...liveClaude, ...draft.models.filter(m => m.enabled && draft.servers.some(s => s.name === m.server && s.enabled)).map(id)]);
+  const regular = $derived([...liveClaude, ...draft.models.filter(m => m.enabled && draft.servers.some(s => s.name === m.server && s.enabled)).map(id)]);
+  const planModels = $derived(saved?.plan?.models?.map(model => 'ChatGPT/' + model.slug) ?? []);
+  const enabled = $derived([...regular, ...planModels]);
+  const planChat = $derived(draft.choices.chat?.model?.startsWith('ChatGPT/') ? draft.choices.chat.model : '');
+  function choices(job: Job) {
+    return ['mcp', 'file_analysis', 'pdf_transcription'].includes(job.id) ||
+      draft.choices[job.id].local_only || draft.choices[job.group].local_only ? regular : enabled;
+  }
   const forbidden = 'Open through the login proxy with owner access to read and change saved models.';
-  const destination = (model: string) => draft.servers.find(s => model.startsWith(s.name + '/'))?.address ?? (model === 'auto' ? 'Automatic choice' : 'Anthropic');
+  const destination = (model: string) => model.startsWith('ChatGPT/') ? 'OpenAI via your ChatGPT plan' : draft.servers.find(s => model.startsWith(s.name + '/'))?.address ?? (model === 'auto' ? 'Automatic choice' : 'Anthropic');
   const uses = (targets: string[]) => saved?.jobs.filter(j => targets.includes(j.model) || targets.includes(j.backup ?? '')).map(j => j.label) ?? [];
   const conflicts = $derived(saved?.jobs.filter(j => {
     if (!liveClaude.length && !enabled.length && j.model.startsWith('claude-')) return false;
@@ -142,7 +150,7 @@
     void tick().then(() => document.getElementById('new-provider')?.focus({preventScroll:true}));
   }
   function backups(job: Job, current: string, limit: number | null) {
-    return enabled.filter(target => target !== current && (!limit ||
+    return choices(job).filter(target => target !== current && (!limit ||
       (saved?.probes[current]?.seconds ?? 0) + (saved?.probes[target]?.seconds ?? 0) < limit));
   }
 </script>
@@ -204,13 +212,14 @@
         <select aria-label={'Model for ' + job.label} disabled={resting} bind:value={c.model}>
           <option value="">{missing && !c.model ? 'Removed: ' + current + '. Choose another' : 'Use the usual choice'}</option>
           {#if !resting}{@render removed(c.model)}{/if}
-          {#each enabled as target}<option>{target}</option>{/each}
+          {#each choices(job) as target}<option value={target}>{saved?.plan?.models?.find(m => 'ChatGPT/' + m.slug === target)?.name ?? target}</option>{/each}
         </select>
+        {#if current.startsWith('ChatGPT/')}<span>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></span>{/if}
       </label>
       {#if detail}
         <label>If this fails
           <select bind:value={c.fallback}>
-            <option value="">Use the default if available</option><option value="stop">Stop</option>
+            <option value="">{current.startsWith('ChatGPT/') ? 'Group backup or stop' : 'Use the default if available'}</option><option value="stop">Stop</option>
             {@render removed(c.fallback)}
             {#each backups(job,current,limit) as target}<option>{target}</option>{/each}
           </select>
@@ -240,13 +249,19 @@
 
 <div class="models">
   {#if setup}
-    <p>Add a server, test a model and save it as the default model. Search can wait until later.</p>
+    <p>Save a ChatGPT chat model or add a server and save a tested default model. Search can wait until later.</p>
     {#if saved?.profile.default && saved.probes[saved.profile.default]?.seconds}
       <p>{saved.profile.default} passed its test. Finish setup to start chat and background work.</p>
       <Button class="min-h-11" disabled={busy || dirty} onclick={() => run('jobs', async () => {
         await apiRequest('/owner/finish', 'POST');
         location.reload();
       })}>{busy ? 'Working…' : 'Finish setup'}</Button>
+    {:else if !saved?.profile.default && planChat && planChat === saved?.profile.choices.chat?.model}
+      <p>Finish setup sends a short test to your ChatGPT plan. Other work needs separate permission.</p>
+      <Button class="min-h-11" disabled={busy || dirty} onclick={() => run('jobs', async () => {
+        await apiRequest('/owner/finish', 'POST');
+        location.reload();
+      })}>{busy ? 'Testing…' : 'Finish setup'}</Button>
     {:else}
       <p role="status">No model chosen yet. Work is paused.</p>
     {/if}
@@ -273,6 +288,12 @@
       </section>
     {/if}
     <fieldset disabled={busy}>
+      {#if saved.plan}
+        <section>
+          <ChatGPT plan={saved.plan} changed={plan => { if (saved) saved.plan = plan; }} selected={planChat}
+            choose={model => { draft.choices.chat.model = model; }} />
+        </section>
+      {/if}
       <section>
         <h2>Servers and models</h2>
         {#if !saved.canStoreKeys}<p>To save a key here, mount the host credential file and set NOUS_MCP_CLIENT_KEY_FILE. Servers without keys work now.</p>{/if}
@@ -373,7 +394,7 @@
         <p>For team members, name a server model explicitly. Automatic difficulty choices only rank Claude models.</p>
         <label>Default model
           <select bind:value={draft.default}><option value="">Use existing settings</option>{@render removed(draft.default)}
-            {#each enabled as target}<option>{target}</option>{/each}
+            {#each regular as target}<option>{target}</option>{/each}
           </select>
         </label>
         {#each groups as group}
@@ -382,11 +403,11 @@
           <div class="group">
             <div class="fields">
               <label>Model for {group.toLowerCase()}<select bind:value={c.model}>{@render removed(c.model)}
-                <option value="">Use defaults</option>{#each enabled as target}<option>{target}</option>{/each}
+                <option value="">Use defaults</option>{#each regular as target}<option>{target}</option>{/each}
               </select></label>
               <label>If a job fails<select bind:value={c.fallback}>{@render removed(c.fallback)}
                 <option value="">Use the default if available</option><option value="stop">Stop</option>
-                {#each enabled.filter(t => t !== c.model) as target}<option>{target}</option>{/each}
+                {#each regular.filter(t => t !== c.model) as target}<option>{target}</option>{/each}
               </select></label>
             </div>
             <details>

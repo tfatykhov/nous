@@ -449,6 +449,7 @@ class CallContext:
     turn_model: TurnModel | None = field(default=None, repr=False, compare=False)
     review: bool = False
     required_tools: frozenset[str] = frozenset()
+    plan_origin: str | None = None
 
     @property
     def job(self) -> str:
@@ -562,6 +563,7 @@ _CALL_COLUMNS: tuple[str, ...] = (
     "http_status",
     "error_text",
     "stop_reason",
+    "usage_estimated",
     "input_uncached",
     "cache_read",
     "cache_write",
@@ -708,6 +710,7 @@ class ModelCallScope:
         self._started_at = _utcnow()
         self._t0 = time.perf_counter()
         self._usage: dict[str, int] = {}
+        self.usage_estimated = False
         self._stop_reason: str | None = None
         self._status: str | None = None
         self._http_status: int | None = None
@@ -877,6 +880,7 @@ class ModelCallScope:
             "stop_reason": self._stop_reason,
             "duration_ms": round((time.perf_counter() - self._t0) * 1000),
             "attempts": max(1, len(self._attempts)),
+            "usage_estimated": self.usage_estimated,
         }
         for key, column in _USAGE_COLUMNS.items():
             params[column] = self._usage.get(key)

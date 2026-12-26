@@ -199,3 +199,49 @@ it('requires a saved and tested default before offering to finish browser setup'
   expect(await screen.findByText('Finish setup')).toBeTruthy();
   expect(screen.getByText(/passed its test. Finish setup to start chat/)).toBeTruthy();
 });
+
+describe('ChatGPT plan', () => {
+  const chat = { ...gate, id: 'chat', group: 'Conversation', label: 'Chat', needsTools: true };
+  const active = { id: 'a', label: 'Owner · a', status: 'ready', grants: [], welcome: false };
+  const plan = { available: true, active: 'a', revision: 3, accounts: [active], models: [{ slug: 'zeta', name: 'Zeta' }] };
+  const info = { ...data, plan, jobs: [chat, gate] };
+  it('shows what leaves the home and starts the PC helper without accepting credentials', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ ...info, plan: { available: true, accounts: [] } }));
+    render(Models);
+    await screen.findByText(/do not say whether content is used for training/);
+    await fireEvent.click(screen.getByText('Continue with ChatGPT'));
+    const link = screen.getByText('download the sign-in helper');
+    expect(link.getAttribute('href')).toBe('/settings/models/chatgpt/helper.py');
+    expect(screen.getByText('python3 nous-chatgpt.py user@server')).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('saves just chat and asks once per permission, separate from model choices', async () => {
+    fetcher.mockResolvedValueOnce(Response.json(info));
+    render(Models);
+    await fireEvent.change(await screen.findByLabelText('Chat model'), {target:{value:'ChatGPT/zeta'}});
+    expect(screen.getAllByText(/Using ChatGPT plan/).length).toBeGreaterThan(0);
+    fetcher.mockResolvedValueOnce(Response.json({ plan: {...plan,revision:4,accounts:[{...active,grants:['team']}]},warning:'' }));
+    await fireEvent.click(screen.getByLabelText('Team work'));
+    await waitFor(() => expect((screen.getByLabelText('Team work') as HTMLInputElement).checked).toBe(true));
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({revision:3,account:'a',action:'consent',group:'team',allow:true});
+    expect((screen.getByLabelText('Memory jobs') as HTMLInputElement).checked).toBe(false);
+    await fireEvent.click(screen.getByText('Save models'));
+    await screen.findByText(/Saved. The next call/);
+    const saved = JSON.parse(fetcher.mock.calls[2][1].body);
+    expect(saved.profile.choices.chat.model).toBe('ChatGPT/zeta');
+    expect(saved.profile.default).toBe('');
+    expect(saved.profile.choices.action_gate.model).toBe('');
+    expect(saved.profile.models).toEqual(data.profile.models);
+  });
+  it('keeps a paused account selected and links to usage', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({...info,plan:{...plan,accounts:[{...active,status:'paused'}]}}));
+    render(Models);
+    await screen.findByText('ChatGPT plan limit reached');
+    expect(screen.getAllByText('Manage usage').every(a => a.getAttribute('href') === 'https://chatgpt.com/settings/usage')).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    fetcher.mockResolvedValueOnce(Response.json({plan,warning:''}));
+    await fireEvent.click(screen.getByText('Resume requests'));
+    await screen.findByLabelText('Chat model');
+    expect(JSON.parse(fetcher.mock.calls[1][1].body).action).toBe('resume');
+  });
+});

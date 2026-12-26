@@ -94,7 +94,8 @@ class TableContextLogEntry(ContextLogEntry):
 
 _COLUMNS = (
     "id, started_at, purpose, model, session_id, turn_id, turn_number, frame_id, trace_id, status, stop_reason, "
-    "input_uncached, cache_read, cache_write, input_total, output_tokens, duration_ms, attempts, section_tokens_est, "
+    "CASE WHEN NOT usage_estimated THEN input_uncached END AS input_uncached, cache_read, cache_write, input_total, "
+    "CASE WHEN NOT usage_estimated THEN output_tokens END AS output_tokens, duration_ms, attempts, section_tokens_est, "
     "total_tokens_est, context_window_size, utilization_pct, sections_present, tools_count, tool_names, "
     "messages_count, message_roles, loaded_facts, loaded_decisions, loaded_procedures, loaded_episodes, "
     "recent_conversations, cache_break, cache_break_components, cache_break_tokens_lost"

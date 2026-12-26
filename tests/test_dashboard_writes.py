@@ -43,6 +43,7 @@ KNOWN_WRITES = {
     ("PUT", "/censors/{}"),
     ("POST", "/dashboard/memory-write-health/acknowledge"),
     ("PUT", "/settings/models"),
+    ("POST", "/settings/models/chatgpt"),
     ("POST", "/settings/models/search"),
     ("POST", "/settings/models/{}/discover"),
     ("PUT", "/integrations/services/{}"),

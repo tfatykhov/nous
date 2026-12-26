@@ -125,6 +125,12 @@ def application(settings, build_app):
     if not os.getenv(DIRECTORY):
         return build_app(settings)
     files = OwnerFiles(Path(os.environ[DIRECTORY]))
+    # Restoring an owner volume or moving behind a proxy must not restore
+    # root shell access while the owner's plan credentials are still there.
+    if (files.root / "chatgpt").exists() or files.login.exists():
+        if not os.environ.get("NOUS_COMMAND_USER", "").strip():
+            os.environ["NOUS_COMMAND_USER"] = "nous-shell"
+        command_start({})
     found = asyncio.run(inspect_install(settings, files))
     if not found:
         return build_app(settings)
@@ -281,7 +287,22 @@ class BrowserSetup:
             d = self.search.directory
             async with d.lock:
                 target = d.profile.default
-                if (
+                chat_model = d.profile.choice("chat").model
+                if not target and chat_model.startswith("ChatGPT/"):
+                    # A ChatGPT-only install starts with chat. Never opt the
+                    # other jobs into a broad default just to finish setup.
+                    from nous.llm.openai_compat import OpenAICompatible, ProviderError
+                    from nous.observability.model_calls import CallContext, context_kwargs
+
+                    try:
+                        probe = OpenAICompatible(d)
+                        await probe.call(
+                            {"model": chat_model, "messages": [{"role": "user", "content": "Reply OK."}]},
+                            **context_kwargs(probe, CallContext(purpose="chat", plan_origin="chat")),
+                        )
+                    except ProviderError:
+                        return answer(409, error="The ChatGPT test failed. Check the active account and model.")
+                elif (
                     not target
                     or not d.profile.available(target, False)
                     or d.probes.get(target, {}).get("seconds") is None
@@ -334,6 +355,16 @@ class BrowserSetup:
                 return await self.assets(dict(scope, path=path.removeprefix("/dashboard/v2")), receive, send)
             except HTTPException as exc:
                 return await answer(exc.status_code, error="Dashboard file unavailable.")(scope, receive, send)
+        # Pin the two public GETs here. A client route change must not
+        # implicitly grant another path an exception to browser sign-in.
+        if (
+            self.real
+            and request.method == "GET"
+            and self.settings.mcp_client_enabled
+            and path in ("/integrations/mcp/oauth/callback", "/integrations/mcp/oauth/client-metadata.json")
+        ):
+            return await self.real(scope, receive, send)
+
         if path == "/mcp" or path.startswith("/mcp/"):
             gate = getattr(self.real.state, "entry_gate", None) if self.real and self.settings.mcp_enabled else None
             if gate and gate.has_mcp_key(request):

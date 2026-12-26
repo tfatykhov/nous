@@ -407,7 +407,8 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             )
 
     digest = _digest(settings.mcp_client_ui_secret_sha256)
-    if not digest:
+    browser = getattr(settings, "_browser_owner", False) is True and not digest
+    if not digest and not browser:
         logger.warning(
             "F112: NOUS_MCP_CLIENT_UI_SECRET_SHA256 is not set to a SHA-256 digest, so every /integrations/mcp route "
             "that needs it answers 503"
@@ -416,9 +417,11 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
 
     def endpoint(handler: Handler, *, mutating: bool) -> Handler:
         async def run(request: Request) -> Response:
-            if not digest:
+            if not digest and not browser:
                 return JSONResponse({"error": "the MCP client routes are not configured"}, status_code=503)
-            if not owner_secret_matches(request.headers.get(PROXY_SECRET_HEADER), digest):
+            # The redirect is cross-site. It must consume its own single-use state before any exchange.
+            signed = browser and (request.scope.get("nous.browser_owner") is True or handler is oauth_callback)
+            if not signed and not owner_secret_matches(request.headers.get(PROXY_SECRET_HEADER), digest):
                 logger.warning("F112: refused an /integrations/mcp request: no valid %s", PROXY_SECRET_HEADER)
                 return JSONResponse({"error": "forbidden"}, status_code=403)
             if mutating and not _is_json(request):

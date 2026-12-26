@@ -189,6 +189,7 @@ def model_choices(settings: Any) -> dict[str, str]:
     directory = getattr(settings, "_model_providers", None)
     if getattr(directory, "revision", 0) and isinstance(directory.revision, int):
         ids.update(dict.fromkeys(m.id for m in directory.profile.models if configured(settings, m.id)))
+        ids.update(dict.fromkeys(directory.profile._plan))
     return {model: MODEL_NOTES.get(model, "") for model in ids}
 
 

@@ -67,6 +67,8 @@ COPY nous/ nous/
 RUN pip install --no-cache-dir --no-deps .
 
 COPY sql/ sql/
+# Owner download only. The API never imports or runs the PC helper.
+COPY scripts/nous_chatgpt.py scripts/nous_chatgpt.py
 # F110: the feature and reference docs, so the agent can read the docs of the code it runs (/app/docs).
 COPY docs/features/ docs/features/
 COPY docs/reference/ docs/reference/

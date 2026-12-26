@@ -24,7 +24,16 @@ export type SearchState = {
   since: string | null; total: number; built: number; error: string | null; textOnly: boolean;
   watching: boolean; managed?: string[]; labels: Record<string, string>; limits: Record<string,number>; environment: boolean;
 };
+export type Plan = {
+  available: boolean; active?: string; revision?: number;
+  accounts: { id: string; label: string; grants: string[]; welcome: boolean;
+    status: 'ready' | 'offline' | 'limited' | 'paused' | 'ineligible' }[];
+  models?: { slug: string; name: string }[];
+};
+export const managePlan = (revision: number, account: string, action: string, change = {}) =>
+  apiRequest<{ plan: Plan; warning: string }>('/settings/models/chatgpt', 'POST', { revision, account, action, ...change });
 export type Answer = {
+  plan?: Plan;
   search?: SearchState;
   invalid?: boolean; revision: number; profile: Profile; jobs: Job[]; keys: string[]; canStoreKeys: boolean; claude: boolean;
   probes: Record<string, Probe>; claudeModels: string[]; textOnly: boolean; ignored: boolean; missing: string[];

@@ -112,7 +112,7 @@ async def goal_lines(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> list
             total(ModelCallLog.output_tokens),
             func.count().filter(
                 ModelCallLog.model.contains("/"),
-                or_(ModelCallLog.input_uncached.is_(None), ModelCallLog.output_tokens.is_(None)),
+                or_(ModelCallLog.usage_estimated, ModelCallLog.input_uncached.is_(None), ModelCallLog.output_tokens.is_(None)),
             ),
         )
         .outerjoin(task, task.c.run_id == ModelCallLog.subtask_id)
