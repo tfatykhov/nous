@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
+from collections import Counter
 from contextlib import aclosing
 
 import httpx
@@ -36,6 +38,79 @@ class PlanTurn:
         self.binding = binding
         self.state = ""
         self.uncached = False
+        self.no_replay = False
+        self.reset()
+
+    def reset(self):
+        self.steps = []
+        self.calls = {}
+        self.prefix = None
+        self.tool_count = 0
+        self.pending = None
+
+    def replay(self, body):
+        """Rebuild from current, visible input. Never restore deleted tool output or corrected text."""
+        plain = body["input"]
+        self.pending = None
+        if not self.steps:
+            return False
+        end = self.steps[-1][1]
+        if self.prefix != _digest(plain[:end], body, self.tool_count).digest():
+            self.reset()
+            self.state = ""
+            return False
+        results = Counter(i["call_id"] for i in plain if i.get("type") == "function_call_output")
+        if any(results[local] != 1 for local in self.calls):
+            self.reset()
+            self.state = ""
+            return False
+        items = plain.copy()
+        for start, end, output in reversed(self.steps):
+            items[start:end] = output
+        for index, item in enumerate(items):
+            if item.get("type") == "function_call_output" and item["call_id"] in self.calls:
+                items[index] = {**item, "call_id": self.calls[item["call_id"]]}
+        body["input"] = items
+        return True
+
+    def confirm(self, assistant):
+        """Pair the response with the fresh local IDs only after validating every call and argument."""
+        if not self.pending:
+            return
+        start, digest, self.tool_count, output = self.pending
+        self.pending = None
+        local = [i["call_id"] for i in assistant if i.get("type") == "function_call"]
+        remote = [i.get("call_id") for i in output if i["type"] == "function_call"]
+        if len(local) != len(remote) or not all(isinstance(i, str) and i for i in remote):
+            self.reset()
+            return
+        if len(set(remote)) != len(remote) or set(remote).intersection(self.calls.values()):
+            self.reset()
+            return
+        # Never let model output supply a privileged message, even if its text was otherwise valid.
+        if any(item.get("role", "assistant") != "assistant" for item in output):
+            self.reset()
+            return
+        self.calls.update(zip(local, remote, strict=True))
+        self.steps.append((start, start + len(assistant), output))
+        self.prefix = _extend(digest, assistant).digest()
+
+
+def _extend(digest, items):
+    for item in items:
+        digest.update(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode())
+        digest.update(b"\n")
+    return digest
+
+
+def _tools(body):
+    return body["tools"][0]["tools"] if body.get("tools") else []
+
+
+def _digest(items, body, count):
+    # Loading additional tools is safe. Replacing or dropping an existing definition invalidates the old prefix.
+    prefix = [body.get("instructions"), _tools(body)[:count]]
+    return _extend(_extend(hashlib.sha256(), prefix), items)
 
 
 def _cache_id(vault, directory, ctx, ref):
@@ -47,16 +122,24 @@ def _cache_id(vault, directory, ctx, ref):
     return str(uuid.uuid5(uuid.UUID(vault.data["host"]), name))
 
 
+class ReplayRefused(PlanError):
+    pass
+
+
 class CacheRefused(PlanError):
     pass
 
 
-def _check_cache(error):
+def _check_optional(error, cache, replay):
     # Recognize only a specific refusal. A general model or permission error must not cause another attempt.
     problem = error.get("error", error) if isinstance(error, dict) else None
     if isinstance(problem, dict):
         text = " ".join(str(problem.get(k, "")) for k in ("param", "message", "code")).lower()
-        if any(name in text for name in ("session-id", "thread-id", "prompt_cache_key", "x-codex-turn-state")):
+        if replay and any(name in text for name in ("encrypted", "reasoning item", "reasoning_item", "phase")):
+            raise ReplayRefused("ChatGPT refused reasoning history.")
+        if cache and any(
+            name in text for name in ("session-id", "thread-id", "prompt_cache_key", "x-codex-turn-state")
+        ):
             raise CacheRefused("ChatGPT refused cache settings.")
 
 
@@ -160,13 +243,13 @@ def completed(response, sent, limit):
     )
 
 
-async def read(response, ref, generation, key, limit, effort=False, cache=False):
+async def read(response, ref, generation, key, limit, effort=False, cache=False, replay=False, output=None):
     if response.status_code != 200:
         await response.aread()
         try:
             check_context(response.json())
-            if cache and response.status_code in (400, 422):
-                _check_cache(response.json())
+            if response.status_code in (400, 422):
+                _check_optional(response.json(), cache, replay)
         except ValueError:
             pass
         if effort and response.status_code in (400, 422):
@@ -187,8 +270,8 @@ async def read(response, ref, generation, key, limit, effort=False, cache=False)
             started = True
         if kind in ("error", "response.failed", "response.incomplete"):
             check_context(event.get("response", event))
-            if cache and not started:
-                _check_cache(event.get("response", event))
+            if not started:
+                _check_optional(event.get("response", event), cache, replay)
             if effort and not started:
                 check_effort(event.get("response", event))
             await session.rejected(ref, generation, session.failure(event.get("response", event)))
@@ -212,6 +295,8 @@ async def read(response, ref, generation, key, limit, effort=False, cache=False)
                     yield {"choices": [{"delta": {"content": safe}}]}
         elif kind == "response.completed":
             result = completed(event["response"], sent + pending, limit)
+            if output is not None:
+                output.extend(event["response"]["output"])
             if pending:
                 yield {"choices": [{"delta": {"content": pending}}]}
             yield result
@@ -220,15 +305,23 @@ async def read(response, ref, generation, key, limit, effort=False, cache=False)
 
 
 async def chunks(directory, ctx, data, log):
-    for cached in (True, False):
+    cached = True
+    for _ in range(3):  # At most one refusal per optional feature.
         async with aclosing(_attempt(directory, ctx, data, log, cached)) as events:
             try:
                 async for event in events:
                     yield event
                 return
+            except ReplayRefused:
+                plan = ctx.turn_model.plan
+                plan.reset()
+                plan.state = ""
+                plan.no_replay = True
             except CacheRefused:
+                cached = False
                 if ctx.turn_model and ctx.turn_model.plan:
                     ctx.turn_model.plan.uncached = True
+    raise PlanError("ChatGPT refused the request.")
 
 
 async def _attempt(directory, ctx, data, log, cached):
@@ -262,6 +355,9 @@ async def _attempt(directory, ctx, data, log, cached):
                 if turn and (turn.plan is None or turn.plan.binding != binding):
                     turn.plan = PlanTurn(binding)
                 plan = turn.plan if turn else None
+                plain = body["input"]
+                remember = plan and not plan.no_replay
+                replay = remember and plan.replay(body)
                 headers = {"Authorization": "Bearer " + key}
                 if cached and cache_id and not (plan and plan.uncached):
                     headers["session-id"] = headers["thread-id"] = body["prompt_cache_key"] = cache_id
@@ -279,13 +375,18 @@ async def _attempt(directory, ctx, data, log, cached):
                     states = response.headers.get_list("x-codex-turn-state")
                     state = states[0] if len(states) == 1 else ""
                     plan.state = state if len(state) <= 4096 and state.isascii() and state.isprintable() else ""
-                async with aclosing(read(response, ref, generation, key, limit, "reasoning" in body, cache)) as events:
+                output = [] if remember else None
+                source = read(response, ref, generation, key, limit, "reasoning" in body, cache, replay, output)
+                async with aclosing(source) as events:
                     async for event in events:
                         yield event
+                if output and any(item.get("encrypted_content") or "phase" in item for item in output):
+                    count = len(_tools(body))
+                    plan.pending = len(plain), _digest(plain, body, count), count, output
                 reason = None
             finally:
                 await response.aclose()
-    except CacheRefused:
+    except (CacheRefused, ReplayRefused):
         reason = "Server refused request"
         raise
     except ContextFull:

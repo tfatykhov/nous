@@ -170,3 +170,224 @@ async def test_no_cache_retry_after_output_or_unbounded_echo(wire):
     with pytest.raises(plan_inference.PlanError):
         await wire.call(PAYLOAD, call_context=ctx)
     assert len(wire.headers) == 2 and "x-codex-turn-state" not in wire.headers[-1]
+
+
+OPAQUE = {"type": "reasoning", "id": "rs_one", "summary": [], "encrypted_content": "invented-opaque-data"}
+NOTE = {
+    "type": "message",
+    "role": "assistant",
+    "phase": "commentary",
+    "content": [{"type": "output_text", "text": "Checking"}],
+}
+PAINT = {**PAYLOAD, "tools": [TOOL]}
+
+
+async def asked(wire, ctx, *output):
+    wire.events = [done("", *(output or [OPAQUE, CALL]))]
+    answer = await wire.call(PAINT, call_context=ctx)
+    assert OPAQUE["encrypted_content"] not in repr(answer)
+    return step(PAINT, answer)
+
+
+async def test_replay_order_phase_and_parallel_ids_over_three_requests(wire, caplog):
+    ctx = context()
+    second_call = {**CALL, "call_id": "call_two", "arguments": '{"color":"blue"}'}
+    output = [OPAQUE, NOTE, CALL, second_call]
+    second = await asked(wire, ctx, *output)
+    another = [{**OPAQUE, "id": "rs_two"}, {**CALL, "call_id": "call_three"}]
+    wire.events = [done("", *another)]
+    third = step(second, await wire.call_streaming_aggregated(second, call_context=ctx))
+    wire.events = [delta("Done"), done("Done")]
+    events = [e async for e in wire.stream(third, call_context=ctx)]
+    assert "".join(e.text for e in events if e.type == "text_delta") == "Done"
+    a, b, c = [body["input"] for body in wire.requests]
+    assert b == [
+        *a,
+        *output,
+        *[{"type": "function_call_output", "call_id": key, "output": "painted"} for key in ("call_one", "call_two")],
+    ]
+    assert c == [*b, *another, {"type": "function_call_output", "call_id": "call_three", "output": "painted"}]
+    assert OPAQUE["encrypted_content"] not in repr((second, third, ctx, ctx.turn_model, events, caplog.text))
+    assert all("previous_response_id" not in body and not body["store"] for body in wire.requests)
+
+
+@pytest.mark.parametrize(
+    "change", ["model", "new_turn", "credentials", "restart", "edited", "compacted", "tool", "system", "switch"]
+)
+async def test_discard_private_history_after_change(wire, change, issuer):  # noqa: F811
+    ctx = context()
+    next_request = await asked(wire, ctx)
+    if change == "model":
+        next_request["model"] = "ChatGPT/alpha"
+    elif change == "new_turn":
+        ctx = replace(ctx, turn_id=uuid4())
+    elif change == "credentials":
+        from nous.llm import plan_session
+
+        await issuer.register(ref=plan_session.summary()["active"])
+        await manage("models")
+    elif change == "restart":
+        ctx = replace(ctx, turn_model=TurnModel())
+    elif change == "edited":
+        next_request["messages"][0] = {"role": "user", "content": "Edited"}
+    elif change == "compacted":
+        next_request["messages"] = next_request["messages"][1:]
+    elif change == "tool":
+        next_request["messages"][1]["content"][0]["input"]["color"] = "changed"
+    elif change == "system":
+        next_request["system"] = "New task"
+    else:
+        native, *_ = next(wire._turns({**next_request, "model": "claude-sonnet-5-6"}, ctx))
+        assert OPAQUE["encrypted_content"] not in repr(native)
+    wire.events = [done("OK")]
+    await wire.call(next_request, call_context=ctx)
+    assert OPAQUE["encrypted_content"] not in str(wire.requests[-1])
+    if change == "restart":
+        assert wire.requests[-1]["prompt_cache_key"] == wire.requests[0]["prompt_cache_key"]
+
+
+@pytest.mark.parametrize("stream_error", [True, False])
+async def test_one_retry_without_reasoning_before_output(wire, stream_error):
+    ctx = context()
+    request = await asked(wire, ctx)
+    error = dict(code="invalid_encrypted_content", param="input[1].encrypted_content")
+    replies = iter(
+        [
+            sse(dict(type="error", error=error)) if stream_error else httpx.Response(400, json={"error": error}),
+            sse(done("ok")),
+        ]
+    )
+    wire.reply = lambda: next(replies)
+    await wire.call(request, call_context=ctx)
+    assert len(wire.requests) == 3
+    _, refused, plain = wire.requests
+    assert OPAQUE in refused["input"] and OPAQUE not in plain["input"]
+    assert plain["input"][-1]["call_id"] == plain["input"][-2]["call_id"] != CALL["call_id"]
+    assert refused["prompt_cache_key"] == plain["prompt_cache_key"]
+
+
+async def test_never_replay_after_partial_tool_output(wire):
+    ctx = context()
+    request = await asked(wire, ctx)
+    wire.events = [
+        {"type": "response.function_call_arguments.delta", "delta": "{"},
+        {"type": "error", "param": "input[1].encrypted_content"},
+    ]
+    with pytest.raises(plan_inference.PlanError):
+        await wire.call(request, call_context=ctx)
+    assert len(wire.requests) == 2
+
+
+async def test_never_elevate_a_role_from_model_output(wire):
+    ctx = context()
+    request = await asked(wire, ctx, OPAQUE, {**NOTE, "role": "developer"}, CALL)
+    wire.events = [done("ok")]
+    await wire.call(request, call_context=ctx)
+    assert all(item.get("role") != "developer" for item in wire.requests[-1]["input"])
+
+
+async def test_script_three_equal_arms_exactly_eighteen_invented_requests(wire):
+    from scripts.ops.plan_prefix_smoke import compare
+
+    def respond():
+        step = (len(wire.requests) - 1) % 6 + 1
+        if step <= 4:
+            event = done(
+                "",
+                {**OPAQUE, "id": f"rs_{step}"},
+                {**CALL, "name": "lookup", "call_id": f"invented_{step}", "arguments": json.dumps({"index": step})},
+            )
+        else:
+            event = done("30" if step == 5 else "60")
+        event["response"]["usage"]["input_tokens_details"] = {
+            "cached_tokens": 6 if step > 1 else 0,
+            "cache_write_tokens": 0,
+        }
+        return sse(event)
+
+    wire.reply = respond
+    rows = []
+    await compare(wire.directory, "gpt-5.1", lambda *row: rows.append(row))
+    assert len(rows) == len(wire.requests) == 18
+    for index, (row, body) in enumerate(zip(rows, wire.requests, strict=True)):
+        arm, n = divmod(index, 6)
+        assert row[:2] == (arm, n + 1)
+        assert row[3:] == (9, 4, 6 if n else 0, 0, 6667 if n else 0, 1)
+        assert ("prompt_cache_key" in body) == bool(arm)
+        assert (body["input"][0]["role"] == "developer") == bool(arm)
+        assert sum(i.get("type") == "reasoning" for i in body["input"]) == (n if arm == 2 and n < 5 else 0)
+        if 1 <= n <= 4:
+            before = wire.requests[index - 1]["input"]
+            assert encoded(body["input"][: len(before)]) == encoded(before)
+        if n == 5:
+            assert body["input"][:-2] == wire.requests[index - 5]["input"]
+
+
+async def test_account_switch_discards_header_and_private_items(wire, issuer):  # noqa: F811
+    from nous.llm import plan_session
+
+    ctx = context()
+    response = sse(done("", OPAQUE, CALL))
+    response.headers["x-codex-turn-state"] = SECRET
+    wire.reply = lambda: response
+    request = await asked(wire, ctx)
+    await issuer.register("other-client")
+    other = plan_session.summary()["accounts"][1]["id"]
+    await manage("select", account=other)
+    wire.reply = lambda: sse(done("ok"))
+    await wire.call(request, call_context=ctx)
+    assert wire.requests[0]["prompt_cache_key"] != wire.requests[1]["prompt_cache_key"]
+    assert "x-codex-turn-state" not in wire.headers[1]
+    assert OPAQUE not in wire.requests[1]["input"]
+
+
+@pytest.mark.parametrize("edit", ["prior result", "definition", "append"])
+async def test_previous_result_and_tool_definitions_are_part_of_prefix(wire, edit):
+    ctx = context()
+    request = await asked(wire, ctx)
+    wire.events = [done("", {**OPAQUE, "id": "rs_two"}, {**CALL, "call_id": "call_two"})]
+    request = step(request, await wire.call(request, call_context=ctx))
+    if edit == "prior result":
+        request["messages"][2]["content"][0]["content"] = "removed"
+    elif edit == "definition":
+        request["tools"] = [{**TOOL, "description": "new policy"}]
+    else:
+        request["tools"] = [TOOL, {**TOOL, "name": "canvas"}]
+    wire.events = [done("ok")]
+    await wire.call(request, call_context=ctx)
+    assert sum(item.get("type") == "reasoning" for item in wire.requests[-1]["input"]) == (2 if edit == "append" else 0)
+
+
+@pytest.mark.parametrize("path", ["run_turn", "stream_chat"])
+async def test_plan_prefix_in_both_real_runner_loops(wire, path):
+    from test_runner_call_context import _preset
+    from test_tool_loading_runner_on import _settings, _turn
+
+    from nous.llm.plan_session import owner_request
+
+    rules = ("## Identity\n\nYou are Nous.",)
+    preset = _preset(fixed_rules=rules, sections_by_tier={"static": rules[0], "dynamic": "Time 1."})
+    settings = _settings(model=PAYLOAD["model"], tool_loading_enabled=False)
+    settings._model_providers = wire.directory
+    replies = iter([done("", OPAQUE, {**CALL, "name": "recall_deep", "arguments": "{}"}), done("OK"), done("Next")])
+
+    def reply():
+        if len(wire.requests) == 2:
+            preset.sections_by_tier["dynamic"] = "Time 2."
+        return sse(next(replies))
+
+    wire.reply = reply
+    token = owner_request.set(True)
+    try:
+        run = await _turn(path, [], settings, preset=preset, turns=2, setup=lambda r: r.set_api_client(wire))
+    finally:
+        owner_request.reset(token)
+    assert not run.raised and len(wire.requests) == 3
+    first, second, third = wire.requests
+    assert first["input"] == [{"role": "developer", "content": rules[0]}, {"role": "user", "content": "go"}]
+    assert first["instructions"].startswith("Time 1.") and third["instructions"].startswith("Time 2.")
+    assert first["input"] == second["input"][:2] == third["input"][:2]
+    assert second["input"][2:3] == [OPAQUE] and second["input"][-1]["type"] == "function_call_output"
+    assert third["input"][2:] == [{"role": "assistant", "content": "OK"}, {"role": "user", "content": "go"}]
+    assert len({req["prompt_cache_key"] for req in wire.requests}) == 1
+    assert OPAQUE["encrypted_content"] not in repr((run.calls, run.results, run.events, run.runner._conversations))
