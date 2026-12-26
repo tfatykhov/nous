@@ -382,14 +382,17 @@
         <p>No failures recorded.</p>
       {/each}
     </section>
-    {@render feedback('jobs')}
-    {#if conflicts.length}<p class="warn">Choose replacements for {conflicts.map(j => j.label).join(', ')} before saving.</p>{/if}
-    {#if dirty}
+    {#if dirty || conflicts.length || (place === 'jobs' && (error || message))}
     <div class="actions">
+      <!-- In the sticky bar, or a failed save is out of sight from the top of the page. -->
+      {#if error || !dirty}{@render feedback('jobs')}{/if}
+      {#if conflicts.length}<p class="warn">Choose replacements for {conflicts.map(j => j.label).join(', ')} before saving.</p>{/if}
+      {#if dirty}
       <div class="line">
         <Button class="min-h-11" variant="outline" disabled={busy} onclick={() => { if (saved) show($state.snapshot(saved)); message = error = ''; }}>Discard changes</Button>
         <Button class="min-h-11" disabled={busy} onclick={() => save()}>{busy ? 'Working…' : 'Save models'}</Button>
       </div>
+      {/if}
     </div>
     {/if}
   {/if}

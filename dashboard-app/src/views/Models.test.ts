@@ -132,6 +132,18 @@ describe('Editing models', () => {
     expect(screen.queryByText(/Text goes to/)).toBeNull();
   });
 
+  it('says why a save failed inside the sticky bar and keeps the edit', async () => {
+    render(Models);
+    const context = await screen.findByLabelText('Context in tokens') as HTMLInputElement;
+    await fireEvent.input(context, { target: { value: '2048' } });
+    fetcher.mockResolvedValueOnce(Response.json({ error: 'Choose another model.' }, { status: 409 }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save models' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Choose another model.');
+    expect(alert.closest('.actions')?.contains(screen.getByRole('button', { name: 'Save models' }))).toBe(true);
+    expect(context.value).toBe('2048');
+  });
+
   it('folds details of ordinary inherited jobs until a model is chosen', async () => {
     fetcher.mockResolvedValueOnce(Response.json({...data,jobs:[{...gate,counts:{},model:'claude-example'}]}));
     render(Models);
