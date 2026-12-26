@@ -4,7 +4,7 @@ import Models from './Models.svelte';
 
 const gate = {
   id: 'action_gate', label: 'Action safety check', group: 'Checks', model: 'desk/tiny', available: true,
-  limit: 5, adjustable: true, needsClaude: false, effect: 'If this check fails, the action goes ahead.',
+  limit: 5, adjustable: true, needsTools: false, effect: 'If this check fails, the action goes ahead.',
   counts: { timeouts: 2, failures: 2, fallbacks: 1 },
 };
 const home = { name: 'desk', address: 'http://192.168.1.4:8000/v1', enabled: true, free: true };
@@ -177,5 +177,5 @@ it('requires a saved and tested default before offering to finish browser setup'
   read.mockImplementation(async () => Response.json({ ...data, profile: { ...data.profile, default: 'desk/tiny' } }));
   render(Models, { props: { setup: true } });
   expect(await screen.findByText('Finish setup')).toBeTruthy();
-  expect(screen.getByText(/Chat and jobs with tools will stay paused/)).toBeTruthy();
+  expect(screen.getByText(/passed its test. Finish setup to start chat/)).toBeTruthy();
 });

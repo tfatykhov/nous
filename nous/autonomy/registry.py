@@ -574,9 +574,15 @@ def _check_loosens(old: Any, new: Any) -> str | None:
     return "What the coordinator writes in a brief may then go online unchecked."
 
 
+def _model_id(value: Any) -> bool:
+    # At save time the choice must also occur in the live list. Loading precedes the model directory.
+    return isinstance(value, str) and (value.startswith("claude-") and len(value) <= 80 or
+                                       "/" in value and worker_options.models_problem([value]) is None)
+
+
 def _check_model_problem(value: Any) -> str | None:
-    ok = isinstance(value, str) and value.startswith("claude-") and len(value) <= 80
-    return None if ok else f"{_CHECK_MODEL_LABEL} must be a Claude model."
+    ok = _model_id(value)
+    return None if ok else f"{_CHECK_MODEL_LABEL} must be an available model."
 
 
 _SHARED_OUT_LABEL = "Let online members share a folder"
@@ -650,12 +656,15 @@ _FILE_MODEL_LABEL = "Model that reads files"
 
 
 def _file_model_problem(value: Any) -> str | None:
-    ok = isinstance(value, str) and value.startswith("claude-") and len(value) <= 80
-    return None if ok else f"{_FILE_MODEL_LABEL} must be a Claude model."
+    ok = _model_id(value)
+    return None if ok else f"{_FILE_MODEL_LABEL} must be an available model."
 
 
-def _claude_models(settings: Any) -> dict[str, str]:
-    return {name: note for name, note in worker_options.model_choices(settings).items() if name.startswith("claude-")}
+def _available_models(settings: Any) -> dict[str, str]:
+    return {
+        name: note for name, note in worker_options.model_choices(settings).items()
+        if worker_options.configured(settings, name)
+    }
 
 
 # The team review's two settings, as named in nous/goals/review_contract.py: copied, not imported, so only the goal
@@ -679,13 +688,13 @@ def _review_loosens(old: Any, new: Any) -> str | None:
 
 
 def _review_model_problem(value: Any) -> str | None:
-    ok = value == _REVIEW_AUTO or (isinstance(value, str) and value.startswith("claude-") and len(value) <= 80)
-    return None if ok else f"{_REVIEW_MODEL_LABEL} must be automatic or a Claude model."
+    ok = value == _REVIEW_AUTO or _model_id(value)
+    return None if ok else f"{_REVIEW_MODEL_LABEL} must be automatic or an available model."
 
 
 def _review_models(settings: Any) -> dict[str, str]:
-    """Automatic, then the Claude models of the owner's list (``worker_options.model_list``)."""
-    listed = [model for model in worker_options.model_list(settings) if model.startswith("claude-")]
+    """Automatic, then the available models of the owner's list (``worker_options.model_list``)."""
+    listed = [model for model in worker_options.model_list(settings) if worker_options.configured(settings,model)]
     return {_REVIEW_AUTO: _REVIEW_AUTO_NOTE, **{model: worker_options.MODEL_NOTES.get(model, "") for model in listed}}
 
 
@@ -935,14 +944,14 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         "brief_check_model",
         _CHECK_MODEL_LABEL,
-        "Claude models only: a brief is never sent to another company to be checked.",
+        "This model receives the full brief, which may contain private material.",
         "switch",
         "claude-haiku-5-5",
         "At once, for the next check.",
         _check_model_problem,
         _loosens_nothing,
         card=TEAM,
-        choices=_claude_models,
+        choices=_available_models,
     ),
     Entry(
         "team_online_shared_mode",
@@ -1031,14 +1040,14 @@ ENTRIES: tuple[Entry, ...] = (
         _FILE_MODEL_LABEL,
         "When Nous asks a question about a file in its workspace (an image, a PDF, a long text), this model reads the "
         "file and answers, so the file does not fill Nous's own context. Nous may name another model of your list for "
-        "one file. Claude models only.",
+        "one file. The chosen server receives the file contents.",
         "switch",
         "claude-haiku-5-5",
         "At once, for the next file.",
         _file_model_problem,
         _loosens_nothing,
         card=TEAM,
-        choices=_claude_models,
+        choices=_available_models,
     ),
     Entry(
         "goal_auto_finish_mode",
@@ -1073,7 +1082,7 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         _REVIEW_MODEL_KEY,
         _REVIEW_MODEL_LABEL,
-        "The model that reviews a team's work: automatic, or one Claude model of your list.",
+        "The model that reviews a team's work: automatic, or a model from your list.",
         "switch",
         _REVIEW_MODEL_DEFAULT,
         "At once, for the next review that starts.",

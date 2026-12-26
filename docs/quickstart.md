@@ -7,7 +7,7 @@ Deploy Nous from scratch. This guide covers Docker deployment (recommended), loc
 ## Prerequisites
 
 - **Docker** and **Docker Compose** (v2+)
-- No provider credentials are needed to open browser setup. Choose an OpenAI-compatible server for text jobs. Chat and tool use currently require Claude credentials at startup.
+- No provider credentials are needed to open browser setup. Choose an OpenAI-compatible server and a chat model with tool support.
 - **Embedding server or OpenAI API key** (optional, enables semantic search)
 
 ---
@@ -32,7 +32,7 @@ docker compose logs nous
 
 1. Open [Set up Nous](http://localhost:8000/dashboard/v2/) or substitute the server’s address. Enter the latest one-time code from the container log. A restart, five wrong tries or an hour replaces it. Until setup finishes, the dashboard reports **No model chosen yet** and work waits.
 2. Save your owner password when it appears. Nous shows it once. The owner volume holds the credential key and the password and session digests. Back it up privately together with the database. Signing in ends the previous session. **Sign out** ends the current one.
-3. Add the server and select or type a model. Choose **Save and test**, select the default text model, then **Save models** and **Finish setup**. You can configure memory search now or later. Chat and jobs that need tool streaming stay paused on browser installations for now.
+3. Add the server and select or type a model. Choose **Save and test**, select the default model, then **Save models** and **Finish setup**. You can configure memory search now or later. Chat and enabled workers start when you finish setup. If the server refuses streaming, replies appear all at once.
 4. If you lose your password, run the following command on the Docker host and save the new password. It ends every browser session. It requires the original owner volume. Losing that volume requires restoring its backup.
 
 ```bash
@@ -52,9 +52,9 @@ NOUS_MODEL_SERVER_URL=http://192.168.1.4:8000/v1
 NOUS_MODEL_SERVER_MODEL=tiny
 ```
 
-For a cloud text provider use its HTTPS API base, model ID and `NOUS_MODEL_SERVER_KEY`. This server receives job text including private memories and potentially mail. For Claude, set `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`. Chat and work with tools still need Claude. Without an embedding model, search uses text only.
+For a cloud provider use its HTTPS API base, model ID and `NOUS_MODEL_SERVER_KEY`. This server receives job text including private memories and potentially mail. For Claude, set `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`. Browser control and separate Claude Code processes still require Claude. Choose a model with tool support for chat and team work. Set context size, answer size and prices under **Models**. Smaller windows can limit the available tools. The model activity list shows which tools fit. Without an embedding model, search uses text only.
 
-The server and default text model seed the database once. Subsequent choices under **Settings → Models** apply on the next call. Use the login proxy for owner access. The autonomy switch is independent. For key changes through the page, mount the [credential file](reference/environment-variables.md) and set `NOUS_MCP_CLIENT_KEY_FILE`. An environment key stays in the environment and works only at its original address.
+The server and default model seed the database once. Subsequent choices under **Settings → Models** apply on the next call. Use the login proxy for owner access. The autonomy switch is independent. For key changes through the page, mount the [credential file](reference/environment-variables.md) and set `NOUS_MCP_CLIENT_KEY_FILE`. An environment key stays in the environment and works only at its original address.
 
 Other services are optional. Leave unused keys empty.
 

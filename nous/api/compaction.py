@@ -954,12 +954,27 @@ class ConversationCompactor:
     # Layer 2: History Compaction
     # ------------------------------------------------------------------
 
-    def should_compact(self, system_tokens: int, history_tokens: int) -> bool:
+    def should_compact(self, system_tokens: int, history_tokens: int, model: str | None = None) -> bool:
         """Check if compaction is needed before a turn."""
         if not self._settings.compaction_enabled:
             return False
         total = system_tokens + history_tokens
+        if model and (model != self._settings.model or "/" in model):
+            from nous.cognitive.schemas import COMPACTION_THRESHOLD_RATIO
+
+            threshold = int(self._settings._get_context_window(model) * COMPACTION_THRESHOLD_RATIO)
+            if self._settings._compaction_threshold_explicit:
+                threshold = min(threshold, self._settings.compaction_threshold)
+            return total > threshold
         return total > self._settings.effective_compaction_threshold
+
+    def keep_recent(self, model: str | None) -> int:
+        if not model or model == self._settings.model and "/" not in model:
+            return self._settings.effective_keep_recent
+        from nous.cognitive.schemas import KEEP_RECENT_RATIO
+
+        keep = int(self._settings._get_context_window(model) * KEEP_RECENT_RATIO)
+        return min(keep,self._settings.keep_recent_tokens) if self._settings._keep_recent_explicit else keep
 
     def find_cut_point(
         self, messages: list[dict[str, Any]], keep_recent_tokens: int
@@ -1144,17 +1159,30 @@ class ConversationCompactor:
         guaranteeing the fact ledger survives. Falls back to the legacy
         free-form prompt path on tool-call failure or when disabled.
         """
+        model = override(self._settings, "compaction", self._settings.background_model)
+        text = self._serialize_for_summary(old_messages)
+        if isinstance(model,str) and "/" in model:
+            window = self._settings._get_context_window(model)
+            # Reserve space for the checkpoint schema, prompt and next summary on each request.
+            remaining = text
+            while remaining:
+                room = (window // 2 - self.estimator.estimate(UPDATE_SYSTEM_PROMPT)) * 4 - len(existing_summary or "")
+                if room < 256:
+                    raise ValueError("The compaction model needs a larger context")
+                piece, remaining = remaining[:room], remaining[room:]
+                existing_summary = await self._checkpoint(piece, existing_summary, call_api)
+                if not self._validate_summary(existing_summary):
+                    raise ValueError("Invalid partial summary")
+            return existing_summary or ""
+        return await self._checkpoint(text, existing_summary, call_api)
+
+    async def _checkpoint(self, text: str, existing_summary: str | None, call_api: ApiCaller) -> str:
         if existing_summary:
-            user_content = (
-                f"## Existing Summary\n\n{existing_summary}\n\n"
-                f"## New Conversation\n\n"
-                f"{self._serialize_for_summary(old_messages)}"
-            )
+            user_content = f"## Existing Summary\n\n{existing_summary}\n\n## New Conversation\n\n{text}"
             system = UPDATE_SYSTEM_PROMPT
         else:
-            user_content = self._serialize_for_summary(old_messages)
+            user_content = text
             system = CHECKPOINT_SYSTEM_PROMPT
-
         if getattr(self._settings, "compaction_structured_facts_enabled", False):
             tool_text = await self._summarize_structured(
                 user_content, system, call_api

@@ -122,6 +122,7 @@ class TurnModel:
     """Last model sent in this turn, shared by its call and dispatch contexts."""
 
     name: str | None = None
+    backup: str | None = None
 
 
 @dataclass

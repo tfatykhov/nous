@@ -489,10 +489,14 @@ class GoalTools:
         verdict, why, finished = None, "no answer", False
         try:
             try:
-                # What the members made may hold private data: only a Claude model, through the app's own client.
+                # What the members made may hold private data: only an enabled model, through the app's own client.
+                from nous import worker_options
+
                 models = (self._settings.outside_judge_model, self._settings.background_model)
-                model = next((m for m in models if isinstance(m, str) and m.startswith("claude-")), None)
-                record, why = None, "no Claude model for the check"
+                model = next(
+                    (m for m in models if isinstance(m, str) and worker_options.configured(self._settings, m)), None
+                )
+                record, why = None, "no available model for the check"
                 if model is not None:
                     record, why = await self._done_record(goal_id, claim)
                 if record is not None:

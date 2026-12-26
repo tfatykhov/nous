@@ -173,7 +173,7 @@ async def types_stored_problem(
     session: Any, settings: Any, old: Mapping[str, Any], new: Mapping[str, Any]
 ) -> str | None:
     """Why the member types ``new`` adds or changes cannot be saved, or None: a role must be one of the owner's roles
-    that can be used now, by its name, and a model a Claude model of the models for tasks. A task given a type is asked
+    that can be used now, by its name, and a model from the available models for tasks. A task given a type is asked
     the same again."""
     changed = {name: item for name, item in new.items() if old.get(name) != item}
     if not changed:
@@ -186,8 +186,8 @@ async def types_stored_problem(
             continue
         if "role" in item and item["role"] not in roles:
             return f"The type {name}: {item['role']} is not one of your roles that can be used now."
-        if "model" in item and (item["model"] not in models or not item["model"].startswith("claude-")):
-            return f"The type {name}: the model must be a Claude model of Models for tasks."
+        if "model" in item and (item["model"] not in models or not worker_options.configured(settings, item["model"])):
+            return f"The type {name}: the model must be an available model from Models for tasks."
     return None
 
 

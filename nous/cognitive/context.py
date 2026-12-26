@@ -373,6 +373,7 @@ class ContextEngine:
         turn_number: int | None = None,  # F091 telemetry correlation
         entity_profiles: bool = False,  # F119 PR 3
         without_memory: bool = False,  # F123
+        turn_model: str | None = None,
         without_rules: bool = False,  # F124
     ) -> BuildResult:
         """Build system prompt + context sections within budget.
@@ -592,6 +593,14 @@ class ContextEngine:
                 logger.info("Context build skips memory legs: query unchanged for session %s", session_id)
             else:
                 _searched_query = _plan_query
+
+        if turn_model and "/" in turn_model:
+            # Keep room for the instructions, history, tool definitions and reply.
+            room = self._settings._get_context_window(turn_model) // 4
+            legs = ("working_memory", "user_profile", "decisions", "facts", "procedures", "episodes")
+            total = sum(getattr(budget, key) for key in legs)
+            if total > room:
+                budget = budget.model_copy(update={key: getattr(budget,key) * room // total for key in legs})
 
         if without_memory:
             # After the plan, which can raise a budget.
@@ -913,7 +922,7 @@ class ContextEngine:
         # facts render as before.
         card_section: ContextSection | None = None
         if budget.user_profile > 0 and getattr(self._settings, "profile_card_enabled", False):
-            card_section, card_ids = await self._profile_card_section(budget.user_profile, session, tr)
+            card_section, card_ids = await self._profile_card_section(budget.user_profile, session, tr, turn_model)
             if card_section is not None:
                 sections.append(card_section)
                 profile_fact_ids = card_ids
@@ -1028,7 +1037,7 @@ class ContextEngine:
                     }
                     _full_len = len(profile_text)
                     profile_text = self._truncate_to_budget_lines(
-                        profile_text, self._scaled_budget(budget.user_profile)
+                        profile_text, self._scaled_budget(budget.user_profile, turn_model)
                     )
                     was_truncated = len(profile_text) < _full_len
                     sections.append(
@@ -1175,7 +1184,7 @@ class ContextEngine:
                         if mid:
                             desc = getattr(d, "description", "")
                             recalled_content_map[mid] = desc
-                    dec_text = self._truncate_to_budget(dec_text, self._scaled_budget(budget.decisions))
+                    dec_text = self._truncate_to_budget(dec_text, self._scaled_budget(budget.decisions, turn_model))
                     _tr_budget(decisions, "decision", dec_text)
                     sections.append(
                         ContextSection(
@@ -1325,10 +1334,10 @@ class ContextEngine:
                         full_top_n=getattr(self._settings, "fact_format_full_top_n", 0),
                         lineage=_lineage_by_id or None,
                         dated=getattr(self._settings, "temporal_render_enabled", False) is True,
-                        budget_tokens=self._scaled_budget(budget.facts),
+                        budget_tokens=self._scaled_budget(budget.facts, turn_model),
                         said_date=RuntimeConfig.get().get_said_date_enabled(self._settings),
                     )
-                    facts_text = self._truncate_to_budget(facts_text, self._scaled_budget(budget.facts))
+                    facts_text = self._truncate_to_budget(facts_text, self._scaled_budget(budget.facts, turn_model))
                     _tr_budget(facts, "fact", facts_text)
                     sections.append(
                         ContextSection(
@@ -1360,7 +1369,7 @@ class ContextEngine:
             if any(s.label == "Relevant Facts" for s in sections):
                 _shown_fact_ids = {mid for mid in recalled_ids["fact"] if (mid, "fact") not in _tr_budget_cut}
             _ep_section, entity_profile_record = await self._entity_profiles_section(
-                input_text, _shown_fact_ids, profile_fact_ids, session, _ep_mode
+                input_text, _shown_fact_ids, profile_fact_ids, session, _ep_mode, turn_model
             )
             if _ep_section is not None and _ep_mode == "on":
                 sections.append(_ep_section)
@@ -1561,7 +1570,7 @@ class ContextEngine:
                     # bounds it). A strategy card is never capped per item, so the
                     # budget is what bounds it: it shows only if it fits, also when
                     # it is the first block because no how-to procedure was selected.
-                    budget_tokens = self._scaled_budget(budget.procedures)
+                    budget_tokens = self._scaled_budget(budget.procedures, turn_model)
                     shown_blocks: list[str] = []
                     shown_procs: list = []
                     used = 0
@@ -1821,7 +1830,7 @@ class ContextEngine:
                     else:
                         proc_text = self._format_procedures(all_procedures)
                         proc_text = self._truncate_to_budget(
-                            proc_text, self._scaled_budget(budget.procedures),
+                            proc_text, self._scaled_budget(budget.procedures, turn_model),
                         )
                         # Same trap the fact/decision/episode sections already
                         # guard: recalled_ids is populated before this cut, so
@@ -1984,7 +1993,7 @@ class ContextEngine:
                             recalled_score_map[mid] = getattr(e, "score", 0) or 0
 
                     ep_text = self._format_episodes(episodes)
-                    ep_text = self._truncate_to_budget(ep_text, self._scaled_budget(budget.episodes))
+                    ep_text = self._truncate_to_budget(ep_text, self._scaled_budget(budget.episodes, turn_model))
                     _tr_budget(episodes, "episode", ep_text)
                     sections.append(
                         ContextSection(
@@ -2351,11 +2360,11 @@ class ContextEngine:
                 seen[topic_key] = count + 1
         return result
 
-    def _scaled_budget(self, base_budget: int) -> int:
+    def _scaled_budget(self, base_budget: int, model: str | None = None) -> int:
         """Scale budget ceiling for larger context windows (F017 Phase 3)."""
         if not self._settings.budget_scale_enabled:
             return base_budget
-        window = self._settings._get_context_window(self._settings.model)
+        window = self._settings._get_context_window(model or self._settings.model)
         if window >= 1_000_000:
             return int(base_budget * 2.5)
         elif window >= 200_000:
@@ -2405,7 +2414,7 @@ class ContextEngine:
         )
 
     async def _profile_card_section(
-        self, user_profile_budget: int, session: AsyncSession | None, tr: Any
+        self, user_profile_budget: int, session: AsyncSession | None, tr: Any, turn_model: str | None = None
     ) -> tuple[ContextSection | None, set[str]]:
         """The User Profile section built from the profile card, with the fact ids its shown lines cite.
 
@@ -2446,7 +2455,7 @@ class ContextEngine:
         text = "\n".join(f"- {e['text']}" for e in entries)
         # The writer bounds the card at profile_card_max_tokens (characters // 4); the larger cap keeps a full card
         # whole, and the line truncation stays as a safety net. +1 because that count rounds down.
-        cap = max(self._scaled_budget(user_profile_budget), self._settings.profile_card_max_tokens + 1)
+        cap = max(self._scaled_budget(user_profile_budget, turn_model), self._settings.profile_card_max_tokens + 1)
         rendered = self._truncate_to_budget_lines(text, cap)
         logger.info(
             "User Profile: card entries=%d dropped_inactive=%d dropped_rejected=%d truncated=%s",
@@ -2468,6 +2477,7 @@ class ContextEngine:
         card_fact_ids: set[str],
         session: AsyncSession | None,
         mode: str,
+        turn_model: str | None = None,
     ) -> tuple[ContextSection | None, dict]:
         """F119 PR 3: the Entity Profiles section for the profiled entities ``input_text`` names, and the turn's record.
 
@@ -2540,7 +2550,7 @@ class ContextEngine:
                 profiles_text = [render_profile(name, kind, lines) for _key, name, kind, lines in profiles]
                 return "\n\n".join([_ENTITY_PROFILES_FRAMING, *profiles_text])
 
-            max_chars = self._scaled_budget(TURN_MAX_TOKENS) * self.CHARS_PER_TOKEN
+            max_chars = self._scaled_budget(TURN_MAX_TOKENS, turn_model) * self.CHARS_PER_TOKEN
             content = _render()
             while profiles and len(content) > max_chars:
                 profiles[-1][3].pop()

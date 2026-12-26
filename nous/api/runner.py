@@ -2362,6 +2362,8 @@ class AgentRunner:
             cache_ttl="1h" if ctx.box is not None else None,
             turn_model=ctx.turn_model if purpose != "compaction" else None,
             private_mail=ctx.mail.allowed is not None,
+            review=ctx.review,
+            required_tools=ctx.worker_tools or frozenset(),
         )
 
     @staticmethod
@@ -2414,9 +2416,9 @@ class AgentRunner:
         for fork in self._forks:
             fork.set_tool_call_recorder(rec)
 
-    def _get_context_window_size(self) -> int:
+    def _get_context_window_size(self, model: str | None = None) -> int:
         """Get configured or auto-detected context window size."""
-        return self._settings._get_context_window(self._settings.model)
+        return self._settings._get_context_window(model or self._settings.model)
 
     async def start(self) -> None:
         """Initialize the API client based on configured backend."""
@@ -2622,6 +2624,10 @@ class AgentRunner:
                 user_display_name=user_display_name,
                 skip_episode=skip_episode,
                 is_subtask=is_subtask,
+                **(
+                    {"turn_model": model_override or self._settings.model}
+                    if model_override or "/" in self._settings.model else {}
+                ),
                 **({"about": about} if about is not None else {}),
                 # F110: only passed when set, so test doubles of pre_turn see the call unchanged.
                 **_referent,
@@ -2822,15 +2828,22 @@ class AgentRunner:
                 )
                 if self._compactor and self._settings.compaction_enabled:
                     system_tokens = self._compactor.estimator.estimate(_flat_prompt)
+                    model = model_override or self._settings.model
+                    if "/" in model:
+                        definitions = self._offered_tools(
+                            _ctx, turn_context.frame.frame_id, is_subtask=is_subtask, tool_filter=tool_filter,
+                            refuse_active=getattr(turn_context, "refuse_active", False), extra_tools=extra_tools,
+                        )
+                        system_tokens += tool_loading.tokens_est(definitions)
                     history_tokens = self._compactor.estimator.estimate_messages(messages)
-                    if self._compactor.should_compact(system_tokens, history_tokens):
+                    if self._compactor.should_compact(system_tokens, history_tokens, model):
                         lock = self._compaction_locks.setdefault(session_id, asyncio.Lock())
                         async with lock:
                             messages = self._format_messages(conversation)
                             history_tokens = self._compactor.estimator.estimate_messages(messages)
-                            if self._compactor.should_compact(system_tokens, history_tokens):
+                            if self._compactor.should_compact(system_tokens, history_tokens, model):
                                 cut_point = self._compactor.find_cut_point(
-                                    messages, self._settings.effective_keep_recent
+                                    messages, self._compactor.keep_recent(model)
                                 )
                                 if cut_point > 0:
                                     self._isolate_mail(conversation, messages, cut_point)
@@ -3231,6 +3244,8 @@ class AgentRunner:
         only the tools sent in full, as deferred definitions are not in the cached prefix
         (``tool_loading.sent_in_full``).
         """
+        if isinstance(call_context, CallContext) and call_context.turn_model and call_context.turn_model.backup:
+            model_override = call_context.turn_model.backup
         messages = tool_loading.references_outside(messages, tools)
         full_tools = tool_loading.sent_in_full(tools)
         # One time to live for every breakpoint: the API refuses a 1h breakpoint after a 5m one.
@@ -3405,7 +3420,7 @@ class AgentRunner:
         if self._context_logger or records:
             try:
                 sections = system_sections(flat_system_prompt, preamble)
-                stats = analyze_sections(sections, messages, full_tools, self._get_context_window_size())
+                stats = analyze_sections(sections, messages, full_tools, self._get_context_window_size(effective_model))
                 if full_tools is not tools:  # F120 On: every tool is named in the request, deferred or not
                     stats = dataclasses.replace(
                         stats, tools_count=len(tools), tool_names=[t.get("name", "") for t in tools]
@@ -3443,7 +3458,7 @@ class AgentRunner:
                     messages=messages,
                     tools=tools,
                     frame_id=own.frame_id or (self._current_frame_id if borrow else "unknown"),
-                    context_window=self._get_context_window_size(),
+                    context_window=self._get_context_window_size(effective_model),
                     payload=payload if self._settings.context_log_full_payload else None,
                     preamble=preamble,
                     sections=sections,
@@ -3542,6 +3557,12 @@ class AgentRunner:
         nothing against ``tools`` (every tool the turn may use) on ``model``. Else ``call_context`` itself, and the
         turn is as today. Decided once, at the turn's start: the turn's array is fixed from then on. A fault gives
         ``call_context`` with ``tool_loading.WHY_FAULT`` as the reason its calls record, and is logged once."""
+        directory = getattr(self._settings, "_model_providers", None)
+        if isinstance(call_context, CallContext) and ("/" in model or (
+            directory and directory.revision and "/" in (directory.fallback(call_context.job, model) or "")
+        )):
+            # A switch in either direction must see portable tool history throughout the turn.
+            return dataclasses.replace(call_context, tool_loading_why=tool_loading.WHY_MODEL)
         kind = getattr(call_context, "tool_loading_kind", None)
         if kind is None or not tools:
             return call_context
@@ -3838,6 +3859,7 @@ class AgentRunner:
                 _agent_id,
                 session_id,
                 user_message,
+                **({"turn_model": self._settings.model} if "/" in self._settings.model else {}),
                 conversation_messages=recent_messages or None,
                 user_id=user_id,
                 user_display_name=user_display_name,
@@ -4005,6 +4027,8 @@ class AgentRunner:
             # F108: the offered tools whose own schema declares reason keep it in their input.
             own_reasons = own_reason_tools(tools) if self._settings.tool_reason_enabled else frozenset()
             # F120 On: the turn's window, when its calls defer tools (offered_names above stays every tool it may use).
+            if extra_tools:
+                _stream_loop_context = dataclasses.replace(_stream_loop_context, required_tools=frozenset(extra_tools))
             _stream_loop_context = self._open_tool_window(_stream_loop_context, tools, self._settings.model)
             window = getattr(_stream_loop_context, "tool_window", None)
             messages = self._format_messages(conversation)
@@ -4019,15 +4043,18 @@ class AgentRunner:
             # Layer 2: History compaction (Spec 008.1)
             if self._compactor and self._settings.compaction_enabled:
                 system_tokens = self._compactor.estimator.estimate(_flat_prompt)
+                model = self._settings.model
+                if "/" in model:
+                    system_tokens += tool_loading.tokens_est(tools)
                 history_tokens = self._compactor.estimator.estimate_messages(messages)
-                if self._compactor.should_compact(system_tokens, history_tokens):
+                if self._compactor.should_compact(system_tokens, history_tokens, model):
                     lock = self._compaction_locks.setdefault(session_id, asyncio.Lock())
                     async with lock:
                         # Re-check under lock (double-check pattern)
                         messages = self._format_messages(conversation)
                         history_tokens = self._compactor.estimator.estimate_messages(messages)
-                        if self._compactor.should_compact(system_tokens, history_tokens):
-                            cut_point = self._compactor.find_cut_point(messages, self._settings.effective_keep_recent)
+                        if self._compactor.should_compact(system_tokens, history_tokens, model):
+                            cut_point = self._compactor.find_cut_point(messages, self._compactor.keep_recent(model))
                             if cut_point > 0:
                                 # 008.1 Phase 3: Snapshot for event handlers (decoupled from mutation)
                                 self._isolate_mail(conversation, messages, cut_point)
@@ -5675,6 +5702,11 @@ class AgentRunner:
         )
         # F120: the loop's own model calls carry the turn's kind of call (tool loading), and in On the turn's window.
         loop_call_context = self._tool_loading_context(call_context, ctx, frame_id, tool_filter)
+        required = set(extra_tools or ()) | set(tool_filter or ()) | set(ctx.worker_tools or ())
+        if force_tool_on_penultimate:
+            required.add(force_tool_on_penultimate)
+        if required:
+            loop_call_context = dataclasses.replace(loop_call_context, required_tools=frozenset(required))
         loop_call_context = self._open_tool_window(
             loop_call_context, offered_tools, model_override or self._settings.model
         )
@@ -5727,7 +5759,11 @@ class AgentRunner:
         # a legacy Haiku, which _build_api_payload never sends thinking to. Haiku 5+
         # under adaptive/manual thinking gets thinking, so it is not forced.
         effective_model_for_force = (model_override or self._settings.model).lower()
-        thinking_off = self._settings.thinking_mode == "off" or is_legacy_haiku(effective_model_for_force)
+        thinking_off = (
+            "/" in effective_model_for_force
+            or self._settings.thinking_mode == "off"
+            or is_legacy_haiku(effective_model_for_force)
+        )
         force_enabled = (
             bool(force_tool_on_penultimate)
             and thinking_off
@@ -5747,7 +5783,7 @@ class AgentRunner:
             count), the UTF-8 bytes of what was added since (the whole prompt with no count), and the model's window
             (NOUS_CONTEXT_WINDOW at most)."""
             model = kwargs.get("model_override") or self._settings.model
-            own = self._settings._model_window(model)
+            own = self._settings._get_context_window(model) if "/" in model else self._settings._model_window(model)
             limit = min(own, self._settings.context_window) if self._settings.context_window > 0 else own
             notes = kwargs.get("tail_notes") or []
             sent = (

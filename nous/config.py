@@ -5780,9 +5780,13 @@ class Settings(BaseSettings):
         return f"postgresql+asyncpg://{self.db_user}:{self.db_password}@{self.db_host}:{self.db_port}/{self.db_name}"
 
     def _get_context_window(self, model: str) -> int:
+        if "/" in model and self._model_providers is not None:
+            selected = self._model_providers.profile.model(model)
+            if selected and selected.context:
+                return min(self.context_window or selected.context, selected.context)
         if self.context_window > 0:
             return self.context_window
-        return self._model_window(model)
+        return self._model_window(model) if "/" not in model else 200_000
 
     @staticmethod
     def _model_window(model: str) -> int:

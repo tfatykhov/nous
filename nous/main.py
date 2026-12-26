@@ -1003,8 +1003,8 @@ async def create_components(settings: Settings) -> dict:
 
     providers = Directory(settings, database)
     await providers.load()
-    if not providers.claude or not providers.profile.claude or "/" in settings.model:
-        logger.warning("Chat needs an enabled Claude model until tool streaming is available on other servers")
+    if not providers.profile.available(settings.model, providers.claude):
+        logger.warning("Choose an available chat model in Models before starting a conversation")
     from nous.heart.owner_updates import OwnerUpdates
 
     owner_updates = OwnerUpdates(database, settings)

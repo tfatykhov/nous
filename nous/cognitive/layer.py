@@ -644,6 +644,7 @@ class CognitiveLayer:
         user_display_name: str | None = None,
         skip_episode: bool = False,
         is_subtask: bool = False,
+        turn_model: str | None = None,
         # F091: the runner's conversation-derived turn number, which is the
         # SAME value context_log records. `_session_metadata` is in-process and
         # restarts at turn_count==0 even when warm_active_episode() restores an
@@ -1025,6 +1026,7 @@ class CognitiveLayer:
                     session=session,
                     conversation_messages=conversation_messages,
                     retrieval_plan=plan,
+                    **({"turn_model": turn_model} if turn_model else {}),
                     usage_tracker=self._usage_tracker,
                     identity_override=_identity_override,
                     temporal_boost=_temporal_boost,  # 008.6

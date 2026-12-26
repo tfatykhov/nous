@@ -211,13 +211,6 @@ class BrowserSetup:
         self.stack.push_async_callback(self.search.live.close)
 
     async def start(self):
-        # Until tool streaming is available, leave queued work untouched.
-        self.settings.subtask_enabled = False
-        self.settings.schedule_enabled = False
-        self.settings.heartbeat_enabled = False
-        self.settings.dag_enabled = False
-        self.settings.promise_watcher_enabled = False
-        self.settings.goals_enabled = False
         app = self.build_app(self.settings)
         await self.stack.enter_async_context(app.router.lifespan_context(app))
         self.real = app
@@ -355,6 +348,4 @@ class BrowserSetup:
             if self.phase != "claimed":
                 return await answer(503, error="Nous is starting. Try again shortly.")(scope, receive, send)
             return await self.shell(scope, receive, send)
-        if path.startswith(("/chat", "/conversation")):
-            return await answer(503, error="Chat needs a model with tool streaming.")(scope, receive, send)
         return await self.real(scope, receive, send)

@@ -32,13 +32,13 @@
   const destination = (model: string) => draft.servers.find(s => model.startsWith(s.name + '/'))?.address ?? (model === 'auto' ? 'Automatic choice' : 'Anthropic');
   const uses = (targets: string[]) => saved?.jobs.filter(j => targets.includes(j.model) || targets.includes(j.backup ?? '')).map(j => j.label) ?? [];
   const conflicts = $derived(saved?.jobs.filter(j => {
-    if (!liveClaude.length && (j.needsClaude || (!enabled.length && j.model.startsWith('claude-')))) return false;
+    if (!liveClaude.length && !enabled.length && j.model.startsWith('claude-')) return false;
     const own = draft.choices[j.id];
     const group = draft.choices[j.group];
-    const model = own.model || (!j.needsClaude && (group.model || draft.default)) || j.model;
+    const model = own.model || group.model || draft.default || j.model;
     const backup = own.fallback || group.fallback;
     return (j.available && model !== 'auto' && !enabled.includes(model)) ||
-      (!j.needsClaude && backup && backup !== 'stop' && !enabled.includes(backup));
+      (backup && backup !== 'stop' && !enabled.includes(backup));
   }) ?? []);
 
   function normalize(data: Answer) {
@@ -162,13 +162,13 @@
 
 {#snippet editor(job: Job)}
   {@const c = draft.choices[job.id]}
-  {@const current = c.model || (!job.needsClaude && (draft.choices[job.group].model || draft.default)) || job.model}
+  {@const current = c.model || draft.choices[job.group].model || draft.default || job.model}
   {@const limit = c.timeout || job.limit}
   {@const speed = saved?.probes[current]?.seconds}
   {@const model = draft.models.find(m => id(m) === current)}
-  {@const resting = !liveClaude.length && (job.needsClaude || (!enabled.length && current.startsWith('claude-')))}
+  {@const resting = !liveClaude.length && !enabled.length && current.startsWith('claude-')}
   {@const missing = !resting && current !== 'auto' && !enabled.includes(current)}
-  {@const detail = !resting && !missing && (c.model || c.fallback || c.local_only || c.timeout || job.counts.failures ||
+  {@const detail = !resting && !missing && (job.needsTools || job.id === 'file_analysis' || c.model || c.fallback || c.local_only || c.timeout || job.counts.failures ||
     (model && limit && (!speed || speed >= limit)))}
   <div class="job" class:compact={!detail}>
     <div>
@@ -177,7 +177,16 @@
       {:else if !missing}<span>{current} {current.includes('/') ? 'at ' + destination(current) : ''}</span>{/if}
       {#if detail}
       {#if job.backup && enabled.includes(job.backup) && job.model === current}<p>On failure, {job.backup} at {destination(job.backup)}</p>{/if}
-      <p>{job.needsClaude ? 'This job still needs Claude for tools, streaming or files.' : job.effect}</p>
+      <p>{job.effect}</p>
+      {#if model && job.needsTools && saved?.probes[current]?.tools !== true}
+        <p class="warn">{saved?.probes[current]?.tools === false ? 'This model refused a tool call.' : 'Tool support is unknown. Test this model before relying on it.'}</p>
+      {/if}
+      {#if model && job.id === 'file_analysis' && saved?.probes[current]?.images !== true}
+        <p class="warn">This model may be unable to read images. Choose a model that passed the image test.</p>
+      {/if}
+      {#if model && job.id === 'chat' && saved?.probes[current]?.stream === false}
+        <p>Replies appear all at once because this server refused streaming.</p>
+      {/if}
       {#if job.group === 'Checks'}<p>A weaker model can miss a risk or make the wrong call.</p>{/if}
       {#if ['outcome_detector','sleep_contradiction','outside_judge','brief_judge'].includes(job.id)}
         <p>A model that reviews its own work may repeat the same mistake.</p>
@@ -192,10 +201,10 @@
         <select aria-label={'Model for ' + job.label} disabled={resting} bind:value={c.model}>
           <option value="">{missing && !c.model ? 'Removed: ' + current + '. Choose another' : 'Use the usual choice'}</option>
           {#if !resting}{@render removed(c.model)}{/if}
-          {#each job.needsClaude ? liveClaude : enabled as target}<option>{target}</option>{/each}
+          {#each enabled as target}<option>{target}</option>{/each}
         </select>
       </label>
-      {#if !job.needsClaude && detail}
+      {#if detail}
         <label>If this fails
           <select bind:value={c.fallback}>
             <option value="">Use the default if available</option><option value="stop">Stop</option>
@@ -227,9 +236,9 @@
 
 <div class="models">
   {#if setup}
-    <p>Add a server, test a model and save it as the default text model. Search can wait until later.</p>
+    <p>Add a server, test a model and save it as the default model. Search can wait until later.</p>
     {#if saved?.profile.default && saved.probes[saved.profile.default]?.seconds}
-      <p>{saved.profile.default} passed its test. Chat and jobs with tools will stay paused until tool streaming is available.</p>
+      <p>{saved.profile.default} passed its test. Finish setup to start chat and background work.</p>
       <Button class="min-h-11" disabled={busy || dirty} onclick={() => run('jobs', async () => {
         await apiRequest('/owner/finish', 'POST');
         location.reload();
@@ -241,7 +250,7 @@
     <a href={routeHref('settings')}>Settings</a>
     <h1 class="page-h1">Models</h1>
   {/if}
-  <p>Choose where Nous sends text. Jobs can include your profile, chat, memories, email and information remembered from mail.</p>
+  <p>Choose which servers receive your requests and files. Jobs can include your profile, chat, memories, email and information remembered from mail.</p>
   {#if !saved}
     {#if error === forbidden}
       <section><h2>Owner access needed</h2><p role="status">{error}</p>
@@ -266,7 +275,7 @@
         <div class="server">
           <label class="check"><input type="checkbox" checked={saved.claude && draft.claude} disabled={!saved.claude}
             onchange={(event) => { draft.claude = event.currentTarget.checked; }}/> Claude</label>
-          <p>{saved.claude ? 'Uses your existing Anthropic sign-in.' : 'Set Anthropic credentials on the server to use Claude. Chat and tool jobs still need Claude.'}</p>
+          <p>{saved.claude ? 'Uses your existing Anthropic sign-in.' : 'Set Anthropic credentials on the server to use Claude.'}</p>
         </div>
         {#each draft.servers as server (server.name)}
           {@const original = saved.profile.servers.find(s => s.name === server.name)}
@@ -322,8 +331,8 @@
                 </div>
                 <p>{price(m,server.free)}</p>
                 {#if probe}
-                  <p>{probe.seconds ? 'Answers in about ' + seconds(probe.seconds) : 'No timed answer'}. Can use a required tool? {result(probe.tools)}. Keeps to a form? {result(probe.schema)}.</p>
-                {:else}<p>Saving tests this model with invented text.</p>{/if}
+                  <p>{probe.seconds ? 'Answers in about ' + seconds(probe.seconds) : 'No timed answer'}. Can use a required tool? {result(probe.tools)}. Keeps to a form? {result(probe.schema)}. Reads images? {result(probe.images ?? null)}. Streams replies? {result(probe.stream ?? null)}.</p>
+                {:else}<p>Saving tests this model with invented text and a sample image.</p>{/if}
                 {#if server.enabled && m.enabled}<Button class="min-h-11" variant="outline" onclick={() => save(id(m))}>Save and test</Button>{/if}
                 {@render feedback(id(m))}
                 {#if uses([id(m)]).length}<p>Used by {uses([id(m)]).join(', ')}.</p>{/if}
@@ -356,9 +365,9 @@
       </section>
       <section>
         <h2>Jobs</h2>
-        <p>Each group sets a model for its text jobs. Open the list to choose a different model for one job. A task or frame can have its own choice.</p>
-        {#if !liveClaude.length}<p>Chat, file reading and jobs with tools rest until Claude is enabled or other models can do them.</p>{/if}
-        <label>Default text model
+        <p>Each group sets a model for its jobs. Open the list to choose a different model for one job. A task or frame can have its own choice.</p>
+        <p>For team members, name a server model explicitly. Automatic difficulty choices only rank Claude models.</p>
+        <label>Default model
           <select bind:value={draft.default}><option value="">Use existing settings</option>{@render removed(draft.default)}
             {#each enabled as target}<option>{target}</option>{/each}
           </select>
@@ -371,7 +380,7 @@
               <label>Model for {group.toLowerCase()}<select bind:value={c.model}>{@render removed(c.model)}
                 <option value="">Use defaults</option>{#each enabled as target}<option>{target}</option>{/each}
               </select></label>
-              <label>If a text job fails<select bind:value={c.fallback}>{@render removed(c.fallback)}
+              <label>If a job fails<select bind:value={c.fallback}>{@render removed(c.fallback)}
                 <option value="">Use the default if available</option><option value="stop">Stop</option>
                 {#each enabled.filter(t => t !== c.model) as target}<option>{target}</option>{/each}
               </select></label>

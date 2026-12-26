@@ -278,8 +278,8 @@ async def test_a_member_type_is_saved_with_a_role_and_a_model_the_owner_has(rig,
     assert dict(r.settings.worker_member_types) == good
     for value, status, words in [
         ({"pricer": {**TYPE, "role": "Nobody"}}, 409, "Nobody is not one of your roles"),
-        ({"pricer": {**TYPE, "model": "claude-other"}}, 409, "a Claude model of Models for tasks"),
-        ({"pricer": {**TYPE, "model": "other-model"}}, 409, "a Claude model of Models for tasks"),
+        ({"pricer": {**TYPE, "model": "claude-other"}}, 409, "an available model from Models for tasks"),
+        ({"pricer": {**TYPE, "model": "other-model"}}, 409, "an available model from Models for tasks"),
         ({"pricer": {**TYPE, "tools": ["read_file", "web_search"]}}, 400, "cannot both read private things"),
         ({"pricer": {**TYPE, "tools": ["no_such_tool"]}}, 400, "there is no such tool"),
     ]:
