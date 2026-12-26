@@ -25,6 +25,10 @@ from nous.storage.models import Episode, Event
 
 logger = logging.getLogger(__name__)
 
+# end_session() closes every non-trivial session as "success" before anyone has
+# judged it. The summarizer's verdict replaces that placeholder. "informational"
+# (or an unknown label) carries no verdict, so the stored outcome stays.
+_SUMMARY_OUTCOMES = {"resolved": "success", "partial": "partial", "unresolved": "failure"}
 
 
 class EpisodeManager:
@@ -170,6 +174,11 @@ class EpisodeManager:
                     episode.summary = summary["summary"]
                 if summary.get("key_points"):
                     episode.lessons_learned = summary["key_points"]
+                # Only a closed episode still holding the placeholder: an open one
+                # stays open, and partial/failure/abandoned were set for a reason.
+                verdict = summary.get("outcome")
+                if isinstance(verdict, str) and episode.ended_at and episode.outcome == "success":
+                    episode.outcome = _SUMMARY_OUTCOMES.get(verdict.strip().lower(), episode.outcome)
 
             # 008.3: Refresh embedding with real content
             if self.embeddings:
