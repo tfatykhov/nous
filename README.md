@@ -377,12 +377,13 @@ graph TB
 ```bash
 git clone https://github.com/tfatykhov/nous.git
 cd nous
-cp .env.example .env    # choose a model in the Models block before starting
 docker compose up -d
-curl http://localhost:8000/health
+docker compose logs nous
 ```
 
-For text jobs you can set `NOUS_MODEL_SERVER_URL` and `NOUS_MODEL_SERVER_MODEL` in `.env` with an optional `NOUS_MODEL_SERVER_KEY`. The [Quickstart](docs/quickstart.md) includes a home-server example without paid keys. Open **Settings → Models** through your login proxy to change assignments. Memory search can use a separate embedding server or OpenAI. Without either, it uses text only.
+On a fresh Compose database, open [Set up Nous](http://localhost:8000/dashboard/v2/). Enter the latest code from the startup log and save the owner password when shown. Add a server, test a model, save it as the default text model and finish setup. Use HTTPS or a trusted network. The [Quickstart](docs/quickstart.md) covers recovery, the database password and existing installations.
+
+For automated setup, copy `.env.example` to `.env` before starting. For text jobs you can set `NOUS_MODEL_SERVER_URL` and `NOUS_MODEL_SERVER_MODEL` in `.env` with an optional `NOUS_MODEL_SERVER_KEY`. The [Quickstart](docs/quickstart.md) includes a home-server example without paid keys. Open **Settings → Models** through your login proxy to change assignments. Memory search can use a separate embedding server or OpenAI. Without either, it uses text only.
 
 Chat and work with tools still need Claude. With `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` set, try a chat request.
 

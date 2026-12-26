@@ -2795,7 +2795,7 @@ class SleepHandler:
 
         if current(self._heart._embeddings).generation:
             try:
-                await self._heart._embeddings.directory.search.repair()
+                await self._heart._embeddings.directory.search.repair(interrupted=lambda: self._interrupted)
             except Exception:
                 logger.warning("Search repair will retry at the next sleep cycle.")
 

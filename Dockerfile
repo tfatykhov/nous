@@ -134,7 +134,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends iptables \
     && chmod 0755 /app/nous/browser/chromium-as-user.sh
 
 # Docker copies the directory ownership into a fresh named volume. Only the API user writes here.
-RUN install -d -m 0700 -o root -g root /var/lib/nous/chat-files
+RUN install -d -m 0700 -o root -g root /var/lib/nous/chat-files /var/lib/nous/owner
 
 HEALTHCHECK --interval=30s --timeout=10s \
   CMD curl -f http://localhost:8000/health || exit 1

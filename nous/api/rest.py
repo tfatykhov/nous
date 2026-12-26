@@ -3677,6 +3677,8 @@ def create_app(
 
     async def heartbeat_findings(request: Request) -> JSONResponse:
         """GET /heartbeat/findings — All tracked findings with state/age."""
+        if getattr(settings, "_browser_owner", False) is True and not settings.heartbeat_enabled:
+            return JSONResponse({"findings": [], "stats": {}, "paused": True})
         try:
             _ = heartbeat_runner.registry  # trigger proxy
         except (RuntimeError, AttributeError):

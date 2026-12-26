@@ -168,6 +168,7 @@ class OwnerGuard:
     ) -> None:
         self._owner = secret_digest(getattr(settings, "owner_route_secret_sha256", ""))
         self._proxy = secret_digest(getattr(settings, "mcp_client_ui_secret_sha256", ""))
+        self._browser = getattr(settings, "_browser_owner", False) is True and not (self._owner or self._proxy)
         self._devices = devices
         self._clock = clock
         self._chat_logged: dict[tuple[str, str, str, str], float] = {}
@@ -175,11 +176,13 @@ class OwnerGuard:
     @property
     def configured(self) -> bool:
         """Whether either digest is set (else every call to an ``owner`` route is refused)."""
-        return bool(self._owner or self._proxy)
+        return bool(self._browser or self._owner or self._proxy)
 
     def proof(self, request: Request) -> str | None:
         """``"owner"`` when the owner's header matches its digest, else ``"proxy"`` when the proxy's does, else None.
         Never reads a device token."""
+        if self._browser and request.scope.get("nous.browser_owner") is True:
+            return "proxy"
         if owner_secret_matches(request.headers.get(OWNER_SECRET_HEADER), self._owner):
             return "owner"
         if owner_secret_matches(request.headers.get(PROXY_SECRET_HEADER), self._proxy):

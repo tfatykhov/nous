@@ -671,7 +671,7 @@ class EnumerativeExtractor:
         if not inputs:
             return [], False
         vectors = None
-        if self._embedder is not None:
+        if self._embedder:
             try:
                 vectors = await self._embedder.embed_batch([i.content for i in inputs])
             except Exception:

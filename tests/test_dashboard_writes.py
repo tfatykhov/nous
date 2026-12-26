@@ -1,6 +1,7 @@
 """The dashboard's writes go through ``apiSend`` or ``apiRequest`` (both send ``Content-Type: application/json`` on
 every method but GET, pinned by ``dashboard-app/src/lib/api.test.ts``), and each names a route whose declared rule
-in ``test_route_policy.ROUTE_RULE`` is the owner's or the proxy's secret. No database: the sources are read.
+in ``test_route_policy.ROUTE_RULE`` is the owner's or the proxy's secret, or one of the separate browser
+sign-in routes tested in ``test_browser_setup``. No database: the sources are read.
 
 A write is read where it calls the helper, also inside a wrapper of its own (the Goals screen's ``createGoal`` and
 ``goalAction`` call ``apiRequest`` inside ``timed``). A path segment the source fills from a variable (``{}``) may be
@@ -26,6 +27,8 @@ API = SRC / "lib" / "api.ts"
 TRANSPORT = SRC / "companion" / "transport.ts"
 CHAT = SRC / "companion" / "talk.svelte.ts"
 VOICE = SRC / "lib" / "readAloud.ts"
+BROWSER_OWNER = "browser code, password or session"
+BROWSER_ROUTES = {("POST", "/owner/" + action): BROWSER_OWNER for action in ("login", "logout", "finish")}
 CHECKED = {OWNER, PROXY_SECRET}
 COMPANION_CHECKED = CHECKED | {CHAT_RULE, COMPANION_PROOF}
 HELPERS = {"apiGet", "apiSend", "apiRequest"}  # every function lib/api.ts exports
@@ -374,7 +377,7 @@ def _rules_reached(method: str, path: str) -> dict[str, str]:
         method = "GET"
     return {
         route: rule
-        for (route_method, route), rule in ROUTE_RULE.items()
+        for (route_method, route), rule in (ROUTE_RULE | BROWSER_ROUTES).items()
         if route_method == method and _segments_match(path, route)
     }
 
@@ -407,7 +410,8 @@ def test_every_dashboard_write_names_a_route_that_applies_a_check() -> None:
     writes = _writes()
     found = {(method, path) for method, path, _where in writes}
     assert KNOWN_WRITES <= found, f"the parser missed: {sorted(KNOWN_WRITES - found)}"
-    assert _unchecked(writes, CHECKED) == []
+    assert BROWSER_ROUTES.keys() <= found
+    assert _unchecked(writes, CHECKED | {BROWSER_OWNER}) == []
     # The goal action's path ends in a variable: it reaches every POST route of two segments under /goals, each a goal
     # action, and nothing else (the review's restart is three).
     assert set(_rules_reached("POST", "/goals/{}/{}")) == {

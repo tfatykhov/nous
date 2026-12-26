@@ -176,6 +176,14 @@ describe('Overview', () => {
     expect(within(card('Needs you')).getByRole('link', { name: '1 send ended without confirming delivery' }).getAttribute('href')).toBe('#/work/changes');
   });
 
+  it('distinguishes paused checks from a failed load or a clean report', async () => {
+    replies['/heartbeat/findings'] = () => ({ body: { findings: [], stats: {}, paused: true } });
+    await show();
+    await waitFor(() => expect(card('Needs you').textContent).toContain('Heartbeat checks are paused'));
+    expect(card('Needs you').textContent).not.toContain('Nothing needs you');
+    expect(card('Needs you').textContent).not.toContain('could not be loaded');
+  });
+
   it('findings that cannot be loaded are said, and nothing reads as all-clear', async () => {
     replies['/heartbeat/findings'] = () => ({ status: 404, body: { error: 'Heartbeat not available' } });
     await show();

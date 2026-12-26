@@ -79,7 +79,7 @@ async def _embed_and_store_pairs(
     ]
     embedder = getattr(heart, "_embeddings", None)
     vectors: list[list[float] | None] = [None] * len(inputs)
-    if embedder is not None:
+    if embedder:
         try:
             vectors = await embedder.embed_batch([i.content for i in inputs])
         except Exception:
@@ -105,7 +105,7 @@ async def _embed_and_store_pairs(
         # dedup, so a backfill rerun silently duplicates it. On a batch miss,
         # retry once per-pair; if it is STILL None (or no embedder at all),
         # SKIP the pair loudly rather than persist an unembeddable exemplar.
-        if vec is None and embedder is not None:
+        if vec is None and embedder:
             try:
                 vec = await embedder.embed(fi.content)
             except Exception:

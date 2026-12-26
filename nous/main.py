@@ -3083,7 +3083,9 @@ def main() -> None:
     if not settings.brave_search_api_key:
         logger.warning("BRAVE_SEARCH_API_KEY not set — web_search will be unavailable")
 
-    app = build_app(settings)
+    from nous.api.browser_setup import application
+
+    app = application(settings, build_app)
 
     uvicorn.run(
         app,

@@ -345,6 +345,7 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
 # scope their method opened with its call context, and receivers that are not model clients.
 _NO_PURPOSE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
     ("nous/brain/rebuild.py", "Rebuild.preview", "s.stream"): (1, "SQLAlchemy source rows for length checks"),
+    ("nous/api/browser_setup.py", "BrowserSetup.login", "request.stream"): (1, "incoming browser sign-in body"),
     ("nous/api/model_routes.py", "model_routes.models", "request.stream"): (1, "incoming owner request body"),
     ("nous/llm/router.py", "Router.call", "self.claude.call"): (1, "original context"),
     ("nous/llm/router.py", "Router.route", "client.call"): (1, "the selected request or its grouped fallback"),

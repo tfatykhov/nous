@@ -1,6 +1,7 @@
 <script lang="ts">
   import { routeHref, type RouteName } from '$lib/router';
   import { attentionCounts } from '$lib/stores/attention';
+  import SignOut from '../../views/SignOut.svelte';
 
   let {
     currentRoute,
@@ -176,6 +177,7 @@
       {/each}
     </div>
   {/each}
+  {#if document.getElementById('app')?.dataset.owner === 'ready'}<SignOut />{/if}
 </nav>
 
 <style>

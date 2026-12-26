@@ -388,6 +388,7 @@ async def _run_backfill(
             from nous.brain.rebuild import load_for_script
 
             embedder = await load_for_script(db, settings, agent_id)
+            settings = embedder.settings  # Includes the agent's confirmed search thresholds.
             if error := embedder.backfill_error():
                 print(error, file=sys.stderr)
                 return 2

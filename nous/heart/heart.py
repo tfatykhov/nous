@@ -1240,7 +1240,7 @@ class Heart:
         # so sub-managers fall back to the existing single-query path
         # (byte-identical when variant_pairs is None — see plan v2 §invariant).
         variant_pairs: list[tuple[str, list[float] | None]] | None = None
-        if self.settings.query_expansion_enabled and self._query_expander is not None and self._embeddings is not None:
+        if self.settings.query_expansion_enabled and self._query_expander is not None and self._embeddings:
             try:
                 variants = await self._query_expander.expand(query, self.agent_id)
             except Exception as exc:
@@ -1448,7 +1448,7 @@ class Heart:
         # covers all three without instrumenting each.
         _pre_cut = list(merged) if dropped_out is not None else None
 
-        if mmr_active and len(merged) > 1 and self._embeddings is not None:
+        if mmr_active and len(merged) > 1 and self._embeddings:
             try:
                 # Group IDs by type for batch fetch
                 type_ids: dict[str, list[UUID]] = {}

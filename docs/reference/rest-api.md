@@ -2,6 +2,8 @@
 
 Documented routes served by `nous/api/rest.py`, which is the full list. Part of the [Nous development guide](../../CLAUDE.md).
 
+On a [browser-managed installation](../quickstart.md#set-up-in-the-browser) the dashboard accepts three additional same-origin JSON requests. `POST /owner/login` exchanges the setup code or owner password for a session. `POST /owner/logout` ends that session. `POST /owner/finish` requires a session and a saved, tested default model. The session grants the dashboard the same permissions as the proxy and never authorizes MCP. Other installations have none of these three routes.
+
 Routes that change state or start work require a secret: the owner's or the proxy's for most, and the route's own row says which (the commitment close takes only the owner's, the `/integrations/mcp` routes only the proxy's; a companion device's redeem takes its pairing code and its unpair its own device token). Chat and the inbound MCP server apply the entry check their rows describe (`NOUS_OWNER_ENTRY_MODE`), and the companion routes under `/a2ui` apply their own checks. The dashboard sends its writes through the login page, which adds the proxy's secret, with `Content-Type: application/json`. Chat file uploads use a raw body and require the `X-Nous-Filename` header.
 
 | Method | Path | Description |

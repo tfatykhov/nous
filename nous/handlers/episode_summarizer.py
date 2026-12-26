@@ -442,7 +442,7 @@ class EpisodeSummarizer:
         # would prevent a later retry from patching them. Better to leave
         # the table clean; a backfill handler can re-attempt later.
         embedder = getattr(self._heart, "_embeddings", None) or self._embedder
-        if embedder is None:
+        if not embedder:
             logger.info(
                 "F067: no embedder wired; skipping chunk store for episode %s",
                 episode_id,

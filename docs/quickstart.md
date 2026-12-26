@@ -7,7 +7,7 @@ Deploy Nous from scratch. This guide covers Docker deployment (recommended), loc
 ## Prerequisites
 
 - **Docker** and **Docker Compose** (v2+)
-- Claude credentials for chat and tool use, or an OpenAI-compatible server for text jobs
+- No provider credentials are needed to open browser setup. Choose an OpenAI-compatible server for text jobs. Chat and tool use currently require Claude credentials at startup.
 - **Embedding server or OpenAI API key** (optional, enables semantic search)
 
 ---
@@ -20,6 +20,28 @@ Deploy Nous from scratch. This guide covers Docker deployment (recommended), loc
 git clone <repo-url> nous
 cd nous
 ```
+
+#### Set up in the browser
+
+On a new Compose database you can start without a model or an environment file. The Compose database still uses a public development password by default and publishes port 5432. Keep it off untrusted networks and set your own `DB_PASSWORD` before the first start for a permanent install. On plain HTTP someone on the network could read the code, password and keys. Use HTTPS or a trusted network.
+
+```bash
+docker compose up -d
+docker compose logs nous
+```
+
+1. Open [Set up Nous](http://localhost:8000/dashboard/v2/) or substitute the server’s address. Enter the latest one-time code from the container log. A restart, five wrong tries or an hour replaces it. Until setup finishes, the dashboard reports **No model chosen yet** and work waits.
+2. Save your owner password when it appears. Nous shows it once. The owner volume holds the credential key and the password and session digests. Back it up privately together with the database. Signing in ends the previous session. **Sign out** ends the current one.
+3. Add the server and select or type a model. Choose **Save and test**, select the default text model, then **Save models** and **Finish setup**. You can configure memory search now or later. Chat and jobs that need tool streaming stay paused on browser installations for now.
+4. If you lose your password, run the following command on the Docker host and save the new password. It ends every browser session. It requires the original owner volume. Losing that volume requires restoring its backup.
+
+```bash
+docker compose exec nous python -m nous.owner_login reset
+```
+
+An upgrade, a used database or an installation with existing owner or provider credentials keeps its normal startup and access rules. Deleting a key or a variable does not reopen setup. The browser session grants owner access to the dashboard only on a browser-managed installation. It grants no MCP access.
+
+#### Automated or proxy-managed installation
 
 Copy `.env.example` to `.env`. Choose one of the examples in the Models block before the first start.
 

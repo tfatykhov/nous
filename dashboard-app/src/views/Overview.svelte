@@ -46,7 +46,7 @@
   const today = usePoll(makePollStore<WorkToday>((signal) => apiGet<WorkToday>('/dashboard/work/today', { signal }), 0));
 
   // The heartbeat's in-memory finding store; 503 when the heartbeat is not running (one retry, then it says so).
-  type FindingsData = { findings: HeartbeatTrackedFinding[] };
+  type FindingsData = { findings: HeartbeatTrackedFinding[]; paused?: boolean };
   const findings = usePoll(
     makePollStore<FindingsData>((signal) => apiGet<FindingsData>('/heartbeat/findings', { signal, retries: 1 }), 0),
   );
@@ -273,13 +273,14 @@
         <p class="all-clear">
           No questions waiting. Ledger persistence is off (NOUS_EXECUTION_LEDGER_PERSIST_ENABLED), so a send whose delivery went unconfirmed is not recorded — none can be shown here.
         </p>
-      {:else if $findings.data}
+      {:else if $findings.data && !$findings.data.paused}
         <p class="all-clear">Nothing needs you — no questions waiting, no sends in doubt and no open heartbeat findings.</p>
       {:else}
         <p class="all-clear">No questions waiting and no sends in doubt.</p>
       {/if}
       {#if $findings.error}<p class="muted small">Heartbeat findings could not be loaded.</p>{/if}
     {/if}
+    {#if $findings.data?.paused}<p class="muted small">Heartbeat checks are paused until a model can run tools.</p>{/if}
   </section>
 
   <!-- ── Today so far ── -->

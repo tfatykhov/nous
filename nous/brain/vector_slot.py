@@ -169,6 +169,16 @@ async def slot(session, agent, *vectors, write=False, building=False) -> Slot:
     return result
 
 
+async def query_slot(session, agent, vector) -> Slot | None:
+    """A stale query can still use keywords. Storage always uses strict slot checks."""
+    if vector is None:
+        return None
+    try:
+        return await slot(session, agent, vector)
+    except EmbeddingUnavailableError:
+        return None
+
+
 def current(provider):
     """Only a live provider changes generation. Fixed embedders keep their old cutoffs."""
     value = getattr(provider, "current", None)

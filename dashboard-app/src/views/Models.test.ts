@@ -166,3 +166,16 @@ describe('Editing models', () => {
     expect(screen.getByText(/Choose a home model/)).toBeTruthy();
   });
 });
+
+it('requires a saved and tested default before offering to finish browser setup', async () => {
+  const read = vi.fn().mockImplementation(async () => Response.json(data));
+  vi.stubGlobal('fetch', read);
+  const { unmount } = render(Models, { props: { setup: true } });
+  await screen.findByText('Servers and models');
+  expect(screen.queryByText('Finish setup')).toBeNull();
+  await unmount();
+  read.mockImplementation(async () => Response.json({ ...data, profile: { ...data.profile, default: 'desk/tiny' } }));
+  render(Models, { props: { setup: true } });
+  expect(await screen.findByText('Finish setup')).toBeTruthy();
+  expect(screen.getByText(/Chat and jobs with tools will stay paused/)).toBeTruthy();
+});

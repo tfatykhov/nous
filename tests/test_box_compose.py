@@ -26,7 +26,7 @@ def mounts(name):
     """{target: (source, mode)}; the source may hold a variable with a default."""
     out = {}
     for line in SERVICES[name]["volumes"]:
-        source, target, mode = re.fullmatch(r"(\$\{[^}]*\}|[^:]+):([^:]+)(?::(ro,nocopy))?", line).groups()
+        source, target, mode = re.fullmatch(r"(\$\{[^}]*\}|[^:]+):([^:]+)(?::(ro(?:,nocopy)?))?", line).groups()
         out[target] = (source, mode or "rw")
     return out
 
@@ -254,6 +254,7 @@ def test_the_application_gains_eight_mounts_and_nothing_else_of_the_boxes():
         "/root/.cache/huggingface": ("huggingface_cache", "rw"),
         "/tmp/nous-workspace": ("nous-workspace", "rw"),
         "/var/lib/nous/chat-files": ("nous-chat-files", "rw"),
+        "/var/lib/nous/owner": ("nous-owner", "rw"),
         "/run/nous-boxes/1": ("nous-box1-sock", READ),
         "/run/nous-boxes/2": ("nous-box2-sock", READ),
         "/run/nous-boxes-conf": ("nous-box-conf", "rw"),
@@ -277,10 +278,19 @@ def test_no_service_has_the_docker_socket_and_only_the_boxes_and_the_keeper_have
         return
     sources = [s for s, _ in mounts(name).values()]
     assert not [s for s in sources if "docker.sock" in s]
+    assert ("nous-owner" in sources) == (name == "nous")
     assert any("BOX_WORK_DIR" in s for s in sources) == (name in (*BOXES, "nous-keeper"))
     assert any("BOX_STORE_DIR" in s for s in sources) == (name == "nous-keeper")
     if name != "nous" and name not in BOX:
         assert not [s for s in sources if re.match(r"nous-(box[12]?|gate|keeper|relay)-", s)]
+
+
+def test_the_first_boot_scripts_are_read_only_and_ordered_after_the_seed():
+    init = mounts("postgres")
+    assert init["/docker-entrypoint-initdb.d/004-browser-setup.sql"] == (
+        "./sql/migrations/172_browser_setup.sql", "ro"
+    )
+    assert init["/docker-entrypoint-initdb.d/005-first-boot.sql"] == ("./sql/first_boot.sql", "ro")
 
 
 def test_every_named_volume_is_declared_and_none_is_anything_but_a_plain_one():

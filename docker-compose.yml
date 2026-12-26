@@ -72,6 +72,7 @@ services:
       # The user of the image that the agent's commands (bash, completion checks, run guards) run as. Empty: the
       # application's own.
       - NOUS_COMMAND_USER=${NOUS_COMMAND_USER:-}
+      - NOUS_BROWSER_SETUP_DIR=/var/lib/nous/owner
       # The agent's GitHub token: gh and git in the agent, and the built-in PR completion check
       # (python -m nous.dag.typed_checks), which needs it for a private repository.
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
@@ -373,6 +374,7 @@ services:
       # The agent's workspace, and in it the claude CLI's CLAUDE_CONFIG_DIR: survives rebuilds
       - nous-workspace:/tmp/nous-workspace
       - nous-chat-files:/var/lib/nous/chat-files
+      - nous-owner:/var/lib/nous/owner
       # F097: the two Firebase files, read-only. The host paths come from the
       # env so a deployment without push simply mounts nothing — uncomment and
       # point NOUS_A2UI_FCM_*_FILE at the container paths to enable:
@@ -406,6 +408,7 @@ services:
       - sh
       - -c
       - |
+        python -m nous.owner_login wait || exit 1
         while true; do
           started=$$(date +%s)
           timeout 900 python -m nous.observability.task_score_job --agent-id "$${NOUS_AGENT_ID}" || echo "nous-scorer: task_score_job exited with status $$? at $$(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
@@ -436,7 +439,12 @@ services:
   telegram:
     build: .
     container_name: nous-telegram
-    command: python -m nous.telegram_bot
+    command:
+      - sh
+      - -c
+      - |
+        if [ -z "$${TELEGRAM_BOT_TOKEN}" ]; then exec sleep infinity; fi
+        python -m nous.owner_login wait && exec python -m nous.telegram_bot
     healthcheck:
       disable: true
     environment:
@@ -463,6 +471,8 @@ services:
       - ./sql/init.sql:/docker-entrypoint-initdb.d/001-init.sql
       - ./sql/seed.sql:/docker-entrypoint-initdb.d/002-seed.sql
       - ./sql/migrations/010_subtasks.sql:/docker-entrypoint-initdb.d/003-subtasks.sql
+      - ./sql/migrations/172_browser_setup.sql:/docker-entrypoint-initdb.d/004-browser-setup.sql:ro
+      - ./sql/first_boot.sql:/docker-entrypoint-initdb.d/005-first-boot.sql:ro
     ports:
       - "${DB_PORT:-5432}:5432"
     healthcheck:
@@ -628,6 +638,7 @@ volumes:
   nous_eval_db_data:
   nous-workspace:
   nous-chat-files:
+  nous-owner:
   nous-box-conf:
   nous-box1-sock:
   nous-box1-status:
