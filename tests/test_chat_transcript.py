@@ -609,7 +609,8 @@ async def test_the_saved_state_is_kept_and_continued(world):
 # ---- the sleep -------------------------------------------------------------------------------------------------------
 
 
-async def test_the_sleep_takes_a_missing_transcript_from_the_chat(world):
+async def test_the_sleep_takes_a_missing_transcript_from_the_chat(world, monkeypatch):
+    monkeypatch.setitem(SUMMARY, "outcome", "partial")
     p = await world()
     await open_episode(p, "s", ago_hours=30)
     await open_episode(p, "not-a-chat", ago_hours=30)
@@ -623,8 +624,63 @@ async def test_the_sleep_takes_a_missing_transcript_from_the_chat(world):
     episode = await p.episode("s")
     assert episode.transcript == "User: Which soil do tomatoes like?\n\nAssistant: Loose soil with much compost."
     assert episode.structured_summary["title"] == "Garden plan"
+    assert episode.outcome == "partial"
+    await p.heart.update_episode_summary(episode.id, {"outcome": "resolved"})
+    assert (await p.episode("s")).outcome == "partial"
     assert stats["episodes_recovered_full_transcript"] == 1
     assert (await p.episode("not-a-chat")).transcript is None
+
+
+@pytest.mark.parametrize("more", [False, True])
+async def test_normal_close_after_sleep_summarized_a_live_chat(world, monkeypatch, more):
+    p = await world()
+    sid = await p.say("Which trees can grow in the garden?")
+    await p.say("What about a pear tree?")
+    await set_episode(p, sid, started_at=datetime.now(UTC) - timedelta(days=3))
+    sleep = SleepHandler(p.brain, p.heart, p.settings, p.bus, llm_client=None)
+    sleep._episode_summarizer = p.summarizer
+    pear = {"content": "The gardener asked about a pear tree.", "category": "concept"}
+    apple = {"content": "The gardener chose the apple tree.", "category": "concept"}
+    first = dict(SUMMARY, outcome="unresolved", key_points=["Check the soil first"], candidate_facts=[pear])
+    full = dict(SUMMARY, outcome="partial", key_points=["Plant the apple tree"], candidate_facts=[pear, apple])
+    generate = AsyncMock(side_effect=[first, full, dict(full, candidate_facts=[apple])])
+    monkeypatch.setattr(p.summarizer, "_generate_summary", generate)
+    # Deliver captured events explicitly so the assertions never race the bus.
+    emit = AsyncMock()
+    monkeypatch.setattr(p.bus, "emit", emit)
+
+    assert await sleep._phase_recover_abandoned_episodes({})
+    before = await p.episode(sid)
+    assert before.active and before.ended_at is None and before.outcome is None
+    assert before.structured_summary["outcome"] == "unresolved"
+    if more:
+        assert await p.say("Use the apple tree instead.") == sid
+    await p.cognitive.end_session(p.settings.agent_id, sid, reflection="Some other lesson")
+    events = [call.args[0] for call in emit.await_args_list]
+    (ended,) = [event for event in events if event.type == "session_ended"]
+    await p.summarizer.handle(ended)
+    await p.summarizer.handle(ended)  # replay
+
+    after = await p.episode(sid)
+    assert after.ended_at and not after.active
+    assert after.outcome == ("partial" if more else "failure")
+    assert after.lessons_learned == (["Plant the apple tree"] if more else ["Check the soil first"])
+    summaries = [c.args[0] for c in emit.await_args_list if c.args[0].type == "episode_summarized"]
+    assert [e.data["candidate_facts"] for e in summaries] == ([[pear], [apple]] if more else [[pear]])
+    assert "\n\n".join(e.data["transcript"] for e in summaries) == after.transcript
+    assert after.structured_summary["candidate_facts"] == ([pear, apple] if more else [pear])
+    prompts = [c.args[0] for c in generate.await_args_list]
+    expected = [before.transcript]
+    if more:
+        expected.extend([after.transcript, summaries[1].data["transcript"]])
+    assert prompts == expected
+
+    extractor = FactExtractor(p.heart, p.settings, None, p.model)
+    for event in summaries:
+        await extractor.handle(event)
+    async with p.db.session() as s:
+        facts = await s.scalars(select(Fact.content).where(Fact.source_episode_id == after.id))
+        assert set(facts) == {item["content"] for item in after.structured_summary["candidate_facts"]}
 
 
 async def test_the_sleep_retires_a_chat_only_after_it_has_looked_at_it(world, monkeypatch):
@@ -730,6 +786,26 @@ async def test_a_short_message_said_twice_is_missing_once():
     held = "\n\n".join(transcript_lines(turns[2:], 100))
     assert _missing(turns, held, 100) == turns[:2]
     assert _missing(turns, "", 100) == turns
+
+
+async def test_repair_can_reverse_a_summary_failure(world, monkeypatch):
+    p = await world()
+    first = "User: Can the shed be painted?\n\nAssistant: We still need the paint."
+    await put(p, "s", "Can the shed be painted?", "We still need the paint.")
+    await put(p, "s", "It arrived.", "The shed is painted.")
+    await open_episode(p, "s")
+    episode = await p.episode("s")
+    await p.heart.end_episode(episode.id, "success", transcript=first)
+    await p.heart.update_episode_summary(episode.id, {"outcome": "unresolved"})
+    assert (await p.episode("s")).outcome == "failure"
+
+    monkeypatch.setitem(SUMMARY, "outcome", "resolved")
+    monkeypatch.setitem(SUMMARY, "candidate_facts", [{"content": "The shed is painted.", "category": "concept"}])
+    extractor = FactExtractor(p.heart, p.settings, None, p.model)
+    assert (await repair(p.heart, p.summarizer, extractor, "s", apply=True))["result"] == "repaired"
+    after = await p.episode("s")
+    assert after.structured_summary["outcome"] == "resolved"
+    assert after.outcome == "success"
 
 
 async def test_a_session_still_open_is_not_repaired(world):
@@ -867,7 +943,8 @@ async def test_the_turn_log_fills_the_start_of_a_transcript_without_facts(world,
         pytest.param({"active": False, "outcome": "abandoned"}, id="abandoned without an end"),
     ],
 )
-async def test_an_episode_without_a_transcript_becomes_a_normal_closed_one(world, state):
+async def test_an_episode_without_a_transcript_becomes_a_normal_closed_one(world, state, monkeypatch):
+    monkeypatch.setitem(SUMMARY, "outcome", "partial")
     p = await world()
     await open_episode(p, "s", ago_hours=60)
     await set_episode(p, "s", summary="hi", **state)
@@ -879,6 +956,8 @@ async def test_an_episode_without_a_transcript_becomes_a_normal_closed_one(world
     assert after.transcript == "User: Which soil do tomatoes like?\n\nAssistant: Loose soil."
     assert (after.active, after.outcome) == (False, "partial")
     assert after.structured_summary["title"] == "Garden plan"
+    await p.heart.update_episode_summary(after.id, {"outcome": "unresolved"})
+    assert (await p.episode("s")).outcome == "partial"
     assert 3600 <= after.duration_seconds <= 3700  # to the end of the last turn
 
 

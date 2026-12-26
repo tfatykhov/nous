@@ -17,6 +17,8 @@ from uuid import UUID
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from nous.heart.schemas import EpisodeDetail
+
 from nous.brain.vector_slot import current, slot as vector_slot
 from nous.config import Settings
 from nous.events import Event, EventBus
@@ -342,6 +344,8 @@ class EpisodeSummarizer:
         episode_id: UUID,
         transcript: str,
         agent_id: str | None = None,
+        *,
+        episode: EpisodeDetail | None = None,
     ) -> dict | None:
         """F051.5: Public direct-invocation entry point.
 
@@ -358,8 +362,9 @@ class EpisodeSummarizer:
         handle(), not the core summarization path.
         """
         try:
-            episode = await self._heart.get_episode(episode_id)
-            if episode.structured_summary is not None:
+            if episode is None:
+                episode = await self._heart.get_episode(episode_id)
+            if episode.structured_summary is not None and "_refresh_from" not in episode.structured_summary:
                 logger.debug("F051.5: episode %s already summarized, skipping", episode_id)
                 return None
             if not transcript or len(transcript) < MIN_TEXT_CHARS:
@@ -531,13 +536,27 @@ class EpisodeSummarizer:
             # F051.5: delegate to the directly-invocable core. None return covers
             # all early-return + LLM-failure cases — same skip semantics as before.
             transcript = event.data.get("transcript", "")
+            episode = await self._heart.get_episode(UUID(episode_id))
             summary = await self.summarize_episode(
+                episode=episode,
                 episode_id=UUID(episode_id),
                 transcript=transcript,
                 agent_id=event.agent_id,
             )
             if summary is None:
                 return
+
+            # As in chat repair, store the full summary but ground extraction
+            # only in turns that have not already gone through the extractor.
+            for_facts = summary
+            offset = (episode.structured_summary or {}).get("_refresh_from")
+            if offset:
+                transcript = transcript[offset:].lstrip()
+                if not transcript:
+                    return
+                for_facts = await self._generate_summary(transcript, started_at=episode.started_at)
+                if not for_facts:
+                    return
 
             # Emit for downstream handlers (fact extraction)
             await self._bus.emit(Event(
@@ -546,8 +565,8 @@ class EpisodeSummarizer:
                 session_id=event.session_id,
                 data={
                     "episode_id": episode_id,
-                    "summary": summary,
-                    "candidate_facts": summary.get("candidate_facts", []),
+                    "summary": for_facts,
+                    "candidate_facts": for_facts.get("candidate_facts", []),
                     "transcript": transcript,  # F025 P2-E: pass for fact grounding
                     # Outside-content shadow: forwarded only when session_ended carried it (mode not off).
                     **({"outside_tools": event.data["outside_tools"]} if "outside_tools" in event.data else {}),

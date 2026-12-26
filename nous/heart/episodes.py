@@ -18,6 +18,7 @@ from nous.brain.embeddings import embed_query
 from nous.utils import note_stage_error, text_overlap
 
 from nous.brain.embeddings import _REEMBED_MAX_PER_CYCLE, EmbeddingProvider, reembed_rows
+from nous.heart.result_memory import TRIGGER as SUBTASK_RESULT
 from nous.heart.schemas import EpisodeDetail, EpisodeInput, EpisodeSummary
 from nous.heart.search import has_vector_input, hybrid_search, hybrid_search_multi
 from nous.storage.database import Database
@@ -29,6 +30,25 @@ logger = logging.getLogger(__name__)
 # judged it. The summarizer's verdict replaces that placeholder. "informational"
 # (or an unknown label) carries no verdict, so the stored outcome stays.
 _SUMMARY_OUTCOMES = {"resolved": "success", "partial": "partial", "unresolved": "failure"}
+
+
+def _store_verdict(episode: Episode, summary: dict) -> None:
+    # A matching label alone is ambiguous: idle recovery and repair also write
+    # partial. Remember only outcomes we assigned, never trust model metadata.
+    old = episode.structured_summary
+    owned = isinstance(old, dict) and old.get("_summary_outcome") == episode.outcome
+    saved = summary.copy()
+    saved.pop("_summary_outcome", None)
+    saved.pop("_refresh_from", None)
+    if episode.ended_at and episode.trigger != SUBTASK_RESULT and (
+        episode.outcome == "success" or (owned and episode.outcome in ("partial", "failure"))
+    ):
+        verdict = summary.get("outcome")
+        if isinstance(verdict, str):
+            episode.outcome = _SUMMARY_OUTCOMES.get(verdict.strip().lower(), episode.outcome)
+        if episode.outcome != "success":
+            saved["_summary_outcome"] = episode.outcome
+    episode.structured_summary = saved
 
 
 class EpisodeManager:
@@ -164,21 +184,17 @@ class EpisodeManager:
         result = await session.execute(stmt)
         episode = result.scalar_one_or_none()
         if episode:
-            episode.structured_summary = summary
-
             # 008.3: Backfill text columns from structured summary
             if isinstance(summary, dict):
+                _store_verdict(episode, summary)
                 if summary.get("title"):
                     episode.title = summary["title"]
                 if summary.get("summary"):
                     episode.summary = summary["summary"]
                 if summary.get("key_points"):
                     episode.lessons_learned = summary["key_points"]
-                # Only a closed episode still holding the placeholder: an open one
-                # stays open, and partial/failure/abandoned were set for a reason.
-                verdict = summary.get("outcome")
-                if isinstance(verdict, str) and episode.ended_at and episode.outcome == "success":
-                    episode.outcome = _SUMMARY_OUTCOMES.get(verdict.strip().lower(), episode.outcome)
+            else:
+                episode.structured_summary = summary
 
             # 008.3: Refresh embedding with real content
             if self.embeddings:
@@ -270,6 +286,20 @@ class EpisodeManager:
         episode.surprise_level = surprise_level
         episode.active = False  # 008.3: Mark episode as inactive on close
 
+        # Sleep can summarize a still-live chat. Compare before replacing its
+        # transcript. Only the appended turns still need fact extraction.
+        saved = episode.structured_summary
+        if isinstance(saved, dict) and outcome == "success" and episode.trigger != SUBTASK_RESULT:
+            if transcript and transcript != episode.transcript:
+                previous = episode.transcript or ""
+                offset = len(previous) if transcript.startswith(previous) else len(transcript)
+                episode.structured_summary = {**saved, "_refresh_from": offset}
+            else:
+                _store_verdict(episode, saved)
+                episode.lessons_learned = saved.get("key_points") or lessons_learned
+        elif isinstance(saved, dict) and "_summary_outcome" in saved:
+            episode.structured_summary = {k: v for k, v in saved.items() if k != "_summary_outcome"}
+
         # F025 P3-C: Persist transcript
         if transcript:
             episode.transcript = transcript
@@ -277,7 +307,7 @@ class EpisodeManager:
         # P3-7: Regenerate embedding incorporating outcome + lessons
         if self.embeddings:
             embed_text = (
-                f"{episode.title or ''} {episode.summary} {outcome} {' '.join(lessons_learned or [])}"
+                f"{episode.title or ''} {episode.summary} {episode.outcome} {' '.join(episode.lessons_learned or [])}"
             ).strip()
             try:
                 vector = await self.embeddings.embed(embed_text)

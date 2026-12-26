@@ -185,7 +185,9 @@ async def test_compaction_event_is_unchanged_with_the_mode_off(mode):
 @pytest.mark.parametrize("tools", [["web_fetch"], [], None])
 async def test_episode_summarized_forwards_the_list_only_when_session_ended_had_it(tools):
     bus = _Bus()
-    summarizer = EpisodeSummarizer(MagicMock(), None, MagicMock(), bus)
+    heart = MagicMock()
+    heart.get_episode = AsyncMock(return_value=MagicMock(structured_summary=None))
+    summarizer = EpisodeSummarizer(heart, None, MagicMock(), bus)
     summarizer.summarize_episode = AsyncMock(return_value={"title": "t", "candidate_facts": []})
     data = {"session_id": "s1", "episode_id": str(uuid4()), "transcript": "x" * 80}
     if tools is not None:
