@@ -61,6 +61,7 @@ from nous.heart.profile_card import (
 from nous.heart.profile_card import source_hash as card_source_hash
 from nous.heart.schemas import FACT_SOURCE_MARKERS, OUTSIDE_REPORT_SOURCE
 from nous.heart.temporal import as_date
+from nous.llm.router import job_model
 from nous.storage.database import Database
 from nous.storage.models import EntityProfile, Fact, FactEntityKey
 
@@ -196,8 +197,8 @@ class _ReplySeen:
     def supports_call_context(self) -> bool:
         return getattr(self._client, "supports_call_context", False) is True
 
-    async def call(self, payload: dict[str, Any], **kwargs: Any) -> Any:
-        response = await self._client.call(payload, **kwargs)
+    async def call(self, payload: dict[str, Any], *, via: LLMClient | None = None, **kwargs: Any) -> Any:
+        response = await (via or self._client).call(payload, **kwargs)
         self.replied = True
         return response
 
@@ -1449,7 +1450,7 @@ class EntityProfileWriter:
         reply = _storable(
             await call_background_llm_structured(
                 client=client,
-                model=self._settings.background_model,
+                model=job_model(self._llm, "entity_profile", self._settings.background_model),
                 system_prompt=_SYSTEM_PROMPT,
                 user_message=build_prompt(key, facts, row, self._settings),
                 tool_name=TOOL_NAME,

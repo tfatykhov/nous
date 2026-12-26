@@ -192,7 +192,7 @@ def change_row(change: Change) -> dict[str, Any]:
     return {
         "id": change.id,
         "key": change.key,
-        "label": limit.label if limit is not None else None,
+        "label": limit.label if limit is not None else ("Models" if change.key == "models" else None),
         "tool": tool,
         "old": change.old,
         "new": change.new,
@@ -231,6 +231,7 @@ def entry_row(store: AutonomyStore, key: str, last: Change | None, settings: Any
     assert entry is not None
     return {
         "key": key,
+        **({"models_page": True} if store.uses_models_page(key) else {}),
         "label": entry.label,
         "description": entry.description,
         "kind": entry.kind,
@@ -284,6 +285,7 @@ def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> 
     return {
         "key": setting.key,
         "env": env_name(setting.key),
+        **({"models_page": True} if store.uses_models_page(setting.key) else {}),
         "label": setting.label,
         "help": field.description or "",
         "type": "choice" if choices else getattr(field.annotation, "__name__", "value"),

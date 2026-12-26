@@ -2545,6 +2545,7 @@ class AgentRunner:
         # Not attachments: nothing of them is kept, ingested or remembered.
         first_images: list[dict] | None = None,
         about: OwnerUpdate | None = None,
+        turn_model_out: TurnModel | None = None,
     ) -> tuple[str, TurnContext, dict[str, int]]:
         """Execute a single conversational turn.
 
@@ -2562,7 +2563,11 @@ class AgentRunner:
         """
         _agent_id = agent_id or self._settings.agent_id
         _ctx = resolve_context(context, is_background=is_background, session_id=session_id)
-        turn_model = TurnModel()
+        turn_model = turn_model_out or TurnModel()
+        if model_override is None and _ctx.kind in ("mcp", "dag_summary", "background"):
+            from nous.llm.jobs import override
+
+            model_override = override(self._settings, purpose_for_context(_ctx.kind, self._is_fork), None)
         if _ctx.kind == "interactive":
             _ctx = dataclasses.replace(_ctx, outside=OutsideMark(bool(_ctx.outside)), mail=MailTurn())
         is_background = _ctx.is_background
@@ -3085,6 +3090,8 @@ class AgentRunner:
             and not (no_memory is not None and no_memory(session_id) is True)
         ):
             try:
+                from nous.llm.router import job_model
+
                 # Build a reflection prompt with conversation history
                 history_text = self._format_history_text(conversation)
                 reflection_prompt = f"Here is a conversation to review:\n\n{history_text}\n\n{self.REFLECTION_PROMPT}"
@@ -3096,6 +3103,7 @@ class AgentRunner:
                     messages=[{"role": "user", "content": reflection_prompt}],
                     tools=None,
                     skip_thinking=True,
+                    model_override=job_model(self._api, "reflection", self._settings.model),
                     # F108: the session's end-of-conversation lessons; no turn runs it
                     call_context=CallContext(purpose="reflection", session_id=session_id),
                 )

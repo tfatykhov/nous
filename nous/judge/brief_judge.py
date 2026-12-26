@@ -5,7 +5,7 @@
 labelled ``brief_judge``. The payload sets no ``temperature`` and no ``thinking``. It answers ``clean`` (an empty list),
 ``found`` (the details) or ``unavailable`` (no answer, with a reason), and raises nothing but a cancellation.
 
-- A model id that does not start with ``claude-``, or a payload that is not text: unavailable (``error``), no request.
+- An unavailable server model, or a payload that is not text: unavailable (``error``), no request.
 - One try takes at most ``timeout`` seconds. A try that ends in an error or runs out of time is made once more; a check
   sends at most two requests in all, the one that asks a model refusing a forced tool choice included. A request is one
   call of the client, which makes up to six HTTP tries inside it; ``calls`` counts requests, and a request that ran out
@@ -140,9 +140,9 @@ class _LastReply:
     def supports_call_context(self) -> bool:
         return getattr(self._client, "supports_call_context", False) is True
 
-    async def call(self, payload: dict[str, Any], **kwargs: Any) -> Any:
+    async def call(self, payload: dict[str, Any], *, via: LLMClient | None = None, **kwargs: Any) -> Any:
         self.as_json = "output_config" in payload
-        self.reply = await self._client.call(payload, **kwargs)
+        self.reply = await (via or self._client).call(payload, **kwargs)
         return self.reply
 
 
@@ -330,7 +330,7 @@ def _details(
 async def check_brief(
     client: LLMClient, model: str, payload: BriefPayload, *, timeout: float = TIMEOUT_SECONDS
 ) -> BriefVerdict:
-    """Judge ``payload`` with ``model``, a Claude model. Never raises, except for a cancellation."""
+    """Judge ``payload`` with the selected model. Never raises, except for a cancellation."""
     started = time.perf_counter()
     usage: dict[str, int] = {}
 
@@ -346,8 +346,13 @@ async def check_brief(
             reason=reason,
         )
 
-    if not isinstance(model, str) or not model.startswith(CLAUDE_PREFIX):
-        logger.warning("Brief judge: no request, the model is not a Claude model")
+    configured = getattr(client, "configured_model", None)
+
+    if not isinstance(model, str) or not (
+        model.startswith(CLAUDE_PREFIX)
+        or callable(configured) and configured(model) is True
+    ):
+        logger.warning("Brief judge: no request, the model is unavailable")
         return verdict("unavailable", reason="error")
     try:
         texts = payload_texts(payload)

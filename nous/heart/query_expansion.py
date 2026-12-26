@@ -32,6 +32,7 @@ from sqlalchemy import text
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.handlers import call_with_tool_choice
 from nous.heart.hashing import canonical_input_hash
+from nous.llm.router import job_model
 
 if TYPE_CHECKING:
     from nous.api.anthropic_client import AnthropicClient
@@ -334,7 +335,7 @@ class QueryExpander:
             return []
 
         payload: dict[str, Any] = {
-            "model": self._model,
+            "model": job_model(self._llm, "query_expansion", self._model),
             "max_tokens": 256,
             # Block 0 is the Claude Code preamble: under an OAuth token any
             # model but Haiku 4.5 (Haiku 5.5 included) answers 429 without it.
@@ -563,7 +564,7 @@ class QueryExpander:
                         "h": h,
                         "q": query[:_MAX_QUERY_LEN],
                         "v": json.dumps(variants),
-                        "m": self._model,
+                        "m": job_model(self._llm, "query_expansion", self._model),
                     },
                 )
                 await session.commit()

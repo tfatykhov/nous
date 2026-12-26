@@ -341,6 +341,9 @@ class ScriptedModel:
         self.usage = {"input_tokens": 100, "output_tokens": 10}  # what every call reports; a test may add cache counts
 
     async def __call__(self, *args, **kwargs):
+        ctx = kwargs.get("call_context")
+        if ctx and ctx.turn_model is not None:
+            ctx.turn_model.name = kwargs.get("model_override")
         from nous.api.models import ApiResponse
 
         self.calls.append(copy.deepcopy(kwargs))

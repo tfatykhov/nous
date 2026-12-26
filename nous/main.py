@@ -291,12 +291,19 @@ def _tool_call_text_swept(settings: Settings) -> bool:
     return settings.tool_call_log_enabled and settings.model_call_text_retention_days > 0
 
 
+def _sweep_model_routes(settings: Settings) -> bool:
+    providers = getattr(settings, "_model_providers", None)
+    return bool(providers and providers.revision and settings.model_call_retention_days > 0)
+
+
 async def _work_view_retention_needed(settings: Settings, database: Database) -> bool:
     """F108: whether to start the work-view retention loop: while a log is swept; while the text is kept by a
     retention and is being recorded (both text settings on), even on an empty database; and otherwise, when nothing
     can write new text, while this agent still has text (one EXISTS query at startup), so text stored before the
     text was turned off is never kept past its retention. A failed check starts the loop."""
     tool_calls, model_calls, model_call_text = _work_view_sweeps(settings)
+    if _sweep_model_routes(settings):
+        return True
     if tool_calls or model_calls or _tool_call_text_swept(settings):
         return True
     if not model_call_text:
@@ -320,6 +327,7 @@ async def _work_view_retention_loop(settings: Settings, database: Database) -> N
     from nous.observability.work_view_retention import (
         sweep_model_call_text,
         sweep_model_calls,
+        sweep_model_routes,
         sweep_tool_call_text,
         sweep_tool_calls,
     )
@@ -360,6 +368,11 @@ async def _work_view_retention_loop(settings: Settings, database: Database) -> N
                     )
                 except Exception:
                     logger.warning("F108: tool-call full-result retention sweep failed", exc_info=True)
+            if _sweep_model_routes(settings):
+                try:
+                    await sweep_model_routes(database, settings.agent_id, settings.model_call_retention_days)
+                except Exception:
+                    logger.warning("Model route retention sweep failed", exc_info=True)
             if model_calls:
                 try:
                     days = settings.model_call_retention_days
@@ -986,6 +999,12 @@ async def create_components(settings: Settings) -> dict:
         await runtime_cfg.load_from_db(cfg_session, settings.agent_id)
     # F115: the owner's limits are applied here, before any component reads one.
     autonomy = await _load_autonomy(settings, database)
+    from nous.llm.directory import Directory
+
+    providers = Directory(settings, database)
+    await providers.load()
+    if not providers.claude or not providers.profile.claude or "/" in settings.model:
+        logger.warning("Chat needs an enabled Claude model until tool streaming is available on other servers")
     from nous.heart.owner_updates import OwnerUpdates
 
     owner_updates = OwnerUpdates(database, settings)
@@ -1930,6 +1949,11 @@ async def create_components(settings: Settings) -> dict:
         work_view_retention_task = asyncio.create_task(
             _work_view_retention_loop(settings, database), name="work-view-retention"
         )
+    elif settings.model_call_retention_days > 0:
+        # No log was active at boot. Start its ordinary daily sweep on the first Models save.
+        providers.start_retention = lambda: asyncio.create_task(
+            _work_view_retention_loop(settings, database), name="work-view-retention"
+        )
 
     # F099 Phase 2c: the continuation runner. None unless NOUS_CONTINUATION_ENABLED is on (and
     # CONTINUATION_RUNNER_READY, True since PR-2e), so the reconciler's pass below and the shutdown see none.
@@ -2101,13 +2125,16 @@ async def create_components(settings: Settings) -> dict:
             # F034.5: Create dynamic check loader
             from nous.heartbeat import check_guard
             from nous.heartbeat.dynamic import DynamicCheckLoader
+            from nous.llm.jobs import override
 
             dynamic_loader = DynamicCheckLoader(
                 db=database,
                 registry=registry,
                 agent_id=settings.agent_id,
                 max_checks=settings.heartbeat_max_dynamic_checks,
-                model_override=settings.heartbeat_model or settings.background_model,
+                model_override=lambda: override(
+                    settings, "background_check", settings.heartbeat_model or settings.background_model
+                ),
                 default_timeout=settings.heartbeat_default_check_timeout,
                 guards=check_guard.context_for(settings, bus, database),  # F107 phase 3
             )
@@ -2578,6 +2605,7 @@ async def create_components(settings: Settings) -> dict:
         "sandbox_services": sandbox_services,
         "service_store": service_store,
         "autonomy": autonomy,
+        "providers": providers,
         "outside_judge": outside_judge,
         "judge_second": judge_second,
     }
@@ -2675,6 +2703,8 @@ async def shutdown_components(components: dict) -> None:
             pass
 
     # F108: stop the work-view retention sweep (and F111's promise_gate_log sweep)
+    if (providers := components.get("providers")) is not None and providers.retention_task is not None:
+        components["work_view_retention_task"] = providers.retention_task
     for name in ("work_view_retention_task", "promise_gate_log_retention_task", "action_check_retention_task"):
         sweep_task = components.get(name)
         if sweep_task:
@@ -3051,10 +3081,6 @@ def main() -> None:
     logger.info("Model: %s", settings.model)
     logger.info("Database: %s:%s/%s", settings.db_host, settings.db_port, settings.db_name)
     logger.info("MCP: %s", "enabled" if settings.mcp_enabled else "disabled")
-
-    # F15: Warn if no Anthropic credentials set
-    if not settings.anthropic_api_key and not settings.anthropic_auth_token:
-        logger.warning("Neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set — /chat endpoints will fail")
 
     if not settings.brave_search_api_key:
         logger.warning("BRAVE_SEARCH_API_KEY not set — web_search will be unavailable")

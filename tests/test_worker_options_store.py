@@ -526,7 +526,7 @@ async def test_each_shape_has_exactly_the_fields_the_screen_reads(rig, skill):  
     body = await _get(r, "/autonomy/team")
     assert set(body) | {"message"} == fields("TeamAnswer")
     for entry in body["entries"]:
-        assert set(entry) == fields("EntryRow", shared)
+        assert set(entry) | {"models_page"} == fields("EntryRow", shared)  # sent only for a row the Models page owns
     assert set(body["models"][0]) == fields("ModelRow")
     assert set(body["tools"][0]) == fields("ToolChoice")
     assert set(body["roles"][0]) == fields("RoleRow")

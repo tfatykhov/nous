@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.heart.schemas import FactInput
+from nous.llm.router import job_model
 from nous.observability.model_calls import CallContext, context_kwargs
 
 logger = logging.getLogger(__name__)
@@ -176,7 +177,7 @@ class AdmissionLLMClient:
             raise RuntimeError("No API client configured for admission LLM")
 
         payload = {
-            "model": model,
+            "model": job_model(self._client, "admission_utility", model),
             "max_tokens": max_tokens,
             "system": [
                 {

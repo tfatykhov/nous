@@ -6,7 +6,7 @@ The record is rendered as one JSON user message (``evidence.render_record``) and
 and no ``thinking``. Input tokens are counted of every kind (uncached, cache reads, cache writes), and calls are the
 requests sent (two when the model refuses a forced tool choice, or answers in words where it cannot be forced, unless
 ``max_calls`` leaves room for one only: then the second is not sent and the answer is an ``error``). The model is
-``NOUS_OUTSIDE_JUDGE_MODEL``, or ``NOUS_BACKGROUND_MODEL`` when that is empty (a Claude model either way).
+the owner’s choice, then ``NOUS_OUTSIDE_JUDGE_MODEL``, then ``NOUS_BACKGROUND_MODEL``.
 
 The answer is checked, never trusted: a verdict outside the set or not a string is an ``error``, unknown labels are
 dropped, a confidence that is not a number from 0 to 1 is stored as none, and the reason is whitespace-collapsed,
@@ -47,6 +47,23 @@ def _counts(usage: dict[str, int]) -> dict[str, int | None]:
         "tokens_out": usage.get("output_tokens"),
         "calls": usage.get("requests", 0),
     }
+
+
+class _ModelAsked:
+    """The client, noting the model of the last request: the owner may have chosen another since the start, and a
+    fallback may have answered."""
+
+    def __init__(self, client: Any, model: str) -> None:
+        self._client = client
+        self.model = model
+
+    @property
+    def supports_call_context(self) -> bool:
+        return getattr(self._client, "supports_call_context", False) is True
+
+    async def call(self, payload: dict[str, Any], *, via: Any = None, **kwargs: Any) -> Any:
+        self.model = payload["model"]
+        return await (via or self._client).call(payload, **kwargs)
 
 
 def _confidence(value: Any) -> float | None:
@@ -118,10 +135,11 @@ class BackgroundModelJudge:
             logger.warning("F118: the record of %s was not rendered (%s)", record.subject_id, type(exc).__name__)
             return failed("error", self.model, calls=0)
         usage: dict[str, int] = {}
+        asked = _ModelAsked(self._client, self.model)
         try:
             result = await asyncio.wait_for(
                 call_background_llm_structured(
-                    self._client,
+                    asked,
                     self.model,
                     self._instructions,
                     message,
@@ -137,11 +155,11 @@ class BackgroundModelJudge:
             )
         except TimeoutError:
             logger.warning("F118: no verdict on %s within %s s", record.subject_id, timeout)
-            return failed("timeout", self.model, **_counts(usage))
+            return failed("timeout", asked.model, **_counts(usage))
         except Exception as exc:
             logger.warning("F118: the judge call on %s failed (%s)", record.subject_id, type(exc).__name__)
-            return failed("error", self.model, **_counts(usage))
-        return parse_output(result, model=self.model, usage=usage, verdicts=self._verdicts, labels=self._label_set)
+            return failed("error", asked.model, **_counts(usage))
+        return parse_output(result, model=asked.model, usage=usage, verdicts=self._verdicts, labels=self._label_set)
 
 
 class BackgroundModelReportJudge(BackgroundModelJudge):

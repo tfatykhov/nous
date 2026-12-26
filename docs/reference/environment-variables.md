@@ -24,7 +24,12 @@ DB connection vars are **unprefixed** (shared with docker-compose). All others u
 | `DB_PASSWORD` | `nous_dev_password` | Database password |
 | `DB_NAME` | `nous` | Database name |
 | `NOUS_DB_LOCK_TIMEOUT_SECONDS` | `0` | Seconds a statement may wait for a lock (a row, a table, an advisory lock) before it fails with SQLSTATE `55P03` instead of waiting for ever. `0` = no limit, and nothing is sent: the engine is built exactly as before. Set a value only on a build in which a DAG node whose `running` write fails for a passing reason is launched again; on an older build such a lock timeout fails the node and its DAG for good. Only the service's own engine carries it (`nous.main` passes it to `Database`, which sends it in every connection's startup packet); scripts and tools that build their own `Database` from the same environment keep the server's default, so a long batch is not cut short. Whole seconds, at most 2147483 (Postgres's own limit, 2147483647 ms); anything else stops the start. Read at startup: a pooled connection keeps the value it was opened with, so a change needs a restart. Two waits are exempt: a fact write waiting for another write of the same content (its advisory lock) waits as long as before, and so does, with exact-day dates on, a dated fact write or a deferred correction waiting for another on the same start day. A migration that waits for a lock longer than this fails the start and nothing of it is applied; the container restarts and tries again. Passed through `docker-compose.yml`. |
-| `ANTHROPIC_API_KEY` | — | Anthropic API key |
+| `ANTHROPIC_API_KEY` | — | Anthropic API key for Claude chat and tools |
+| `NOUS_MODEL_SERVER_NAME` | `home` | Short server name used in saved model IDs. |
+| `NOUS_MODEL_SERVER_URL` | empty | First-start API base including version. Use HTTPS or HTTP at a private network IP. |
+| `NOUS_MODEL_SERVER_MODEL` | empty | Default text model ID at this server, without its server prefix. Set with the URL. |
+| `NOUS_MODEL_SERVER_KEY` | empty | Optional bearer credential for the initial server only. The original address and name must match. |
+| `NOUS_ACTION_GATING_TIMEOUT_SECONDS` | `5` | Time limit for the action safety check. A timeout allows the action. |
 | `ANTHROPIC_AUTH_TOKEN` | — | OAT token (Max subscription, uses Bearer auth) |
 | `NOUS_COMMAND_USER` | (empty) | The user of the image that a command the agent runs (`bash`, a DAG completion check, a run guard) and the programs that check a video run as: `nous-shell`, or empty for the application's own user. Read at each start (`nous.utils.command_start`), from the environment only. The command gets that user's home, no other groups, and umask `002`, so what it writes in the workspace can be edited by the application and the Claude Code jobs; `HF_HOME` is not passed, `pip install` goes to the user's own site folder, and files another user keeps to itself (`0600`) cannot be read. A configured user must exist and have nonzero user and primary group IDs. Its shell commands and checks get no standard input from the application. Before the first use on an existing volume run `scripts/ops/share_workspace.sh` with the user as its third argument, while the application is stopped ([the workspace folder](project-structure.md#the-workspace-folder)); the job runner in the workspace must accept a start by `nous-shell`, which the image lets it start as `claude-runner`. Passed through `docker-compose.yml`; to go back, empty it and recreate the container. |
 | `CLAUDE_CONFIG_DIR` | `/tmp/nous-workspace/claude-jobs/.claude-home/.claude` (compose) | Not read by Nous: Claude Code's config dir for the `claude` CLI in the container. Settings, installed plugins, auto memory (`projects/<repo>/memory/`), credentials and `.claude.json` all live there, on the workspace volume, so they survive restarts and rebuilds; the image's own home dirs do not. `claude-jobs/runner.sh` exports the same path for its jobs and moves an old `$HOME/.claude.json` into it once. Its `settings.json` picks the plugins a run loads (`enabledPlugins`; `extraKnownMarketplaces` lets a missing one be fetched); a job sets `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` so a `-p` run waits for any install. Files a root-run `claude` creates there are handed back to `claude-runner` at the next job launch. |
@@ -35,7 +40,7 @@ DB connection vars are **unprefixed** (shared with docker-compose). All others u
 | `NOUS_AGENT_NAME` | `Nous` | Agent display name |
 | `NOUS_BUILD_COMMIT` | `""` | The commit the deployment runs, set by whoever deploys: a line in `.env` or the environment of `docker compose up` (the compose file passes it to the app; a deployment with its own compose file needs the same line). Shown on the About screen's Build line, cut to 12 characters. Either build value alone shows the line; with both unset it is not shown. A value that is not a hex commit hash of 7 to 40 characters is ignored. |
 | `NOUS_BUILD_TIME` | `""` | When the running build was made, set the same way as `NOUS_BUILD_COMMIT`: an ISO 8601 timestamp with a timezone, for example `2026-11-23T14:02:05Z`. Shown on the About screen's Build line, in UTC. Either build value alone shows the line; with both unset it is not shown. A value without a timezone, or one that is not a timestamp, is ignored. |
-| `NOUS_MODEL` | `claude-sonnet-4-6` | LLM model for chat |
+| `NOUS_MODEL` | `claude-sonnet-4-6` | Chat model. The example and Compose select `claude-sonnet-5-6`. |
 | `NOUS_MAX_TURNS` | `10` | Max tool loop iterations |
 | `NOUS_API_TIMEOUT_CONNECT` | `10` | Seconds the httpx API client waits to connect to the model's service (the SDK backend uses `NOUS_API_TIMEOUT_READ` for the connect too). |
 | `NOUS_API_TIMEOUT_READ` | `120` | Seconds a model call waits for more of the reply (read timeout). Also on the dashboard (Settings > Models, turns and tools > Model calls), and a change there applies after a restart. |
@@ -832,3 +837,32 @@ DB connection vars are **unprefixed** (shared with docker-compose). All others u
 | `NOUS_STRATEGY_CARDS_MAX_PER_TURN` | `1` | Reasoning Maps L1: max strategy cards per turn when `NOUS_STRATEGY_CARDS_RETRIEVAL_ENABLED=true`, on top of the how-to procedure slots. `0` = none; a negative value is rejected at startup. Default 1 follows the ReasoningBank finding that more retrieved items hurt. Also on the dashboard (Settings > What Nous recalls > What goes into the prompt). |
 
 The host values of the separate box (`BOX_*`, compose profile `box`) are not settings of the application: [sandbox.md](sandbox.md).
+
+## Model settings in the dashboard
+
+Open **Settings → Models** with owner access. Saving takes effect on the next request. The environment can supply one starting server and text model until the first saved revision. An environment key stays bound to its original name and address. The page stores replacement keys using the host credential file. Changing the address clears the saved key.
+
+| Setting | Default | Effect |
+|---|---|---|
+| Claude enabled | On with credentials | Uses the existing Anthropic sign-in. Chat, files, browser and tool loops still need Claude. |
+| Server name | Required | Stable short name at the start of a model ID such as `desk/tiny`. |
+| Server address | Required | API base including the version. Use HTTPS or the private network IP of a home server. Redirects are refused. |
+| Server key | Empty | Optional bearer key. The page can replace or remove it and never reads it back. |
+| Server enabled | On | Disabling a server disables its models. First replace any assignments. |
+| Runs at home and is free | Off | Counts usage as free only for a server at a private network address. |
+| Model name | Required | Exact ID from the server list or entered by hand. Slashes inside the ID are preserved. |
+| Model enabled | On | Disabling removes this model from available choices. |
+| Context | Unknown | Total context in tokens. The page warns about small windows. |
+| Largest answer | Unknown | Upper bound on generated tokens per request. |
+| Input price | Unknown | Dollars per million input tokens. |
+| Output price | Unknown | Dollars per million output tokens. Missing prices stay unknown. |
+| Default text model | Existing settings | Applies across text jobs. The default can also take over if a different server model fails. |
+| Group model | Inherit | Applies to text jobs in the group unless a job has its own choice. |
+| Job model | Inherit | Takes priority within the group. An explicit choice for a task or frame takes priority over the job. |
+| Group or job fallback | Inherit | Choose a second model or stop. The job choice takes precedence. Requests share one time and call allowance. |
+| Keep this job at home | Off | Both models must be on the private network. |
+| Time limit | Existing job limit | Seconds including fallback. Promise checks share the promise detection limit. A timed-out action safety check allows the action. |
+
+**List models** reads the saved server’s model list. **Save and test** sends invented text to measure response time, a required tool call and a structured answer. Tests may incur charges. Review the destination before assigning a job. Requests can contain chat, mail, profile and memory text.
+
+The address presets follow the provider guides for [OpenAI](https://platform.openai.com/docs/api-reference/models/list), [OpenRouter](https://openrouter.ai/docs/api/reference/overview), [Gemini](https://ai.google.dev/gemini-api/docs/openai), [Ollama](https://docs.ollama.com/api/openai-compatibility) and [vLLM](https://docs.vllm.ai/en/v0.7.3/serving/openai_compatible_server.html). Use the server’s private IP in place of `PRIVATE-IP` for the last two.

@@ -680,7 +680,7 @@ async def test_each_shape_has_exactly_the_fields_the_screen_reads(teams, folders
     body = await _get(teams, "/autonomy/sandbox")
     assert set(body) | {"message"} == fields("SandboxAnswer")
     for entry in body["entries"]:
-        assert set(entry) == fields("EntryRow", shared)
+        assert set(entry) | {"models_page"} == fields("EntryRow", shared)  # sent only for a row the Models page owns
     assert set(body["goals"][0]) == fields("SandboxGoal")
     assert set(body["status"]) == fields("SandboxStatus")
     assert words("Tone") == {"off", "ok", "warn", "error"}

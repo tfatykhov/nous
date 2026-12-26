@@ -1,0 +1,716 @@
+"""Synthetic servers. No external model traffic, even on failure."""
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import httpx
+import pytest
+from sqlalchemy import text
+from starlette.applications import Starlette
+
+from nous.api.anthropic_client import create_client
+from nous.api.model_routes import model_routes
+from nous.api.owner_guard import OwnerGuard
+from nous.api.preamble import CLAUDE_CODE_PREAMBLE
+from nous.config import Settings
+from nous.goals.cost import prices
+from nous.handlers import call_background_llm, call_background_llm_structured
+from nous.llm import openai_compat as compat
+from nous.llm.directory import Conflict, Directory
+from nous.llm.jobs import JOBS, Choice, Model, Profile, Server
+from nous.llm.router import Router
+from nous.observability.model_calls import PURPOSES, CallContext, model_call_context
+
+FIRST = "desk/tiny"
+SECOND = "spare/lab/other"
+SAMPLE = {
+    "model": FIRST,
+    "max_tokens": 100,
+    "system": [
+        {"type": "text", "text": CLAUDE_CODE_PREAMBLE},
+        {"type": "text", "text": "Sort words", "cache_control": {}},
+    ],
+    "messages": [{"role": "user", "content": "Blue"}],
+    "thinking": {"type": "adaptive"},
+    "output_config": {"effort": "high"},
+}
+CTX = CallContext(purpose="episode_summarizer")
+SCHEMA = {"type": "object", "properties": {"color": {"type": "string"}}, "required": ["color"]}
+USER_SECRET = "invented-owner"
+
+
+def settings(**kw):
+    return Settings(
+        _env_file=None,
+        ANTHROPIC_API_KEY="",
+        ANTHROPIC_AUTH_TOKEN="",
+        OPENAI_API_KEY="",
+        agent_id="test-model-" + uuid4().hex[:10],
+        owner_route_secret_sha256=hashlib.sha256(USER_SECRET.encode()).hexdigest(),
+        **kw,
+    )
+
+
+def profile():
+    return Profile(
+        default=FIRST,
+        servers=[
+            Server(name="desk", address="http://192.168.1.4:8000/v1", free=True),
+            Server(name="spare", address="http://10.4.0.3:8000/v1"),
+        ],
+        models=[Model(server="desk", name="tiny", output=64), Model(server="spare", name="lab/other")],
+    )
+
+
+def test_all_purposes_known():
+    assert set(JOBS) - {"goal_review"} | {"browser_task", "embedding", "rerank", "unlabelled"} == PURPOSES
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://api.example.org",
+        "http://169.254.169.254",
+        "http://127.0.0.1",
+        "https://user:secret@example.org",
+        "https://example.org/?key=x",
+        "http://localhost",
+        "https://[fe80::1]",
+    ],
+)
+def test_reject_address(url):
+    with pytest.raises(ValueError):
+        Server(name="bad", address=url)
+
+
+@pytest.mark.parametrize("block", ["image", "document", "tool_use", "tool_result"])
+def test_refuse_before_transport(block):
+    with pytest.raises(compat.ProviderError):
+        compat.translate({**SAMPLE, "messages": [{"role": "user", "content": [{"type": block}]}]}, "tiny", 64)
+    with pytest.raises(compat.ProviderError):
+        compat.translate({**SAMPLE, "tools": [{}, {}]}, "tiny", 64)
+
+
+def reply(body="done", stop="stop"):
+    return httpx.Response(
+        200,
+        json={
+            "choices": [{"finish_reason": stop, "message": {"content": body}}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 6},
+        },
+    )
+
+
+def test_schema_validation_and_cutoff():
+    data, tool = compat.translate({**SAMPLE, "tools": [{"name": "choose", "input_schema": SCHEMA}]}, "tiny", 64)
+    assert data["response_format"]["json_schema"]["schema"] == SCHEMA
+    with pytest.raises(compat.ProviderError):
+        compat.parse(reply("{}").json(), data, tool)
+    partial = compat.parse(reply('{"color":', "length").json(), data, tool)
+    assert partial.stop_reason == "max_tokens" and partial.content[0]["type"] == "text"
+    assert partial.usage == {"input_tokens": 11, "output_tokens": 6}
+    fmt = {"format": {"type": "json_schema", "schema": SCHEMA}}
+    data, tool = compat.translate({**SAMPLE, "output_config": fmt}, "tiny", 64)
+    assert compat.parse(reply('{"color":"red"}').json(), data, tool).content[0]["type"] == "text"
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    calls = []
+
+    async def respond(req):
+        calls.append(req)
+        if req.method == "GET":
+            return httpx.Response(
+                200, json={"data": [{"id": "tiny", "context_length": 8192, "pricing": {"prompt": "0.000001"}}]}
+            )
+        data = json.loads(req.content)
+        if "tools" in data:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {"message": {"tool_calls": [{"function": {"name": "choose", "arguments": '{"color":"blue"}'}}]}}
+                    ]
+                },
+            )
+        if data.get("response_format", {}).get("json_schema", {}).get("name") == "date_window":
+            return reply('{"has_date":false}')
+        return reply('{"color":"blue"}' if "response_format" in data else "blue")
+
+    def install(handler):
+        monkeypatch.setattr(
+            compat, "guarded_client", lambda *a, **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        )
+
+    install(respond)
+    return calls, install
+
+
+async def test_off_passes_payload_and_context_without_copy_or_extra_calls():
+    d = Directory(settings(), None)
+    d.claude = True
+    client = MagicMock(call=AsyncMock(), close=AsyncMock(), start=AsyncMock())
+    api = Router(d, client)
+    data = {**SAMPLE, "model": "claude-x"}
+    before = json.dumps(data)
+    await api.start()
+    result = await api.call(data, call_context=CTX)
+    assert result is client.call.return_value and json.dumps(data) == before
+    assert client.call.await_args.args[0] is data and client.call.await_args.kwargs["call_context"] is CTX
+    assert not d.events
+    await api.close()
+    client.close.assert_awaited_once()
+
+
+@pytest.mark.postgres_only
+async def test_write_only_owner_choices_and_live_reload(db, tmp_path, fake, caplog):
+    calls, _ = fake
+    path = tmp_path / "key"
+    path.write_bytes(base64.b64encode(os.urandom(32)))
+    s = settings(mcp_client_key_file=str(path))
+    d = Directory(s, db)
+    await d.load()
+    api = create_client(s)
+    await api.start()
+    app = Starlette(routes=model_routes(s, OwnerGuard(s)))
+    secret = "invented-bearer-value"
+    p = profile()
+    p.choices["action_gate"] = Choice(model=SECOND, timeout=12)
+    payload = {"revision": 0, "profile": p.model_dump(), "keys": {"desk": secret}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        url = "/settings/models"
+        assert (await c.put(url, json=payload)).status_code == 403
+        assert (await c.get(url)).status_code == 403
+        assert (await c.post(url + "/desk/discover")).status_code == 403
+        c.headers["X-Nous-Owner-Secret"] = USER_SECRET
+        res = await c.put(url, json=payload)
+        assert res.status_code == 200, res.text
+        assert res.json()["probes"][FIRST]["schema"] and res.json()["probes"][FIRST]["tools"]
+        assert secret not in res.text and secret not in (await c.get(url)).text
+        assert (await c.put(url, json=payload)).status_code == 409
+        offered = (await c.post(url + "/desk/discover")).json()["models"][0]
+        assert offered["input_price"] == 1 and offered["output_price"] is None and offered["context"] == 8192
+        assert all(("authorization" in req.headers) == (req.url.host == "192.168.1.4") for req in calls)
+        assert s.action_gating_timeout_seconds == 12
+        assert prices(s)[FIRST]["input"] == 0 and SECOND not in prices(s)
+        await api.call(SAMPLE, call_context=CTX)
+        data = json.loads(calls[-1].content)
+        assert data == {
+            "model": "tiny",
+            "messages": [{"role": "system", "content": "Sort words"}, {"role": "user", "content": "Blue"}],
+            "max_tokens": 64,
+        }
+        assert await call_background_llm_structured(
+            api, FIRST, "Choose", "Blue", "choose", "Pick", SCHEMA, purpose="fact_dedup"
+        ) == {"color": "blue"}
+        with model_call_context(purpose="action_gate"):
+            await api.call({**SAMPLE, "model": SECOND})
+        assert json.loads(calls[-1].content)["model"] == "lab/other"
+        assert "authorization" not in calls[-1].headers
+        async with db.session() as session:
+            stored = (
+                await session.execute(
+                    text("select credentials from nous_system.model_providers where agent_id=:a"), {"a": s.agent_id}
+                )
+            ).scalar()
+        assert secret not in str(stored) and secret not in caplog.text
+        reloaded = Directory(s, db)
+        await reloaded.load()
+        assert reloaded.key(p.servers[0]) == secret
+        p.servers[0].address = "http://10.0.0.3/v1"
+        await d.save(1, p, {})
+        assert not d.key(p.servers[0])
+    await api.close()
+
+
+@pytest.mark.postgres_only
+async def test_stop_and_fallback_counts_and_no_redirect(db, fake):
+    _, install = fake
+    seen = []
+
+    async def handler(req):
+        seen.append(req.url.host)
+        if req.url.host == "10.4.0.3":
+            return httpx.Response(307, headers={"Location": "https://elsewhere.example/"})
+        return reply()
+
+    install(handler)
+    d = Directory(settings(), db)
+    await d.load()
+    p = profile()
+    p.choices["episode_summarizer"] = Choice(model=SECOND, local_only=True)
+    await d.save(0, p, {}, test_new=False)
+    client = create_client(d.settings)
+    assert await call_background_llm(client, FIRST, "x", "y", purpose=CTX.purpose) == "done"
+    assert seen == ["10.4.0.3", "192.168.1.4"]
+    assert (await d.summary())["events"][0]["fallback"] == FIRST
+    p = p.model_copy(deep=True)
+    p.choices["episode_summarizer"].fallback = "stop"
+    p.choices["action_gate"] = Choice(model=SECOND, timeout=0.1, fallback="stop")
+    await d.save(1, p, {}, test_new=False)
+    with pytest.raises(compat.ProviderError):
+        await client.call({**SAMPLE, "model": SECOND}, call_context=CTX)
+    assert len(seen) == 3
+
+    async def slow(req):
+        await asyncio.sleep(5)
+
+    install(slow)
+    with pytest.raises(TimeoutError):
+        await client.call({**SAMPLE, "model": SECOND}, call_context=CallContext(purpose="action_gate"))
+    assert any(j["counts"].get("timeouts") == 1 for j in (await d.summary())["jobs"])
+    p = p.model_copy(deep=True)
+    p.servers[1].enabled = False
+    with pytest.raises(Conflict):
+        await d.save(2, p, {})
+    await client.close()
+
+
+@pytest.fixture
+async def fresh_database():
+    from pathlib import Path
+
+    import asyncpg
+
+    name = "nous_fresh_" + uuid4().hex[:12]
+    defaults = settings()
+    server = await asyncpg.connect(
+        user=defaults.db_user,
+        password=defaults.db_password,
+        host=defaults.db_host,
+        port=defaults.db_port,
+        database=defaults.db_name,
+    )
+    try:
+        await server.execute(f'CREATE DATABASE "{name}"')
+    except asyncpg.InsufficientPrivilegeError:
+        await server.close()
+        pytest.skip("the application role may not create a database")
+    try:
+        conn = await asyncpg.connect(
+            user=defaults.db_user,
+            password=defaults.db_password,
+            host=defaults.db_host,
+            port=defaults.db_port,
+            database=name,
+        )
+        try:
+            for script in ("init.sql", "seed.sql"):
+                await conn.execute((Path(__file__).parents[1] / "sql" / script).read_text())
+        finally:
+            await conn.close()
+        yield name
+    finally:
+        await server.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+        await server.close()
+
+
+@pytest.mark.postgres_only
+async def test_boot_without_paid_keys(fresh_database, monkeypatch, tmp_path, fake):
+    from pathlib import Path
+
+    from nous import main
+
+    monkeypatch.setenv("DB_NAME", fresh_database)
+    monkeypatch.setenv("NOUS_MODEL_SERVER_URL", "http://192.168.1.4:8000/v1")
+    monkeypatch.delenv("NOUS_MODEL_SERVER_NAME", raising=False)
+    monkeypatch.setenv("NOUS_MODEL_SERVER_MODEL", "tiny")
+    monkeypatch.setenv("NOUS_MODEL_SERVER_KEY", "")
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "BRAVE_SEARCH_API_KEY"):
+        monkeypatch.setenv(key, "")
+    s = Settings(_env_file=Path(__file__).parents[1] / ".env.example", workspace_dir=str(tmp_path))
+    assert s.db_name == fresh_database
+    send = httpx.AsyncClient.send
+    external = []
+
+    async def isolated(self, req, *args, **kwargs):
+        if req.url.host != "192.168.1.4" or not isinstance(self._transport, httpx.MockTransport):
+            external.append(req.url.host)
+            raise AssertionError("unexpected external request")
+        return await send(self, req, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", isolated)
+    components = await main.create_components(s)
+    try:
+        assert components["embedding_provider"] is None
+        api = components["api_client"]
+        assert isinstance(api, Router) and not api.started
+        assert s.model == "home/tiny"
+        assert (await api.directory.summary())["textOnly"]
+        assert (
+            await call_background_llm(api, s.background_model, "Sort", "Blue", purpose="episode_summarizer") == "blue"
+        )
+        monkeypatch.setenv("NOUS_MODEL_SERVER_MODEL", "different")
+        loaded = Directory(s, api.directory.db)
+        await loaded.load()
+        assert (await loaded.summary())["ignored"] and loaded.selected("chat") == "home/tiny"
+    finally:
+        await main.shutdown_components(components)
+    assert not external
+
+
+@pytest.mark.postgres_only
+async def test_record_attempts_against_real_model_and_never_save_server_errors(db, fake, caplog):
+    from test_model_call_recorder import _attempts, _recorder, _rows
+
+    _, install = fake
+    secret = "an-invented-test-value"
+
+    async def attempt(req):
+        if req.url.host == "10.4.0.3":
+            assert req.headers["authorization"] == "Bearer " + secret
+            return httpx.Response(401, json={"error": secret})
+        assert "authorization" not in req.headers
+        return reply()
+
+    install(attempt)
+    d = Directory(settings(), db)
+    await d.load()
+    p = profile()
+    d.seed.name = "spare"
+    d.seed.url = p.servers[1].address
+    from pydantic import SecretStr
+
+    d.seed.key = SecretStr(secret)
+    d.publish(1, p, {"spare": ["environment"]}, {})
+    writer, recorder = _recorder(db, d.agent)
+    client = create_client(d.settings, recorder)
+    await client.call({**SAMPLE, "model": SECOND}, call_context=CTX)
+    await client.close()
+    await writer.drain(5)
+    rows = await _rows(db, d.agent)
+    assert len(rows) == 2
+    assert {r["purpose"] for r in rows} == {CTX.purpose}
+    assert len({r["group_id"] for r in rows}) == 1 and rows[0]["group_id"]
+    failed, real = sorted(rows, key=lambda r: r["is_fallback"])
+    assert (failed["model"], failed["status"]) == (SECOND, "error")
+    assert (real["model"], real["status"], real["output_tokens"]) == (FIRST, "ok", 6)
+    attempts = await _attempts(db, failed["id"])
+    assert len(attempts) == 1 and attempts[0]["http_status"] == 401
+    assert secret not in str((rows, attempts, await d.summary(), caplog.text))
+
+
+@pytest.mark.postgres_only
+async def test_local_only_and_slower_than_check_limit(db, fake):
+    calls, _ = fake
+    d = Directory(settings(), db)
+    await d.load()
+    p = profile()
+    p.servers[1].address = "https://api.example.com/v1"
+    p.choices["action_gate"] = Choice(model=FIRST, local_only=True, timeout=5)
+    p.default = SECOND
+    assert d.fallback("action_gate", FIRST, p) is None
+    p.choices["action_gate"].fallback = SECOND
+    with pytest.raises(Conflict):
+        await d.save(0, p, {})
+    p.choices["action_gate"].local_only = False
+    with pytest.raises(Conflict):
+        await d.validate(p, {FIRST: {"seconds": 4}, SECOND: {"seconds": 2}})
+    assert not calls
+    p.choices["action_gate"] = Choice(model=FIRST, local_only=True)
+    await d.save(0, p, {}, test_new=False)
+    with pytest.raises(compat.ProviderError):
+        await create_client(d.settings).call(
+            {**SAMPLE, "model": SECOND}, call_context=CallContext(purpose="action_gate")
+        )
+    assert not calls
+
+
+async def test_provider_cannot_echo_a_key_into_answers_or_error_text(fake):
+    _, install = fake
+    key = "invented-credential"
+    install(lambda req: reply(key))
+    with pytest.raises(compat.ProviderError) as failure:
+        await compat.request("https://example.com/v1", key, "/models")
+    assert key not in str(failure.value)
+
+
+async def test_unsupported_payload_cannot_reach_fallback_or_browser(fake):
+    from nous.browser.loop import _auth_headers
+
+    calls, _ = fake
+    config = settings()
+    d = Directory(config, None)
+    d.claude = True
+    config._model_providers = d
+    p = profile()
+    p.claude = False
+    p.choices["episode_summarizer"] = Choice(model=FIRST, fallback=SECOND)
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+    with pytest.raises(compat.Unsupported):
+        await create_client(config).call({**SAMPLE, "tools": [{}, {}]}, call_context=CTX)
+    assert not calls
+    assert d.note.call_args.args[2] is None
+    with pytest.raises(ValueError, match="enabled Claude"):
+        _auth_headers(config)
+
+
+@pytest.mark.parametrize("budget", [1, 2])
+async def test_schema_failure_uses_one_shared_request_budget(fake, budget):
+    _, install = fake
+    sent = []
+
+    async def handler(req):
+        sent.append(req.url.host)
+        return reply('{"color":"blue"}' if req.url.host == "10.4.0.3" else "{}")
+
+    install(handler)
+    d = Directory(settings(), None)
+    p = profile()
+    p.choices["outside_judge"] = Choice(model=FIRST, fallback=SECOND)
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+    usage = {}
+    answer = await call_background_llm_structured(
+        Router(d, None),
+        FIRST,
+        "pick",
+        "blue",
+        "select",
+        "pick one",
+        SCHEMA,
+        purpose="outside_judge",
+        usage_out=usage,
+        max_requests=budget,
+    )
+    assert sent == ["192.168.1.4", "10.4.0.3"][:budget]
+    assert usage["requests"] == budget
+    assert answer == ({"color": "blue"} if budget == 2 else None)
+    assert d.note.call_args.args[2] == (SECOND if budget == 2 else None)
+
+
+@pytest.mark.parametrize("can", [True, False])
+def test_the_router_defers_tools_as_its_claude_client_does(can):
+    assert Router(Directory(settings(), None), MagicMock(supports_deferred_tools=can)).supports_deferred_tools is can
+    assert Router(Directory(settings(), None), object()).supports_deferred_tools is False
+
+
+@pytest.mark.parametrize("budget", [1, 2])
+async def test_a_wrapped_client_shares_the_budget_and_sees_the_reply(fake, budget):
+    from nous.judge.brief_judge import _LastReply
+
+    _, install = fake
+    sent = []
+
+    async def handler(req):
+        sent.append(req.url.host)
+        return reply('{"color":"blue"}' if req.url.host == "10.4.0.3" else "{}")
+
+    install(handler)
+    d = Directory(settings(), None)
+    p = profile()
+    p.choices["brief_judge"] = Choice(model=FIRST, fallback=SECOND)
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+    kept, usage = _LastReply(Router(d, None)), {}
+    answer = await call_background_llm_structured(
+        kept,
+        "claude-old",
+        "pick",
+        "blue",
+        "select",
+        "pick one",
+        SCHEMA,
+        purpose="brief_judge",
+        usage_out=usage,
+        max_requests=budget,
+    )
+    assert sent == ["192.168.1.4", "10.4.0.3"][:budget]
+    assert usage["requests"] == budget
+    assert answer == ({"color": "blue"} if budget == 2 else None)
+    assert (kept.reply is not None) is (budget == 2)
+
+
+async def test_the_outside_judge_records_the_model_that_answered(fake, monkeypatch):
+    from nous.judge import model_judge
+
+    _, install = fake
+
+    async def handler(req):
+        return httpx.Response(500) if req.url.host == "192.168.1.4" else reply("{}")
+
+    install(handler)
+    d = Directory(settings(), None)
+    p = profile()
+    p.choices["outside_judge"] = Choice(model=FIRST, fallback=SECOND)
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+    monkeypatch.setattr(model_judge, "render_record", lambda record: "record")
+    out = await model_judge.BackgroundModelJudge(Router(d, None), "claude-old").grade(
+        MagicMock(subject_id="1"), timeout=5
+    )
+    assert out.model == SECOND
+
+
+async def test_a_home_job_stays_home_when_the_fallback_moves_during_the_first_call(fake):
+    _, install = fake
+    sent = []
+    d = Directory(settings(), None)
+    p = profile()
+    p.choices["episode_summarizer"] = Choice(model=FIRST, fallback=SECOND, local_only=True)
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+
+    async def handler(req):
+        sent.append(req.url.host)
+        moved = p.model_copy(deep=True)
+        moved.servers[1].address = "https://models.example.com/v1"
+        d.publish(2, moved, {}, {})
+        return httpx.Response(500)
+
+    install(handler)
+    with pytest.raises(compat.ProviderError, match="home network"):
+        await Router(d, None).call(SAMPLE, call_context=CTX)
+    with pytest.raises(compat.ProviderError, match="home network"):
+        await compat.OpenAICompatible(d).call({**SAMPLE, "model": SECOND}, call_context=CTX)
+    assert sent == ["192.168.1.4"]
+
+
+def test_only_strict_when_every_object_is_closed_and_required():
+    import copy
+
+    nested = {**SCHEMA, "additionalProperties": False}
+    schema = {
+        "type": "object",
+        "properties": {"items": {"type": "array", "items": nested}},
+        "additionalProperties": False,
+        "required": ["items"],
+    }
+
+    def form(s):
+        data, _ = compat.translate({**SAMPLE, "tools": [{"name": "select", "input_schema": s}]}, "a", 1)
+        return data["response_format"]["json_schema"]
+
+    assert form(schema)["strict"]
+    for key in ("required", "additionalProperties"):
+        changed = copy.deepcopy(schema)
+        del changed["properties"]["items"]["items"][key]
+        assert "strict" not in form(changed)
+    assert "strict" not in form(SCHEMA)
+
+
+@pytest.mark.parametrize("specific", [True, False])
+async def test_exact_max_tokens_refusal_only(fake, specific):
+    _, install = fake
+    requests = []
+
+    async def handler(req):
+        body = json.loads(req.content)
+        requests.append(body)
+        if len(requests) == 1:
+            message = (
+                "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."
+                if specific
+                else "Invalid schema"
+            )
+            return httpx.Response(400, json={"error": {"message": message}})
+        return reply()
+
+    install(handler)
+    data = {"max_tokens": 20}
+    if specific:
+        await compat.complete("https://example.org/v1", "", data)
+        assert requests == [data, {"max_completion_tokens": 20}]
+    else:
+        with pytest.raises(compat.ProviderError):
+            await compat.complete("https://example.org/v1", "", data)
+        assert requests == [data]
+
+
+def test_omitted_usage_is_not_a_zero_bill():
+    from nous.goals.cost import Line, dollars
+
+    result = reply().json()
+    del result["usage"]
+    assert compat.parse(result, {}, None).usage is None
+    line = Line("other", FIRST, 1, 0, 0, 0, 0, missing_usage=True)
+    assert dollars(line, dict(input=1, output=1, cache_write=0, cache_read=0)) is None
+    assert dollars(line, dict(input=0, output=0, cache_write=0, cache_read=0)) == 0
+
+
+@pytest.mark.postgres_only
+async def test_incompatible_saved_row_is_never_reseeded_or_overwritten(db, monkeypatch):
+    config = settings()
+    monkeypatch.setenv("NOUS_MODEL_SERVER_URL", "https://example.org/v1")
+    async with db.session() as s:
+        await s.execute(
+            text("""INSERT INTO nous_system.model_providers VALUES
+                (:agent,1,'{"retired": true}','{}','{}')"""),
+            dict(agent=config.agent_id),
+        )
+        await s.commit()
+    original = config.model
+    d = Directory(config, db)
+    await d.load()
+    assert (await d.summary())["invalid"] and config.model == original
+    with pytest.raises(Conflict):
+        await d.save(0, profile(), {}, test_new=False)
+    async with db.session() as s:
+        assert (
+            await s.execute(
+                text("SELECT profile FROM nous_system.model_providers WHERE agent_id=:agent"),
+                dict(agent=config.agent_id),
+            )
+        ).scalar() == {"retired": True}
+
+
+@pytest.mark.postgres_only
+async def test_private_audit_and_failure_expiry(db, tmp_path):
+    from nous.observability.work_view_retention import sweep_model_routes
+
+    path = tmp_path / "host"
+    path.write_bytes(base64.b64encode(os.urandom(32)))
+    d = Directory(settings(mcp_client_key_file=str(path)), db)
+    p = profile()
+    p.choices["action_gate"] = Choice(model=SECOND)
+    secret = "invented-replacement"
+    await d.save(0, p, {"spare": secret}, actor="proxy", test_new=False)
+    async with db.session() as s:
+        row = (
+            await s.execute(
+                text("SELECT actor,key,old_value,new_value FROM nous_system.autonomy_settings_log WHERE agent_id=:a"),
+                dict(a=d.agent),
+            )
+        ).one()
+        assert row.actor == "proxy" and row.key == "models" and "Action safety check" in row.new_value
+        assert secret not in str(row) and p.servers[0].address not in str(row)
+        await s.execute(
+            text("""INSERT INTO nous_system.model_route_events(agent_id,at,purpose,model,reason)
+             VALUES(:a,now()-interval '9 days','critic','desk/tiny','Failed'),
+                   (:a,now(),'critic','desk/tiny','Failed')"""),
+            dict(a=d.agent),
+        )
+        await s.commit()
+    assert await sweep_model_routes(db, d.agent, 7) == 1
+    assert len((await d.summary())["events"]) == 1
+
+
+@pytest.mark.postgres_only
+async def test_switch_off_claude_pauses_tools_and_rejects_invalid_addresses(db):
+    s = settings()
+    d = Directory(s, db)
+    await d.load()
+    d.claude = True
+    d.stored = AsyncMock(return_value=[("Schedule", s.model)])
+    p = profile()
+    p.claude = False
+    p.choices["chat"] = Choice(model=s.model)
+    await d.save(0, p, {}, test_new=False)
+    result = await d.summary()
+    assert not result["missing"]
+    assert not any(row["available"] for row in result["jobs"] if row["needsClaude"])
+    app = Starlette(routes=model_routes(s, OwnerGuard(s)))
+    invalid = p.model_dump()
+    invalid["servers"][0]["address"] = "http://localhost/v1"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.put(
+            "/settings/models", headers={"X-Nous-Owner-Secret": USER_SECRET}, json={"profile": invalid, "revision": 1}
+        )
+    assert r.status_code == 400 and "private IP" in r.json()["error"]

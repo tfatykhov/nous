@@ -165,7 +165,7 @@ class DynamicCheck(BaseCheck):
         timeout: int = 30,
         urgent: bool = False,
         runner: AgentRunner | None = None,
-        model_override: str | None = None,
+        model_override: str | Callable[[], str | None] | None = None,
         on_complete_prompt: str | None = None,
         on_complete_tools: list[str] | None = None,
         active_runs: dict[str, set[DynamicCheck]] | None = None,
@@ -517,7 +517,7 @@ class DynamicCheck(BaseCheck):
             skip_episode=True,
             is_subtask=True,
             tool_filter=self._tools if self._tools else None,
-            model_override=self._model_override,
+            model_override=self._model_override() if callable(self._model_override) else self._model_override,
             is_background=True,
             context=ExecutionContext(
                 kind="heartbeat_check",
@@ -608,7 +608,7 @@ class DynamicCheckLoader:
         runner: AgentRunner | None = None,
         agent_id: str = "nous",
         max_checks: int = 10,
-        model_override: str | None = None,
+        model_override: str | Callable[[], str | None] | None = None,
         default_timeout: int = 30,
         guards: check_guard.CheckGuardContext | None = None,
     ) -> None:

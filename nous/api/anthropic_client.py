@@ -1425,4 +1425,9 @@ def create_client(settings: Settings, recorder: ModelCallRecorder | None = None)
         raise ValueError(f"Unknown api_backend: {backend!r} (expected 'sdk' or 'httpx')")
     if recorder is not None:
         client.set_recorder(recorder)
+    directory = getattr(settings, "_model_providers", None)
+    if directory is not None:
+        from nous.llm.router import Router
+
+        return Router(directory, client, recorder)
     return client

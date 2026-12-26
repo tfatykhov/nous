@@ -11,6 +11,8 @@ import json
 import logging
 import re
 import uuid
+from functools import partial
+from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
 
 import jsonschema
@@ -19,6 +21,7 @@ from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.api.strict_schema import report_format
 from nous.config import Settings
 from nous.events import Event, EventBus
+from nous.llm.router import job_model, routed
 from nous.observability.model_calls import CallContext, context_kwargs
 
 logger = logging.getLogger(__name__)
@@ -55,7 +58,7 @@ async def call_background_llm(
     Returns the text content from the response, or None on failure.
     """
     payload: dict[str, Any] = {
-        "model": model,
+        "model": job_model(client, purpose, model),
         "max_tokens": max_tokens,
         "system": [
             {
@@ -272,8 +275,27 @@ async def call_with_tool_choice(
     strict tool is asked once more, for the same input as JSON (``_asking_for_json``), where
     ``max_requests`` leaves room: no call sends more than two requests.
     """
-    model = payload["model"]
     forced = CallContext(purpose=purpose, group_id=uuid.uuid4())
+    router = routed(client)
+    if router and router.routes(purpose):
+        counts = usage_out if usage_out is not None else {}
+        before = counts.get("requests", 0)
+        bound = min(2, max_requests) if max_requests is not None else 2
+
+        def remaining():
+            return bound - (counts.get("requests", 0) - before)
+
+        async def structured(provider, request, context):
+            if client is not router:  # the wrapper sees each reply of the server that was chosen
+                provider = SimpleNamespace(call=partial(client.call, via=provider), supports_call_context=True)
+            return await _request_tool(provider, request, context, counts, remaining())
+
+        return await router.route(payload, forced, structured=structured, has_room=lambda n: remaining() >= n)
+    return await _request_tool(client, payload, forced, usage_out, max_requests)
+
+
+async def _request_tool(client, payload, forced, usage_out, max_requests):
+    model = payload["model"]
     sent = 0
     if model not in _REJECTS_FORCED_TOOL_CHOICE:
         if max_requests is not None and sent >= max_requests:
@@ -347,7 +369,7 @@ async def call_background_llm_structured(
     shape = report_format(output_schema)
     takes = {"input_schema": output_schema} if shape is None else {"strict": True, "input_schema": shape["schema"]}
     payload: dict[str, Any] = {
-        "model": model,
+        "model": job_model(client, purpose, model),
         "max_tokens": max_tokens,
         "system": [
             {

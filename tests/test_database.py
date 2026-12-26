@@ -111,6 +111,8 @@ async def test_all_tables_exist(db):
         ("nous_system", "entity_profile"),
         # F120 tool loading, watch only: what a watched model call would have left out (migration 124)
         ("nous_system", "tool_loading_watch"),
+        ("nous_system", "model_providers"),
+        ("nous_system", "model_route_events"),
         # Task scores, in a schema of their own (migration 087)
         ("scoring", "task_scores"),
         # The scoring command's heartbeat, one row per agent (migration 088)

@@ -39,6 +39,8 @@ KNOWN_WRITES = {
     ("DELETE", "/facts/{}"),
     ("PUT", "/censors/{}"),
     ("POST", "/dashboard/memory-write-health/acknowledge"),
+    ("PUT", "/settings/models"),
+    ("POST", "/settings/models/{}/discover"),
     ("PUT", "/integrations/services/{}"),
     ("DELETE", "/integrations/services/{}"),
     ("PUT", "/integrations/services/{}/key"),

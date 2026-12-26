@@ -18,6 +18,7 @@ _SECRETS = {
     "ANTHROPIC_AUTH_TOKEN": "anthropic-token",
     "CLAUDE_CODE_OAUTH_TOKEN": "oauth-token",
     "OPENAI_API_KEY": "openai-key",
+    "NOUS_MODEL_SERVER_KEY": "model-key",
     "NOUS_TELEGRAM_BOT_TOKEN": "bot-token",
     "GOOGLE_SERVICE_ACCOUNT_JSON": '{"private_key": "x"}',
     "NOUS_OWNER_ROUTE_SECRET": "owner-secret",

@@ -708,6 +708,11 @@ def test_create_components_starts_each_loop_behind_its_own_switch_with_its_own_c
             ["settings", "database"],
             ["await _work_view_retention_needed(settings, database)"],
         ),
+        (  # the first save on the Models page starts it where no log was on at boot
+            "_work_view_retention_loop",
+            ["settings", "database"],
+            ["not (await _work_view_retention_needed(settings, database))", "settings.model_call_retention_days > 0"],
+        ),
     ], f"create_components starts its loops differently: {started}"
 
 

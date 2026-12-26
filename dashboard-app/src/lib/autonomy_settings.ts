@@ -99,6 +99,7 @@ export interface ToolsAnswer {
 export type EntryKind = 'switch' | 'list' | 'choice' | 'sets' | 'roles' | 'types';
 /** A setting of another kind than a number, in the server's words. */
 export interface EntryRow {
+  models_page?: boolean;
   key: string;
   label: string;
   description: string;

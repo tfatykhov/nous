@@ -27,7 +27,7 @@ from sqlalchemy import Text, cast, exists, or_, select
 from nous import cancel_provenance, worker_options
 from nous.a2ui.intention_keys import ACTIVE_KEY, INTENTION_DEDUP_PREFIX, KIND_PROPOSAL, KIND_QUESTION, parse_key
 from nous.api import tool_policy
-from nous.api.execution_context import ExecutionContext
+from nous.api.execution_context import ExecutionContext, TurnModel
 from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, tool_class
 from nous.autonomy import tool_guard
 from nous.brain import continuation, intention_calibration, permission_resume
@@ -1768,7 +1768,10 @@ class ContinuationRunner:
         settings = self._settings
         # The tool loop adds each model call's usage here as it returns, so a turn that raises, times out or is
         # cancelled half-way still says what it spent (2e-4 review m3).
-        model = settings.model if context.coordinator else (settings.background_model or settings.model)
+        from nous.llm.jobs import override
+
+        turn_model = TurnModel()
+        model = settings.model if context.coordinator else settings.background_model
         spent = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
         try:
             text, _turn_context, _used = await self._runner.run_turn(
@@ -1780,7 +1783,8 @@ class ContinuationRunner:
                 is_background=True,
                 max_tool_calls=settings.subtask_tool_call_limit,
                 # A team's decisions run on the main model.
-                model_override=model,
+                model_override=override(settings, "continuation", model),
+                turn_model_out=turn_model,
                 extra_tools=extra_tools,
                 force_tool_on_penultimate=None,  # 5.5-generation models reject a forced tool_choice (spec 4.4)
                 context=context,
@@ -1791,7 +1795,7 @@ class ContinuationRunner:
             state.tokens_in += spent["input_tokens"]
             state.tokens_out += spent["output_tokens"]
         if state.resolution is not None:
-            state.resolution = dataclasses.replace(state.resolution, model=model)
+            state.resolution = dataclasses.replace(state.resolution, model=turn_model.name)
         return text or ""
 
     def _reports_mode(self) -> str | None:

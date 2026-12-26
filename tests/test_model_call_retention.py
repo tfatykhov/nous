@@ -387,9 +387,13 @@ def _boot(monkeypatch, scenario_checks, seed_rows: Any = None, **flags: Any) -> 
 
 def _hooks(components: dict) -> dict[str, Any]:
     """The recorder each model-call hook holds."""
+    main_client = components["api_client"]
+    heartbeat_client = components["heartbeat_runner"]._api_client
+    for router in (main_client, heartbeat_client):
+        assert router.compat.recorder is router.claude._recorder
     return {
-        "api_client": components["api_client"]._recorder,
-        "heartbeat_client": components["heartbeat_runner"]._api_client._recorder,
+        "api_client": main_client.claude._recorder,
+        "heartbeat_client": heartbeat_client.claude._recorder,
         "embedder": components["embedding_provider"]._recorder,
         "browser_loop": browser_loop._recorder,
         "reranker": reranker._recorder,
@@ -488,7 +492,8 @@ def test_wiring_on_sets_recorder_on_both_clients(monkeypatch, tool_log):
     assert seen["task"].done()
     # Shutdown clears the hooks before the writer drains, so no recorder outlives its writer.
     assert seen["module_hooks_after_shutdown"] == (None, None)
-    assert (seen["api_client"]._recorder, seen["embedder"]._recorder) == (None, None)
+    assert seen["api_client"].compat.recorder is None
+    assert (seen["api_client"].claude._recorder, seen["embedder"]._recorder) == (None, None)
 
 
 def test_shutdown_clears_the_recorders_before_the_writer_drains():
