@@ -123,6 +123,7 @@ class TurnModel:
 
     name: str | None = None
     backup: str | None = None
+    effort: str | None = None  # Empty keeps the original per-call behavior, None is not yet pinned.
     visible: bool = False
 
 

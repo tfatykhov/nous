@@ -166,12 +166,32 @@
     opened[key] = !opened[key];
   }
 
+  const levels: Record<string,string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+  function effortNote(target: string, choice: string, job?: Job, backup = false) {
+    const subject = backup ? 'Backup' : 'This model';
+    if (target === 'auto') return 'Effort depends on the model chosen for this job.';
+    const options = saved?.efforts?.[target];
+    const server = target.split('/')[0];
+    if (!options || draft.servers.find(s => s.name === server)?.address !== saved?.profile.servers.find(s => s.name === server)?.address)
+      return 'Save this model to see its effort.';
+    const key = choice || job?.effortSource || 'simple';
+    const sent = options[key];
+    const describe = (value: string | null) => value === 'none' ? 'Reasoning off' : levels[value ?? ''] || 'Model’s own default';
+    if (job?.needsTools && options.tools && options.tools[key] !== sent)
+      return 'With tools, ' + describe(options.tools[key]) + '. Without tools, ' + describe(sent) + '.';
+    if (!sent) return choice ? subject + ' decides itself.' : backup ? 'Backup uses its own default.' : 'Model’s own default.';
+    if (sent === 'none') return backup ? 'Backup reasoning off.' : 'Reasoning off.';
+    return (backup ? 'Backup uses ' : 'Uses ') + levels[sent] + '.';
+  }
+
   function normalize(data: Answer) {
     const profile = $state.snapshot(data.profile);
     profile.chatgpt ??= true;
+    profile.effort ??= '';
     for (const job of data.jobs) {
       profile.choices[job.group] ??= empty();
       profile.choices[job.id] ??= empty();
+      profile.choices[job.id].effort ??= '';
     }
     if (data.search) profile.choices.embedding ??= empty();
     return profile;
@@ -350,10 +370,16 @@
   {/if}
 {/snippet}
 
+{#snippet effortOptions(first: string)}
+  <option value="">{first}</option>
+  {#each Object.entries(levels) as [value, label]}<option {value}>{label}</option>{/each}
+{/snippet}
+
 {#snippet editor(route: ReturnType<typeof preview>)}
   {@const job = route.job}
   {@const c = draft.choices[job.id]}
   {@const current = route.model}
+  {@const effort = c.effort || draft.effort || ''}
   {@const limit = c.timeout || job.limit}
   {@const speed = saved?.probes[current]?.seconds}
   {@const model = draft.models.find(m => id(m) === current)}
@@ -402,12 +428,24 @@
       {/if}
     </div>
     <div class="fields">
-      <label>
-        Model
-        <select id={'job-' + job.id} aria-label={'Model for ' + job.label} bind:value={c.model}>
-          {@render options(c.model, sourceName(route.source) + ': ' + title(route.usual), job)}
-        </select>
-      </label>
+      <div class="pair">
+        <label>Model
+          <select id={'job-' + job.id} aria-label={'Model for ' + job.label} bind:value={c.model}>
+            {@render options(c.model, sourceName(route.source) + ': ' + title(route.usual), job)}
+          </select>
+        </label>
+        <label>Effort
+          <select aria-label={'Effort for ' + job.label} bind:value={c.effort}>
+            {@render effortOptions('Same as default')}
+          </select>
+        </label>
+      </div>
+      <div class="effort" aria-live="polite">
+        {effortNote(current, effort, job)}
+        {#if route.second && route.second !== 'stop'}
+          <span>{effortNote(route.second, effort, job, true)}</span>
+        {/if}
+      </div>
       <label>If this fails
         <select aria-label={'If this fails for ' + job.label} bind:value={c.fallback}>
           {@render options(c.fallback, route.backup ? 'Use ' + title(route.backup) : 'No backup available', job, current)}
@@ -624,23 +662,36 @@
         <p>Choose a model for one job, a group or all jobs that can use it. A task or frame can have its own choice.</p>
         <details>
           <summary>How model settings apply</summary>
-          <p>Claude supports thinking controls and prompt cache settings. Known OpenAI and Gemini models use the closest supported effort at or below your choice. Only Claude takes a manual thinking budget. Some models always think.</p>
-          <p>Home servers and unrecognized models keep their reasoning defaults. If a model refuses effort, Nous tries once without it and remembers until restart.</p>
+          <p>Higher effort can take longer and cost more. Each model uses the closest level it supports at or below your choice. Home servers and unknown models decide for themselves.</p>
+          <p>Choosing a level can turn on reasoning for OpenAI, ChatGPT and Gemini even when thinking is off on the server. If one refuses effort, Nous tries once without it and remembers until restart. Only Claude takes a manual thinking budget.</p>
           <p>ChatGPT plan accepts text and local tools only. Nous checks the answer limit locally as the reply arrives because the plan rejects a server limit. Other servers need attachment support for images and documents.</p>
           <p>Tool loading, tool result limits, token budgets and job time limits apply across providers. Web searches use your search service and can leave home even when the model stays at home.</p>
           <p>Nous shortens long conversations using the context size and compaction threshold. It skips ordinary status lines on calls that request thinking.</p>
         </details>
-        <label>Default model
-          <select bind:value={draft.default}>
-            {@render options(draft.default, 'Standard: ' + (saved.standard ?? 'Use existing settings'))}
-          </select>
-        </label>
+        <div class="fields">
+          <label>Default model
+            <select bind:value={draft.default}>
+              {@render options(draft.default, 'Standard: ' + (saved.standard ?? 'Use existing settings'))}
+            </select>
+          </label>
+          <label>Default effort
+            <select bind:value={draft.effort}>
+              {@render effortOptions('Use each job’s usual setting')}
+            </select>
+          </label>
+        </div>
+        {#if draft.effort}
+          <p>{title(draft.default || saved.standard)} · {effortNote(draft.default || saved.standard, draft.effort)}</p>
+        {:else if saved.hostEffort}
+          <p>Conversations normally use {levels[saved.hostEffort]}. Some jobs leave effort to the model.</p>
+        {/if}
+        <p>Changing effort makes Claude and OpenAI reread the start of a conversation once, on the next turn.</p>
         {@render consent('default')}
         {#each groups as group}
           {@const members = routes.filter(r => r.job.group === group)}
           {@const jobs = members.map(r => r.job)}
           {@const c = draft.choices[group]}
-          {@const own = jobs.filter(j => draft.choices[j.id].model || draft.choices[j.id].fallback)}
+          {@const own = jobs.filter(j => draft.choices[j.id].model || draft.choices[j.id].fallback || draft.choices[j.id].effort)}
           {@const skipped = members.filter(r => r.skipped.some(s => s.key === group))}
           <div class="group">
             <h3>{group}</h3>
@@ -687,6 +738,15 @@
       <section>
         <h2>Other services</h2>
         <p>Search reranking runs locally. Browser tasks use {saved.browser} through Claude{!saved.claude || !saved.profile.claude ? ' (unavailable)' : ''}. The optional second judge uses {saved.judge}.</p>
+        <label>Browser task effort
+          <select value={draft.choices.browser_task?.effort || ''} onchange={e => {
+            const effort = e.currentTarget.value;
+            if (effort) draft.choices.browser_task = { ...empty(), effort };
+            else delete draft.choices.browser_task;
+          }}>
+            {@render effortOptions('Same as default · ' + (levels[draft.effort || 'medium']))}
+          </select>
+        </label>
       </section>
     </fieldset>
     <section>
@@ -735,6 +795,10 @@
   .group {padding-bottom:0; margin-top:.4rem;}
   .fields, .job {display:grid; gap:.75rem; grid-template-columns:repeat(2,minmax(0,1fr)); margin-block:.75rem;}
   .job {gap:1.5rem;}
+  .pair {display:grid; grid-template-columns:minmax(0,1fr) 11rem; gap:.75rem;}
+  .effort {font-size:.875rem; color:var(--muted); margin-top:-.4rem;}
+  .effort span {display:inline-block; margin-inline-start:.4rem;}
+  @media(max-width:900px) { .pair {grid-template-columns:minmax(0,1fr);} }
   .job .fields {grid-template-columns:minmax(0,1fr); margin:0;}
   .line {display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; margin:.55rem 0;}
   .line h3, .line label:not(.check) {flex:1; min-width:9rem;}

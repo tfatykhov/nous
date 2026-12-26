@@ -59,7 +59,7 @@ from nous.api.execution_context import (
     resolve_context,
 )
 from nous.api.idempotency import idempotency_key
-from nous.api.model_caps import checks_thinking_prefix, default_effort, is_legacy_haiku
+from nous.api.model_caps import checks_thinking_prefix, is_legacy_haiku, runner_effort
 from nous.api.models import (  # noqa: F401 — re-exported for backward compat
     ApiResponse,
     Attachment,
@@ -2337,6 +2337,20 @@ class AgentRunner:
         )
         return self._extract_text(resp.content)
 
+    def _pin_effort(self, ctx: ExecutionContext, turn: TurnModel) -> None:
+        """Snapshot before any await, even when the first profile save is still to come."""
+        directory = getattr(self._settings, "_model_providers", None)
+        if directory is not None and turn.effort is None:
+            call = self._call_context(
+                ctx,
+                purpose=purpose_for_context(ctx.kind, self._is_fork),
+                session_id=ctx.session_id,
+                turn_id=None,
+                turn_number=None,
+                frame_id=None,
+            )
+            turn.effort = directory.profile.effort_for(call.job)
+
     @staticmethod
     def _call_context(
         ctx: ExecutionContext,
@@ -2568,6 +2582,7 @@ class AgentRunner:
         _agent_id = agent_id or self._settings.agent_id
         _ctx = resolve_context(context, is_background=is_background, session_id=session_id)
         turn_model = turn_model_out or TurnModel()
+        self._pin_effort(_ctx, turn_model)
         if model_override is None and _ctx.kind in ("mcp", "dag_summary", "background"):
             from nous.llm.jobs import override
 
@@ -3407,12 +3422,9 @@ class AgentRunner:
                     if cached_messages[index].get("content"):  # an empty content was not marked: nothing to follow
                         cached_messages[index] = with_tail_note(cached_messages[index], note)
 
-        # Effort parameter: sent unless the setting and the model's API default are both "high".
-        # Supported by Sonnet 4.6, Opus 4.6 and Haiku 5+. Legacy Haiku (e.g. Haiku 4.5) does NOT support it.
-        if not is_legacy_haiku(effective_model) and not (
-            self._settings.effort == "high" and default_effort(effective_model) == "high"
-        ):
-            payload["output_config"] = {"effort": self._settings.effort}
+        # The router applies a saved choice separately for each model it tries.
+        if level := runner_effort(effective_model, self._settings.effort):
+            payload["output_config"] = {"effort": level}
         if output_format is not None:  # a team run's report as JSON (_tool_loop): beside the effort, never instead
             payload["output_config"] = {**payload.get("output_config", {}), "format": output_format}
 
@@ -3826,6 +3838,7 @@ class AgentRunner:
             outside=OutsideMark(),
             suggested_step=suggested_step,
         )
+        self._pin_effort(_ctx, _ctx.turn_model)
         asked = pressed_step(user_message) if suggested_step else user_message  # for the model
         gate_message = pressed_step(user_message, PRESSED_STEP_GATE) if suggested_step else user_message
 

@@ -697,6 +697,21 @@ class TestInnerLoop:
         )
         assert result.status == "completed"
 
+    @pytest.mark.parametrize(("own", "expected"), [("", "low"), ("max", "max")])
+    async def test_browser_effort(self, tmp_path: Path, own, expected) -> None:
+        from nous.llm.jobs import Choice, Profile
+
+        profile = Profile(effort="low", choices={"browser_task": Choice(effort=own)})
+        api = FakeApi([_response(_text("ok"), stop_reason="end_turn")])
+        await run_browser_task(
+            "g",
+            ["example.com"],
+            settings=_settings(tmp_path, _model_providers=SimpleNamespace(claude=True, profile=profile)),
+            call_api=api,
+            browser_factory=_fake_factory(FakeExecutor()),
+        )
+        assert api.payloads[0]["output_config"] == {"effort": expected}
+
     async def test_request_shape(self, tmp_path: Path) -> None:
         api = FakeApi([_response(_text("ok"), stop_reason="end_turn")])
         await run_browser_task(
@@ -707,6 +722,7 @@ class TestInnerLoop:
             browser_factory=_fake_factory(FakeExecutor()),
         )
         payload = api.payloads[0]
+        assert payload["output_config"] == {"effort": "medium"}
         toolset = [t for t in payload["tools"] if t.get("type") == "browser_toolset_20260801"]
         assert len(toolset) == 1
         assert "name" not in toolset[0]

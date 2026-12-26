@@ -572,3 +572,13 @@ async def test_responses_cache_details_round_trip(app):
     assert result.usage == dict(
         input_tokens=1, output_tokens=4, cache_read_input_tokens=5, cache_creation_input_tokens=3
     )
+
+
+async def test_saved_effort_on_plan_stream(app, issuer):  # noqa: F811
+    issuer.models.append({"slug": "gpt-6.3-astra", "visibility": "list", "display_name": "Astra"})
+    await manage("models")
+    app.directory.profile.effort = "low"
+    app.directory.profile.choices["chat"].effort = "max"
+    payload = {"model": "ChatGPT/gpt-6.3-astra", "messages": PAYLOAD["messages"]}
+    assert [ev async for ev in app.stream(payload, call_context=CHAT)]
+    assert app.requests[-1]["reasoning"] == {"effort": "max"}

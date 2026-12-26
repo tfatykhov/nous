@@ -141,7 +141,10 @@ def _asking_for_json(payload: dict[str, Any]) -> dict[str, Any]:
         **payload,
         "system": [*payload["system"], {"type": "text", "text": instruction}],
         "tool_choice": {"type": "none"},
-        "output_config": {"format": {"type": "json_schema", "schema": tool["input_schema"]}},
+        "output_config": {
+            **payload.get("output_config", {}),
+            "format": {"type": "json_schema", "schema": tool["input_schema"]},
+        },
     }
 
 

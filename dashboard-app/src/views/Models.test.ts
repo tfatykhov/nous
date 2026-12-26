@@ -23,6 +23,35 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Model settings', () => {
+  it('keeps the original effort until chosen and previews the job and backup independently', async () => {
+    const answer = { ...data, hostEffort: 'medium', jobs: [{ ...gate, limit: 20, effortSource: 'simple' }], efforts: {
+      'desk/tiny': { simple: null, max: null, low: null },
+      'claude-example': { simple: null, max: 'high', low: 'low' },
+    } };
+    fetcher.mockResolvedValueOnce(Response.json(answer));
+    render(Models);
+    const initial = await screen.findByLabelText('Default effort') as HTMLSelectElement;
+    const own = screen.getByLabelText('Effort for Action safety check') as HTMLSelectElement;
+    expect(initial.value).toBe('');
+    expect(Array.from(own.options, o => o.textContent)).toEqual([
+      'Same as default', 'Low', 'Medium', 'High', 'Extra high', 'Max',
+    ]);
+    expect(screen.getByText(/Model’s own default/)).toBeTruthy();
+    await fireEvent.change(initial, { target: { value: 'max' } });
+    expect(screen.getByText(/This model decides itself/)).toBeTruthy();
+    expect(screen.getByText('Backup uses High.')).toBeTruthy();
+    await fireEvent.change(own, { target: { value: 'low' } });
+    expect(screen.getByText('Backup uses Low.')).toBeTruthy();
+    await fireEvent.change(screen.getByLabelText('Browser task effort'), { target: { value: 'medium' } });
+    await fireEvent.click(screen.getByText('Save models'));
+    await screen.findByText(/Saved. The next call/);
+    const p = JSON.parse(fetcher.mock.calls[1][1].body).profile;
+    expect(p.effort).toBe('max');
+    expect(p.choices.action_gate.effort).toBe('low');
+    expect(p.choices.browser_task.effort).toBe('medium');
+    expect(p.choices.Checks.effort).toBeUndefined();
+  });
+
   it('saves the embedding network restriction before offering any search changes', async () => {
     const search = { generation: 0, textOnly: true, active: null, pending: null, labels: {}, limits: {} };
     fetcher.mockResolvedValueOnce(Response.json({ ...data, search }));

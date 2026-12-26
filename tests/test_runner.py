@@ -147,6 +147,27 @@ async def runner_error(mock_cognitive, mock_settings):
 # ---------------------------------------------------------------------------
 
 
+async def test_effort_is_pinned_before_pre_turn_even_on_first_profile_save(runner, mock_cognitive):
+    from nous.api.execution_context import TurnModel
+    from nous.llm.directory import Directory
+    from nous.llm.jobs import Profile
+
+    directory = Directory(runner._settings, None)
+    runner._settings._model_providers = directory
+    original = mock_cognitive.pre_turn
+
+    async def save(*args, **kwargs):
+        directory.publish(1, Profile(effort="low"), {}, {})
+        return await original(*args, **kwargs)
+
+    mock_cognitive.pre_turn = save
+    for expected in ("", "low"):
+        turn = TurnModel()
+        await runner.run_turn("same-chat", "Hello", turn_model_out=turn)
+        assert runner._tool_loop.await_args.kwargs["turn_model"] is turn
+        assert turn.effort == expected
+
+
 async def test_run_turn_basic(runner, mock_cognitive):
     """Sends message, gets response, returns (text, context)."""
     session_id = f"test-{uuid.uuid4().hex[:8]}"

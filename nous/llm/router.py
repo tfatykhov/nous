@@ -9,10 +9,25 @@ import uuid
 from contextlib import aclosing
 
 from nous.llm import chat, provider_log
-from nous.llm.capabilities import native_loading, portable
+from nous.llm.capabilities import claude_effort, native_loading, portable
 from nous.llm.jobs import JOBS, LOOPS
 from nous.llm.openai_compat import ContextFull, OpenAICompatible, ProviderError, Unsupported
 from nous.observability.model_calls import CallContext, current_fallback
+
+
+def _with_effort(payload, choice):
+    # Portable transports need the final tool list to translate the level, so take it from the call context.
+    if not choice or portable(payload["model"]):
+        return payload
+    sent = payload.copy()
+    config = dict(sent.pop("output_config", {}))
+    config.pop("effort", None)
+    level = claude_effort(sent["model"], choice)
+    if level:
+        config["effort"] = level
+    if config:
+        sent["output_config"] = config
+    return sent
 
 
 def _failure(exc):
@@ -88,6 +103,12 @@ class Router:
         from nous.api import tool_loading
 
         d = self.directory
+        turn = ctx.turn_model
+        if turn and turn.effort is None:
+            turn.effort = d.profile.effort_for(ctx.job)
+        choice = turn.effort if turn else d.profile.effort_for(ctx.job)
+        if choice:
+            ctx = dataclasses.replace(ctx, effort=choice)
         pinned = ctx.turn_model and ctx.turn_model.backup
         first = pinned or payload["model"]
         backup = d.fallback(ctx.job, first) if d.revision and not pinned else None
@@ -132,7 +153,7 @@ class Router:
                         names = [t["name"] for t in tools]
                         stats = dataclasses.replace(ctx.stats, tools_count=len(tools), tool_names=names)
                         current = dataclasses.replace(ctx, stats=stats)
-            yield sent, current, None if index else backup
+            yield _with_effort(sent, choice), current, None if index else backup
 
     def stream(self, payload, *, call_context=None):
         ctx = call_context or current_fallback() or CallContext()
@@ -243,7 +264,10 @@ class Router:
     async def route(self, payload, ctx, *, structured=None, has_room=None):
         """One deadline and one fallback across the whole job, including format negotiation."""
         d = self.directory
-        job = ctx.purpose
+        job = ctx.job
+        choice = d.profile.effort_for(job)
+        if choice:
+            ctx = dataclasses.replace(ctx, effort=choice)
         target = payload["model"]
         backup = d.fallback(job, target) if has_room is None or has_room(2) else None
         if backup and not ctx.group_id:
@@ -258,6 +282,7 @@ class Router:
             if number:
                 sent = {**payload, "model": model}
                 ctx = dataclasses.replace(ctx, is_fallback=True, call_id=None)
+            sent = _with_effort(sent, choice)
             try:
                 remaining = deadline - time.monotonic() if deadline else None
                 if remaining is not None and remaining <= 0:

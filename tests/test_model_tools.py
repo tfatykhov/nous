@@ -532,3 +532,23 @@ async def test_stream_split_usage_is_disjoint_and_preserves_coverage(db, mock_se
     assert row["input_total"] == 12 and row["output_tokens"] == 7
     assert billed_input(counts) == 12 - (expected[1] or 0)
     assert cache_state(counts) == ("read" if expected[1] else "written" if expected[2] else None)
+
+
+@pytest.mark.parametrize("initial", ["", "low"])
+async def test_effort_pinned_across_steps_and_resolved_by_job(mock_server, initial):
+    api, _ = mock_server(lambda req: sse())
+    ctx = CallContext(purpose="subtask", review=True, turn_model=TurnModel())
+    p = profile()
+    p.choices["goal_review"] = Choice(effort=initial)
+    api.directory.publish(1, p, {}, {})
+    request = {**PAYLOAD, "model": "claude-opus-5-6"}
+
+    def level(context):
+        sent, *_ = next(api._turns(request, context))
+        return sent["output_config"]["effort"]
+
+    assert level(ctx) == (initial or "high")
+    api.directory.publish(2, p.model_copy(update={"effort": "medium", "choices": {}}), {}, {})
+    assert level(ctx) == (initial or "high")
+    assert level(CallContext(purpose="subtask", review=True, turn_model=TurnModel())) == "medium"
+    assert PAYLOAD["output_config"]["effort"] == "high"

@@ -386,7 +386,7 @@ def make_api_caller(
     return call
 
 
-def _payload(model: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
+def _payload(model: str, messages: list[dict[str, Any]], effort: str = "medium") -> dict[str, Any]:
     # Byte-identical system and tools on every call: the cache prefix and the
     # preserved-thinking prefix check both depend on it.
     return {
@@ -402,7 +402,7 @@ def _payload(model: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
             REQUEST_CONFIRMATION_TOOL,
         ],
         "messages": messages,
-        "output_config": {"effort": "medium"},
+        "output_config": {"effort": effort},
         "cache_control": {"type": "ephemeral"},  # automatic breakpoint on the newest turn
         "context_management": {
             "edits": [
@@ -433,6 +433,8 @@ async def run_browser_task(
     pictures of its page for the owner and says so there; the result never mentions them."""
     run_id = uuid.uuid4().hex[:12]
     model = settings.browser_task_model
+    directory = getattr(settings, "_model_providers", None)
+    effort = (directory and directory.profile.effort_for("browser_task")) or "medium"
     clock = asyncio.get_running_loop()
     started = clock.time()
     try:
@@ -488,7 +490,19 @@ async def run_browser_task(
             api = call_api or make_api_caller(settings, http, deadline=clock.time() + timeout, **recording)
             try:
                 await asyncio.wait_for(
-                    _run(goal, allowlist, start_url, steps_cap, model, api, factory, runs_dir / run_id, state, on_view),
+                    _run(
+                        goal,
+                        allowlist,
+                        start_url,
+                        steps_cap,
+                        model,
+                        api,
+                        factory,
+                        runs_dir / run_id,
+                        state,
+                        on_view,
+                        effort,
+                    ),
                     timeout,
                 )
             except TimeoutError:
@@ -611,6 +625,7 @@ async def _run(
     artifacts_dir: Path,
     state: BrowserTaskResult,
     on_view: OnView | None = None,
+    effort: str = "medium",
 ) -> None:
     """Fill `state` in place, so a timeout keeps the progress made so far. A failure while closing the
     browser after the task finished is logged and does not change its outcome."""
@@ -619,7 +634,7 @@ async def _run(
         async with factory(allowlist, artifacts_dir) as executor:
             views = _Views(executor, artifacts_dir, on_view) if on_view else None
             try:
-                await _drive(goal, allowlist, start_url, max_steps, model, call_api, views or executor, state)
+                await _drive(goal, allowlist, start_url, max_steps, model, call_api, views or executor, state, effort)
                 finished = True
             finally:
                 state.blocked_requests = executor.blocked_requests
@@ -648,6 +663,7 @@ async def _drive(
     call_api: ApiCaller,
     executor: BrowserExecutorLike | _Views,
     state: BrowserTaskResult,
+    effort: str = "medium",
 ) -> None:
     opening = f"Goal: {goal}\nAllowed domains: {', '.join(sorted(allowlist.hosts))}"
     if start_url:
@@ -661,7 +677,7 @@ async def _drive(
 
     for step in range(1, max_steps + 1):
         state.steps = step
-        response = await call_api(_payload(model, messages))
+        response = await call_api(_payload(model, messages, effort))
         content = response.get("content") or []
         messages.append({"role": "assistant", "content": content})
         text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")

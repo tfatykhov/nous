@@ -433,7 +433,7 @@ async def _run(client, payload, ctx, kind, scope):
                     return plan_inference.chunks(d, ctx, data, log)
                 return chunks(server.address, key, data, log, check)
 
-            source = client.responses(payload, data, None if plan else server.address, send)
+            source = client.responses(payload, data, None if plan else server.address, send, ctx)
             async with aclosing(source) as events:
                 async for chunk in events:
                     text = answer.add(chunk)
