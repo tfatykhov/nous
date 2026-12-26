@@ -16,8 +16,8 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from nous.llm import plan_login as login
 from nous.llm import plan_session as plan
+from scripts import nous_chatgpt as login
 
 CLIENT = "issued-for-this-test"
 TOKEN = "fake-access-for-testing"
@@ -301,6 +301,7 @@ def test_browser_callback_and_ssh_stdin_only(monkeypatch, capsys):
     monkeypatch.setattr(login, "exchange", exchange)
     monkeypatch.setattr(login.uuid, "getnode", lambda: 1)
     assert login.connect("user@server")["enabled"]
+    assert (login.AUTH, login.RESOURCE) == (plan.AUTH, plan.RESOURCE)
     assert params["client_id"] == "dynamic_agent_client" and params["agent_name_hint"] == "Nous"
     assert params["nonce"] == calls[0]["nonce"] and params["scope"] == login.SCOPE
     assert params["redirect_uri"].startswith("http://127.0.0.1:")

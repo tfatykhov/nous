@@ -20,13 +20,14 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from nous.llm.openai_compat import ProviderError
-from nous.llm.plan_login import AUTH, RESOURCE
 from nous.owner_login import DIRECTORY, OwnerFiles
 from nous.security.credential_cipher import KeyFile, aad_fields
 from nous.security.guarded_http import public_service_client
 
 owner_request = ContextVar("plan_owner_request", default=None)
 ISSUER = "https://auth.openai.com"
+AUTH = ISSUER + "/api/accounts"
+RESOURCE = "https://api.openai.com/v1"
 FIELDS = aad_fields("owner", "ChatGPT", RESOURCE, "plan-registrations")
 GROUPS = {"scheduled", "team", "checks", "memory"}
 EXPIRED = {

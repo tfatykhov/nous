@@ -9,7 +9,7 @@ from starlette.responses import FileResponse, JSONResponse
 
 from nous.api.owner_guard import OWNER
 from nous.brain.search_models import Choice, SearchModel, probe
-from nous.llm import plan_login, plan_session
+from nous.llm import plan_session
 from nous.llm.directory import Conflict
 from nous.llm.jobs import Profile
 
@@ -44,7 +44,7 @@ def model_routes(settings, guard):
             plan = request.url.path.endswith("/models/chatgpt")
             if request.url.path.endswith("/models/chatgpt/helper.py"):
                 return FileResponse(
-                    Path(plan_login.__file__),
+                    Path(__file__).resolve().parents[2] / "scripts/nous_chatgpt.py",
                     filename="nous-chatgpt.py",
                     media_type="application/octet-stream",
                     headers={"Cache-Control": "no-store"},
