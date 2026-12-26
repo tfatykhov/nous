@@ -24,6 +24,10 @@ class ProviderError(Exception):
     """Only fixed messages cross the transport boundary."""
 
 
+class InputTooLong(ProviderError):
+    """The embedding server explicitly refused the input length."""
+
+
 class CompletionLimitRequired(ProviderError):
     """The server explicitly requested max_completion_tokens instead."""
 
@@ -78,6 +82,23 @@ async def request(address, key, path, data=None, scope=None):
                     reason = "Invalid response"
                 else:
                     reason = "Server refused request" if status in (400, 404, 405, 415, 422) else "Server error"
+                    if path == "/embeddings" and status in (400, 413, 422):
+                        # Never forward the server's message. It may echo private text.
+                        detail = response.text[:4096].lower()
+                        if status == 413 or any(
+                            phrase in detail
+                            for phrase in (
+                                "context_length_exceeded",
+                                "context length",
+                                "input too long",
+                                "input is too long",
+                                "maximum input length",
+                                "exceeds the maximum",
+                                "too many tokens",
+                                "token limit",
+                            )
+                        ):
+                            raise InputTooLong("The embedding input was too long")
                     if status == 400 and data and "max_tokens" in data:
                         error = response.json().get("error", {})
                         message = error.get("message", "").lower().replace("'", "").replace('"', "")
@@ -85,7 +106,7 @@ async def request(address, key, path, data=None, scope=None):
                             "use max_completion_tokens instead" in message
                         ):
                             raise CompletionLimitRequired(reason)
-    except CompletionLimitRequired:
+    except (CompletionLimitRequired, InputTooLong):
         raise
     except (httpx.TimeoutException, TimeoutError):
         reason = "Timed out"

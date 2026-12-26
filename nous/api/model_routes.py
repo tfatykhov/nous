@@ -40,6 +40,10 @@ def model_routes(settings, guard):
                         if spec != await probe(choice, d):
                             raise Conflict("The server changed. Check the model again.")
                         await job.start(spec)
+                    elif action == "stop":
+                        await job.stop(data["attempt"])
+                    elif action == "back":
+                        await job.go_back(data["generation"])
                     elif action == "retry":
                         job.resume()
                     elif action == "confirm":

@@ -1466,7 +1466,8 @@ class Heart:
 
                 # Generate query embedding for MMR relevance term
                 query_embedding = await embed_query(self._embeddings, query, fail_fast=True)
-                (await vector_slot(session, self.agent_id)).check(query_embedding)
+                # The model may have switched after fetching the candidates.
+                await vector_slot(session, self.agent_id, query_embedding, *embeddings.values())
 
                 pre_mmr_order = [r.id for r in merged[:limit]]
                 merged = mmr_rerank(

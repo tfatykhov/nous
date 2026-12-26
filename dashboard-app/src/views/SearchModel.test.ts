@@ -45,3 +45,26 @@ it('keeps the date and paused jobs visible and confirms manual cutoffs only for 
     action: 'confirm', generation: 1, limits: { decision: .97 },
   });
 });
+
+it('stops only the displayed attempt even while its server is unavailable', async () => {
+  const status = { ...initial, pending: spec, attempt: 'first', error: 'Rebuild paused.' };
+  const fetcher = vi.fn().mockImplementation(async () => Response.json(initial));
+  vi.stubGlobal('fetch', fetcher);
+  render(SearchModel, { props: { ...props, initial: status } });
+  await fireEvent.click(screen.getByText('Stop the change'));
+  expect(await screen.findByText(/Change stopped/)).toBeTruthy();
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ action: 'stop', attempt: 'first' });
+  expect(screen.queryByText('Stop the change')).toBeNull();
+});
+
+it('shows the destination and resend count before returning to a previous model', async () => {
+  const status = { ...initial, previous: true, generation: 2, back: spec, resend: 4 };
+  const fetcher = vi.fn().mockImplementation(async () => Response.json({ ...status, pending: spec }));
+  vi.stubGlobal('fetch', fetcher);
+  render(SearchModel, { props: { ...props, initial: status } });
+  expect(screen.getByText(/4 texts would go to/).textContent).toContain(server.address);
+  expect(fetcher).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByText('Go back to home / short'));
+  expect(await screen.findByText('Stop the change')).toBeTruthy();
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ action: 'back', generation: 2 });
+});

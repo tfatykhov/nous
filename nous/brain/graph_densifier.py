@@ -344,7 +344,7 @@ class GraphDensifier:
             params["excl"] = [str(uid) for uid in exclude_ids]
             exclude_clause = "AND t.id::text != ALL(CAST(:excl AS text[]))"
 
-        sql = text((await vector_slot(session, self._agent_id)).sql(f"""
+        sql = (await vector_slot(session, self._agent_id)).statement(f"""
             SELECT t.id, {content_col} AS content
             FROM {table} t
             WHERE t.agent_id = :agent_id
@@ -371,7 +371,7 @@ class GraphDensifier:
               )
             ORDER BY t.created_at DESC NULLS LAST
             LIMIT :lim
-        """))
+        """)
         result = await session.execute(sql, params)
         return [(row.id, row.content or "") for row in result.all()]
 
@@ -403,7 +403,7 @@ class GraphDensifier:
 
         # Fetch the orphan's stored embedding for vector search
         live = await vector_slot(session, self._agent_id)
-        emb_sql = text(live.sql(f"SELECT @vector::text FROM {table} WHERE id = :orphan_id"))
+        emb_sql = live.statement(f"SELECT @vector::text FROM {table} WHERE id = :orphan_id")
         emb_result = await session.execute(emb_sql, {"orphan_id": orphan_id})
         emb_row = emb_result.first()
 
@@ -478,10 +478,10 @@ class GraphDensifier:
 
             # Check actual embedding similarity if we have the orphan embedding
             if orphan_embedding:
-                sim_sql = text(live.sql(f"""
+                sim_sql = live.statement(f"""
                     SELECT 1 - (@vector <=> CAST(:emb AS vector)) AS similarity
                     FROM {table} WHERE id = :cand_id AND @vector IS NOT NULL
-                """))
+                """)
                 emb_str = "[" + ",".join(str(float(v)) for v in orphan_embedding) + "]"
                 sim_result = await session.execute(sim_sql, {
                     "emb": emb_str,
@@ -547,7 +547,7 @@ class GraphDensifier:
             # The same-type leg's hybrid_search widened the HNSW horizon for the
             # rest of this transaction. This linking query keeps the defaults.
             await reset_local_ef_search(session)
-            sql = text((await vector_slot(session, self._agent_id, source_embedding)).sql(f"""
+            sql = (await vector_slot(session, self._agent_id, source_embedding)).statement(f"""
                 SELECT t.id
                 FROM {target_table} t
                 WHERE t.agent_id = :agent_id
@@ -556,7 +556,7 @@ class GraphDensifier:
                   AND 1 - (t.@vector <=> CAST(:embedding AS vector)) >= :pre_threshold
                 ORDER BY t.@vector <=> CAST(:embedding AS vector)
                 LIMIT 5
-            """))
+            """)
             result = await session.execute(sql, {
                 "agent_id": self._agent_id,
                 "embedding": embedding_str,
@@ -1023,7 +1023,7 @@ class GraphDensifier:
         edge per fact above ``threshold``. Returns count of edges created.
         """
         rows = (await session.execute(
-            text((await vector_slot(session, self._agent_id)).sql(
+            (await vector_slot(session, self._agent_id)).statement(
                 "SELECT f.id, "
                 "  1 - (c.@vector <=> f.@vector) AS sim "
                 "FROM heart.episode_chunks c, heart.facts f "
@@ -1036,7 +1036,7 @@ class GraphDensifier:
                 "  AND c.@vector IS NOT NULL "
                 "  AND (1 - (c.@vector <=> f.@vector)) >= :thresh "
                 "ORDER BY sim DESC"
-            )),
+            ),
             {
                 "chunk_id": chunk_id, "ep_id": episode_id,
                 "a": self._agent_id, "thresh": threshold,
@@ -1111,7 +1111,7 @@ class GraphDensifier:
         # without an embedding, the cosine yields NULL → sim=0 → blocked
         # by the threshold gate below.
         siblings = (await session.execute(
-            text((await vector_slot(session, self._agent_id)).sql(
+            (await vector_slot(session, self._agent_id)).statement(
                 "SELECT id, chunk_index, source_kind, source_ref, "
                 "  1 - (@vector <=> ("
                 "    SELECT @vector FROM heart.episode_chunks "
@@ -1121,7 +1121,7 @@ class GraphDensifier:
                 "WHERE episode_id = :ep_id "
                 "  AND agent_id = :a "
                 "  AND id != :i"
-            )),
+            ),
             {"i": chunk_id, "ep_id": episode_id, "a": self._agent_id},
         )).all()
 
@@ -1224,7 +1224,7 @@ class GraphDensifier:
             exclude_clause = (
                 "AND c.id::text != ALL(CAST(:excl AS text[]))"
             )
-        sql = text((await vector_slot(session, self._agent_id)).sql(
+        sql = (await vector_slot(session, self._agent_id)).statement(
             f"""
             SELECT c.id, c.content, c.episode_id
             FROM heart.episode_chunks c
@@ -1274,7 +1274,7 @@ class GraphDensifier:
             ORDER BY c.created_at DESC NULLS LAST
             LIMIT :lim
             """
-        ))
+        )
         result = await session.execute(sql, params)
         return [(row.id, row.content or "", row.episode_id) for row in result.all()]
 
@@ -1298,17 +1298,17 @@ class GraphDensifier:
         """
         live = await vector_slot(session, self._agent_id)
         emb = (await session.execute(
-            text(live.sql(
+            live.statement(
                 "SELECT @vector::text FROM heart.episode_chunks "
                 "WHERE id = :i AND agent_id = :a AND @vector IS NOT NULL"
-            )),
+            ),
             {"i": chunk_id, "a": self._agent_id},
         )).scalar()
         if emb is None:
             return []
         await set_local_ef_search(session, _CROSS_EPISODE_EF_SEARCH)
         rows = (await session.execute(
-            text(live.sql(sql.format(top_k=int(top_k)))),
+            live.statement(sql.format(top_k=int(top_k))),
             {**params, "emb": emb, "a": self._agent_id},
         )).all()
         await reset_local_ef_search(session)
@@ -1721,7 +1721,7 @@ class GraphDensifier:
             )
         async with self.db.session() as session:
             result = await session.execute(
-                text((await vector_slot(session, self._agent_id)).sql(
+                text((await vector_slot(session, self._agent_id, write=True)).sql(
                     f"""
                     INSERT INTO brain.graph_edges
                         (source_id, source_type, target_id, target_type,
@@ -1895,9 +1895,9 @@ class GraphDensifier:
         )
 
         async with self.db.session() as session:
-            pair_cos = (await vector_slot(session, self._agent_id)).sql(pair_cos)
+            live = await vector_slot(session, self._agent_id)
             edge_rows = (await session.execute(
-                text(
+                live.statement(
                     "SELECT CAST(e.id AS text), CAST(e.source_id AS text), "
                     "CAST(e.target_id AS text), e.weight, "
                     "CASE WHEN fa.id IS NOT NULL AND fb.id IS NOT NULL THEN "
@@ -1919,7 +1919,7 @@ class GraphDensifier:
             # fa.id < fb.id: uuid order is the order of the lowercase text form, so each
             # pair comes back canonical (source < target as strings).
             cand_rows = (await session.execute(
-                text(
+                live.statement(
                     "WITH eps AS ("
                     "  SELECT source_episode_id AS ep FROM heart.facts "
                     "  WHERE agent_id = :a AND active = TRUE AND source_episode_id IS NOT NULL "
@@ -2363,7 +2363,7 @@ class GraphDensifier:
         ordered = sorted(pairs)
         async with self.db.session() as session:
             rows = (await session.execute(
-                text((await vector_slot(session, self._agent_id)).sql(
+                (await vector_slot(session, self._agent_id)).statement(
                     "SELECT CAST(p.a AS text), CAST(p.b AS text), "
                     "1 - (fa.@vector <=> fb.@vector) "
                     "FROM unnest(CAST(:left_ids AS uuid[]), CAST(:right_ids AS uuid[])) "
@@ -2371,7 +2371,7 @@ class GraphDensifier:
                     "JOIN heart.facts fa ON fa.id = p.a AND fa.agent_id = :a "
                     "JOIN heart.facts fb ON fb.id = p.b AND fb.agent_id = :a "
                     "WHERE fa.@vector IS NOT NULL AND fb.@vector IS NOT NULL"
-                )),
+                ),
                 {
                     "a": self._agent_id,
                     "left_ids": [a for a, _ in ordered],

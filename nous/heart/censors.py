@@ -12,7 +12,7 @@ import re
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.embeddings import EmbeddingProvider, embed_query
@@ -145,6 +145,7 @@ class CensorManager:
             )
             action = cap
 
+        embed_text = ""
         embedding = None
         if self.embeddings:
             embed_text = _censor_embed_text(
@@ -155,6 +156,8 @@ class CensorManager:
             except Exception:
                 logger.warning("Embedding generation failed for censor add")
 
+        live = await vector_slot(session, self.agent_id, write=True)
+        embedding = await live.refresh(embedding, self.embeddings, embed_text)
         censor = Censor(
             agent_id=self.agent_id,
             trigger_pattern=input.trigger_pattern,
@@ -169,7 +172,7 @@ class CensorManager:
             provenance=input.provenance,
             refuse_keep_tools=input.refuse_keep_tools,
             created_by="manual",
-            **(await vector_slot(session, self.agent_id, write=True)).values(embedding),
+            **live.values(embedding),
         )
         session.add(censor)
         await session.flush()
@@ -333,7 +336,7 @@ class CensorManager:
         # is tiny (~50 rows/agent), so the exact scan the audit's D9 flagged
         # as a perf concern costs microseconds here; the read-only
         # _semantic_search below keeps the index-served form instead.
-        sql = text(live.sql(f"""
+        sql = live.statement(f"""
             SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.censors
             WHERE agent_id = :agent_id
@@ -343,7 +346,7 @@ class CensorManager:
               AND 1 - (@vector <=> CAST(:embedding AS vector)) > :threshold
               {domain_clause}
             ORDER BY similarity DESC
-        """))
+        """)
 
         result = await session.execute(sql, params)
         rows = result.all()
@@ -473,7 +476,7 @@ class CensorManager:
         # ef_search raised above any plausible :limit so post-filters can't
         # evict true matches from the approximate candidate set (review P2).
         await set_local_ef_search(session, 120)
-        sql = text((await vector_slot(session, self.agent_id, embedding)).sql(f"""
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
             SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.censors
             WHERE agent_id = :agent_id
@@ -483,7 +486,7 @@ class CensorManager:
               {domain_clause}
             ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT :limit
-        """))
+        """)
 
         result = await session.execute(sql, params)
         rows = result.all()
@@ -595,7 +598,8 @@ class CensorManager:
             )
             try:
                 vector = await self.embeddings.embed(embed_text)
-                (await vector_slot(session, self.agent_id, write=True)).assign(censor, vector)
+                live = await vector_slot(session, self.agent_id, write=True)
+                await live.assign(censor, vector, self.embeddings)
                 count += 1
             except Exception:
                 logger.warning("Re-embed failed for censor %s", censor.id)
@@ -809,7 +813,8 @@ class CensorManager:
         if self.embeddings and new_text != old_text:
             try:
                 vector = await self.embeddings.embed(new_text)
-                (await vector_slot(session, self.agent_id, write=True)).assign(censor, vector)
+                live = await vector_slot(session, self.agent_id, write=True)
+                await live.assign(censor, vector, self.embeddings)
             except Exception:
                 logger.warning("Embedding refresh failed for censor %s update", censor_id)
         if domain is not SENTINEL:

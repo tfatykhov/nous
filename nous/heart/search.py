@@ -754,13 +754,13 @@ async def hybrid_search(
         # Vector search
         params["query_embedding"] = "[" + ",".join(str(float(v)) for v in embedding) + "]"
         await set_local_ef_search(session, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
-        vector_sql = text((await vector_slot(session, agent_id, embedding)).sql(f"""
+        vector_sql = (await vector_slot(session, agent_id, embedding)).statement(f"""
             SELECT t.id, 1 - (t.@vector <=> CAST(:query_embedding AS vector)) AS score
             FROM {table} t
             WHERE t.@vector IS NOT NULL {filter_clauses}
             ORDER BY t.@vector <=> CAST(:query_embedding AS vector)
             LIMIT :limit_expanded
-        """))
+        """)
         result = await session.execute(vector_sql, params)
         vector_results = [(row.id, float(row.score)) for row in result.all()]
 
@@ -1300,6 +1300,7 @@ async def batch_fetch_embeddings(
         Dict of {UUID: list[float]} for all IDs that have embeddings.
     """
     embeddings: dict[UUID, list[float]] = {}
+    live = await vector_slot(session, agent_id)
 
     for mem_type, ids in type_ids.items():
         table = _TYPE_TO_TABLE.get(mem_type)
@@ -1308,14 +1309,13 @@ async def batch_fetch_embeddings(
 
         # Build parameterized IN clause
         placeholders = ", ".join(f":id_{i}" for i in range(len(ids)))
-        live = await vector_slot(session, agent_id)
-        sql = text(live.sql(f"""
+        sql = live.statement(f"""
             SELECT id, @vector::text AS embedding
             FROM {table}
             WHERE id IN ({placeholders})
               AND agent_id = :agent_id
               AND @vector IS NOT NULL
-        """))
+        """)
         params: dict = {f"id_{i}": uid for i, uid in enumerate(ids)}
         params["agent_id"] = agent_id
 

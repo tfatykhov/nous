@@ -2594,11 +2594,10 @@ async def _group_decisions(
     if len(ids) < 2 or _HISTORY_QUERY.search(query):
         return out
     threshold = float(getattr(settings, "recall_deep_decision_grouping_threshold", 0.90))
-    from sqlalchemy import text as sa_text
 
     try:
         async with brain.db.session() as s:
-            pairs = (await s.execute(sa_text((await vector_slot(s, brain.agent_id)).sql(
+            pairs = (await s.execute((await vector_slot(s, brain.agent_id)).statement(
                 "SELECT a.id, b.id, 1 - (a.@vector <=> b.@vector), a.created_at, b.created_at, "
                 "       a.description, b.description, a.context, b.context "
                 "FROM brain.decisions a JOIN brain.decisions b ON b.agent_id = a.agent_id AND a.id < b.id "
@@ -2613,7 +2612,7 @@ async def _group_decisions(
                 "                  WHERE g.agent_id = a.agent_id AND g.relation = 'contradicts' "
                 "                    AND ((g.source_id = a.id AND g.target_id = b.id) "
                 "                      OR (g.source_id = b.id AND g.target_id = a.id)))"
-            )), {"a": brain.agent_id, "ids": ids, "d": 1.0 - threshold})).all()
+            ), {"a": brain.agent_id, "ids": ids, "d": 1.0 - threshold})).all()
     except Exception as exc:
         logger.warning("Decision grouping query failed; decisions stay ungrouped", exc_info=True)
         note_stage_error(acc.stage_errors, acc.stage_error_msgs, "decision_grouping", exc)
@@ -2832,7 +2831,7 @@ async def _apply_source_rules(
                 live = await vector_slot(s, heart.agent_id)
                 corrected = {
                     str(row[0]): (str(row[1]), bool(row[2]))
-                    for row in await s.execute(sa_text(live.sql(_CORRECTED_PASSAGES_SQL)), {
+                    for row in await s.execute(live.statement(_CORRECTED_PASSAGES_SQL), {
                         "a": heart.agent_id, "fids": fids, "cids": cids, "eids": eids, "min": min_sim,
                         "corr_sources": list(_CORRECTION_SOURCES), "restating": list(_RESTATING_SOURCES),
                     })
@@ -2842,12 +2841,12 @@ async def _apply_source_rules(
             if per_episode and len(cids) > 1:
                 repeats = {
                     frozenset((str(row[0]), str(row[1])))
-                    for row in await s.execute(sa_text((await vector_slot(s, heart.agent_id)).sql(
+                    for row in await s.execute((await vector_slot(s, heart.agent_id)).statement(
                         "SELECT a.id, b.id FROM heart.episode_chunks a JOIN heart.episode_chunks b "
                         "ON b.episode_id = a.episode_id AND b.id > a.id AND b.agent_id = a.agent_id "
                         "WHERE a.agent_id = :a AND a.id = ANY(CAST(:cids AS uuid[])) "
                         "AND b.id = ANY(CAST(:cids AS uuid[])) AND 1 - (a.@vector <=> b.@vector) >= :t"
-                    )), {"a": heart.agent_id, "cids": cids,
+                    ), {"a": heart.agent_id, "cids": cids,
                         "t": float(getattr(settings, "recall_deep_chunk_repeat_threshold", 0.9))})
                 }
     except Exception as exc:
@@ -3897,13 +3896,13 @@ async def _search_episode_chunks(
     async with heart.db.session() as s:
         await set_local_ef_search(s, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
         # P1.1: include episode_id so the formatter can session-group chunks.
-        rows = (await s.execute(sa_text((await vector_slot(s, agent_id, query_vec)).sql(
+        rows = (await s.execute((await vector_slot(s, agent_id, query_vec)).statement(
             "SELECT id, content, 1 - (@vector <=> CAST(:v AS vector)) AS sim, episode_id "
             "FROM heart.episode_chunks "
             "WHERE agent_id = :a AND @vector IS NOT NULL "
             "ORDER BY @vector <=> CAST(:v AS vector) "
             "LIMIT :k"
-        )), {"v": vec_lit, "a": agent_id, "k": limit})).all()
+        ), {"v": vec_lit, "a": agent_id, "k": limit})).all()
     return [(r[0], r[1], float(r[2]), r[3]) for r in rows]
 
 

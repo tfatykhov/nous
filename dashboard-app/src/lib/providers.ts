@@ -17,8 +17,10 @@ export type SearchChoice = {
   server: string; model: string; limit: number; query_prefix: string; document_prefix: string;
 };
 export type SearchSpec = SearchChoice & { address: string; width: number; shorten: boolean };
+type Legacy = { legacy: string };
 export type SearchState = {
-  generation: number; active: SearchSpec | null; pending: SearchSpec | null; previous: boolean;
+  generation: number; active: SearchSpec | null; pending: SearchSpec | Legacy | null; previous: boolean;
+  back?: SearchSpec | Legacy | null; resend?: number; attempt?: string | null;
   since: string | null; total: number; built: number; error: string | null; textOnly: boolean;
   watching: boolean; managed?: string[]; labels: Record<string, string>; limits: Record<string,number>; environment: boolean;
 };

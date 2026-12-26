@@ -13,8 +13,6 @@ import asyncio
 import logging
 from uuid import UUID
 
-from sqlalchemy import text
-
 from nous.brain.embeddings import EmbeddingProvider
 from nous.brain.graph_linker import GraphLinker, common_template_text
 from nous.brain.vector_slot import current
@@ -80,7 +78,7 @@ class ProcedureGraphLinker:
                 edges_created = 0
 
                 # 1. Find related facts (informed_by)
-                fact_sql = text((await vector_slot(session, self._linker.agent_id, proc_emb)).sql("""
+                fact_sql = (await vector_slot(session, self._linker.agent_id, proc_emb)).statement("""
                     SELECT id,
                            1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM heart.facts
@@ -90,7 +88,7 @@ class ProcedureGraphLinker:
                       AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
                     ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 5
-                """))
+                """)
                 fact_result = await session.execute(fact_sql, {
                     "embedding": emb_str,
                     "agent_id": self._linker.agent_id,
@@ -111,7 +109,7 @@ class ProcedureGraphLinker:
                             edges_created += 1
 
                 # 2. Find related decisions (caused_by)
-                decision_sql = text((await vector_slot(session, self._linker.agent_id, proc_emb)).sql("""
+                decision_sql = (await vector_slot(session, self._linker.agent_id, proc_emb)).statement("""
                     SELECT id,
                            1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM brain.decisions
@@ -120,7 +118,7 @@ class ProcedureGraphLinker:
                       AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
                     ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 5
-                """))
+                """)
                 decision_result = await session.execute(decision_sql, {
                     "embedding": emb_str,
                     "agent_id": self._linker.agent_id,

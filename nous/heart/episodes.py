@@ -100,6 +100,7 @@ class EpisodeManager:
                     return self._to_detail(reloaded)
 
         # Generate embedding from title + summary
+        embed_text = ""
         embedding = None
         if self.embeddings:
             embed_text = f"{input.title or ''} {input.summary}".strip()
@@ -112,6 +113,8 @@ class EpisodeManager:
             except Exception:
                 logger.warning("Embedding generation failed for episode start")
 
+        live = await vector_slot(session, self.agent_id, write=True)
+        embedding = await live.refresh(embedding, self.embeddings, embed_text)
         episode = Episode(
             agent_id=self.agent_id,
             title=input.title,
@@ -121,7 +124,7 @@ class EpisodeManager:
             trigger=input.trigger,
             participants=input.participants or None,
             tags=input.tags or None,
-            **(await vector_slot(session, self.agent_id, write=True)).values(embedding),
+            **live.values(embedding),
             user_id=input.user_id,
             user_display_name=input.user_display_name,
             session_id=input.session_id,  # F022 follow-up
@@ -174,7 +177,8 @@ class EpisodeManager:
                 if embed_text:
                     try:
                         vector = await self.embeddings.embed(embed_text)
-                        (await vector_slot(session, self.agent_id, write=True)).assign(episode, vector)
+                        live = await vector_slot(session, self.agent_id, write=True)
+                        await live.assign(episode, vector, self.embeddings)
                     except Exception:
                         logger.warning(
                             "Failed to refresh episode embedding after summary; keeping the old vector",
@@ -268,7 +272,8 @@ class EpisodeManager:
             ).strip()
             try:
                 vector = await self.embeddings.embed(embed_text)
-                (await vector_slot(session, self.agent_id, write=True)).assign(episode, vector)
+                live = await vector_slot(session, self.agent_id, write=True)
+                await live.assign(episode, vector, self.embeddings)
             except Exception:
                 logger.warning("Embedding regeneration failed for episode end")
 

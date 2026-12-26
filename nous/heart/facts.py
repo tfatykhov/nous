@@ -1407,6 +1407,8 @@ class FactManager:
              if all(k)),
             (None, None),
         )  # fmt: skip
+        live = await vector_slot(session, self.agent_id, write=True)
+        vector = await live.refresh(vector, self.embeddings, line)
         return Fact(
             agent_id=self.agent_id,
             content=line,
@@ -1420,7 +1422,7 @@ class FactManager:
             event_date=None,
             subject_key=slot[0],
             attribute_key=slot[1],
-            **(await vector_slot(session, self.agent_id, write=True)).values(vector),
+            **live.values(vector),
             active=True,
         )
 
@@ -2126,7 +2128,8 @@ class FactManager:
             precomputed_embedding if precomputed_embedding is not None else await self._embed_with_retry(input.content)
         )
 
-        live = await vector_slot(session, self.agent_id, embedding, write=True)
+        live = await vector_slot(session, self.agent_id, write=True)
+        embedding = await live.refresh(embedding, self.embeddings, input.content)
         if live.watching:
             check_contradictions = False
 
@@ -2767,7 +2770,7 @@ class FactManager:
         # Codex r13 (F086): exemplar rows must NEVER be a contradiction CANDIDATE
         # (symmetric half of FIX 1). source IS DISTINCT FROM keeps NULL-source
         # normal facts in scope.
-        sql = text((await vector_slot(session, self.agent_id, embedding)).sql(f"""
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
             SELECT id, content,{period_cols}
                    1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
@@ -2787,7 +2790,7 @@ class FactManager:
               {exclude_clause}
             ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT {scan_limit}
-        """))
+        """)
 
         result = await session.execute(sql, params)
         rows = result.all() if exact_days else []  # the batch, for both neighbours of a move
@@ -3964,7 +3967,7 @@ class FactManager:
         # FROM keeps NULL-source rows.
         exact_days = self._exact_days_on()
         content_col = "content, " if exact_days else ""
-        sql = text((await vector_slot(session, self.agent_id, embedding)).sql(f"""
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
             SELECT id, {content_col}event_date, valid_from, valid_to, subject_key, attribute_key,
                    1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
@@ -3977,7 +3980,7 @@ class FactManager:
               {outside_clause}
             ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT 20
-        """))
+        """)
 
         result = await session.execute(sql, params)
         above = [r for r in result.all() if float(r.similarity) > threshold]
@@ -4129,7 +4132,7 @@ class FactManager:
         # `hnsw.iterative_scan = strict_order` (pgvector >= 0.8) which keeps
         # scanning past filtered tuples until the LIMIT is satisfied.
         await set_local_ef_search(session, 100)
-        sql = text((await vector_slot(session, self.agent_id, embedding)).sql(f"""
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
             SELECT 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
@@ -4141,7 +4144,7 @@ class FactManager:
               {outside_clause}
             ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT 1
-        """))
+        """)
 
         result = await session.execute(sql, params)
         row = result.first()
@@ -5880,14 +5883,14 @@ class FactManager:
         if exclude_sources:
             exclude_clause = "  AND (source IS NULL OR NOT (source = ANY(CAST(:excl AS text[])))) "
             params["excl"] = list(exclude_sources)
-        sql = text((await vector_slot(session, self.agent_id, embedding)).sql(
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(
             "SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity "
             "FROM heart.facts "
             "WHERE agent_id = :agent_id "
             "  AND active = true "
             "  AND @vector IS NOT NULL " + exclude_clause + "ORDER BY @vector <=> CAST(:embedding AS vector) "
             "LIMIT :limit"
-        ))
+        )
         rows = (await session.execute(sql, params)).all()
         if not rows:
             return []
@@ -6239,14 +6242,14 @@ class FactManager:
         if embedding is not None:
             params["query_embedding"] = "[" + ",".join(str(float(v)) for v in embedding) + "]"
             await set_local_ef_search(session, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
-            vector_sql = text((await vector_slot(session, self.agent_id, embedding)).sql(f"""
+            vector_sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
                 SELECT t.id, 1 - (t.@vector <=> CAST(:query_embedding AS vector)) AS score
                 FROM heart.facts t
                 WHERE t.@vector IS NOT NULL
                   AND t.agent_id = :agent_id {filter_extra}
                 ORDER BY t.@vector <=> CAST(:query_embedding AS vector)
                 LIMIT :limit_expanded
-            """))
+            """)
             result = await session.execute(vector_sql, params)
             vector_results = [(row.id, float(row.score)) for row in result.all()]
 
@@ -6333,7 +6336,7 @@ class FactManager:
             )
         else:
             in_window = "t.event_date IS NOT NULL AND t.event_date BETWEEN :lo AND :hi"
-        sql = text((await vector_slot(session, self.agent_id, embedding)).sql(f"""
+        sql = (await vector_slot(session, self.agent_id, embedding)).statement(f"""
             SELECT t.id, 1 - (t.@vector <=> CAST(:qvec AS vector)) AS score
             FROM heart.facts t
             WHERE t.agent_id = :agent_id
@@ -6342,7 +6345,7 @@ class FactManager:
               AND t.@vector IS NOT NULL
             ORDER BY t.@vector <=> CAST(:qvec AS vector)
             LIMIT :limit
-        """))
+        """)
         result = await session.execute(
             sql,
             {
@@ -6895,7 +6898,7 @@ class FactManager:
                         OR (e.data->>'fact1_id' = f2.id::text AND e.data->>'fact2_id' = f1.id::text)
                     )
               )"""
-        sql = text((await vector_slot(session, self.agent_id)).sql(f"""
+        sql = (await vector_slot(session, self.agent_id)).statement(f"""
             SELECT f1.id AS fact1_id, f2.id AS fact2_id,
                    f1.content AS content1, f2.content AS content2,
                    {period_cols}
@@ -6950,7 +6953,7 @@ class FactManager:
               {skip_clause}
             ORDER BY similarity DESC{tie_order}
             LIMIT :limit {offset_clause}
-        """))
+        """)
         if not exact_days:
             rows = (await session.execute(sql, params)).all()
         else:
@@ -7279,7 +7282,7 @@ class FactManager:
             await set_local_ef_search(session, 100)
             rows = (
                 await session.execute(
-                    text((await vector_slot(session, self.agent_id, query_embedding)).sql(
+                    (await vector_slot(session, self.agent_id, query_embedding)).statement(
                         "SELECT id, content, "
                         "       1 - (@vector <=> CAST(:v AS vector)) AS similarity "
                         "FROM heart.facts "
@@ -7288,7 +7291,7 @@ class FactManager:
                         "  AND source = 'exemplar_extractor' "
                         "  AND @vector IS NOT NULL " + exclude_clause + "ORDER BY @vector <=> CAST(:v AS vector) "
                         "LIMIT :limit"
-                    )),
+                    ),
                     params,
                 )
             ).fetchall()

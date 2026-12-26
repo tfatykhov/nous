@@ -14,7 +14,6 @@ import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from nous.brain.brain import Brain
@@ -96,7 +95,7 @@ class DecisionGraphLinker:
                     cutoff = datetime.now(UTC) - timedelta(days=_window_days)
                 else:
                     cutoff = datetime.min.replace(tzinfo=UTC)  # no cutoff — keeps SQL shape identical
-                fact_sql = text((await vector_slot(session, self._linker.agent_id, dec_emb)).sql("""
+                fact_sql = (await vector_slot(session, self._linker.agent_id, dec_emb)).statement("""
                     SELECT id, content,
                            1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM heart.facts
@@ -107,7 +106,7 @@ class DecisionGraphLinker:
                       AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
                     ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 5
-                """))
+                """)
                 fact_result = await session.execute(fact_sql, {
                     "embedding": emb_str,
                     "agent_id": self._linker.agent_id,
@@ -142,7 +141,7 @@ class DecisionGraphLinker:
                 # 2. Find episodes discussing this topic
                 ep_threshold = self._settings.graph_threshold_fact_episode
                 # Live, not active: closing an episode sets active false as its final embedding is written.
-                ep_sql = text((await vector_slot(session, self._linker.agent_id, dec_emb)).sql(f"""
+                ep_sql = (await vector_slot(session, self._linker.agent_id, dec_emb)).statement(f"""
                     SELECT id, summary,
                            1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM heart.episodes
@@ -153,7 +152,7 @@ class DecisionGraphLinker:
                       AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
                     ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 5
-                """))
+                """)
                 ep_result = await session.execute(ep_sql, {
                     "embedding": emb_str,
                     "agent_id": self._linker.agent_id,

@@ -505,13 +505,10 @@ class EpisodeSummarizer:
                 {"agent_id": agent_id, "ep": str(episode_id)},
             )
             start_idx = int(next_idx_row.scalar() or 0)
-            live = await vector_slot(s, agent_id, *vectors, write=True)
+            live = await vector_slot(s, agent_id, write=True)
+            vectors = await live.chunks(vectors, embedder, chunks)
             for offset, (content, vec) in enumerate(zip(chunks, vectors)):
-                if not vec:
-                    # Defensive — shouldn't happen given the length check above,
-                    # but a single None in the batch is still skippable.
-                    continue
-                vec_lit = "[" + ",".join(f"{v:.6f}" for v in vec) + "]"
+                vec_lit = "[" + ",".join(f"{v:.6f}" for v in vec) + "]" if vec else None
                 await s.execute(sa_text(live.sql(
                     "INSERT INTO heart.episode_chunks "
                     "(agent_id, episode_id, chunk_index, content, @vector) "
@@ -606,7 +603,6 @@ class EpisodeSummarizer:
             return 0
         try:
             from nous.brain.graph_linker import common_template_text
-            from sqlalchemy import text as sa_text
 
             template = common_template_text("episode", summary_text)
             ep_emb = await self._embedder.embed(template)
@@ -615,7 +611,7 @@ class EpisodeSummarizer:
             threshold = getattr(self._settings, "graph_threshold_episode_episode", 0.75)
 
             async with self._graph_linker.db.session() as session:
-                sql = sa_text((await vector_slot(session, self._graph_linker.agent_id, ep_emb)).sql("""
+                sql = (await vector_slot(session, self._graph_linker.agent_id, ep_emb)).statement("""
                     SELECT id,
                            1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
                     FROM heart.episodes
@@ -625,7 +621,7 @@ class EpisodeSummarizer:
                       AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
                     ORDER BY @vector <=> CAST(:embedding AS vector)
                     LIMIT 3
-                """))
+                """)
                 result = await session.execute(sql, {
                     "embedding": emb_str,
                     "agent_id": self._graph_linker.agent_id,

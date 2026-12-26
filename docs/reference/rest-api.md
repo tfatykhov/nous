@@ -247,5 +247,5 @@ Routes that change state or start work require a secret: the owner's or the prox
 | GET | `/settings/models` | Requires the owner's or the proxy's secret. Read servers, model choices, recent failures and stored assignments that cannot run. |
 | PUT | `/settings/models` | Requires the owner's or the proxy's secret. Save the reviewed revision, optionally replace write-only keys or retest a model. |
 | GET | `/settings/models/search` | Requires the owner's or the proxy's secret. Read the search model, rebuild progress and similarity thresholds. |
-| POST | `/settings/models/search` | Requires the owner's or the proxy's secret. Preview, start or retry a rebuild, confirm thresholds or remove previous vectors. |
+| POST | `/settings/models/search` | Requires the owner's or the proxy's secret. Preview, start or retry a rebuild. Stop the current attempt, go back to the previous model, confirm thresholds or remove previous vectors. |
 | POST | `/settings/models/{name}/discover` | Requires the owner's or the proxy's secret. List a saved server's models. |

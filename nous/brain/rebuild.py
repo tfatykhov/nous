@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from nous.brain.embeddings import EmbeddingUnavailableError
 from nous.brain.search_models import (
     Choice,
     Compatible,
     LiveEmbeddings,
     SearchModel,
     SearchSeed,
+    credentials,
     probe,
     server_key,
 )
@@ -82,6 +84,27 @@ def source(table, row, settings):
     return row[0] or ""
 
 
+RETRY_DELAYS = (1, 3, 9)
+
+
+@asynccontextmanager
+async def control(session, lock):
+    """Bound both the in-process settings lock and database lock waits."""
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=1)
+        try:
+            await session.execute(text("SET LOCAL lock_timeout = '1s'"))
+            yield
+        finally:
+            lock.release()
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "55P03":
+            raise
+        raise Conflict("Search is busy. Try again in a moment.") from None
+    except TimeoutError:
+        raise Conflict("Search is busy. Try again in a moment.") from None
+
+
 async def state(s, agent, *, exclusive=False):
     lock = " FOR UPDATE" if exclusive else ""
     return (
@@ -89,10 +112,17 @@ async def state(s, agent, *, exclusive=False):
     ).one()
 
 
-async def counts(s, agent, generation):
+def built_condition(generation, returning):
+    if not returning:
+        return "embedding_built IS NOT DISTINCT FROM :g"
+    column = "embedding_b" if generation % 2 else "embedding"
+    return f"(embedding_built IS NOT DISTINCT FROM :g OR (embedding_built IS NOT NULL AND {column} IS NOT NULL))"
+
+
+async def counts(s, agent, generation, returning=False):
+    ready = built_condition(generation, returning)
     query = " UNION ALL ".join(
-        f"SELECT count(*), count(*) FILTER (WHERE embedding_built=:g) FROM {table} WHERE agent_id=:a"
-        for table in SOURCES
+        f"SELECT count(*), count(*) FILTER (WHERE {ready}) FROM {table} WHERE agent_id=:a" for table in SOURCES
     )
     rows = (await s.execute(text(query), {"a": agent, "g": generation})).all()
     return sum(r[0] for r in rows), sum(r[1] for r in rows)
@@ -220,12 +250,16 @@ class Rebuild:
     async def summary(self):
         async with self.db.session() as s:
             row = await state(s, self.agent)
-            total, built = await counts(s, self.agent, row.generation + 1)
+            previous = (row.previous or {}).get("model")
+            total, built = await counts(s, self.agent, row.generation + 1, bool(previous))
         seed = self.directory.search_seed
         return dict(
             generation=row.generation,
-            active=row.active if row.generation else None,
+            active=row.active if row.active and "server" in row.active else None,
             pending=row.pending,
+            attempt=row.started_at.isoformat() if row.pending else None,
+            back=previous,
+            resend=total - built if previous else 0,
             previous=row.previous is not None,
             since=row.switched_at.isoformat() if row.switched_at else None,
             total=total,
@@ -248,11 +282,11 @@ class Rebuild:
                 async for row in rows:
                     total += 1
                     value = source(table, row, self.settings)
-                    over += len((spec.document_prefix + value).encode()) > spec.limit
+                    over += len((spec.document_prefix + value).encode()) > spec.byte_limit
         return dict(spec=spec.model_dump(), total=total, over=over)
 
     async def start(self, spec, *, initial=False):
-        async with self.directory.lock, self.db.session() as s:
+        async with self.db.session() as s, control(s, self.directory.lock):
             row = await state(s, self.agent, exclusive=True)
             if row.pending or row.previous is not None:
                 raise Conflict("Finish the change and remove the previous vectors first.")
@@ -266,7 +300,7 @@ class Rebuild:
                 raise Conflict("Changing stored vectors needs confirmation.")
             if total:
                 query = """UPDATE nous_system.embedding_state SET pending=CAST(:spec AS jsonb),
-                    started_at=now(), failure=NULL WHERE agent_id=:a"""
+                    started_at=clock_timestamp(), failure=NULL WHERE agent_id=:a"""
             else:
                 query = """UPDATE nous_system.embedding_state SET active=CAST(:spec AS jsonb),
                     generation=generation+1, switched_at=now(), thresholds=NULL, failure=NULL WHERE agent_id=:a"""
@@ -280,6 +314,47 @@ class Rebuild:
         else:
             self.resume()
 
+    async def stop(self, attempt):
+        async with self.db.session() as s, control(s, self.directory.lock):
+            row = await state(s, self.agent, exclusive=True)
+            if not row.pending or row.started_at.isoformat() != attempt:
+                raise Conflict("The change already ended. Refresh search.")
+            # An interrupted return still owns the retained column. Restore
+            # its validity marks. A new rebuild must start with no marks.
+            for table in SOURCES:
+                await s.execute(
+                    text(f"""UPDATE {table} SET embedding_built=:mark
+                    WHERE agent_id=:a AND embedding_built=:g"""),
+                    {"a": self.agent, "g": row.generation + 1, "mark": row.generation if row.previous else None},
+                )
+            await s.execute(
+                text("""UPDATE nous_system.embedding_state SET pending=NULL, failure=NULL,
+                started_at=NULL WHERE agent_id=:a"""),
+                {"a": self.agent},
+            )
+            await s.commit()
+            await self.close()
+            self.task = None
+
+    async def go_back(self, generation):
+        async with self.db.session() as s, control(s, self.directory.lock):
+            row = await state(s, self.agent, exclusive=True)
+            model = (row.previous or {}).get("model")
+            if row.generation != generation or row.pending or not model:
+                raise Conflict("The previous model is no longer available. Refresh search.")
+            if "legacy" in model:
+                if not self.live.legacy or self.directory.stays_home("embedding"):
+                    raise Conflict("The previous OpenAI model needs its key and permission to send text.")
+            else:
+                credentials(self.directory, SearchModel.model_validate(model))
+            await s.execute(
+                text("""UPDATE nous_system.embedding_state SET pending=previous->'model',
+                started_at=clock_timestamp(), failure=NULL WHERE agent_id=:a"""),
+                {"a": self.agent},
+            )
+            await s.commit()
+        self.resume()
+
     def resume(self):
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self.run(), name="search-rebuild")
@@ -290,27 +365,34 @@ class Rebuild:
             with suppress(asyncio.CancelledError):
                 await self.task
 
-    async def batch(self, table, provider, generation):
+    async def batch(self, table, provider, generation, attempt=None, returning=False):
         # Capture the row version with the text, release the connection before HTTP.
         async with self.db.session() as s:
             rows = (
                 await s.execute(
                     text(f"""SELECT id, xmin::text, {SOURCES[table]} FROM {table}
-                WHERE agent_id=:a AND embedding_built IS DISTINCT FROM :g ORDER BY id LIMIT 64"""),
+                WHERE agent_id=:a AND NOT {built_condition(generation, returning)} ORDER BY id LIMIT 64"""),
                     {"a": self.agent, "g": generation},
                 )
             ).all()
         if not rows:
             return False
         inputs = [source(table, r[2:], self.settings) for r in rows]
-        vectors = iter(await provider.embed_batch([v for v in inputs if v.strip()]))
+        for delay in (*RETRY_DELAYS, None):
+            try:
+                vectors = iter(await provider.embed_batch([v for v in inputs if v.strip()]))
+                break
+            except (EmbeddingUnavailableError, TimeoutError):
+                if delay is None:
+                    raise
+                await asyncio.sleep(delay)
         updates = []
         for row, value in zip(rows, inputs, strict=True):
             vec = json.dumps(next(vectors)) if value.strip() else None
             updates.append(dict(id=row.id, version=row[1], a=self.agent, g=generation, vec=vec))
         async with self.db.session() as s:
             target = await slot(s, self.agent, building=True)
-            if target.generation != generation:
+            if target.generation != generation or (attempt and (await state(s, self.agent)).started_at != attempt):
                 raise Conflict("Search change superseded.")
             await s.execute(
                 text(
@@ -322,20 +404,56 @@ class Rebuild:
             await s.commit()
         return True
 
-    async def switch(self, generation):
+    async def repair(self):
+        """Sleep already handles facts, decisions and episodes. Fill the other three in small batches."""
+        if not self.live:
+            return
+        for table in ("heart.procedures", "heart.censors", "heart.episode_chunks"):
+            async with self.db.session() as s:
+                live = await slot(s, self.agent)
+                rows = (
+                    await s.execute(
+                        live.statement(f"""
+                    SELECT id, xmin::text, {SOURCES[table]} FROM {table}
+                    WHERE agent_id=:a AND @vector IS NULL ORDER BY id LIMIT 20
+                """),
+                        {"a": self.agent},
+                    )
+                ).all()
+            if not rows:
+                continue
+            inputs = [source(table, r[2:], self.settings) for r in rows]
+            vectors = await self.live.embed_batch(inputs)
+            async with self.db.session() as s:
+                target = await slot(s, self.agent, *vectors, write=True)
+                await s.execute(
+                    text(
+                        target.sql(f"""UPDATE {table} SET @vector=CAST(:v AS vector)
+                    WHERE agent_id=:a AND id=:id AND xmin::text=:version AND @vector IS NULL""")
+                    ),
+                    [
+                        dict(a=self.agent, id=row.id, version=row[1], v=json.dumps(vector))
+                        for row, vector in zip(rows, vectors, strict=True)
+                    ],
+                )
+                await s.commit()
+
+    async def switch(self, generation, attempt):
         # Existing vector transactions hold FOR SHARE. Never queue behind a long chat.
         async with self.db.session() as s:
             await s.execute(text("SET LOCAL lock_timeout = '100ms'"))
             row = await state(s, self.agent, exclusive=True)
-            if row.generation + 1 != generation or not row.pending:
+            if row.generation + 1 != generation or row.started_at != attempt or not row.pending:
                 return True
-            total, built = await counts(s, self.agent, generation)
+            total, built = await counts(s, self.agent, generation, bool(row.previous))
             if total != built:
                 return False
             await s.execute(
                 text("""UPDATE nous_system.embedding_state SET generation=:g,
-                previous=coalesce(active, '{}'::jsonb), active=pending, pending=NULL, failure=NULL,
-                thresholds=NULL, switched_at=now() WHERE agent_id=:a"""),
+                previous=jsonb_build_object('model', active, 'limits',
+                    CASE WHEN generation=0 THEN '{}'::jsonb ELSE thresholds END),
+                active=pending, pending=NULL, failure=NULL, started_at=NULL,
+                thresholds=NULLIF(previous->'limits','null'::jsonb), switched_at=now() WHERE agent_id=:a"""),
                 {"g": generation, "a": self.agent},
             )
             row = await state(s, self.agent)
@@ -344,9 +462,11 @@ class Rebuild:
             return True
 
     async def run(self):
+        attempt = None
         try:
             async with self.db.session() as s:
                 row = await state(s, self.agent)
+            attempt = row.started_at
             if row.failure:
                 async with self.db.session() as s:
                     await s.execute(
@@ -358,18 +478,25 @@ class Rebuild:
                     await build_indexes(self.db)
                 return
             generation = row.generation + 1
-            provider = Compatible(SearchModel.model_validate(row.pending), self.directory)
+            if "legacy" in row.pending:
+                provider = self.live.legacy
+                if not provider:
+                    raise Conflict("The original model needs its key.")
+                provider.model = row.pending["legacy"]
+                provider.dimensions = row.pending["dimensions"]
+            else:
+                provider = Compatible(SearchModel.model_validate(row.pending), self.directory)
             provider.set_recorder(self.live._recorder)
             indexed = False
             while True:
                 for table in SOURCES:
-                    while await self.batch(table, provider, generation):
+                    while await self.batch(table, provider, generation, attempt, bool(row.previous)):
                         await asyncio.sleep(0)
                 if not indexed and generation % 2:
                     await build_indexes(self.db)
                     indexed = True
                 try:
-                    if await self.switch(generation):
+                    if await self.switch(generation, attempt):
                         return
                 except DBAPIError as exc:
                     if getattr(exc.orig, "sqlstate", None) != "55P03":
@@ -380,8 +507,8 @@ class Rebuild:
                 await s.execute(
                     text("""UPDATE nous_system.embedding_state
                     SET failure='Rebuild paused. Check the server and disk space, then retry.'
-                    WHERE agent_id=:a"""),
-                    {"a": self.agent},
+                    WHERE agent_id=:a AND started_at IS NOT DISTINCT FROM :attempt"""),
+                    {"a": self.agent, "attempt": attempt},
                 )
                 await s.commit()
 
@@ -392,7 +519,7 @@ class Rebuild:
         if any(limits[k] != v for k, v in managed.items()):
             raise Conflict("Thresholds changed in Settings. Refresh search before confirming.")
         limits = {k: v for k, v in limits.items() if k not in self.managed}
-        async with self.db.session() as s:
+        async with self.db.session() as s, control(s, self.directory.lock):
             row = await state(s, self.agent, exclusive=True)
             if not generation or row.generation != generation or row.pending:
                 raise Conflict("The active model changed.")
@@ -410,8 +537,8 @@ class Rebuild:
         # Use short shared transactions so chat and ordinary writes continue.
         for table in SOURCES:
             while True:
-                async with self.db.session() as s:
-                    live = await slot(s, self.agent)
+                async with self.db.session() as s, control(s, self.directory.lock):
+                    live = await slot(s, self.agent, write=True)
                     row = await state(s, self.agent)
                     if live.generation != generation or row.previous is None or row.pending:
                         raise Conflict("The previous model changed.")
@@ -426,7 +553,10 @@ class Rebuild:
                     await s.commit()
                     if not result.rowcount:
                         break
-        async with self.db.session() as s:
+        async with self.db.session() as s, control(s, self.directory.lock):
+            row = await state(s, self.agent, exclusive=True)
+            if row.pending or row.generation != generation:
+                raise Conflict("The previous model changed.")
             await s.execute(
                 text("UPDATE nous_system.embedding_state SET previous=NULL WHERE agent_id=:a AND generation=:g"),
                 {"a": self.agent, "g": generation},

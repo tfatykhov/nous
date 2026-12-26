@@ -36,14 +36,17 @@ class Choice(Entry):
     def valid(self):
         if len(Model(server=self.server, name=self.model).id) > 100:
             raise ValueError("Model name too long.")
-        if max(len(s.encode()) for s in (self.query_prefix, self.document_prefix)) + 4 > self.limit:
+        if max(len(s.encode()) for s in (self.query_prefix, self.document_prefix)) + 4 > self.byte_limit:
             raise ValueError("Leave room for the text after the prefix.")
         return self
 
+    @property
+    def byte_limit(self):
+        return self.limit * 3
+
     def prepare(self, text, query=False):
-        # Without a tokenizer for this server, allow at most one UTF-8 byte per token.
         prefix = self.query_prefix if query else self.document_prefix
-        return (prefix + text).encode()[: self.limit].decode(errors="ignore")
+        return (prefix + text).encode()[: self.byte_limit].decode(errors="ignore")
 
 
 class SearchModel(Choice):
@@ -120,27 +123,44 @@ class Compatible(EmbeddingProvider):
         # A fresh LRU per immutable model and kind, also on restart or switch.
         return super()._cache_key(f"{self.spec.address}:{self.query}:{text}")
 
-    async def _send(self, payload, *, batch):
+    async def _vectors(self, inputs):
         spec = self.spec
-        inputs = payload["input"]
-        if isinstance(inputs, str):
-            inputs = [inputs]
         data = {"model": spec.model, "input": inputs}
         if spec.shorten:
             data["dimensions"] = 1536
+        await check_script_revision(self.directory)
+        server, key = credentials(self.directory, spec)
+        try:
+            body = await compat.request(server.address, key, "/embeddings", data)
+        except compat.InputTooLong:
+            # Isolate the offending text. Keep its prefix and at least one character.
+            if len(inputs) > 1:
+                mid = len(inputs) // 2
+                a, first = await self._vectors(inputs[:mid])
+                b, second = await self._vectors(inputs[mid:])
+                return a + b, None if first is None or second is None else first + second
+            prefix = spec.query_prefix if self.query else spec.document_prefix
+            content = inputs[0][len(prefix) :]
+            if len(content) < 2:
+                raise
+            return await self._vectors([prefix + content[: len(content) // 2]])
+        tokens = (body.get("usage") or {}).get("total_tokens")
+        return unpack(body, len(inputs), spec.width), tokens if type(tokens) is int else None
+
+    async def _send(self, payload, *, batch):
+        inputs = payload["input"]
+        if isinstance(inputs, str):
+            inputs = [inputs]
         try:
             async with asyncio.timeout(30 if batch else 10):
-                await check_script_revision(self.directory)
-                server, key = credentials(self.directory, spec)
-                body = await compat.request(server.address, key, "/embeddings", data)
-                vectors = unpack(body, len(inputs), spec.width)
+                vectors, tokens = await self._vectors(inputs)
         except Exception:
             if not batch:
                 self._unavailable_until = time.monotonic() + _FAIL_FAST_WINDOW_S
             raise EmbeddingUnavailableError("Search server unavailable or vector size changed.") from None
         self._unavailable_until = None
-        body["data"] = [{"index": i, "embedding": v + [0.0] * (1536 - len(v))} for i, v in enumerate(vectors)]
-        return body
+        data = [{"index": i, "embedding": v + [0.0] * (1536 - len(v))} for i, v in enumerate(vectors)]
+        return {"data": data, "usage": {"total_tokens": tokens}}
 
 
 async def check_script_revision(directory):
@@ -222,14 +242,17 @@ class LiveEmbeddings:
 
     def publish(self, row):
         active = row.active
-        if row.generation == 0 and active and self.legacy:
+        if active and "legacy" in active and self.legacy:
             # A changed legacy environment variable cannot silently mix vector spaces.
             self.legacy.model = active["legacy"]
             self.legacy.dimensions = active["dimensions"]
         if row.generation != self.current.generation and active:
-            spec = SearchModel.model_validate(active)
-            self.documents = Compatible(spec, self.directory)
-            self.questions = Compatible(spec, self.directory, query=True)
+            if "legacy" in active:
+                self.documents = self.questions = self.legacy
+            else:
+                spec = SearchModel.model_validate(active)
+                self.documents = Compatible(spec, self.directory)
+                self.questions = Compatible(spec, self.directory, query=True)
             self.set_recorder(self._recorder)
             self.unavailable = False
         self.current = Slot(self.agent, row.generation, row.thresholds)
@@ -262,9 +285,13 @@ class LiveEmbeddings:
             if current is self.current:
                 self.unavailable = True
             raise
+        # Writers carry the original stamp to the locked store. Only there
+        # can they retry without racing the next switch.
         if current.generation != self.current.generation:
-            raise EmbeddingUnavailableError("Search model changed.")
-        self.unavailable = False
+            if query:
+                raise EmbeddingUnavailableError("Search model changed.")
+        else:
+            self.unavailable = False
         if batch:
             return [Vector(v, self.agent, current.generation) for v in result]
         return Vector(result, self.agent, current.generation)

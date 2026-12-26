@@ -521,11 +521,11 @@ async def query_cosines(
         return out
     vec_lit = "[" + ",".join(f"{v:.6f}" for v in query_vec) + "]"
     for ntype, ids in by_type.items():
-        result = await session.execute(text((await vector_slot(session, agent_id, query_vec)).sql(f"""
+        result = await session.execute((await vector_slot(session, agent_id, query_vec)).statement(f"""
             SELECT id, 1 - (@vector <=> CAST(:v AS vector)) AS cos
             FROM {_EMBEDDING_TABLES[ntype]}
             WHERE agent_id = :agent_id AND id = ANY(CAST(:ids AS uuid[])) AND @vector IS NOT NULL
-        """)), {"v": vec_lit, "agent_id": agent_id, "ids": ids})
+        """), {"v": vec_lit, "agent_id": agent_id, "ids": ids})
         for row in result.all():
             if row.id in out:
                 out[row.id] = float(row.cos)

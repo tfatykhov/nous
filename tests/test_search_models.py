@@ -25,7 +25,7 @@ from nous.llm.directory import Conflict, Directory
 from nous.llm.jobs import Profile, Server
 
 SERVER = Server(name="local", address="http://10.1.2.3:7999/v1")
-CHOICE = Choice(server="local", model="short", limit=24, query_prefix="q: ", document_prefix="d: ")
+CHOICE = Choice(server="local", model="short", limit=8, query_prefix="q: ", document_prefix="d: ")
 
 
 @pytest.fixture
@@ -457,12 +457,18 @@ async def test_old_server_failure_and_failed_batch_leave_text_search_available(c
     spec = await probe(CHOICE.model_copy(update={"model": "new"}), job.directory)
     real_request = compat.request
 
+    attempts = 0
+    monkeypatch.setattr("nous.brain.rebuild.RETRY_DELAYS", (0, 0, 0))
+
     async def down(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
         raise RuntimeError("a private server failure")
 
     monkeypatch.setattr(compat, "request", down)
     await job.start(spec)
     await job.task
+    assert attempts == 4
     assert memory.id in {hit.id for hit in await heart.facts.search("cobalt")}
     status = await job.summary()
     assert status["textOnly"] and status["error"] and status["pending"]
@@ -472,3 +478,303 @@ async def test_old_server_failure_and_failed_batch_leave_text_search_available(c
     await job.task
     status = await job.summary()
     assert status["generation"] == 2 and not status["error"] and not status["textOnly"]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("kind", [*SOURCES, "document"])
+@pytest.mark.parametrize("down", [False, True])
+async def test_write_after_switch_preserves_source(change, monkeypatch, kind, down):
+    from nous.api.tools import ingest_document_text
+    from nous.brain.brain import Brain
+    from nous.brain.schemas import RecordInput
+    from nous.brain.vector_slot import Vector
+    from nous.handlers.episode_summarizer import EpisodeSummarizer
+    from nous.heart.schemas import CensorInput, EpisodeInput, ProcedureInput
+
+    job = change
+    await job.start(await probe(CHOICE, job.directory))
+    await job.task
+    heart = Heart(job.db, job.settings, job.live)
+    brain = Brain(database=job.db, settings=job.settings, embedding_provider=job.live)
+    table = "heart.episode_chunks" if kind == "document" else kind
+    if table == "heart.episode_chunks":
+        episode = await heart.start_episode(EpisodeInput(summary="A garden."))
+    method = "embed_batch" if table == "heart.episode_chunks" else "embed"
+    original = getattr(job.live, method)
+    seen = []
+
+    async def race(value, **kw):
+        seen.append(value)
+        if len(seen) == 1:
+            stale = Vector([0.2] * 1536, job.agent, 0)
+            return [stale for _ in value] if method == "embed_batch" else stale
+        if down:
+            raise EmbeddingUnavailableError("offline")
+        return await original(value, **kw)
+
+    monkeypatch.setattr(job.live, method, race)
+    content = "The gardener planted blue flowers beside the old gate. " * 24
+    if kind == "heart.facts":
+        await heart.learn(FactInput(content="The gardener waters the new plants beside the gate every morning."))
+    elif kind == "brain.decisions":
+        await brain.record(
+            RecordInput(
+                description="Plant dahlias beside the fence to shade the walkway",
+                confidence=0.6,
+                category="process",
+                stakes="low",
+            )
+        )
+    elif kind == "heart.procedures":
+        await heart.store_procedure(ProcedureInput(name="Planting"))
+    elif kind == "heart.episodes":
+        await heart.start_episode(EpisodeInput(summary="Plant bulbs."), dedup=False)
+    elif kind == "heart.censors":
+        await heart.add_censor(CensorInput(trigger_pattern="spray", reason="avoid"))
+    elif kind == "document":
+        result = await ingest_document_text(
+            heart, job.settings, content=content, source_ref="garden", episode_id=str(episode.id)
+        )
+        assert result.get("inserted"), result
+    else:
+        summ = EpisodeSummarizer.__new__(EpisodeSummarizer)
+        summ._settings, summ._heart, summ._embedder = job.settings, heart, None
+        assert await summ._chunk_and_store_transcript(episode.id, job.agent, content)
+    assert len(seen) == 2 and seen[0] == seen[1]
+
+    async def check(missing):
+        async with job.db.session() as s:
+            rows = (
+                await s.execute(
+                    text(f"""SELECT embedding IS NULL, embedding_b IS NULL
+                FROM {table} WHERE agent_id=:a"""),
+                    {"a": job.agent},
+                )
+            ).all()
+            assert rows and all(tuple(row) == (True, missing) for row in rows)
+
+    await check(down)
+    if down:
+        monkeypatch.setattr(job.live, method, original)
+        if table == "heart.episodes":
+            async with job.db.session() as s:
+                await s.execute(
+                    text("UPDATE heart.episodes SET active=false,ended_at=now() WHERE agent_id=:a"), {"a": job.agent}
+                )
+                await s.commit()
+            await heart.episodes.reembed_missing()
+        elif table == "heart.facts":
+            await heart.facts.reembed_missing()
+        elif table == "brain.decisions":
+            await brain.reembed_missing()
+        else:
+            await job.repair()
+        await check(False)
+
+
+@pytest.mark.postgres_only
+async def test_return_reuses_only_unchanged_vectors_and_thresholds(change, calls):
+    job = change
+    await job.start(await probe(CHOICE, job.directory))
+    await job.task
+    await seed(job)
+    limits = (await job.summary())["limits"] | {"prototype": 0.93}
+    await job.confirm(1, limits)
+    # Only three of the original rows had vectors in this fixture.
+    await job.repair()
+    other = CHOICE.model_copy(update={"model": "next"})
+    await job.start(await probe(other, job.directory))
+    await job.task
+    assert (await job.summary())["resend"] == 3
+    async with job.db.session() as s:
+        await s.execute(text("UPDATE heart.censors SET reason='edited' WHERE agent_id=:a"), {"a": job.agent})
+        await s.execute(text("INSERT INTO heart.facts(agent_id,content) VALUES(:a,'new')"), {"a": job.agent})
+        await s.commit()
+    assert (await job.summary())["resend"] == 5
+    calls.clear()
+    await job.go_back(2)
+    await job.task
+    state_now = await job.summary()
+    assert state_now["generation"] == 3 and state_now["back"]["model"] == "next"
+    assert not state_now["watching"] and state_now["limits"]["prototype"] == 0.93
+    assert sum(len(d["input"]) for d in calls) == 5
+    assert all(d["model"] == "short" for d in calls)
+
+
+@pytest.mark.postgres_only
+async def test_stopped_batch_cannot_write_on_reused_generation(change, monkeypatch):
+    job = change
+    await seed(job)
+    monkeypatch.setattr(job, "resume", lambda: None)
+    spec = await probe(CHOICE, job.directory)
+    await job.start(spec)
+    async with job.db.session() as s:
+        attempt = (await state(s, job.agent)).started_at
+    provider = Compatible(spec, job.directory)
+    assert await job.batch("heart.facts", provider, 1, attempt)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original = provider.embed_batch
+
+    async def wait(inputs):
+        started.set()
+        await release.wait()
+        return await original(inputs)
+
+    monkeypatch.setattr(provider, "embed_batch", wait)
+    prior = asyncio.create_task(job.batch("heart.procedures", provider, 1, attempt))
+    await asyncio.wait_for(started.wait(), 2)
+    await job.stop(attempt.isoformat())
+    await job.start(spec.model_copy(update={"document_prefix": "new "}))
+    with pytest.raises(Conflict):
+        await job.stop(attempt.isoformat())
+    release.set()
+    with pytest.raises(Conflict):
+        await prior
+    assert (await job.summary())["built"] == 0
+
+
+@pytest.mark.postgres_only
+async def test_read_does_not_lock_and_late_statement_cannot_mix_columns(change):
+    job = change
+    await seed(job)
+    async with job.db.session() as reader:
+        await reader.execute(text("SET TRANSACTION READ ONLY"))
+        old = await slot(reader, job.agent)
+        await job.start(await probe(CHOICE, job.directory))
+        await asyncio.wait_for(job.task, 10)
+        query = "SELECT @vector FROM heart.facts WHERE agent_id=:a"
+        assert not (await reader.execute(old.statement(query), {"a": job.agent})).all()
+        live = await slot(reader, job.agent)
+        assert await reader.scalar(live.statement(query), {"a": job.agent}) is not None
+
+
+async def test_shortening_is_only_for_the_refused_text(monkeypatch):
+    d = Directory(Settings(_env_file=None), None)
+    d.profile = Profile(servers=[SERVER])
+    choice = CHOICE.model_copy(update={"limit": 512})
+    sent = []
+
+    async def request(address, key, path, data):
+        inputs = data["input"]
+        if any(len(v) > 500 for v in inputs):
+            raise compat.InputTooLong()
+        sent.extend(inputs)
+        return {"data": [{"index": i, "embedding": [float(len(v)), 1.0]} for i, v in enumerate(inputs)]}
+
+    monkeypatch.setattr(compat, "request", request)
+    provider = Compatible(await probe(choice, d), d)
+    sent.clear()
+    result = await provider.embed_batch(["abc", "x" * 2000, "y" * 490])
+    assert sent == ["d: abc", "d: " + "x" * 383, "d: " + "y" * 490]
+    assert [v[0] for v in result] == list(map(len, sent))
+
+
+@pytest.mark.postgres_only
+async def test_batch_recovers_after_short_outage_and_can_stop_during_request(change, monkeypatch):
+    job = change
+    await seed(job)
+    spec = await probe(CHOICE, job.directory)
+    request = compat.request
+    attempts = 0
+    waiting = asyncio.Event()
+
+    async def intermittent(*args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise TimeoutError
+        if attempts == 3:
+            waiting.set()
+            await asyncio.Event().wait()
+        return await request(*args)
+
+    monkeypatch.setattr(compat, "request", intermittent)
+    monkeypatch.setattr("nous.brain.rebuild.RETRY_DELAYS", (0, 0, 0))
+    await job.start(spec)
+    await asyncio.wait_for(waiting.wait(), 3)
+    status = await job.summary()
+    assert status["built"] == 1
+    task = job.task
+    await asyncio.wait_for(job.stop(status["attempt"]), 3)
+    assert task.cancelled()
+    status = await job.summary()
+    assert not status["pending"] and not status["error"] and status["generation"] == 0
+    async with job.db.session() as s:
+        assert (
+            await s.scalar(text("SELECT embedding_built FROM brain.decisions WHERE agent_id=:a"), {"a": job.agent})
+            is None
+        )
+
+
+@pytest.mark.postgres_only
+async def test_owner_control_has_a_bounded_lock_wait(change):
+    spec = await probe(CHOICE, change.directory)
+    async with change.db.session() as s:
+        await slot(s, change.agent, write=True)
+        with pytest.raises(Conflict, match="Search is busy"):
+            await asyncio.wait_for(change.start(spec), 4)
+    assert not (await change.summary())["pending"]
+
+
+@pytest.mark.postgres_only
+async def test_return_after_source_edit_during_build_never_certifies_stale_vector(change, calls, monkeypatch):
+    job = change
+    spec = await probe(CHOICE, job.directory)
+    await job.start(spec)
+    await job.task
+    await seed(job)
+    await job.repair()
+    with monkeypatch.context() as patch:
+        patch.setattr(job, "resume", lambda: None)
+        await job.start(spec.model_copy(update={"model": "second"}))
+    async with job.db.session() as s:
+        await s.execute(text("UPDATE heart.censors SET reason='edited' WHERE agent_id=:a"), {"a": job.agent})
+        await s.commit()
+    job.resume()
+    await job.task
+    async with job.db.session() as s:
+        await s.execute(text("UPDATE heart.procedures SET name=name WHERE agent_id=:a"), {"a": job.agent})
+        await s.commit()
+    assert (await job.summary())["resend"] == 4
+    calls.clear()
+    await job.go_back(2)
+    await job.task
+    assert sum(len(d["input"]) for d in calls) == 4
+    assert any("edited" in value for d in calls for value in d["input"])
+    assert (await job.summary())["resend"] == 0
+
+
+@pytest.mark.postgres_only
+async def test_return_to_original_openai_uses_retained_vectors_and_original_settings(change, monkeypatch):
+    from nous.brain.embeddings import EmbeddingProvider
+
+    sent = []
+
+    async def send(self, payload, **_):
+        sent.append(payload)
+        return {"data": [{"index": 0, "embedding": [1.0] * 1536}]}
+
+    monkeypatch.setattr(EmbeddingProvider, "_send", send)
+    settings = change.settings.model_copy(update={"openai_api_key": "invented", "embedding_model": "original"})
+    directory = Directory(settings, change.db)
+    await directory.load()
+    job = Rebuild(directory)
+    await job.load()
+    try:
+        heart = Heart(job.db, settings, job.live)
+        await heart.learn(FactInput(content="Cobalt paint covers the metal gate."))
+        await job.start(await probe(CHOICE, directory))
+        await job.task
+        status = await job.summary()
+        assert status["back"]["legacy"] == "original" and status["resend"] == 0
+        assert status["watching"]
+        await job.go_back(1)
+        await job.task
+        assert not job.live.current.watching and job.live.documents is job.live.legacy
+        assert len(sent) == 1
+        await embed_query(job.live, "What color is the gate?")
+        assert len(sent) == 2 and sent[-1]["model"] == "original"
+    finally:
+        await job.close()
+        await job.live.close()

@@ -307,6 +307,7 @@ class ProcedureManager:
     async def _store(self, input: ProcedureInput, session: AsyncSession) -> ProcedureDetail:
         # Generate embedding from all body fields (issue #197). Before the create lock: it
         # depends on the input alone, and the lock's holder should not wait on the provider.
+        embed_text = ""
         embedding = None
         if self.embeddings:
             embed_text = _build_embed_text(
@@ -316,6 +317,8 @@ class ProcedureManager:
             )
             embedding = await self._embed_with_retry(embed_text)
 
+        live = await vector_slot(session, self.agent_id, write=True)
+        embedding = await live.refresh(embedding, self.embeddings, embed_text)
         # Only an auto-learned lesson is merged, and only into one: a hand-written or
         # skill body is never folded into another row, nor another row's tags into it.
         dedupe = self._dedupe_enabled and input.active is not False and _in_dedupe_population(input)
@@ -344,7 +347,7 @@ class ProcedureManager:
             core_concepts=input.core_concepts or None,
             implementation_notes=input.implementation_notes or None,
             tags=input.tags or None,
-            **(await vector_slot(session, self.agent_id, write=True)).values(embedding),
+            **live.values(embedding),
             active=input.active if input.active is not None else True,
             # F064.4: always-persist semantic — runtime_metadata is None
             # when the manifest didn't declare any of the new fields, but
@@ -462,7 +465,8 @@ class ProcedureManager:
         procedure.kind = input.kind
         if input.active is not None:
             procedure.active = input.active
-        (await vector_slot(session, self.agent_id, write=True)).assign(procedure, embedding)
+        live = await vector_slot(session, self.agent_id, write=True)
+        await live.assign(procedure, embedding, self.embeddings)
         if unchanged:
             await session.flush()
             return self._to_detail(procedure)
@@ -1100,7 +1104,7 @@ class ProcedureManager:
         # agent_id/active and ``where`` are post-applied to the approximate walk.
         from nous.heart.search import set_local_ef_search
         await set_local_ef_search(session, 100)
-        rows = (await session.execute(text((await vector_slot(session, self.agent_id, embedding)).sql(f"""
+        rows = (await session.execute((await vector_slot(session, self.agent_id, embedding)).statement(f"""
             SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.procedures
             WHERE agent_id = :agent_id
@@ -1109,7 +1113,7 @@ class ProcedureManager:
               AND {where}
             ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT :limit
-        """)), {
+        """), {
             **params,
             "embedding": embedding_str,
             "agent_id": self.agent_id,
@@ -1630,7 +1634,8 @@ class ProcedureManager:
             )
             try:
                 vector = await self.embeddings.embed(embed_text)
-                (await vector_slot(session, self.agent_id, write=True)).assign(proc, vector)
+                live = await vector_slot(session, self.agent_id, write=True)
+                await live.assign(proc, vector, self.embeddings)
                 count += 1
             except Exception:
                 logger.warning("Re-embed failed for procedure %s", proc.id)
@@ -1800,7 +1805,8 @@ class ProcedureManager:
                 procedure.goals, procedure.core_tools, procedure.core_concepts,
                 procedure.implementation_notes, self._embed_evidence,
             ))
-            (await vector_slot(session, self.agent_id, write=True)).assign(procedure, vector)
+            live = await vector_slot(session, self.agent_id, write=True)
+            await live.assign(procedure, vector, self.embeddings)
 
     async def _lock_creates(self, session: AsyncSession) -> None:
         """Serialize this agent's deduped and keyed creates until the transaction ends.
@@ -1883,9 +1889,9 @@ class ProcedureManager:
                 return same_name, "name lock: same normalized name"
             # That one row's cosine, computed directly (not through the approximate index walk).
             score = (await session.execute(
-                text(live.sql(
+                live.statement(
                     "SELECT 1 - (@vector <=> CAST(:embedding AS vector)) FROM heart.procedures WHERE id = :id"
-                )),
+                ),
                 {"embedding": "[" + ",".join(str(float(v)) for v in embedding) + "]", "id": same_name},
             )).scalar_one_or_none()
             if score is None:
@@ -1985,7 +1991,8 @@ class ProcedureManager:
             for field, value in body.items():
                 setattr(procedure, field, value or None)
             if prepared is not None and prepared[:2] == (procedure.id, procedure.version):
-                (await vector_slot(session, self.agent_id, write=True)).assign(procedure, prepared[2])
+                live = await vector_slot(session, self.agent_id, write=True)
+                await live.assign(procedure, prepared[2], self.embeddings)
             elif self.embeddings:
                 logger.info("Procedure dedupe: no embedding of the merged body for version %d of %s; its vector "
                             "is kept (no embedding call under the create lock)", procedure.version, procedure.id)

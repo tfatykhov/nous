@@ -1898,14 +1898,11 @@ async def ingest_document_text(
             )
             start_idx = int(next_idx_row.scalar() or 0)
 
-            live = await vector_slot(session, heart.agent_id, *embeddings, write=True)
+            live = await vector_slot(session, heart.agent_id, write=True)
+            embeddings = await live.chunks(embeddings, heart._embeddings, chunks)
             inserted = 0
             for offset, (chunk_text, emb) in enumerate(zip(chunks, embeddings)):
-                if not emb:
-                    # Defensive — embed_batch should never return None,
-                    # but a single bad vector should not crash the batch.
-                    continue
-                vec_lit = "[" + ",".join(f"{v:.6f}" for v in emb) + "]"
+                vec_lit = "[" + ",".join(f"{v:.6f}" for v in emb) + "]" if emb else None
                 await session.execute(
                     _sql_text(live.sql(
                         "INSERT INTO heart.episode_chunks "

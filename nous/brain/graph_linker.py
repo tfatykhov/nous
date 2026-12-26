@@ -11,7 +11,6 @@ import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -206,7 +205,7 @@ class GraphLinker:
             cutoff = datetime.min.replace(tzinfo=UTC)  # no cutoff — keeps SQL shape identical
         # F022 audit fix: gate candidate decisions on description length so
         # rows with empty/near-empty bodies never enter the link set.
-        sql = text((await vector_slot(session, self.agent_id, fact_embedding)).sql("""
+        sql = (await vector_slot(session, self.agent_id, fact_embedding)).statement("""
             SELECT id, description,
                    1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM brain.decisions
@@ -217,7 +216,7 @@ class GraphLinker:
               AND length(coalesce(description, '')) >= :min_chars
             ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT 5
-        """))
+        """)
         result = await session.execute(sql, {
             "embedding": embedding_str,
             "agent_id": self.agent_id,
@@ -300,7 +299,7 @@ class GraphLinker:
         embedding_str = "[" + ",".join(str(float(v)) for v in fact_embedding) + "]"
 
         # Gate candidates on content length to mirror the source-side guard.
-        sql = text((await vector_slot(session, self.agent_id, fact_embedding)).sql("""
+        sql = (await vector_slot(session, self.agent_id, fact_embedding)).statement("""
             SELECT id, content,
                    1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
@@ -312,7 +311,7 @@ class GraphLinker:
               AND length(coalesce(content, '')) >= :min_chars
             ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT 5
-        """))
+        """)
         result = await session.execute(sql, {
             "embedding": embedding_str,
             "agent_id": self.agent_id,

@@ -21,7 +21,7 @@
   let message = $state('');
   let feedback: HTMLParagraphElement;
   const pause = 'Admission only observes. Nous keeps possible duplicates and pauses automatic merges, graph links, clusters, profile changes and reminder matches.';
-  const name = (s: SearchSpec) => (s.server === '@environment' ? 'Environment' : s.server) + ' / ' + s.model;
+  const name = (s: SearchSpec | { legacy:string }) => 'legacy' in s ? s.legacy + ' at OpenAI' : (s.server === '@environment' ? 'Environment' : s.server) + ' / ' + s.model;
 
   async function run(action: string) {
     if (busy) return;
@@ -34,10 +34,10 @@
       } else {
         status = action === 'refresh' ? await apiRequest<SearchState>(endpoint) :
           await apiRequest<SearchState>(endpoint, 'POST', {
-            action, revision, spec: preview?.spec, generation: status.generation, limits: status.limits
+            action, revision, attempt: status.attempt, spec: preview?.spec, generation: status.generation, limits: status.limits
           });
         preview = undefined;
-        message = action === 'confirm' ? 'Thresholds confirmed.' : action === 'remove' ?
+        message = action === 'stop' ? 'Change stopped. Search still uses the current model.' : action === 'confirm' ? 'Thresholds confirmed.' : action === 'remove' ?
           'Previous vectors removed.' : status.pending ? 'Preparing new vectors.' : 'Search settings updated.';
       }
     } catch (e) {
@@ -51,9 +51,10 @@
 
   $effect(() => {
     if (!status.pending || status.error || busy) return;
+    const attempt = status.attempt;
     const id = setTimeout(() => {
       void apiRequest<SearchState>(endpoint).then(next => {
-        if (!busy) status = next;
+        if (!busy && status.attempt === attempt) status = next;
       }).catch(() => { error = 'Could not refresh the progress. Try again.'; });
     }, 5000);
     return () => clearTimeout(id);
@@ -75,9 +76,10 @@
 
 <fieldset disabled={busy}>
   {#if status.pending}
-    <p>Preparing {name(status.pending)} at {status.pending.address}. {status.built} of {status.total} texts ready.</p>
+    <p>Preparing {name(status.pending)}{'address' in status.pending ? ' at ' + status.pending.address : ''}. {status.built} of {status.total} texts ready.</p>
     <progress value={status.built} max={Math.max(status.total, 1)} aria-label="Prepared texts"></progress>
-    <p>Keep both servers running. Search switches after all texts and indexes are ready.</p>
+    <p>Keep both servers running. Nous retries failed batches three times before pausing. Search switches after all texts and indexes are ready.</p>
+    <Button class="min-h-11" variant="outline" onclick={() => run('stop')}>Stop the change</Button>
   {/if}
   {#if status.error || error || status.pending || status.textOnly && status.active}
     {#if status.error}
@@ -104,6 +106,10 @@
       </details>
     {/if}
     {#if status.previous}
+      {#if status.back}
+        <p>{status.resend} texts would go to {'address' in status.back ? status.back.address : 'OpenAI'}. Only new or changed texts and texts missing a vector are sent. The previous thresholds will apply again.</p>
+        <Button class="h-auto min-h-11 max-w-full whitespace-normal rounded-xl px-3 py-2" variant="outline" onclick={() => run('back')}>Go back to {name(status.back)}</Button>
+      {/if}
       <details>
         <summary>Remove previous vectors</summary>
         <p>This permanently removes the old vectors. Your memories and current search stay in place. This frees the second column for another change.</p>
@@ -122,7 +128,7 @@
           </label>
           <label>Embedding model<input bind:value={choice.model} /></label>
           <label>Input limit in tokens<input type="number" min="8" max="16000" bind:value={choice.limit} /></label>
-          <p>Nous allows one byte per token, including the prefix. This can shorten texts more than the model needs.</p>
+          <p>Use the model’s own limit. Some servers silently cut long texts. Nous estimates three bytes per token, including the prefix, and shortens a text if the server rejects its length.</p>
           <label>Question prefix (optional)<input bind:value={choice.query_prefix} /></label>
           <label>Stored text prefix (optional)<input bind:value={choice.document_prefix} /></label>
         </div>
@@ -132,7 +138,7 @@
           <p>Starting sends all {preview.total} stored texts, including private memories and mail, to {preview.spec.address}.
             Future questions and stored texts go there too. The server may charge for each request.</p>
           <p>Keep both servers online until the switch. If the old server fails, only text search works.
-            Allow extra disk space for vectors and indexes. The vectors alone need about {Math.ceil(preview.total * 6144 / 1048576)} MiB.</p>
+            Allow about {Math.ceil(preview.total * 12288 / 1048576)} MiB for vectors and temporary table growth, plus space for indexes and logs. The old index and tables grow until the next cleanup.</p>
           <p class="notice">After the switch, until you confirm the thresholds, {pause[0].toLowerCase() + pause.slice(1)}</p>
           <Button class="min-h-11" onclick={() => run('start')}>{preview.total ? 'Send texts and rebuild' : 'Use this model'}</Button>
         {/if}

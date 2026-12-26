@@ -483,6 +483,7 @@ class Brain:
         )
 
         # 2. Generate embedding (P1-6: graceful degradation)
+        embed_text = ""
         embedding = None
         if self.embeddings:
             embed_text = _decision_embed_text(input.description, input.context, input.pattern)
@@ -495,6 +496,8 @@ class Brain:
         bridge_info = self.bridge_extractor.extract(input.description, input.context, input.pattern)
 
         # 4-7. Insert decision with cascade-populated relationships.
+        live = await vector_slot(session, self.agent_id, write=True)
+        embedding = await live.refresh(embedding, self.embeddings, embed_text)
         # F058: apply temperature scaling to confidence so all downstream
         # gates (guardrails, supersession, action gating, deliberation) see
         # calibrated values. Raw agent claim is preserved in confidence_raw
@@ -517,7 +520,7 @@ class Brain:
             category=input.category,
             stakes=input.stakes,
             quality_score=quality_score,
-            **(await vector_slot(session, self.agent_id, write=True)).values(embedding),
+            **live.values(embedding),
             session_id=input.session_id,
             model=input.model,
         )
@@ -659,7 +662,8 @@ class Brain:
             embed_text = _decision_embed_text(decision.description, decision.context, decision.pattern)
             try:
                 vector = await self.embeddings.embed(embed_text)
-                (await vector_slot(session, self.agent_id, write=True)).assign(decision, vector)
+                live = await vector_slot(session, self.agent_id, write=True)
+                await live.assign(decision, vector, self.embeddings)
                 embedded = True
             except Exception:
                 logger.warning("Embedding re-generation failed during update; keeping the old vector", exc_info=True)
@@ -1017,14 +1021,14 @@ class Brain:
 
             # Vector search
             await set_local_ef_search(session, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
-            vector_sql = text((await vector_slot(session, self.agent_id, query_embedding)).sql(f"""
+            vector_sql = (await vector_slot(session, self.agent_id, query_embedding)).statement(f"""
                 SELECT d.id, 1 - (d.@vector <=> CAST(:query_embedding AS vector)) AS score
                 FROM brain.decisions d
                 {bridge_join}
                 WHERE d.@vector IS NOT NULL {filter_clauses}
                 ORDER BY d.@vector <=> CAST(:query_embedding AS vector)
                 LIMIT :limit_expanded
-            """))
+            """)
             v_result = await session.execute(vector_sql, params)
             vector_results = [(row.id, float(row.score)) for row in v_result.all()]
 
@@ -2401,7 +2405,7 @@ class Brain:
         embedding_str = "[" + ",".join(str(float(v)) for v in live.value(decision)) + "]"
 
         # Find similar decisions by cosine similarity
-        sql = text(live.sql("""
+        sql = live.statement("""
             SELECT id, 1 - (@vector <=> CAST(:embedding AS vector)) AS similarity
             FROM brain.decisions
             WHERE agent_id = :agent_id
@@ -2410,7 +2414,7 @@ class Brain:
               AND 1 - (@vector <=> CAST(:embedding AS vector)) >= :threshold
             ORDER BY @vector <=> CAST(:embedding AS vector)
             LIMIT :max_links
-        """))
+        """)
         result = await session.execute(
             sql,
             {

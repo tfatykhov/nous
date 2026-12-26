@@ -115,7 +115,11 @@ For a new installation, set the embedding URL and model from the example in `.en
 
 To change an existing installation, open **Settings → Models → Memory search**. Save a server above it, enter its embedding model and choose **Test and count texts**. Only the two test strings go to the server before confirmation. Check the address, the number of texts that will be shortened and the space needed. Starting sends stored memories, including private mail, to the chosen server.
 
-Keep both servers available until the switch. If the previous server goes offline, text search still works. Nous resumes interrupted work after a restart. If a batch fails, check access and free space and retry. At 59,000 texts allow about 346 MiB for the raw vectors, roughly 0.5 to 1 GiB for indexes, and additional space for table updates and the PostgreSQL write-ahead log. Indexes build one at a time. Confirm search thresholds after checking your own examples. Until then admission only observes, possible duplicates stay and automatic merges, graph links, clusters, profile changes and reminder matches pause. Remove the previous vectors on the same page before choosing another model.
+Keep both servers available until the switch. If the previous server goes offline, text search still works. Nous resumes interrupted work after a restart. A failed batch retries after 1, 3 and 9 seconds before pausing. Check access and free space, then retry or choose **Stop the change** to keep the current model.
+
+At 59,000 texts allow about 692 MiB for two sets of raw vectors, roughly 0.5 to 1 GiB for indexes, and additional space for table updates and the PostgreSQL write-ahead log. Indexes build one at a time. The old index and tables can grow until the next cleanup.
+
+Confirm search thresholds after checking your own examples. Until then admission only observes, possible duplicates stay and automatic merges, graph links, clusters, profile changes and reminder matches pause. While the previous vectors remain, **Go back** restores that model and its thresholds. Check the destination and the number of new, changed or missing texts to send. Removing the previous vectors ends this option and makes room for another model.
 
 ## 2. Local Development Setup
 
@@ -276,7 +280,7 @@ These variables are **unprefixed** to share a single `.env` file with docker-com
 | `NOUS_EMBEDDING_SERVER_URL` | empty | Optional | Embeddings API base including the version. Use HTTPS or the private IP of a home server. |
 | `NOUS_EMBEDDING_SERVER_MODEL` | empty | Optional | Model ID as served at that address. |
 | `NOUS_EMBEDDING_SERVER_KEY` | empty | Optional | Key sent only to this server. |
-| `NOUS_EMBEDDING_SERVER_LIMIT` | 512 | Optional | Input tokens, conservatively counted as UTF-8 bytes including the prefix. |
+| `NOUS_EMBEDDING_SERVER_LIMIT` | 512 | Optional | Input tokens, estimated at three UTF-8 bytes per token including the prefix. Use the model’s actual limit because some servers cut text silently. |
 | `NOUS_EMBEDDING_SERVER_QUERY_PREFIX`, `NOUS_EMBEDDING_SERVER_DOCUMENT_PREFIX` | empty | Optional | Prefix each question or stored text. Quote a trailing space. |
 | `NOUS_EMBEDDING_MODEL` | `text-embedding-3-small` | Optional | OpenAI embedding model name. Must match `NOUS_EMBEDDING_DIMENSIONS`. |
 | `NOUS_EMBEDDING_DIMENSIONS` | `1536` | Optional | Embedding vector dimensions. Must match the database `vector(N)` column size and the chosen model's output dimensions. |

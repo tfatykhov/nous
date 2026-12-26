@@ -18,22 +18,33 @@ CREATE OR REPLACE FUNCTION nous_system.check_embedding_write() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS '
 DECLARE
     live bigint;
-    rebuilding boolean;
+    changing boolean;
     first_changed boolean;
     second_changed boolean;
 BEGIN
     IF TG_OP = ''UPDATE'' AND NEW.agent_id IS DISTINCT FROM OLD.agent_id THEN
         RAISE EXCEPTION ''Cannot transfer embedding ownership'';
     END IF;
-    SELECT generation, pending IS NOT NULL INTO live, rebuilding
+    SELECT generation, (pending IS NOT NULL OR previous IS NOT NULL) INTO live, changing
       FROM nous_system.embedding_state WHERE agent_id = NEW.agent_id FOR SHARE;
     IF NOT FOUND THEN
         INSERT INTO nous_system.embedding_state(agent_id) VALUES(NEW.agent_id) ON CONFLICT DO NOTHING;
-        SELECT generation, pending IS NOT NULL INTO live, rebuilding
+        SELECT generation, (pending IS NOT NULL OR previous IS NOT NULL) INTO live, changing
           FROM nous_system.embedding_state WHERE agent_id = NEW.agent_id FOR SHARE;
     END IF;
     IF TG_ARGV[0] = ''source'' THEN
-        IF rebuilding THEN NEW.embedding_built := NULL; END IF;
+        -- This stamp also certifies that the retained vector still matches
+        -- the source after a switch. An edit invalidates both uses.
+        NEW.embedding_built := NULL;
+        -- A text-only edit must not leave a stale live vector that the next
+        -- switch could certify as reusable on a later return.
+        IF changing THEN
+            IF live % 2 = 0 AND NEW.embedding IS NOT DISTINCT FROM OLD.embedding THEN
+                NEW.embedding := NULL;
+            ELSIF live % 2 = 1 AND NEW.embedding_b IS NOT DISTINCT FROM OLD.embedding_b THEN
+                NEW.embedding_b := NULL;
+            END IF;
+        END IF;
         RETURN NEW;
     END IF;
     first_changed := NEW.embedding IS NOT NULL AND (TG_OP = ''INSERT'' OR NEW.embedding IS DISTINCT FROM OLD.embedding);
@@ -67,6 +78,8 @@ BEGIN
             FOR EACH ROW EXECUTE FUNCTION nous_system.check_embedding_write(''''vector'''')'', item.rel);
         EXECUTE format(''CREATE OR REPLACE TRIGGER invalidate_embedding_build
             BEFORE UPDATE OF %s ON %s
-            FOR EACH ROW EXECUTE FUNCTION nous_system.check_embedding_write(''''source'''')'', item.fields, item.rel);
+            FOR EACH ROW WHEN (ROW(OLD.%s) IS DISTINCT FROM ROW(NEW.%s))
+            EXECUTE FUNCTION nous_system.check_embedding_write(''''source'''')'', item.fields, item.rel,
+            replace(item.fields, '', '', '', OLD.''), replace(item.fields, '', '', '', NEW.''));
     END LOOP;
 END ';
