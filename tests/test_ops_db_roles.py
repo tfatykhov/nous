@@ -294,6 +294,10 @@ READER_TABLES = {
     "nous_system.agent_turn_log",
     "nous_system.model_call_log",
     "nous_system.model_call_attempt",
+    "brain.commitments",
+    "heart.censors",
+    "heart.outcome_signals",
+    "heart.procedures",
 }
 # The column names db_roles.sql refuses to grant unless excluded; tests/test_db_query_live.py uses the same rule.
 CREDENTIAL_NAME = (
@@ -335,6 +339,21 @@ def test_the_reader_does_not_get_episode_transcripts_or_lease_tokens():
     } <= rows["heart.episodes"]
     for table in ("brain.intentions", "brain.intention_arrivals", "brain.intention_proposals"):
         assert "claim_token" in rows[table], table
+
+
+def test_the_reader_gets_no_promise_text_rule_pattern_or_evidence():
+    rows = _reader_rows()
+    assert rows["brain.commitments"] == {
+        "promise_text",
+        "what",
+        "trigger_spec",
+        "action_spec",
+        "evidence",
+        "close_reason",
+    }
+    assert rows["heart.censors"] == {"trigger_pattern", "trigger_action", "action_instruction", "unblock_pattern"}
+    assert rows["heart.outcome_signals"] == {"evidence", "self_improvement_scores"}
+    assert rows["heart.procedures"] == {"encoded_censors"}
 
 
 def test_the_reader_grant_generator_excludes_vectors_and_refuses_credential_names_and_non_tables():
@@ -448,10 +467,13 @@ READER_VERIFY_LABELS = (
     "reader cannot read the chat messages",
     "reader cannot read the chat files",
     "reader cannot read owner updates",
+    "reader reads the commitment states",
+    "reader cannot read what was promised",
+    "reader cannot read a stop rule's pattern",
     "reader cannot INSERT",
     "reader cannot read a server file",
     "reader cannot run a program",
-    "reader holds SELECT on columns of exactly 19 tables and nothing else",
+    "reader holds SELECT on columns of exactly 23 tables and nothing else",
     "reader reads no vector, tsvector or credential-named column",
     "reader reads nothing in public",
     "the reader's relations are plain tables without row policies",
@@ -475,13 +497,13 @@ def test_verify_has_reader_checks():
     assert "tests/test_db_query_live.py" in VERIFY
 
 
-def test_verify_counts_19_tables():
+def test_verify_counts_23_tables():
     # verify's count is the reader block's: a table added to one and not the other fails here, not in the CI job
-    assert len(_reader_rows()) == len(READER_TABLES) == 19
-    assert "('reader holds SELECT on columns of exactly 19 tables and nothing else', " in VERIFY
+    assert len(_reader_rows()) == len(READER_TABLES) == 23
+    assert "('reader holds SELECT on columns of exactly 23 tables and nothing else', " in VERIFY
     # counted with column privileges (a column grant gives no table-level SELECT)
-    assert "has_any_column_privilege(''nous_reader'', c.oid, ''SELECT'')) = 19" in VERIFY
-    assert "exactly 18 tables" not in VERIFY and "''SELECT'')) = 18" not in VERIFY
+    assert "has_any_column_privilege(''nous_reader'', c.oid, ''SELECT'')) = 23" in VERIFY
+    assert "exactly 19 tables" not in VERIFY and "''SELECT'')) = 19" not in VERIFY
 
 
 def test_reader_list_has_agent_turn_log_with_text_exclusions():
@@ -532,6 +554,9 @@ def test_a_check_waits_only_for_a_migration_after_106_that_exists():
 
     waits = json.loads(re.search(r"waits jsonb := '(\{.*\})';", VERIFY).group(1))
     assert waits == {
+        "reader reads the commitment states": "107",
+        "reader cannot read what was promised": "107",
+        "reader holds SELECT on columns of exactly 23 tables and nothing else": "107",
         "reader cannot read a device digest": "115",
         "reader cannot read the autonomy settings": "116",
         "reader cannot read the autonomy record": "116",
