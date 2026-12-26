@@ -14,6 +14,14 @@ from nous.llm.openai_compat import OpenAICompatible, ProviderError, Unsupported
 from nous.observability.model_calls import CallContext, current_fallback
 
 
+def _charged(usage, prior):
+    """Only the caller totals both attempts. The recorder keeps each model's own charge."""
+    result = (usage or {}).copy()
+    for key, value in prior.items():
+        result[key] = (result.get(key) or 0) + value
+    return result
+
+
 def routed(client):
     """The router itself, or the one beneath a wrapper that watches its replies. None for any other client."""
     for candidate in (client, getattr(client, "_client", None)):
@@ -111,6 +119,7 @@ class Router:
 
     async def _stream_turn(self, payload, ctx):
         visible = False
+        prior = None
         for sent, current, backup in self._turns(payload, ctx):
             model = sent["model"]
             try:
@@ -127,11 +136,14 @@ class Router:
                             self.directory.note(ctx.job, model, None, "Failed", current.group_id)
                             yield event
                             return
+                        if prior and event.type == "done":
+                            event = dataclasses.replace(event, usage=_charged(event.usage, prior))
                         if event.type in ("text_delta", "thinking_delta", "tool_start", "done", "message_stop"):
                             visible = True
                         yield event
                     return
             except Exception as exc:
+                prior = exc.usage if isinstance(exc, ProviderError) else None
                 next_model = backup if not visible and not isinstance(exc, Unsupported) else None
                 self.directory.note(
                     ctx.job,
@@ -144,16 +156,23 @@ class Router:
                     raise
 
     async def _turn(self, payload, ctx, kind):
+        prior = None
         for sent, current, backup in self._turns(payload, ctx):
             model = sent["model"]
             try:
                 if "/" in model:
-                    return await chat.complete_turn(self.compat, sent, current, kind)
-                self._require_claude(sent)
-                if kind == "aggregated":
-                    return await self.claude.call_streaming_aggregated(sent, call_context=current)
-                return await self.claude.call(sent, call_context=current)
+                    response = await chat.complete_turn(self.compat, sent, current, kind)
+                else:
+                    self._require_claude(sent)
+                    if kind == "aggregated":
+                        response = await self.claude.call_streaming_aggregated(sent, call_context=current)
+                    else:
+                        response = await self.claude.call(sent, call_context=current)
+                if prior:
+                    response = dataclasses.replace(response, usage=_charged(response.usage, prior))
+                return response
             except Exception as exc:
+                prior = exc.usage if isinstance(exc, ProviderError) else None
                 if isinstance(exc, Unsupported):
                     backup = None
                 self.directory.note(

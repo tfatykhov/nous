@@ -823,6 +823,10 @@ class ModelCallScope:
         except Exception as exc:
             self._lost("stream event", exc)
 
+    def observe_usage(self, usage: dict[str,int]) -> None:
+        """A provider may report billable tokens before a reply fails validation."""
+        self._merge_usage(usage, tuple(_USAGE_COLUMNS))
+
     def finish(self, response: Any) -> None:
         """The call returned ``response`` (an ``ApiResponse`` or the raw response dict): take its usage and stop
         reason; the status is ``ok``. Never raises."""

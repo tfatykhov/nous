@@ -21,7 +21,9 @@ _HOME = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168
 
 
 class ProviderError(Exception):
-    """Only fixed messages cross the transport boundary."""
+    """Only fixed messages and validated token counts cross the transport boundary."""
+
+    usage: dict[str, int] | None = None
 
 
 # Thinking counts against the limit on most servers, so a job's limit of 64 can end before the first word.

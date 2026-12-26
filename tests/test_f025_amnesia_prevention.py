@@ -143,7 +143,7 @@ class TestUserProfileBudgetScaling:
     def test_user_profile_scaling_in_source(self):
         """Verify context.py applies _scaled_budget to user_profile."""
         source = inspect.getsource(ContextEngine.build)
-        assert "_scaled_budget(budget.user_profile)" in source
+        assert "_scaled_budget(budget.user_profile, turn_model)" in source
 
 
 # ---------------------------------------------------------------------------

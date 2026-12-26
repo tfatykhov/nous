@@ -296,3 +296,34 @@ async def test_probe_and_incompatible_models(mock_server):
     d.profile.choices["file_analysis"] = Choice(model=FIRST)
     with pytest.raises(Conflict, match="read images"):
         await d.validate(d.profile, {FIRST: {"images": False}})
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_bill_rejected_reply_and_backup_separately(db, mock_server, streaming):
+    from test_model_call_recorder import _recorder, _rows
+
+    def respond(req):
+        first = req.url.host == "192.168.1.4"
+        block = {"tool_calls": [tool(0, "paint", "{}")]} if first else {"content": "done"}
+        stop = "tool_calls" if first else "stop"
+        if streaming:
+            return sse(event(block, stop), {"choices": [], "usage": USAGE})
+        return httpx.Response(200, json={"choices": [{"message": block, "finish_reason": stop}], "usage": USAGE})
+
+    api, ctx = mock_server(respond, SECOND)
+    writer, recorder = _recorder(db, api.directory.agent)
+    api.set_recorder(recorder)
+    if streaming:
+        events = [e async for e in api.stream(PAYLOAD, call_context=ctx)]
+        assert not any(e.type == "tool_start" for e in events)
+        assert sum((e.usage or {}).get("output_tokens", 0) for e in events) == 14
+        assert sum((e.usage or {}).get("input_tokens", 0) for e in events) == 24
+    else:
+        response = await api.call(PAYLOAD, call_context=ctx)
+        assert response.usage == {"input_tokens": 24, "output_tokens": 14}
+    await writer.drain(5)
+    rows = await _rows(db, api.directory.agent)
+    assert len(rows) == 2 and {r["model"] for r in rows} == {FIRST, SECOND}
+    assert all(r["input_uncached"] == 12 and r["output_tokens"] == 7 for r in rows)
+    assert {r["status"] for r in rows} == {"error", "ok"}

@@ -344,6 +344,8 @@ async def _run(client, payload, ctx, kind, scope):
         async with aclosing(chunks(server.address, key, data, scope, check)) as events:
             async for chunk in events:
                 text = answer.add(chunk)
+                if scope and chunk.get("usage"):
+                    scope.observe_usage(answer.usage)
                 if text and kind == "stream":
                     if key:
                         tail += text
@@ -354,7 +356,10 @@ async def _run(client, payload, ctx, kind, scope):
                         yield StreamEvent(type="text_block_start")
                     yield StreamEvent(type="text_delta", text=text)
         response = answer.finish(data, key)
-    except (TimeoutError, ProviderError):
+    except ProviderError as exc:
+        exc.usage = answer.usage
+        raise
+    except TimeoutError:
         raise
     except Exception:
         raise ProviderError("Invalid reply") from None
