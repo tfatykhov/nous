@@ -314,6 +314,7 @@ async def test_the_runner_says_it_to_the_compaction_only_for_a_teams_turn(runner
     w.env.runner._compactor = SimpleNamespace(
         estimator=SimpleNamespace(estimate=lambda text: 1, estimate_messages=lambda messages: 1),
         should_compact=lambda *_tokens: True,
+        keep_recent=lambda _model: 1,
         find_cut_point=lambda *_args: 1,
         compact=AsyncMock(),
         prune_tool_results=lambda *args, **kwargs: None,
