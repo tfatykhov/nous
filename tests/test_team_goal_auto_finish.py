@@ -355,12 +355,12 @@ async def test_a_judge_model_that_is_not_claude_falls_back_to_the_background_mod
     assert (await goal_row(w, w.goal)).state == "done"
 
 
-async def test_without_a_claude_model_nothing_is_sent_and_the_claim_waits(runner_env, tmp_path):  # noqa: F811
+async def test_without_an_available_model_nothing_is_sent_and_the_claim_waits(runner_env, tmp_path):  # noqa: F811
     judge = Judge(SUPPORTED)
     w, said = await _claimed(runner_env, tmp_path, judge, setup=_no_claude_at_all)
     assert judge.calls == []
     await _waits(w, said)
-    assert any("no Claude model" in row.text for row in await journal(w, w.goal, "state"))
+    assert any("no available model" in row.text for row in await journal(w, w.goal, "state"))
 
 
 # ---- what members kept (box_keep): a summary per task, not one call each --------------------------------------------
