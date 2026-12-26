@@ -1293,6 +1293,8 @@ class HeartbeatRunner:
                 # Layer 1: Retry after delay
                 await asyncio.sleep(CALLBACK_RETRY_DELAY_SECONDS)
 
+            from nous.llm.jobs import override
+
             try:
                 response_text, _ctx, usage = await triage_runner.run_turn(
                     session_id,
@@ -1301,7 +1303,7 @@ class HeartbeatRunner:
                     skip_episode=True,
                     is_subtask=True,
                     tool_filter=tool_filter,
-                    model_override=heartbeat_model,
+                    model_override=override(self._settings, "background_check", heartbeat_model),
                     is_background=True,
                     context=ExecutionContext(
                         kind="heartbeat_callback",

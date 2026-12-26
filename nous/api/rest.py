@@ -4827,6 +4827,9 @@ def create_app(
                 on_chat_denied=owner_chat.device_denied,
             )
         )
+    from nous.api.model_routes import model_routes
+
+    routes.extend(model_routes(settings, owner_guard))
     if service_store is not None and sandbox_services is not None:
         from nous.api.service_credential_routes import build_service_credential_routes
 

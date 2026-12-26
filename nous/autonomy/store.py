@@ -788,6 +788,11 @@ class AutonomyStore:
             raise AutonomyRefused(404, f"There is no setting named {key[:40]!r}.")
         return entry
 
+    def uses_models_page(self, key: str) -> bool:
+        return getattr(self._settings, "_model_providers", None) is not None and key in {
+            "goal_review_model", "file_analysis_model", "brief_check_model", "promise_gate_classifier_model"
+        }
+
     async def set_entry(self, key: str, value: Any, actor: str, *, confirm: bool = False, expected: Any = ANY) -> bool:
         """The owner's value of the entry ``key``: refused (400) when its check fails, (409, ``NeedsConfirm``) when the
         change loosens a protection and is not confirmed, (503) while the saved settings could not be read; else
@@ -803,6 +808,8 @@ class AutonomyStore:
 
     async def _set_entry(self, entry: Entry, value: Any, actor: str, confirm: bool, expected: Any) -> bool:
         key = entry.key
+        if self.uses_models_page(key):
+            raise AutonomyRefused(409, "Use the Models page to change this model.")
         async with self._lock:
             self._require_loaded()
             # Judged under the lock, against the value now applied.
@@ -854,6 +861,8 @@ class AutonomyStore:
 
     async def _clear_entry(self, entry: Entry, actor: str, expected: Any) -> bool:
         key = entry.key
+        if self.uses_models_page(key):
+            raise AutonomyRefused(409, "Use the Models page to change this model.")
         async with self._lock:
             self._require_loaded()
             committed = False
@@ -1211,6 +1220,8 @@ class AutonomyStore:
         """Save (``value``) or reset (None) one setting; see ``set_setting``. A restart setting is saved for the next
         start only: nothing is set in place."""
         key = setting.key
+        if self.uses_models_page(key):
+            raise AutonomyRefused(409, "Use the Models page to change this model.")
         restart = setting.applies == "restart"
         async with self._lock:
             self._require_loaded()

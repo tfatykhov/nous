@@ -6,7 +6,7 @@ The record is rendered as one JSON user message (``evidence.render_record``) and
 and no ``thinking``. Input tokens are counted of every kind (uncached, cache reads, cache writes), and calls are the
 requests sent (two when the model refuses a forced tool choice, or answers in words where it cannot be forced, unless
 ``max_calls`` leaves room for one only: then the second is not sent and the answer is an ``error``). The model is
-``NOUS_OUTSIDE_JUDGE_MODEL``, or ``NOUS_BACKGROUND_MODEL`` when that is empty (a Claude model either way).
+the owner’s choice, then ``NOUS_OUTSIDE_JUDGE_MODEL``, then ``NOUS_BACKGROUND_MODEL``.
 
 The answer is checked, never trusted: a verdict outside the set or not a string is an ``error``, unknown labels are
 dropped, a confidence that is not a number from 0 to 1 is stored as none, and the reason is whitespace-collapsed,

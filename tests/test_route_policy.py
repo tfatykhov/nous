@@ -222,6 +222,9 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("GET", "/dashboard/tool-loading"): OWNER,
     ("PUT", "/dashboard/tool-loading"): OWNER,
     # Sandbox service definitions and their write-only credentials
+    ("GET", "/settings/models"): OWNER,
+    ("PUT", "/settings/models"): OWNER,
+    ("POST", "/settings/models/{name}/discover"): OWNER,
     ("GET", "/integrations/services"): OWNER,
     ("PUT", "/integrations/services/{name}"): OWNER,
     ("DELETE", "/integrations/services/{name}"): OWNER,

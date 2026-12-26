@@ -250,10 +250,17 @@ async def _real_browser(
         yield BrowserExecutor(session)
 
 
+def _require_claude(settings: Any) -> None:
+    directory = getattr(settings, "_model_providers", None)
+    if directory is not None and not (directory.claude and directory.profile.claude):
+        raise ValueError("Browser tasks need an enabled Claude model.")
+
+
 def _auth_headers(settings: Any) -> dict[str, str]:
     """The auth and beta headers of nous.api.anthropic_client's httpx client (HttpxAnthropicClient.start), line
     for line, plus the context-management beta; a test compares the two. OAT tokens need Bearer auth, the
     oauth beta and the browser-access header."""
+    _require_claude(settings)
     api_key = settings.anthropic_api_key or ""
     auth_token = settings.anthropic_auth_token or ""
     headers = {"anthropic-version": "2023-06-01", "content-type": "application/json"}
@@ -429,6 +436,7 @@ async def run_browser_task(
     clock = asyncio.get_running_loop()
     started = clock.time()
     try:
+        _require_claude(settings)
         validate_model(model)
         allowlist = DomainAllowlist(allowed_domains or [])
         hosts = set(allowlist.hosts)

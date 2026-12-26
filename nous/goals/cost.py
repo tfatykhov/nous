@@ -140,6 +140,14 @@ def prices(settings: Any) -> dict[str, dict[str, float]]:
             for k in PRICE_KEYS
         ):
             out[str(model)] = {k: float(entry[k]) for k in PRICE_KEYS}
+    directory = getattr(settings, "_model_providers", None)
+    if directory is not None:
+        for model in directory.profile.models:
+            if directory.profile.server(model.server).free:
+                out[model.id] = dict.fromkeys(PRICE_KEYS, 0.0)
+            elif model.input_price is not None and model.output_price is not None:
+                out[model.id] = dict(input=model.input_price, output=model.output_price,
+                                     cache_write=model.input_price, cache_read=model.input_price)
     return out
 
 

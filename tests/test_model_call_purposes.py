@@ -312,7 +312,7 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "passes its caller's purpose keyword, which this guard requires at every caller",
     ),
-    ("nous/handlers/__init__.py", "call_with_tool_choice", "client.call"): (
+    ("nous/handlers/__init__.py", "_request_tool", "client.call"): (
         3,
         "the forced request, the request asking for the tool and the one asking for its input as JSON, all with the "
         "caller's purpose and one group_id",
@@ -344,6 +344,13 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
 # Calls named like a model call that pass no purpose, by design: the clients' own internals, which run inside the
 # scope their method opened with its call context, and receivers that are not model clients.
 _NO_PURPOSE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
+    ("nous/api/model_routes.py", "model_routes.models", "request.stream"): (1, "incoming owner request body"),
+    ("nous/llm/router.py", "Router.call", "self.claude.call"): (1, "original context"),
+    ("nous/llm/router.py", "Router.route", "client.call"): (1, "the selected request or its grouped fallback"),
+    ("nous/llm/router.py", "Router.stream", "self.claude.stream"): (1, "stream passthrough with original context"),
+    ("nous/llm/router.py", "Router.call_streaming_aggregated", "self.claude.call_streaming_aggregated"): (
+        1, "aggregated passthrough with original context"
+    ),
     ("nous/api/anthropic_client.py", "HttpxAnthropicClient.stream", "self._http.stream"): (
         1,
         "the HTTP request of a stream() call, inside the scope stream() opened with its call_context",

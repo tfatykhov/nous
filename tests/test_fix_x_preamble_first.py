@@ -210,7 +210,14 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "builds its own payload with the preamble at block 0",
     ),
-    ("nous/handlers/__init__.py", "call_with_tool_choice", "client.call"): (
+    ("nous/api/model_routes.py", "model_routes.models", "request.stream"): (1, "owner settings request body"),
+    ("nous/llm/router.py", "Router.call", "self.claude.call"): (1, "unchanged request"),
+    ("nous/llm/router.py", "Router.route", "client.call"): (1, "original system blocks, even on fallback"),
+    ("nous/llm/router.py", "Router.stream", "self.claude.stream"): (1, "unchanged stream request"),
+    ("nous/llm/router.py", "Router.call_streaming_aggregated", "self.claude.call_streaming_aggregated"): (
+        1, "unchanged stream request"
+    ),
+    ("nous/handlers/__init__.py", "_request_tool", "client.call"): (
         3,
         "sends the payload of one of the reviewed call_with_tool_choice callers below, all of which put the "
         "preamble at block 0; the requests asking for the tool or for JSON append to that list, so block 0 stays",

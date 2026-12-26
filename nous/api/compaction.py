@@ -25,6 +25,7 @@ from nous.cognitive.schemas import (
     TOOL_DECAY_PROFILES,
 )
 from nous.config import Settings
+from nous.llm.jobs import override
 
 logger = logging.getLogger(__name__)
 
@@ -1170,7 +1171,7 @@ class ConversationCompactor:
             messages=[{"role": "user", "content": user_content}],
             tools=None,
             skip_thinking=True,
-            model_override=self._settings.background_model,
+            model_override=override(self._settings, "compaction", self._settings.background_model),
         )
         return self.extract_text(response.content)
 
@@ -1204,7 +1205,7 @@ class ConversationCompactor:
                 messages=[{"role": "user", "content": user_content}],
                 tools=tools,
                 skip_thinking=True,
-                model_override=self._settings.background_model,
+                model_override=override(self._settings, "compaction", self._settings.background_model),
             )
         except Exception:
             logger.exception("Compaction structured tool call failed")

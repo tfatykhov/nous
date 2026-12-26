@@ -986,6 +986,12 @@ async def create_components(settings: Settings) -> dict:
         await runtime_cfg.load_from_db(cfg_session, settings.agent_id)
     # F115: the owner's limits are applied here, before any component reads one.
     autonomy = await _load_autonomy(settings, database)
+    from nous.llm.directory import Directory
+
+    providers = Directory(settings, database)
+    await providers.load()
+    if not providers.claude or not providers.profile.claude or "/" in settings.model:
+        logger.warning("Chat needs an enabled Claude model until tool streaming is available on other servers")
     from nous.heart.owner_updates import OwnerUpdates
 
     owner_updates = OwnerUpdates(database, settings)
@@ -2101,13 +2107,16 @@ async def create_components(settings: Settings) -> dict:
             # F034.5: Create dynamic check loader
             from nous.heartbeat import check_guard
             from nous.heartbeat.dynamic import DynamicCheckLoader
+            from nous.llm.jobs import override
 
             dynamic_loader = DynamicCheckLoader(
                 db=database,
                 registry=registry,
                 agent_id=settings.agent_id,
                 max_checks=settings.heartbeat_max_dynamic_checks,
-                model_override=settings.heartbeat_model or settings.background_model,
+                model_override=lambda: override(
+                    settings, "background_check", settings.heartbeat_model or settings.background_model
+                ),
                 default_timeout=settings.heartbeat_default_check_timeout,
                 guards=check_guard.context_for(settings, bus, database),  # F107 phase 3
             )
@@ -3051,10 +3060,6 @@ def main() -> None:
     logger.info("Model: %s", settings.model)
     logger.info("Database: %s:%s/%s", settings.db_host, settings.db_port, settings.db_name)
     logger.info("MCP: %s", "enabled" if settings.mcp_enabled else "disabled")
-
-    # F15: Warn if no Anthropic credentials set
-    if not settings.anthropic_api_key and not settings.anthropic_auth_token:
-        logger.warning("Neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set — /chat endpoints will fail")
 
     if not settings.brave_search_api_key:
         logger.warning("BRAVE_SEARCH_API_KEY not set — web_search will be unavailable")

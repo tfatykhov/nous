@@ -406,7 +406,8 @@ def test_the_restart_rows_reach_the_dispatcher_and_the_api_client_at_start_and_a
         components: dict | None = None
         try:
             components = await main.create_components(settings)
-            store, dispatcher, client = components["autonomy"], components["dispatcher"], components["api_client"]
+            store, dispatcher = components["autonomy"], components["dispatcher"]
+            client = components["api_client"].claude
             # mutant: the first load skips the rows (the components start with the server's values)
             assert dispatcher._stable_tool_set_enabled is False and settings.stable_tool_set_enabled is False
             assert settings.api_timeout_read == 77 and client._client.timeout == 77.0

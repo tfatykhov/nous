@@ -299,7 +299,7 @@ class ActionGate:
         try:
             response = await asyncio.wait_for(
                 self._call_gate_model(prompt),  # type: ignore[arg-type]
-                timeout=5.0,
+                timeout=getattr(self._settings, "action_gating_timeout_seconds", 5.0),
             )
             return GateResult.from_json(str(response))
         except TimeoutError:
