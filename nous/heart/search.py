@@ -22,7 +22,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.brain.vector_slot import Vector
+from nous.brain.vector_slot import Vector, query_slot
 from nous.brain.vector_slot import slot as vector_slot
 
 
@@ -750,11 +750,14 @@ async def hybrid_search(
     vector_results: list[tuple[UUID, float]] = []
     keyword_results: list[tuple[UUID, float]] = []
 
-    if embedding is not None:
+    live = await query_slot(session, agent_id, embedding)
+    if live is None:
+        embedding = None
+    else:
         # Vector search
         params["query_embedding"] = "[" + ",".join(str(float(v)) for v in embedding) + "]"
         await set_local_ef_search(session, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
-        vector_sql = (await vector_slot(session, agent_id, embedding)).statement(f"""
+        vector_sql = live.statement(f"""
             SELECT t.id, 1 - (t.@vector <=> CAST(:query_embedding AS vector)) AS score
             FROM {table} t
             WHERE t.@vector IS NOT NULL {filter_clauses}

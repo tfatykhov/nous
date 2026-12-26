@@ -280,7 +280,7 @@ class SelfInitiatedCheck(BaseCheck):
             self._prototype_cache = None
         if self._prototype_cache is not None:
             return self._prototype_cache
-        if self._embeddings is None:
+        if not self._embeddings:
             return []
         try:
             self._prototype_cache = await self._embeddings.embed_batch(PENDING_PROTOTYPES)
@@ -520,7 +520,7 @@ class SelfInitiatedCheck(BaseCheck):
         ledger = self._pending.new_ledger() if self._pending.enabled else None
 
         # 1. Try embedding-based search first (if embeddings available)
-        if self._embeddings is not None:
+        if self._embeddings:
             try:
                 embedding_findings = await self._embedding_search(ledger=ledger)
                 findings.extend(embedding_findings)

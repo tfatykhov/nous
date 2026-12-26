@@ -404,11 +404,13 @@ class Rebuild:
             await s.commit()
         return True
 
-    async def repair(self):
-        """Sleep already handles facts, decisions and episodes. Fill the other three in small batches."""
+    async def repair(self, interrupted=lambda: False):
+        """Fill the other three tables while sleep is still running."""
         if not self.live:
             return
-        for table in ("heart.procedures", "heart.censors", "heart.episode_chunks"):
+        tables = ["heart.procedures", "heart.censors", "heart.episode_chunks"]
+        while tables and not interrupted():
+            table = tables.pop(0)
             async with self.db.session() as s:
                 live = await slot(s, self.agent)
                 rows = (
@@ -437,6 +439,8 @@ class Rebuild:
                     ],
                 )
                 await s.commit()
+            if len(rows) == 20:
+                tables.append(table)
 
     async def switch(self, generation, attempt):
         # Existing vector transactions hold FOR SHARE. Never queue behind a long chat.
@@ -568,6 +572,14 @@ async def load_for_script(db, settings, agent_id):
     """A maintenance process reads the saved choice, never seeds or starts a rebuild."""
     from nous.llm.directory import Directory
 
-    directory = Directory(settings.model_copy(update={"agent_id": agent_id}), db)
+    local = settings.model_copy(update={"agent_id": agent_id})
+    if local.autonomy_settings_enabled:
+        from nous.autonomy.store import apply_stored_settings
+
+        # Use the same validated cutoffs as the running server without replacing CLI overrides.
+        stored = await apply_stored_settings(db, agent_id, local.model_copy())
+        for key in stored.keys() & LIMITS.keys():
+            setattr(local, key, stored[key])
+    directory = Directory(local, db)
     await directory.load(seed_environment=False)
     return await Rebuild(directory).load(resume=False)

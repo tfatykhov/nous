@@ -778,3 +778,109 @@ async def test_return_to_original_openai_uses_retained_vectors_and_original_sett
     finally:
         await job.close()
         await job.live.close()
+
+
+@pytest.mark.postgres_only
+async def test_context_floors_follow_active_model_without_restart(change):
+    from nous.brain.brain import Brain
+    from nous.cognitive.context import ContextEngine
+
+    brain = Brain(change.db, change.settings, change.live)
+    engine = ContextEngine(brain, Heart(change.db, change.settings, change.live), change.settings)
+    assert not engine._has_embeddings
+    await change.start(await probe(CHOICE, change.directory))
+    await change.task
+    assert engine._has_embeddings
+
+
+@pytest.mark.postgres_only
+async def test_stale_read_uses_keywords_without_allowing_stale_writes(change, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from nous.brain.brain import Brain
+    from nous.heart.search import hybrid_search
+
+    await change.start(await probe(CHOICE, change.directory))
+    await change.task
+    await seed(change)
+    old = await embed_query(change.live, "diagram")
+    await change.start(await probe(CHOICE.model_copy(update={"model": "next"}), change.directory))
+    await change.task
+    monkeypatch.setattr("nous.heart.search._resolve_keyword_enabled", lambda: False)
+    async with change.db.session() as s:
+        hits = await hybrid_search(s, "heart.facts", old, "triangle", change.agent)
+        assert len(hits) == 1
+        with pytest.raises(EmbeddingUnavailableError):
+            await slot(s, change.agent, old, write=True)
+    monkeypatch.setattr("nous.brain.brain.embed_query", AsyncMock(return_value=old))
+    brain = Brain(change.db, change.settings, change.live)
+    decisions = await brain.query("diagram")
+    assert [d.description for d in decisions] == ["A diagram"]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("kind", ["exemplar", "enumerative"])
+async def test_live_backfills_use_the_confirmed_duplicate_threshold(change, monkeypatch, kind):
+    from scripts import backfill_enumerative_facts, backfill_exemplar_facts
+
+    await change.start(await probe(CHOICE, change.directory))
+    await change.task
+    limits = (await change.summary())["limits"] | {"fact_native_cosine_threshold": 0.81}
+    await change.confirm(1, limits)
+    original = change.settings.model_copy(update={"fact_native_cosine_threshold": 0.95, "anthropic_api_key": "fake"})
+    script = backfill_exemplar_facts if kind == "exemplar" else backfill_enumerative_facts
+    monkeypatch.setattr(script, "Settings", lambda: original)
+
+    class Constructed(BaseException):
+        pass
+
+    def inspect(**kwargs):
+        heart = Heart(**kwargs)
+        threshold = heart.facts._settings.fact_native_cosine_threshold
+        assert threshold == 0.81
+        raise Constructed
+
+    monkeypatch.setattr("nous.heart.heart.Heart", inspect)
+    args = {"extraction_budget": 0} if kind == "enumerative" else {}
+    with pytest.raises(Constructed):
+        await script._run_backfill(
+            agent_id=change.agent, since=None, max_episodes=0, density_threshold=None, dry_run=False, **args
+        )
+
+
+@pytest.mark.postgres_only
+async def test_repair_continues_in_batches_until_interrupted(change, calls):
+    await change.start(await probe(CHOICE, change.directory))
+    await change.task
+    async with change.db.session() as s:
+        await s.execute(
+            text("""INSERT INTO heart.procedures(agent_id,name)
+                    SELECT :a, 'Procedure ' || i FROM generate_series(1,43) i"""),
+            {"a": change.agent},
+        )
+        await s.commit()
+    calls.clear()
+    await change.repair(interrupted=lambda: bool(calls))
+    assert [len(c["input"]) for c in calls] == [20]
+    await change.repair()
+    assert [len(c["input"]) for c in calls] == [20, 20, 3]
+
+
+@pytest.mark.postgres_only
+async def test_script_uses_managed_threshold_without_overwriting_cli_settings(change):
+    from nous.brain.rebuild import load_for_script
+    from tests.test_settings_store import _insert
+
+    key = "fact_native_cosine_threshold"
+    settings = change.settings.model_copy(update={"autonomy_settings_enabled": True, key: 0.95})
+    try:
+        await _insert(change.db, change.agent, key, 0.83, logged=0.83)
+        live = await load_for_script(change.db, settings, change.agent)
+        threshold = live.settings.fact_native_cosine_threshold
+        assert threshold == 0.83
+        assert settings.fact_native_cosine_threshold == 0.95
+    finally:
+        async with change.db.session() as s:
+            for table in ("autonomy_settings", "autonomy_settings_log"):
+                await s.execute(text(f"DELETE FROM nous_system.{table} WHERE agent_id=:a"), {"a": change.agent})
+            await s.commit()

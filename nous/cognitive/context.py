@@ -325,15 +325,17 @@ class ContextEngine:
     ) -> None:
         self._brain = brain
         self._heart = heart
-        # Tier 3 thresholds only apply with embeddings — keyword-only scores
-        # use ts_rank_cd which produces much lower values (0.01-0.15)
-        self._has_embeddings = getattr(brain, "embeddings", None) is not None
         self._settings = settings
         self._identity_prompt = identity_prompt
         self._deduplicator = deduplicator
         # context_skip_unchanged_query: each session's last cleanly searched
         # plan query and when (time.monotonic), in-process.
         self._last_query_by_session: OrderedDict[str, tuple[tuple[str, ...], float]] = OrderedDict()
+
+    @property
+    def _has_embeddings(self) -> bool:
+        # Keyword scores use a lower scale. A live handle can gain a model after startup.
+        return bool(getattr(self._brain, "embeddings", None))
 
     def _query_unchanged(self, session_id: str, query: tuple[str, ...], ttl_seconds: float) -> bool:
         """Whether this session's last clean search used ``query`` less than ``ttl_seconds`` ago.

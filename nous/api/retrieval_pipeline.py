@@ -1641,7 +1641,7 @@ async def _run_stages(
                 # cached, so fail_fast is what keeps an outage from costing
                 # this leg the full budget again.
                 embedder = getattr(heart, "_embeddings", None)
-                q_vec = (await embed_query(embedder, query, fail_fast=True)) if embedder is not None else None
+                q_vec = (await embed_query(embedder, query, fail_fast=True)) if embedder else None
                 if q_vec:
                     # Marked only once BOTH gates pass (a non-empty exemplar
                     # store and a usable query vector); either failing means
@@ -2957,7 +2957,7 @@ async def _query_gate(
     this runs, so the gate cannot pull in a row that window left out.
     """
     embedder = getattr(brain, "embeddings", None)
-    if embedder is None:
+    if not embedder:
         return activated
     try:
         from nous.brain.spreading_activation import gate_factor, query_cosines
@@ -3058,7 +3058,7 @@ class _PathAAssociativeGate:
         if not assoc:
             return {}, set()
         embedder = getattr(self.brain, "embeddings", None)
-        if embedder is None:
+        if not embedder:
             return {}, set()
         try:
             from nous.brain.spreading_activation import gate_factor, query_cosines
@@ -3129,7 +3129,7 @@ class _LinkedDecisionGate:
         seed_min = float(getattr(self.settings, "graph_associative_query_gate_seed_min", 0.19))
         min_cosine = float(getattr(self.settings, "recall_deep_linked_decision_min_similarity", 0.0))
         embedder = getattr(self.brain, "embeddings", None)
-        if not decisions or embedder is None:
+        if not decisions or not embedder:
             return {}, set()
         try:
             from nous.brain.spreading_activation import gate_factor, query_cosines
@@ -3839,7 +3839,7 @@ async def _search_episode_chunks(
         from nous.heart import search as heart_search
 
         query_vec = None
-        if embedder is not None:
+        if embedder:
             try:
                 query_vec = await embed_query(embedder, query, fail_fast=True)
             except Exception as exc:
@@ -3883,7 +3883,7 @@ async def _search_episode_chunks(
             if cid in by_id
         ]
 
-    if embedder is None:
+    if not embedder:
         return []
     query_vec = await embed_query(embedder, query, fail_fast=True)
     if not query_vec:

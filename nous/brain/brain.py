@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
+from nous.brain.vector_slot import query_slot
 from nous.brain.vector_slot import slot as vector_slot
 from nous.brain.embeddings import embed_query
 from nous.brain.bridge import BridgeExtractor
@@ -1003,7 +1004,8 @@ class Brain:
         if outcome:
             params["outcome"] = outcome
 
-        if query_embedding is not None:
+        live = await query_slot(session, self.agent_id, query_embedding)
+        if live is not None:
             # Full hybrid search using RRF (F025)
             from nous.heart.search import (
                 VECTOR_LEG_EF_SEARCH,
@@ -1021,7 +1023,7 @@ class Brain:
 
             # Vector search
             await set_local_ef_search(session, VECTOR_LEG_EF_SEARCH, max_scan_tuples=VECTOR_LEG_MAX_SCAN_TUPLES)
-            vector_sql = (await vector_slot(session, self.agent_id, query_embedding)).statement(f"""
+            vector_sql = live.statement(f"""
                 SELECT d.id, 1 - (d.@vector <=> CAST(:query_embedding AS vector)) AS score
                 FROM brain.decisions d
                 {bridge_join}
