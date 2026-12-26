@@ -517,6 +517,7 @@ class Brain:
             quality_score=quality_score,
             embedding=embedding,
             session_id=input.session_id,
+            model=input.model,
         )
 
         # Populate relationships for ORM cascade
@@ -572,14 +573,17 @@ class Brain:
         confidence: float | None = None,
         tags: list[str] | None = None,
         session: AsyncSession | None = None,
+        model: str | None = None,
     ) -> DecisionDetail:
         """Update a decision's description, context, pattern, confidence, or tags."""
         if session is None:
             async with self.db.session() as session:
-                result = await self._update(decision_id, description, context, pattern, confidence, tags, session)
+                result = await self._update(
+                    decision_id, description, context, pattern, confidence, tags, session, model
+                )
                 await session.commit()
                 return result
-        return await self._update(decision_id, description, context, pattern, confidence, tags, session)
+        return await self._update(decision_id, description, context, pattern, confidence, tags, session, model)
 
     async def _update(
         self,
@@ -590,6 +594,7 @@ class Brain:
         confidence: float | None,
         tags: list[str] | None,
         session: AsyncSession,
+        model: str | None = None,
     ) -> DecisionDetail:
         """Internal update implementation.
 
@@ -612,6 +617,8 @@ class Brain:
             decision.pattern = pattern
             changed = True
         if confidence is not None:
+            if model is not None:
+                decision.model = model
             # F058: calibrate on update too — keeps the storage invariant
             # `confidence` = calibrated, `confidence_raw` = agent's claim.
             from nous.brain.calibration_scaling import calibrate_confidence

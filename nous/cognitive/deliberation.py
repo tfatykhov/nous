@@ -196,6 +196,7 @@ class DeliberationEngine:
         tags: list[str] | None = None,
         has_tool_errors: bool = False,
         session: AsyncSession | None = None,
+        model: str | None = None,
     ) -> str | None:
         """Update decision with final outcome. Returns decision_id or None if rejected (009.5).
 
@@ -224,6 +225,7 @@ class DeliberationEngine:
             pattern=pattern,
             confidence=confidence,
             tags=tags,
+            model=model,
             session=session,
         )
 

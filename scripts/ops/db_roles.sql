@@ -531,6 +531,7 @@ DECLARE
 BEGIN
     FOR t IN
         SELECT * FROM (VALUES
+-- Rerun after migration 169 to include brain.decisions.model in the generated column grants.
 -- reader tables begin
             ('brain.decisions', ARRAY[]::text[]),
             ('brain.intention_arrivals', ARRAY['claim_token']),

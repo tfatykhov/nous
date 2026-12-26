@@ -202,8 +202,9 @@ def test_2d_added_no_migration_and_no_setting():  # PIN: changes when a later PR
     # before the fix 145, goal attachments 146, team task dropped 147, goal made repositories 148, team task
     # keeps 149, goal review records 150, team task difficulty 151, goal review flow 152, goal review
     # attachments 153, goal review coverage 154, chat messages 160, the chat permission of a device 161, chat
-    # steps 162, chat files 163, uploads 164, updates 165, action checks 166, read aloud 167, mail receipts 168; 2d none
-    assert sorted(migrations.glob("*.sql"))[-1].name == "168_mail_receipts.sql"
+    # steps 162, chat files 163, uploads 164, updates 165, action checks 166, read aloud 167, mail receipts 168,
+    # decision model 169; 2d none
+    assert sorted(migrations.glob("*.sql"))[-1].name == "169_decision_model.sql"
     named = {name for name in Settings.model_fields if "proposal" in name or "owner_action" in name}
     assert named == {"intention_proposal_ttl_hours"}
 

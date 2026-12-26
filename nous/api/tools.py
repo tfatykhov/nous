@@ -956,6 +956,8 @@ class ToolDispatcher:
                 # F069: inject session_id so the tool can resolve the
                 # active episode when the caller omits episode_id.
                 args = {**args, "_session_id": session_id}
+            if name == "record_decision" and ctx.turn_model.name:
+                args["_turn_model"] = ctx.turn_model.name
             if session_id is not None and name == "record_decision":
                 # 2026-07-28: RecordInput.session_id has existed since the
                 # Brain module shipped, but this tool never passed it — so
@@ -1983,6 +1985,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
         pattern: str | None = None,
         tags: list[str] | None = None,
         reasons: list[dict[str, str]] | None = None,
+        _turn_model: str | None = None,
         _session_id: str | None = None,
         _outside_report: bool = False,  # injected by ToolDispatcher for a turn that may have read outside text
     ) -> dict[str, Any]:
@@ -2042,6 +2045,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
                 # Flag-gated: see Settings.decision_session_id_enabled. Off by
                 # default, so this stays NULL exactly as it is in prod today.
                 session_id=(_session_id if settings.decision_session_id_enabled else None),
+                model=_turn_model,
             )
 
             # Record to Brain

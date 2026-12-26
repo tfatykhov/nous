@@ -1567,6 +1567,7 @@ class CognitiveLayer:
                         description=turn_result.response_text[:DESCRIPTION_CAPTURE_CHARS],
                         confidence=confidence,
                         has_tool_errors=has_tool_errors,
+                        model=turn_result.model,
                         session=session,
                     )
                 except Exception:

@@ -262,6 +262,34 @@
     </section>
   </div>
 
+  {#if d.model_stats && Object.keys(d.model_stats).length}
+    <section class="chart-card">
+      <h2>Calibration by model</h2>
+      <p class="subtitle">How often each model's reviewed decisions turned out well. Nous sets the confidence of most of them itself, so this does not show how well a model judges its own work. Scores appear after 20 reviews. Lower Brier scores are better.</p>
+      <div class="model-table">
+        <table aria-label="Calibration by model">
+          <thead>
+            <tr><th scope="col">Model</th><th scope="col">Reviewed</th><th scope="col">Accuracy</th><th scope="col">Brier score</th></tr>
+          </thead>
+          <tbody>
+            {#each Object.entries(d.model_stats) as [name, stats]}
+              <tr>
+                <th scope="row">{name}</th>
+                <td>{stats.count.toLocaleString()}</td>
+                {#if stats.accuracy == null || stats.brier_score == null}
+                  <td colspan="2" class="subtitle">Too few to judge</td>
+                {:else}
+                  <td>{(stats.accuracy * 100).toFixed(1)}%</td>
+                  <td>{stats.brier_score.toFixed(3)}</td>
+                {/if}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {/if}
+
   <!-- ── Row 3: Reason type usage (full width) ─────────────────────────── -->
   <section class="chart-card">
     <h2>Reason type usage</h2>
@@ -395,6 +423,20 @@
     font-weight: 600;
     color: var(--text);
     margin: 0 0 0.75rem;
+  }
+
+  .model-table { overflow-x: auto; margin-top: 0.75rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+  th, td { padding: 0.65rem 0.5rem; text-align: right; border-bottom: 1px solid var(--border); }
+  th { font-weight: 600; }
+  thead th { color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
+  th:first-child { text-align: left; overflow-wrap: anywhere; min-width: 8rem; }
+  tbody tr:last-child > * { border-bottom: 0; }
+
+  @media (max-width: 540px) {
+    th, td { padding-inline: 0.25rem; }
+    thead th { white-space: normal; }
+    th:first-child { min-width: 0; }
   }
 
   .head-right {

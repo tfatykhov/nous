@@ -28,7 +28,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext, supp
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import text
@@ -36,6 +36,9 @@ from sqlalchemy import text
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.observability.model_call_text import CONTENT_EVENTS, TextStore
 from nous.observability.recording import BoundedWriter, RecorderStats
+
+if TYPE_CHECKING:
+    from nous.api.execution_context import TurnModel
 
 logger = logging.getLogger(__name__)
 
@@ -443,6 +446,7 @@ class CallContext:
     # outlast the API's 5 minutes), set by the runner from the turn's ExecutionContext.box; None: 5 minutes. Not a
     # column.
     cache_ttl: str | None = None
+    turn_model: TurnModel | None = field(default=None, repr=False, compare=False)
     private_mail: bool = False  # counts only, even when model text retention is on
 
 

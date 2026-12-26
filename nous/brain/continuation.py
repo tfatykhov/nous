@@ -182,6 +182,7 @@ class Resolution:
     note: str
     progress_claimed: bool
     confidence: float
+    model: str | None = None
 
 
 def enabled(settings: Any) -> bool:
@@ -1231,6 +1232,7 @@ async def _record_brain(
                 RecordInput(
                     description=f"F099 arrival {n} on '{claim.deepest.intent[:120]}': {resolution.decision}",
                     confidence=min(1.0, max(0.0, float(resolution.confidence))),
+                    model=resolution.model,
                     category="process",
                     stakes="low",
                     context=json.dumps(

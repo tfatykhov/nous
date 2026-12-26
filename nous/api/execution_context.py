@@ -118,6 +118,13 @@ class ChatDelivery:
 
 
 @dataclass
+class TurnModel:
+    """Last model sent in this turn, shared by its call and dispatch contexts."""
+
+    name: str | None = None
+
+
+@dataclass
 class MailTurn:
     """Per-turn. A heartbeat can open only the messages the check selected."""
 
@@ -195,6 +202,7 @@ class ExecutionContext:
     # and so can what it stores (tools.py marks its memory writes). A mark (OutsideMark) can be set during the turn.
     outside: bool | OutsideMark = False
     mail: MailTurn = field(default_factory=MailTurn, compare=False, repr=False)
+    turn_model: TurnModel = field(default_factory=TurnModel, repr=False, compare=False)
     # The first task of a team's session (team_task.PLANNING_KEY on the row): it runs no model and has no task stamp.
     team_planning: bool = False
     # An online team task's run given out while the owner let online members share a folder (team_task.SHARED_OUT_KEY).
