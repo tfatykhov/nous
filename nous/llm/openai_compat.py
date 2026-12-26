@@ -7,6 +7,7 @@ import ipaddress
 import json
 import time
 import uuid
+from collections import OrderedDict
 from urllib.parse import urlsplit
 
 import httpx
@@ -268,6 +269,8 @@ class OpenAICompatible:
     def __init__(self, directory, recorder=None):
         self.directory = directory
         self.recorder = recorder
+        # Opaque provider state stays out of tool blocks, transcripts and call logs.
+        self._google_signatures: OrderedDict[str, str] = OrderedDict()
 
     async def call(self, payload, *, call_context=None):
         target = payload["model"]
