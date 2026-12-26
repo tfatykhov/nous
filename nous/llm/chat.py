@@ -315,10 +315,17 @@ async def _run(client, payload, ctx, kind, scope):
 
     d = client.directory
     target = payload["model"]
-    server, model = d.lookup(target)
-    # Freeze the endpoint that owns this credential across asynchronous retries.
-    server, model = server.model_copy(), model.model_copy()
-    key = d.key(server)
+    plan = target.startswith("ChatGPT/")
+    if plan:
+        from nous.llm import plan_inference
+
+        model = plan_inference.prepare(payload)
+        key = ""
+    else:
+        server, model = d.lookup(target)
+        # Freeze the endpoint that owns this credential across asynchronous retries.
+        server, model = server.model_copy(), model.model_copy()
+        key = d.key(server)
 
     def check():
         if d.lookup(target) != (server, model) or d.key(server) != key:
@@ -343,7 +350,8 @@ async def _run(client, payload, ctx, kind, scope):
     answer = Answer()
     tail = ""
     try:
-        async with aclosing(chunks(server.address, key, data, scope, check)) as events:
+        source = plan_inference.chunks(d, ctx, data, scope) if plan else chunks(server.address, key, data, scope, check)
+        async with aclosing(source) as events:
             async for chunk in events:
                 text = answer.add(chunk)
                 if scope and chunk.get("usage"):

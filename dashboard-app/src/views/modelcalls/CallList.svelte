@@ -151,6 +151,9 @@
   {#if data && !data.enabled}
     <div class="notice" role="status">Model-call recording is off. Set NOUS_MODEL_CALL_LOG_ENABLED.</div>
   {:else if data}
+    {#if calls.some(call => call.model?.startsWith('ChatGPT/'))}
+      <p>ChatGPT plan · <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></p>
+    {/if}
     <section class="chips" aria-label="Filter by purpose">
       {#each data.purposes as p (p.purpose)}
         <button type="button" class="chip" class:on={filters.purpose === p.purpose} aria-pressed={filters.purpose === p.purpose}

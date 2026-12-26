@@ -1753,6 +1753,7 @@ runtime = [
     { name = "cryptography" },
     { name = "mcp" },
     { name = "pillow" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "starlette" },
     { name = "uvicorn" },
 ]
@@ -1789,6 +1790,7 @@ requires-dist = [
     { name = "playwright", marker = "extra == 'agent'", specifier = ">=1.64,<1.65" },
     { name = "pydantic", specifier = ">=2.0,<3.0" },
     { name = "pydantic-settings", specifier = ">=2.0,<3.0" },
+    { name = "pyjwt", extras = ["crypto"], marker = "extra == 'runtime'", specifier = ">=2.11,<3" },
     { name = "pypdf", marker = "extra == 'agent'", specifier = ">=5.0,<6.0" },
     { name = "pypdf", marker = "extra == 'dev'", specifier = ">=5.0,<6.0" },
     { name = "pytest", marker = "extra == 'agent'", specifier = ">=8.0" },

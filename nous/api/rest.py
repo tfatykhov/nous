@@ -4895,6 +4895,9 @@ def create_app(
     if lifespan is not None:
         kwargs["lifespan"] = lifespan
     app = Starlette(**kwargs)
+    from nous.api.model_routes import PlanAudience
+
+    app.add_middleware(PlanAudience, guard=owner_guard)
     app.state.entry_gate = entry_gate
     app.state.owner_chat = owner_chat
     return app

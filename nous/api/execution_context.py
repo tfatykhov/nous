@@ -123,6 +123,7 @@ class TurnModel:
 
     name: str | None = None
     backup: str | None = None
+    visible: bool = False
 
 
 @dataclass

@@ -13,6 +13,7 @@ from sqlalchemy import select, text
 
 from nous import worker_options
 from nous.llm import openai_compat as compat
+from nous.llm import plan_session
 from nous.llm.jobs import (
     GROUPS,
     INHERIT,
@@ -142,7 +143,13 @@ class Directory:
             return current
         return self.selected("subtask", p)
 
+    def plan(self, profile):
+        plan = plan_session.summary()
+        profile._plan = tuple("ChatGPT/" + m["slug"] for m in plan.get("models", []))
+        return plan
+
     def publish(self, revision, profile, sealed, probes):
+        self.plan(profile)
         self.profile, self.revision, self.sealed, self.probes = profile, revision, sealed, probes
         for job, field in SETTING.items():
             value = self.selected(job)
@@ -251,7 +258,11 @@ class Directory:
         probes = self.probes if probes is None else probes
         c = p.choice(job)
         group = p.choice(JOBS.get(job, ""))
-        backup = c.fallback or group.fallback or ((p.default or self.selected("chat", p)) if "/" in target else "")
+        backup = c.fallback or group.fallback
+        if not backup and "/" in target and not target.startswith("ChatGPT/"):
+            backup = p.default or self.selected("chat", p)
+            if backup.startswith("ChatGPT/"):
+                return None
         if not backup or backup in ("stop", target) or not p.available(backup, self.claude):
             return None
         if self.stays_home(job, p) and not p.local(backup):
@@ -262,6 +273,9 @@ class Directory:
         return backup
 
     async def validate(self, p, probes):
+        self.plan(p)
+        if p.default.startswith("ChatGPT/"):
+            raise Conflict("Choose ChatGPT for individual jobs, starting with Chat.")
         if len({s.name for s in p.servers}) != len(p.servers) or len({m.id for m in p.models}) != len(p.models):
             raise Conflict("Use a different name for each server and each model on it.")
         for server in p.servers:
@@ -284,6 +298,10 @@ class Directory:
             if c.model == "stop" or job not in JOBS and job not in GROUPS or c.timeout and job not in LIMITS:
                 raise Conflict("Unknown job or time limit.")
             for target in (c.model, c.fallback):
+                if target.startswith("ChatGPT/") and (
+                    job in GROUPS or job in ("mcp", "file_analysis", "pdf_transcription") or self.stays_home(job, p)
+                ):
+                    raise Conflict("Use ChatGPT for individual text jobs that can send data outside the home.")
                 if target and target != "stop" and not p.available(target, self.claude):
                     raise Conflict("Choose an available model for " + LABELS.get(job, job.replace("_", " ")) + ".")
         missing = []
@@ -444,6 +462,7 @@ class Directory:
                 )
             ]
         p = self.profile
+        plan = self.plan(p)
         choices = []
         for job, group in JOBS.items():
             target = self.selected(job)
@@ -483,6 +502,7 @@ class Directory:
         )
         return dict(
             revision=self.revision,
+            plan=plan,
             invalid=self.invalid,
             profile=p.model_dump(),
             keys=list(self.sealed),

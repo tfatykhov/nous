@@ -1,13 +1,37 @@
 """Models are private owner settings. A write never echoes the submitted body."""
 
 import json
+from pathlib import Path
 
 from pydantic import ValidationError
-from starlette.responses import JSONResponse
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse
 
+from nous.api.owner_guard import OWNER
 from nous.brain.search_models import Choice, SearchModel, probe
+from nous.llm import plan_login, plan_session
 from nous.llm.directory import Conflict
 from nous.llm.jobs import Profile
+
+
+class PlanAudience:
+    """Keep guest and MCP requests out of the plan, including auxiliary
+    calls during retrieval and streaming that carry their own job context."""
+
+    def __init__(self, app, guard):
+        self.app, self.guard = app, guard
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        chat = path.rstrip("/") in ("/chat", "/chat/stream")
+        if scope["type"] != "http" or not (chat or path == "/mcp" or path.startswith("/mcp/")):
+            return await self.app(scope, receive, send)
+        verified = chat and await self.guard.grants(Request(scope), OWNER)
+        token = plan_session.owner_request.set(verified)
+        try:
+            return await self.app(scope, receive, send)
+        finally:
+            plan_session.owner_request.reset(token)
 
 
 def model_routes(settings, guard):
@@ -17,7 +41,15 @@ def model_routes(settings, guard):
             return JSONResponse({"error": "Model settings unavailable."}, status_code=503)
         try:
             search = request.url.path.endswith("/models/search")
-            if request.method == "PUT" or (search and request.method == "POST"):
+            plan = request.url.path.endswith("/models/chatgpt")
+            if request.url.path.endswith("/models/chatgpt/helper.py"):
+                return FileResponse(
+                    Path(plan_login.__file__),
+                    filename="nous-chatgpt.py",
+                    media_type="application/octet-stream",
+                    headers={"Cache-Control": "no-store"},
+                )
+            if request.method == "PUT" or ((search or plan) and request.method == "POST"):
                 body = bytearray()
                 async for block in request.stream():
                     if len(body) + len(block) > 256 * 1024:
@@ -26,6 +58,11 @@ def model_routes(settings, guard):
                 data = json.loads(body)
                 if not isinstance(data, dict) or type(data.get("revision")) is not int:
                     raise ValueError()
+                if plan:
+                    warning = await plan_session.manage(data)
+                    return JSONResponse(
+                        {"plan": d.plan(d.profile), "warning": warning}, headers={"Cache-Control": "no-store"}
+                    )
                 if search:
                     if data["revision"] != d.revision:
                         raise Conflict("Servers changed. Reload the page.")
@@ -70,7 +107,7 @@ def model_routes(settings, guard):
             else:
                 result = await d.summary()
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
-        except Conflict as exc:
+        except (Conflict, plan_session.PlanError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         except ValidationError as exc:
             if any(e["loc"][-1:] == ("address",) for e in exc.errors(include_input=False)):
@@ -88,5 +125,7 @@ def model_routes(settings, guard):
     return [
         guard.route("/settings/models", models, methods=["GET", "PUT"]),
         guard.route("/settings/models/search", models, methods=["GET", "POST"]),
+        guard.route("/settings/models/chatgpt", models, methods=["POST"]),
+        guard.route("/settings/models/chatgpt/helper.py", models, methods=["GET"]),
         guard.route("/settings/models/{name}/discover", models, methods=["POST"]),
     ]

@@ -660,7 +660,10 @@ class OwnerChat:
         reason = _clean(event.reason) if event.type == "tool_run" and event.reason else None
         progress = turn.steps.take(event, reason)
         changed = True
-        if event.type in ("text_delta", "text"):  # "text" is a censor's refusal
+        if event.type == "error" and getattr(event, "failure", None) == "plan":
+            turn.new_paragraph = True
+            turn.write(event.text)
+        elif event.type in ("text_delta", "text"):  # "text" is a censor's refusal
             turn.write(event.text)
             turn.activity = "writing"
         elif event.type == "tool_start":

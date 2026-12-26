@@ -7,7 +7,7 @@ Deploy Nous from scratch. This guide covers Docker deployment (recommended), loc
 ## Prerequisites
 
 - **Docker** and **Docker Compose** (v2+)
-- No provider credentials are needed to open browser setup. Choose an OpenAI-compatible server and a chat model with tool support.
+- No provider credentials are needed to open browser setup. Choose an OpenAI-compatible server and a chat model with tool support, or sign in with your ChatGPT plan.
 - **Embedding server or OpenAI API key** (optional, enables semantic search)
 
 ---
@@ -44,6 +44,17 @@ If first setup stops after writing the owner files but before the database recor
 For Telegram on a browser installation, add `NOUS_OWNER_ROUTE_SECRET` to the bot and its matching `NOUS_OWNER_ROUTE_SECRET_SHA256` to Nous only after **Finish setup**. Providing the owner digest before then permanently marks the installation as externally managed.
 
 An upgrade, a used database or an installation with existing owner or provider credentials keeps its normal startup and access rules. Deleting a key or a variable does not reopen setup. The browser session grants owner access to the dashboard only on a browser-managed installation. It grants no MCP access.
+
+#### Use your ChatGPT plan
+
+Use this preview only on a machine you control yourself. Hosted services are outside its scope. Browser setup already separates the API and agent command users. On an externally configured installation, set `NOUS_COMMAND_USER=nous-shell` and recreate the API container before connecting. Retain this separation and keep the owner volume private.
+
+1. Open **Settings → Models → Continue with ChatGPT** on a PC with Python 3 and SSH access to the server. Verify the server’s SSH host key first. Your SSH account must be able to run Docker commands.
+2. Download the helper. In the download directory run the command shown on the page, replacing `user@server` with your SSH destination. The helper listens on a temporary loopback port, opens your browser, then hands the sign-in to the API container over SSH. Never paste the callback or a token into chat.
+3. Choose **Check sign-in**, then **List models**. Select a chat model and **Save models**. On first setup **Finish setup** sends a short test request. Background permissions start off. Enabling a permission allows the corresponding jobs to use plan credits when assigned that model, including as a backup.
+4. Use **Continue with ChatGPT** for an existing registration or **Add account** for another. After 30 days without renewal, sign in again. **Disconnect** erases local credentials and attempts to revoke the session. Check ChatGPT settings if revocation could not be confirmed.
+
+Requests send the instructions, conversation history, relevant memories and local tool results to OpenAI. This option supports text and local tools only. Nous stops at the local answer limit using a conservative byte count, so some answers can end early. A plan limit pauses requests until you [review usage](https://chatgpt.com/settings/usage) and resume. Only a backup you chose can run, before the first visible answer or tool call.
 
 #### Automated or proxy-managed installation
 

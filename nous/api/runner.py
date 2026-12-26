@@ -2364,6 +2364,7 @@ class AgentRunner:
             private_mail=ctx.mail.allowed is not None,
             review=ctx.review,
             required_tools=ctx.worker_tools or frozenset(),
+            plan_origin="chat" if ctx.chat_delivery else "team" if ctx.one_folder else ctx.kind,
         )
 
     @staticmethod

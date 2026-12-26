@@ -449,6 +449,7 @@ class CallContext:
     turn_model: TurnModel | None = field(default=None, repr=False, compare=False)
     review: bool = False
     required_tools: frozenset[str] = frozenset()
+    plan_origin: str | None = None
 
     @property
     def job(self) -> str:

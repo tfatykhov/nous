@@ -409,3 +409,49 @@ async def test_browser_install_service_proofs_are_separate(db, files):
         finally:
             assert (await service.post("/a2ui/devices/unpair", headers=phone)).status_code == 200
         assert (await service.get("/conversation/messages", headers=phone)).status_code == 403
+
+
+@pytest.mark.postgres_only
+async def test_chatgpt_only_setup_needs_a_real_test_before_starting(install, files, monkeypatch, capsys):
+    from nous.llm import plan_inference, plan_session
+    from tests.test_model_tools import sse
+    from tests.test_plan_session import Issuer, manage
+
+    s, conn = install
+    await initialize(conn)
+    monkeypatch.setenv(plan_session.DIRECTORY, str(files.root))
+    monkeypatch.delenv("NOUS_COMMAND_USER", raising=False)
+    ident, phase = await setup.inspect_install(s, files)
+    s._browser_owner = True
+    s.mcp_client_key_file = str(files.key)
+    fake = Issuer()
+    monkeypatch.setattr(plan_session, "public_service_client", fake.connect)
+    ok = False
+
+    def complete(req):
+        assert req.url.path == "/v1/responses"
+        assert b"Reply OK." in req.content
+        if not ok:
+            return httpx.Response(503)
+        message = dict(type="message", content=[dict(type="output_text", text="OK")])
+        return sse(dict(type="response.completed", response=dict(status="completed", output=[message])))
+
+    monkeypatch.setattr(
+        plan_inference, "guarded_client", lambda *a, **kw: httpx.AsyncClient(transport=httpx.MockTransport(complete))
+    )
+    app = setup.BrowserSetup(s, files, ident, phase, ordinary)
+    async with app.lifespan(app.shell), client(app) as c:
+        code = capsys.readouterr().out.split()[-1]
+        assert (await c.post("/owner/login", json={"secret": code})).status_code == 200
+        assert (await c.get("/settings/models/chatgpt/helper.py")).status_code == 200
+        await fake.register()
+        await manage("models")
+        profile = {"choices": {"chat": {"model": "ChatGPT/zeta"}}}
+        result = await c.put("/settings/models", json={"profile": profile, "revision": 0})
+        assert result.status_code == 200
+        assert not result.json()["profile"]["default"]
+        assert (await c.post("/owner/finish", json={})).status_code == 409
+        ok = True
+        assert (await c.post("/owner/finish", json={})).status_code == 200
+        assert (await c.get("/private")).json()["caller"] == "proxy"
+        assert plan_session.summary()["accounts"][0]["grants"] == []

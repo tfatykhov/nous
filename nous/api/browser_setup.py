@@ -125,6 +125,12 @@ def application(settings, build_app):
     if not os.getenv(DIRECTORY):
         return build_app(settings)
     files = OwnerFiles(Path(os.environ[DIRECTORY]))
+    # Restoring an owner volume or moving behind a proxy must not restore
+    # root shell access while the owner's plan credentials are still there.
+    if (files.root / "chatgpt").exists() or files.login.exists():
+        if not os.environ.get("NOUS_COMMAND_USER", "").strip():
+            os.environ["NOUS_COMMAND_USER"] = "nous-shell"
+        command_start({})
     found = asyncio.run(inspect_install(settings, files))
     if not found:
         return build_app(settings)
@@ -281,7 +287,21 @@ class BrowserSetup:
             d = self.search.directory
             async with d.lock:
                 target = d.profile.default
-                if (
+                chat_model = d.profile.choice("chat").model
+                if not target and chat_model.startswith("ChatGPT/"):
+                    # A ChatGPT-only install starts with chat. Never opt the
+                    # other jobs into a broad default just to finish setup.
+                    from nous.llm.openai_compat import OpenAICompatible, ProviderError
+                    from nous.observability.model_calls import CallContext
+
+                    try:
+                        await OpenAICompatible(d).call(
+                            {"model": chat_model, "messages": [{"role": "user", "content": "Reply OK."}]},
+                            call_context=CallContext(purpose="chat", plan_origin="chat"),
+                        )
+                    except ProviderError:
+                        return answer(409, error="The ChatGPT test failed. Check the active account and model.")
+                elif (
                     not target
                     or not d.profile.available(target, False)
                     or d.probes.get(target, {}).get("seconds") is None

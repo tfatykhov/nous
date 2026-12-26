@@ -82,6 +82,10 @@ class Router:
         pinned = ctx.turn_model and ctx.turn_model.backup
         first = pinned or payload["model"]
         backup = d.fallback(ctx.job, first) if d.revision and not pinned else None
+        if ctx.turn_model and ctx.turn_model.visible and (
+            first.startswith("ChatGPT/") or (backup or "").startswith("ChatGPT/")
+        ):
+            backup = None
         if backup and not ctx.group_id:
             ctx = dataclasses.replace(ctx, group_id=uuid.uuid4())
         for index, model in enumerate((first, backup) if backup else (first,)):
@@ -140,6 +144,8 @@ class Router:
                             event = dataclasses.replace(event, usage=_charged(event.usage, prior))
                         if event.type in ("text_delta", "thinking_delta", "tool_start", "done", "message_stop"):
                             visible = True
+                            if ctx.turn_model:
+                                ctx.turn_model.visible = True
                         yield event
                     return
             except Exception as exc:
@@ -153,6 +159,13 @@ class Router:
                     current.group_id,
                 )
                 if not next_model:
+                    from nous.llm.plan_session import PlanError
+
+                    if isinstance(exc, PlanError):
+                        from nous.api.anthropic_client import StreamEvent
+
+                        yield StreamEvent(type="error", text=str(exc), failure="plan")
+                        return
                     raise
 
     async def _turn(self, payload, ctx, kind):
@@ -168,6 +181,8 @@ class Router:
                         response = await self.claude.call_streaming_aggregated(sent, call_context=current)
                     else:
                         response = await self.claude.call(sent, call_context=current)
+                if ctx.turn_model and response.content:
+                    ctx.turn_model.visible = True
                 if prior:
                     response = dataclasses.replace(response, usage=_charged(response.usage, prior))
                 return response
