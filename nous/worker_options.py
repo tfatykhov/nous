@@ -96,7 +96,7 @@ BUILTIN_TYPES: dict[str, dict[str, Any]] = {
     },
 }
 # Any model id; that it is one of the choices offered is asked when the list is saved.
-_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,80}")
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}")
 
 # The tool sets until the owner changes them. box is for a team's members, while the owner has the sandbox on.
 DEFAULT_SETS: dict[str, tuple[str, ...]] = {
@@ -175,9 +175,20 @@ def model_list(settings: Any) -> tuple[str, ...]:
     return tuple(settings.worker_models) or configured_models(settings)
 
 
+def configured(settings: Any, model: str) -> bool:
+    """A name from the owner’s saved profile, or a built-in Claude id on a legacy installation."""
+    directory = getattr(settings, "_model_providers", None)
+    if getattr(directory, "revision", 0) and isinstance(directory.revision, int):
+        return directory.profile.available(model, directory.claude)
+    return model.startswith("claude-") and "/" not in model
+
+
 def model_choices(settings: Any) -> dict[str, str]:
     """The models the owner can pick, in order, each with its note ("" for one without)."""
     ids = dict.fromkeys([*configured_models(settings), *MODEL_NOTES, *settings.worker_models])
+    directory = getattr(settings, "_model_providers", None)
+    if getattr(directory, "revision", 0) and isinstance(directory.revision, int):
+        ids.update(dict.fromkeys(m.id for m in directory.profile.models if configured(settings, m.id)))
     return {model: MODEL_NOTES.get(model, "") for model in ids}
 
 
@@ -185,7 +196,7 @@ def model_for(settings: Any, difficulty: str) -> str | None:
     """The model of a team build of ``difficulty``, from the owner's list (``model_list``), Claude models only: simple
     the lowest known tier, hard the highest, standard the background model if allowed, else Sonnet, else the lowest.
     No known tier: the allowed background model, else the only allowed model. None: a model must be named."""
-    allowed = [model for model in model_list(settings) if model.startswith("claude-")]
+    allowed = [model for model in model_list(settings) if model.startswith("claude-") and configured(settings,model)]
     tiers = [model for model in MODEL_TIERS if model in allowed]
     background = settings.background_model if settings.background_model in allowed else None
     if not tiers:  # no order is guessed for models of other names

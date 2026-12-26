@@ -21,6 +21,7 @@ LOOPS = set(
     "chat mcp subtask goal_review continuation heartbeat background_check "
     "dag_summary file_analysis pdf_transcription".split()
 )
+TOOL_JOBS = LOOPS - {"file_analysis", "pdf_transcription", "dag_summary"}
 STRUCTURED = set(
     "epistemic_gate promise_gate_classifier promise_repeat_check promise_backing_check "
     "outside_judge brief_judge query_expansion date_window actionability contradiction fact_dedup "
@@ -70,6 +71,16 @@ LIMITS = {
     "dag_fix": "dag_fix_llm_timeout_seconds",
 }
 STOPS = {
+    "chat": "The reply stops. Tools that already ran stay completed.",
+    "mcp": "The connected client receives no answer.",
+    "subtask": "The worker cannot finish the task.",
+    "goal_review": "The goal goes without a review.",
+    "heartbeat": "The check stops until its next run.",
+    "background_check": "This background check stops without a result.",
+    "dag_summary": "The workflow has no generated summary.",
+    "continuation": "The follow-up stops without a reply.",
+    "file_analysis": "The file question goes unanswered.",
+    "pdf_transcription": "The scanned PDF stays out of searchable memory.",
     "action_gate": "If the check fails or times out, the action goes ahead.",
     "epistemic_gate": "If the check fails, the conversation continues without this classification.",
     "critic": "If the check fails, the usual rules choose the frame.",
@@ -195,7 +206,7 @@ def override(settings, job: str, default: str | None) -> str | None:
     """At a job's default only. Per-work choices are already more specific."""
     directory = getattr(settings, "_model_providers", None)
     if directory is not None and isinstance(directory.profile, Profile):
-        if job not in LOOPS and directory.revision:
+        if job in JOBS and directory.revision:
             return directory.selected(job)
         return directory.profile.choice(job).model or default
     return default

@@ -517,6 +517,8 @@ _WHAT = {
 
 def _no_pick(settings: Any) -> str:
     """Why difficulty picks no model: the owner's list holds no Claude model, or several and none of a known tier."""
+    if any("/" in m and worker_options.configured(settings,m) for m in worker_options.model_list(settings)):
+        return "difficulty only ranks Claude models. Name the member's model explicitly with model"
     if any(model.startswith(brief_judge.CLAUDE_PREFIX) for model in worker_options.model_list(settings)):
         return "no model of the owner's list can be picked by difficulty: name one of its Claude models with model"
     return "the owner's list has no Claude model for members: the owner must enable one (Limits and tools, Team)"
@@ -602,14 +604,16 @@ def _skipped(history: review_flow.TaskHistory, n: int, review_on: bool) -> str:
 
 
 def _model_allowed(settings: Any, model: str) -> None:
-    """Refuses a member's model that is off the owner's list or not a Claude model. Asked when a task is given out or
+    """Refuses a member's model that is off the owner's list or unavailable. Asked when a task is given out or
     taken up again, and under the locks right before its run is made. A run made already keeps its model: one a restart
     cut off and that is queued again (``team_work._settle``) is not asked again, as any work already made is not."""
     problem = worker_options.model_problem(settings, model)
     if problem is not None:
         raise _Refused(problem.rstrip("."))
-    if not model.startswith(brief_judge.CLAUDE_PREFIX):
-        raise _Refused(f"members of a team work with Claude models, and {model[:80]!r} is not one; name one")
+    if not worker_options.configured(settings,model):
+        raise _Refused(
+            f"choose one of the enabled Claude models or a configured server model instead of {model[:80]!r}"
+        )
 
 
 def _text(kwargs: dict[str, Any], name: str, limit: int, *, line: bool = False) -> str:
@@ -3096,8 +3100,8 @@ class TeamTools:
                 if self._box_refusal(goal, tuple(member_type["tools"])) is not None:
                     line += " Not usable for this goal: it needs the sandbox."
                 lines.append(line)
-        # The models task_assign takes (``_asked``): the owner's list as model_problem reads it, Claude models only.
-        models = [m for m in worker_options.model_list(self._settings) if m.startswith(brief_judge.CLAUDE_PREFIX)]
+        # The models task_assign takes (``_asked``): the owner's list as model_problem reads it, available models only.
+        models = [m for m in worker_options.model_list(self._settings) if worker_options.configured(self._settings, m)]
         lines.append("Models a member may work with (each: its name, then what it is for):")
         lines += [f"- {m}: {note}" if (note := worker_options.MODEL_NOTES.get(m)) else f"- {m}" for m in models]
         picks = [(d, worker_options.model_for(self._settings, d)) for d in worker_options.DIFFICULTIES]

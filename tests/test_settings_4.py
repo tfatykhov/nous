@@ -169,10 +169,10 @@ def test_the_parents_hold_against_their_readers(found):
             ("nous/cognitive/frames.py", "FrameEngine._referent_frame"),
             ("nous/cognitive/frames.py", "FrameEngine._carried_frame"),
         }
-    # read in _summarize, which only compact() calls, and the runner calls compact() only with compaction_enabled on
+    # read in _checkpoint during compact(), and the runner calls compact() only with compaction_enabled on
     assert by("compaction_structured_facts_enabled").depends_on == ("compaction_enabled",)
     assert _funcs(found, "compaction_structured_facts_enabled") == {
-        ("nous/api/compaction.py", "ConversationCompactor._summarize")
+        ("nous/api/compaction.py", "ConversationCompactor._checkpoint")
     }
     # the pruner returns at once with pruning off
     assert (

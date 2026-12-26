@@ -473,7 +473,7 @@ async def test_a_listed_model_that_is_not_claude_is_refused(tmp_path):
     reader = _Reader()
     result = await _ask(tmp_path, "shot.png", _png(), reader, question="What?", model="gpt-listed")
     assert result["is_error"] and reader.sent == []
-    assert "only Claude models" in result["content"][0]["text"]
+    assert "Choose an enabled model" in result["content"][0]["text"]
 
 
 async def test_a_question_with_no_model_client_is_refused(tmp_path):

@@ -4,7 +4,7 @@ import Models from './Models.svelte';
 
 const gate = {
   id: 'action_gate', label: 'Action safety check', group: 'Checks', model: 'desk/tiny', available: true,
-  limit: 5, adjustable: true, needsClaude: false, effect: 'If this check fails, the action goes ahead.',
+  limit: 5, adjustable: true, needsTools: false, effect: 'If this check fails, the action goes ahead.',
   counts: { timeouts: 2, failures: 2, fallbacks: 1 },
 };
 const home = { name: 'desk', address: 'http://192.168.1.4:8000/v1', enabled: true, free: true };
@@ -144,6 +144,26 @@ describe('Editing models', () => {
     expect(screen.queryByText(/Text goes to/)).toBeNull();
   });
 
+  it('says that memory jobs and checks still read a chat that is kept at home', async () => {
+    const jobs = data.jobs.map((job: object) => ({ ...job, id: 'chat', label: 'Chat' }));
+    fetcher.mockResolvedValueOnce(Response.json({ ...data, jobs: jobs.slice(0, 1), profile: { ...data.profile, choices: {
+      chat: { model: 'desk/tiny', fallback: '', timeout: null, local_only: true }
+    } } }));
+    render(Models);
+    await fireEvent.click(await screen.findByText(/Choose by job/));
+    expect(screen.getByText(/covers the replies only/)).toBeTruthy();
+    await fireEvent.click(screen.getByLabelText(/Keep this job at home/));
+    expect(screen.queryByText(/covers the replies only/)).toBeNull();
+  });
+
+  it('counts requests that left out tools apart from failures', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ ...data, jobs: [{ ...gate, counts: { failures: 0, trimmed: 3 } }] }));
+    render(Models);
+    await fireEvent.click(await screen.findByText(/Choose by job/));
+    expect(screen.getByText(/3 requests went out without some tools/)).toBeTruthy();
+    expect(screen.queryByText(/0 failures/)).toBeNull();
+  });
+
   it('says why a save failed inside the sticky bar and keeps the edit', async () => {
     render(Models);
     const context = await screen.findByLabelText('Context in tokens') as HTMLInputElement;
@@ -177,5 +197,5 @@ it('requires a saved and tested default before offering to finish browser setup'
   read.mockImplementation(async () => Response.json({ ...data, profile: { ...data.profile, default: 'desk/tiny' } }));
   render(Models, { props: { setup: true } });
   expect(await screen.findByText('Finish setup')).toBeTruthy();
-  expect(screen.getByText(/Chat and jobs with tools will stay paused/)).toBeTruthy();
+  expect(screen.getByText(/passed its test. Finish setup to start chat/)).toBeTruthy();
 });

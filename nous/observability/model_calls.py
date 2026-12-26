@@ -447,6 +447,14 @@ class CallContext:
     # column.
     cache_ttl: str | None = None
     turn_model: TurnModel | None = field(default=None, repr=False, compare=False)
+    review: bool = False
+    required_tools: frozenset[str] = frozenset()
+
+    @property
+    def job(self) -> str:
+        """Reviews run as subtasks but have their own model, fallback and network policy."""
+        return "goal_review" if self.review and self.purpose == "subtask" else self.purpose
+
     private_mail: bool = False  # counts only, even when model text retention is on
 
 
@@ -814,6 +822,10 @@ class ModelCallScope:
                 self._stream_events.append(event)  # the response's text, rebuilt by the text write
         except Exception as exc:
             self._lost("stream event", exc)
+
+    def observe_usage(self, usage: dict[str,int]) -> None:
+        """A provider may report billable tokens before a reply fails validation."""
+        self._merge_usage(usage, tuple(_USAGE_COLUMNS))
 
     def finish(self, response: Any) -> None:
         """The call returned ``response`` (an ``ApiResponse`` or the raw response dict): take its usage and stop

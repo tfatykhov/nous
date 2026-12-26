@@ -280,7 +280,7 @@
       {/if}
       {#if $findings.error}<p class="muted small">Heartbeat findings could not be loaded.</p>{/if}
     {/if}
-    {#if $findings.data?.paused}<p class="muted small">Heartbeat checks are paused until a model can run tools.</p>{/if}
+    {#if $findings.data?.paused}<p class="muted small">Heartbeat checks are paused.</p>{/if}
   </section>
 
   <!-- ── Today so far ── -->

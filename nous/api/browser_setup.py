@@ -17,11 +17,11 @@ from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
-from starlette.routing import Route
+from starlette.routing import Match, Route
 from starlette.staticfiles import StaticFiles
 
 from nous.api.model_routes import model_routes
-from nous.api.owner_guard import OwnerGuard
+from nous.api.owner_guard import DEVICE_TOKEN_HEADER, OwnerGuard
 from nous.brain.rebuild import Rebuild
 from nous.llm.directory import Directory
 from nous.owner_login import DIRECTORY, OwnerFiles, digest
@@ -76,7 +76,11 @@ async def inspect_install(settings, files):
             row = (await conn.execute(LOCK)).first()
             if not row or row.phase == "external":
                 return None
-            external = settings.owner_route_secret_sha256 or settings.mcp_client_ui_secret_sha256
+            # A proxy takes over the dashboard. After enrollment Telegram can have an
+            # independent owner secret without changing the dashboard sign-in.
+            external = settings.mcp_client_ui_secret_sha256 or (
+                row.phase != "ready" and settings.owner_route_secret_sha256
+            )
             if row.phase == "new":
                 external = external or any(
                     (
@@ -149,7 +153,7 @@ class BrowserSetup:
         self.lock = asyncio.Lock()
         self.code = None
         self.deadline = 0
-        self.attempts = 0
+        self.guard = OwnerGuard(settings)
         self.assets = StaticFiles(directory=DASHBOARD, check_dir=False)
         self.shell = Starlette(
             lifespan=self.lifespan,
@@ -157,7 +161,7 @@ class BrowserSetup:
                 Route("/owner/login", self.login, methods=["POST"]),
                 Route("/owner/logout", self.logout, methods=["POST"]),
                 Route("/owner/finish", self.finish, methods=["POST"]),
-                *model_routes(settings, OwnerGuard(settings)),
+                *model_routes(settings, self.guard),
             ],
         )
 
@@ -165,7 +169,6 @@ class BrowserSetup:
         raw = secrets.token_urlsafe(24)
         self.code = digest(raw)
         self.deadline = time.monotonic() + 3600
-        self.attempts = 0
         # Container stdout only. Never use the application log or a response.
         print("Nous one-time setup code:", raw, flush=True)
 
@@ -211,13 +214,6 @@ class BrowserSetup:
         self.stack.push_async_callback(self.search.live.close)
 
     async def start(self):
-        # Until tool streaming is available, leave queued work untouched.
-        self.settings.subtask_enabled = False
-        self.settings.schedule_enabled = False
-        self.settings.heartbeat_enabled = False
-        self.settings.dag_enabled = False
-        self.settings.promise_watcher_enabled = False
-        self.settings.goals_enabled = False
         app = self.build_app(self.settings)
         await self.stack.enter_async_context(app.router.lifespan_context(app))
         self.real = app
@@ -257,22 +253,18 @@ class BrowserSetup:
                     except (OSError, ValueError):
                         self.code = None
                         return answer(409, error="Setup changed. Restart Nous and check the owner volume.")
-                else:
-                    self.attempts += 1
-                    if self.attempts == 5:
-                        self.rotate()
             else:
                 try:
                     session = self.files.sign_in(self.installation, secret)
                 except (OSError, ValueError, KeyError, TypeError):
                     return answer(503, error="Sign-in unavailable. Check the owner volume on the host.")
-            if not session:
-                await asyncio.sleep(0.5)
-                return answer(403, error="Sign-in refused. Check your password or the latest code.")
-            result = answer(password=password)
-            secure = request.headers.get("origin", "").startswith("https:")
-            result.set_cookie(COOKIE, session, httponly=True, secure=secure, samesite="strict")
-            return result
+        if not session:
+            await asyncio.sleep(0.5)
+            return answer(403, error="Sign-in refused. Check your password or the latest code.")
+        result = answer(password=password)
+        secure = request.headers.get("origin", "").startswith("https:")
+        result.set_cookie(COOKIE, session, httponly=True, secure=secure, samesite="strict")
+        return result
 
     async def logout(self, request):
         self.files.authorized(self.installation, request.cookies.get(COOKIE), logout=True)
@@ -307,6 +299,20 @@ class BrowserSetup:
                 await self.start()
             return answer()
 
+    def device_route(self, request):
+        """Only the matched handler can grant chat or companion access. No path prefix grants it."""
+        for route in self.real.routes:
+            if route.matches(request.scope)[0] != Match.FULL:
+                continue
+            if not isinstance(route, Route):
+                return False
+            if getattr(route.endpoint, "pairing_guarded", False):
+                return True
+            return DEVICE_TOKEN_HEADER in request.headers and (
+                getattr(route.endpoint, "chat_guarded", False) or getattr(route.endpoint, "companion_proof", False)
+            )
+        return False
+
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
             return await self.shell(scope, receive, send)
@@ -328,12 +334,23 @@ class BrowserSetup:
                 return await self.assets(dict(scope, path=path.removeprefix("/dashboard/v2")), receive, send)
             except HTTPException as exc:
                 return await answer(exc.status_code, error="Dashboard file unavailable.")(scope, receive, send)
+        if path == "/mcp" or path.startswith("/mcp/"):
+            gate = getattr(self.real.state, "entry_gate", None) if self.real and self.settings.mcp_enabled else None
+            if gate and gate.has_mcp_key(request):
+                return await self.real(scope, receive, send)
+            return await answer(403, error="MCP credentials required.")(scope, receive, send)
+
         signed = self.phase != "new" and self.files.authorized(self.installation, request.cookies.get(COOKIE))
         if read and path in ("/dashboard/v2/", "/dashboard/v2/index.html"):
             stage = self.phase if signed or self.phase == "new" else "login"
             html = (DASHBOARD / "index.html").read_text()
             html = html.replace('id="app"', f'id="app" data-owner="{stage}"', 1)
             return await HTMLResponse(html, headers=NO_CACHE)(scope, receive, send)
+
+        if self.real and not signed and not path.startswith("/owner/"):
+            # Services present their own proof. Never set the browser-owner flag for them.
+            if self.guard.proof(request) == "owner" or self.device_route(request):
+                return await self.real(scope, receive, send)
 
         if not read:
             # A proxy that ends HTTPS passes plain HTTP on, so only the host is compared.
@@ -355,6 +372,4 @@ class BrowserSetup:
             if self.phase != "claimed":
                 return await answer(503, error="Nous is starting. Try again shortly.")(scope, receive, send)
             return await self.shell(scope, receive, send)
-        if path.startswith(("/chat", "/conversation")):
-            return await answer(503, error="Chat needs a model with tool streaming.")(scope, receive, send)
         return await self.real(scope, receive, send)

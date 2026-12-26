@@ -9,10 +9,10 @@ export type Choice = { model: string; fallback: string; timeout: number | null; 
 export type Profile = { servers: Server[]; models: Model[]; claude: boolean; default: string; choices: Record<string, Choice> };
 export type Job = {
   id: string; group: string; label: string; model: string; available: boolean; limit: number | null;
-  backup: string | null; adjustable: boolean; needsClaude: boolean; effect: string;
-  counts: { timeouts?: number; failures?: number; fallbacks?: number };
+  backup: string | null; adjustable: boolean; needsTools: boolean; effect: string;
+  counts: { timeouts?: number; failures?: number; fallbacks?: number; trimmed?: number };
 };
-export type Probe = { seconds: number | null; tools: boolean | null; schema: boolean | null };
+export type Probe = { seconds: number | null; tools: boolean | null; schema: boolean | null; images?: boolean | null; stream?: boolean | null };
 export type SearchChoice = {
   server: string; model: string; limit: number; query_prefix: string; document_prefix: string;
 };

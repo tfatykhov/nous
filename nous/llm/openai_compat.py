@@ -21,7 +21,9 @@ _HOME = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168
 
 
 class ProviderError(Exception):
-    """Only fixed messages cross the transport boundary."""
+    """Only fixed messages and validated token counts cross the transport boundary."""
+
+    usage: dict[str, int] | None = None
 
 
 # Thinking counts against the limit on most servers, so a job's limit of 64 can end before the first word.
@@ -48,6 +50,11 @@ def home(address: str) -> bool:
         return False
 
 
+def patience(address: str) -> httpx.Timeout:
+    """A home server may need minutes to read a long conversation before its first word."""
+    return httpx.Timeout(300 if home(address) else 60, connect=10)
+
+
 def validate_address(address: str) -> str:
     address = address.strip().rstrip("/")
     private = home(address)
@@ -64,6 +71,31 @@ def validate_address(address: str) -> str:
     return address
 
 
+def usage_of(result):
+    usage = result.get("usage") or {}
+    count = {
+        key: usage[name]
+        for key, name in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
+        if name in usage
+    }
+    total = usage.get("total_tokens")
+    if len(count) == 2 and type(total) is int:  # Gemini leaves its paid thinking out of completion_tokens
+        count["output_tokens"] = max(count["output_tokens"], total - count["input_tokens"])
+    if not all(type(n) is int and n >= 0 for n in count.values()):
+        raise ProviderError("Invalid token counts")
+    return count
+
+
+def check_limit(status, response, data, reason):
+    if status == 400 and data and "max_tokens" in data:
+        error = response.json().get("error", {})
+        message = error.get("message", "").lower().replace("'", "").replace('"', "")
+        if (error.get("param") == "max_tokens" or "max_tokens" in message) and (
+            "use max_completion_tokens instead" in message
+        ):
+            raise CompletionLimitRequired(reason)
+
+
 async def request(address, key, path, data=None, scope=None):
     """The address is the API base including its version. Never follow a redirect, even on the same host."""
     private = frozenset([urlsplit(address).hostname]) if home(address) else frozenset()
@@ -72,7 +104,8 @@ async def request(address, key, path, data=None, scope=None):
     reason = "Server unavailable"
     try:
         with quiet_requests():
-            async with guarded_client(private, 8 * 1024 * 1024, origin=address, timeout=60) as client:
+            timeout = patience(address) if path == "/chat/completions" else 60
+            async with guarded_client(private, 8 * 1024 * 1024, origin=address, timeout=timeout) as client:
                 headers = {"Authorization": "Bearer " + key} if key else {}
                 response = await client.request(
                     "GET" if data is None else "POST", address + path, json=data, headers=headers
@@ -103,13 +136,7 @@ async def request(address, key, path, data=None, scope=None):
                             )
                         ):
                             raise InputTooLong("The embedding input was too long")
-                    if status == 400 and data and "max_tokens" in data:
-                        error = response.json().get("error", {})
-                        message = error.get("message", "").lower().replace("'", "").replace('"', "")
-                        if (error.get("param") == "max_tokens" or "max_tokens" in message) and (
-                            "use max_completion_tokens instead" in message
-                        ):
-                            raise CompletionLimitRequired(reason)
+                    check_limit(status, response, data, reason)
     except (CompletionLimitRequired, InputTooLong):
         raise
     except (httpx.TimeoutException, TimeoutError):
@@ -208,17 +235,7 @@ def parse(result, data, tool):
         content = choice["message"]["content"]
         if not isinstance(content, str) or not content.strip() or choice["message"].get("refusal"):
             raise ProviderError("No answer")
-        usage = result.get("usage") or {}
-        count = {
-            key: usage[name]
-            for key, name in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
-            if name in usage
-        }
-        total = usage.get("total_tokens")
-        if len(count) == 2 and type(total) is int:  # Gemini leaves its paid thinking out of completion_tokens
-            count["output_tokens"] = max(count["output_tokens"], total - count["input_tokens"])
-        if not all(type(n) is int and n >= 0 for n in count.values()):
-            raise ProviderError("Invalid token counts")
+        count = usage_of(result)
         blocks = [{"type": "text", "text": content}]
         if "response_format" in data and stop != "max_tokens":
             value = json.loads(content)
@@ -282,9 +299,35 @@ async def probe(server, model, key):
                 "type": "json_schema",
                 "json_schema": {"name": "date_window", "schema": _WINDOW_SCHEMA},
             }
+        if mode == "images":
+            import base64
+            import io
+
+            from PIL import Image
+
+            image = io.BytesIO()
+            Image.new("RGB", (64, 64), "blue").save(image, "PNG")
+            url = "data:image/png;base64," + base64.b64encode(image.getvalue()).decode()
+            data["messages"] = [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": url}},
+                        {"type": "text", "text": "Name the solid color in this image. One word."},
+                    ],
+                }
+            ]
         start = time.monotonic()
         try:
             async with asyncio.timeout(15):
+                if mode == "stream":
+                    from nous.llm.chat import Answer, chunks
+
+                    answer = Answer()
+                    data.update(stream=True, stream_options={"include_usage": True})
+                    async for chunk in chunks(server.address, key, data, None):
+                        answer.add(chunk)
+                    return bool(answer.text and answer.reason == "stop")
                 result = await complete(server.address, key, data)
             message = result["choices"][0]["message"]
             if mode == "tools":
@@ -293,6 +336,8 @@ async def probe(server, model, key):
             if mode == "schema":
                 answer = json.loads(message["content"])
                 return Draft202012Validator(_WINDOW_SCHEMA).is_valid(answer) and answer["has_date"] is False
+            if mode == "images":
+                return "blue" in message["content"].lower() or None
             if message["content"].strip():
                 return max(0.001, round(time.monotonic() - start, 3))
         except ProviderError as exc:
@@ -302,5 +347,5 @@ async def probe(server, model, key):
             pass
         return None
 
-    seconds, tools, form = await asyncio.gather(*(check(mode) for mode in ("seconds", "tools", "schema")))
-    return {"seconds": seconds, "tools": tools, "schema": form}
+    modes = ("seconds", "tools", "schema", "images", "stream")
+    return dict(zip(modes, await asyncio.gather(*(check(mode) for mode in modes)), strict=True))

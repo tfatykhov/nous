@@ -385,8 +385,7 @@ def _pdf_text(data: bytes) -> tuple[str, bool, int, int]:
 
 def _analysis_model(settings: Any, model: str) -> str:
     """The model that reads the file: ``model`` when it is on the owner's list (F123's ``model_list``), else the
-    owner's ``file_analysis_model``. Raises ValueError (the tool's error) for a model off the list or not Claude: only
-    Claude models here read images and PDFs."""
+    owner's ``file_analysis_model``. Raises ValueError (the tool's error) for a model off the list or unavailable."""
     default = settings.file_analysis_model
     allowed = worker_options.model_list(settings)
     if model and model not in allowed:
@@ -395,8 +394,8 @@ def _analysis_model(settings: Any, model: str) -> str:
             f"out for {default}."
         )
     chosen = model or default
-    if not chosen.startswith("claude-"):
-        raise ValueError(f"{chosen} cannot read images or PDFs here: only Claude models can. Name a Claude model.")
+    if not worker_options.configured(settings,chosen):
+        raise ValueError(f"{chosen} is unavailable. Choose an enabled model that can read images and PDFs.")
     return chosen
 
 

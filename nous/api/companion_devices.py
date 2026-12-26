@@ -521,9 +521,14 @@ class CompanionProof:
             return None
         return self._without(request, path, "another phone's installation", NO_PROOF, 403)
 
+    @property
+    def required(self) -> bool:
+        # A browser install has no proxy. The live dashboard switch cannot open its service routes.
+        return self._settings.companion_proof_required or getattr(self._settings, "_browser_owner", False) is True
+
     def holds(self, caller: Caller) -> bool:
         """Whether a stream opened by ``caller`` may send its next frame."""
-        if not self._settings.companion_proof_required:
+        if not self.required:
             return True
         return caller.granted and (caller.device is None or caller.device.id not in self._revoked)
 
@@ -532,7 +537,7 @@ class CompanionProof:
         self._revoked.add(device.id)
 
     def _without(self, request: Request, path: str, missing: str, body: dict[str, Any], status: int) -> Response | None:
-        required = self._settings.companion_proof_required
+        required = self.required
         key = ("refused" if required else "let through", request.method, path, missing, _client(request))
         now = self._clock()
         if now - self._logged.get(key, float("-inf")) >= LOG_INTERVAL_SECONDS:
@@ -717,6 +722,8 @@ def build_device_routes(
                 return _json(UNPROCESSABLE, 500)
 
         run.__name__ = handler.__name__
+        if handler in (redeem, unpair):  # Each checks its own one-use code or paired device token.
+            run.pairing_guarded = True  # type: ignore[attr-defined]
         return run
 
     async def send_line(text: str) -> None:

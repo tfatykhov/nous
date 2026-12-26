@@ -214,6 +214,10 @@ class EntryGate:
     def _mcp_proof(self, conn: HTTPConnection) -> bool:
         if self._guard.proof(conn) == "owner":  # type: ignore[arg-type]  # it reads the headers only
             return True
+        return self.has_mcp_key(conn)
+
+    def has_mcp_key(self, conn: HTTPConnection) -> bool:
+        """MCP's own credential, independent of owner and browser access."""
         if owner_secret_matches(conn.headers.get(MCP_SECRET_HEADER), self._mcp):
             return True
         scheme, _, key = (conn.headers.get("authorization") or "").partition(" ")

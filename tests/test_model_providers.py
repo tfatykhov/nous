@@ -346,6 +346,52 @@ async def test_boot_without_paid_keys(fresh_database, monkeypatch, tmp_path, fak
         assert (
             await call_background_llm(api, s.background_model, "Sort", "Blue", purpose="episode_summarizer") == "blue"
         )
+        from nous.events import Event
+
+        _, install = fake
+        learned = "The invented telescope uses a cerulean viewfinder."
+        turns = []
+
+        def local(request):
+            body = json.loads(request.content)
+            if body.get("stream"):
+                turns.append(body)
+                if len(turns) == 1:
+                    delta = {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "type": "function",
+                                "function": {
+                                    "name": "learn_fact",
+                                    "arguments": json.dumps({"content": learned, "category": "technical"}),
+                                },
+                            }
+                        ]
+                    }
+                    reason = "tool_calls"
+                else:
+                    delta, reason = {"content": "Stored."}, "stop"
+                chunk = {"choices": [{"delta": delta, "finish_reason": reason}]}
+                return httpx.Response(200, text="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
+            return reply("blue")
+
+        install(local)
+        runner = components["runner"]
+        events = [e async for e in runner.stream_chat("offline", "Remember this technical fact. " + learned)]
+        assert len(turns) == 2, [(e.type, e.text[:100]) for e in events]
+        assert any(e.type == "tool_end" and not e.is_error for e in events)
+        assert turns[1]["messages"][-1]["role"] == "tool"
+        assert any(learned in row.content for row in await components["heart"].search_facts("cerulean"))
+        assert await runner.end_conversation("offline")
+        sleeper = components["sleep_handler"]
+        emit = AsyncMock(wraps=sleeper._bus.emit)
+        monkeypatch.setattr(sleeper._bus, "emit", emit)
+        await sleeper.handle(Event(type="sleep_started", agent_id=s.agent_id, data={}))
+        await sleeper._sleep_task
+        assert not sleeper._sleeping
+        completed = next(c.args[0] for c in emit.await_args_list if c.args[0].type == "sleep_completed")
+        assert completed.data["phases_completed"] and not completed.data["interrupted"]
         monkeypatch.setenv("NOUS_MODEL_SERVER_MODEL", "different")
         loaded = Directory(s, api.directory.db)
         await loaded.load()
@@ -717,16 +763,20 @@ async def test_private_audit_and_failure_expiry(db, tmp_path):
         await s.execute(
             text("""INSERT INTO nous_system.model_route_events(agent_id,at,purpose,model,reason)
              VALUES(:a,now()-interval '9 days','critic','desk/tiny','Failed'),
-                   (:a,now(),'critic','desk/tiny','Failed')"""),
+                   (:a,now(),'critic','desk/tiny','Failed'),
+                   (:a,now(),'critic','desk/tiny','Small context. Tools kept: paint')"""),
             dict(a=d.agent),
         )
         await s.commit()
     assert await sweep_model_routes(db, d.agent, 7) == 1
-    assert len((await d.summary())["events"]) == 1
+    result = await d.summary()
+    assert len(result["events"]) == 1
+    counts = next(job["counts"] for job in result["jobs"] if job["id"] == "critic")
+    assert counts["failures"] == counts["trimmed"] == 1
 
 
 @pytest.mark.postgres_only
-async def test_switch_off_claude_pauses_tools_and_rejects_invalid_addresses(db):
+async def test_switch_off_claude_keeps_compatible_tools_and_rejects_invalid_addresses(db):
     s = settings()
     d = Directory(s, db)
     await d.load()
@@ -735,10 +785,13 @@ async def test_switch_off_claude_pauses_tools_and_rejects_invalid_addresses(db):
     p = profile()
     p.claude = False
     p.choices["chat"] = Choice(model=s.model)
+    with pytest.raises(Conflict, match="available model"):
+        await d.save(0, p, {}, test_new=False)
+    p.choices.clear()
     await d.save(0, p, {}, test_new=False)
     result = await d.summary()
     assert not result["missing"]
-    assert not any(row["available"] for row in result["jobs"] if row["needsClaude"])
+    assert all(row["available"] for row in result["jobs"] if row["needsTools"])
     app = Starlette(routes=model_routes(s, OwnerGuard(s)))
     invalid = p.model_dump()
     invalid["servers"][0]["address"] = "http://localhost/v1"

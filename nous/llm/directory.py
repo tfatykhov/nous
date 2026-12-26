@@ -19,10 +19,10 @@ from nous.llm.jobs import (
     JOBS,
     LABELS,
     LIMITS,
-    LOOPS,
     SETTING,
     STOPS,
     STRUCTURED,
+    TOOL_JOBS,
     Model,
     Profile,
     Server,
@@ -124,17 +124,13 @@ class Directory:
         choice = p.choice(job)
         if choice.model:
             return choice.model
+        group = p.choice(JOBS.get(job, "")).model
+        if group:
+            return group
+        if p.default and not p.choice(INHERIT.get(job, "")).model:
+            return p.default
         if job == "goal_review" and self.defaults[job] == "auto":
             return "auto"
-        if job in LOOPS and self.claude and p.claude:
-            if self.defaults.get(job):
-                return self.defaults[job]
-            return self.selected(INHERIT.get(job, "subtask"), p)
-        group = p.choice(JOBS.get(job, "")).model
-        if group and job not in LOOPS:
-            return group
-        if p.default and job not in LOOPS and not p.choice(INHERIT.get(job, "")).model:
-            return p.default
         if job in INHERIT:
             return self.selected(INHERIT[job], p)
         current = self.defaults.get(job)
@@ -288,8 +284,6 @@ class Directory:
             if c.model == "stop" or job not in JOBS and job not in GROUPS or c.timeout and job not in LIMITS:
                 raise Conflict("Unknown job or time limit.")
             for target in (c.model, c.fallback):
-                if job in LOOPS and claude_off and target.startswith("claude-") and "/" not in target:
-                    continue
                 if target and target != "stop" and not p.available(target, self.claude):
                     raise Conflict("Choose an available model for " + LABELS.get(job, job.replace("_", " ")) + ".")
         missing = []
@@ -306,27 +300,27 @@ class Directory:
             c = p.choice(job)
             if (
                 target != "auto"
-                and not (claude_off and (job in LOOPS or target.startswith("claude-")))
+                and not (claude_off and target.startswith("claude-"))
                 and self.profile.available(self.selected(job), self.claude)
                 and not p.available(target, self.claude)
             ):
                 missing.append(label)
-            if job in LOOPS:
-                if (
-                    not claude_off
-                    and job == "goal_review"
-                    and c.model
-                    and c.model not in worker_options.model_list(self.settings)
-                ):
-                    raise Conflict("Choose a model on the permitted worker list for goal review.")
-                if "/" in c.model or c.fallback or c.local_only:
-                    raise Conflict("This job still needs Claude for tools or media.")
-                continue
+            if (
+                job == "goal_review"
+                and c.model
+                and self.settings.worker_models
+                and c.model not in self.settings.worker_models
+            ):
+                raise Conflict("Choose a model on the permitted worker list for goal review.")
             if (c.local_only or p.choice(group).local_only) and not p.local(target):
                 raise Conflict("Choose a home model for " + label + ".")
             second = self.fallback(job, target, p, probes)
             if c.fallback and c.fallback != "stop" and not second:
                 raise Conflict("Choose a different backup within the time and network limits for " + label + ".")
+            if job in TOOL_JOBS and any(probes.get(t, {}).get("tools") is False for t in (target, second)):
+                raise Conflict("Choose a model that can call tools for " + label + ".")
+            if job == "file_analysis" and any(probes.get(t, {}).get("images") is False for t in (c.model, c.fallback)):
+                raise Conflict("Choose a model that can read images for file analysis.")
             if job in STRUCTURED and any(probes.get(t, {}).get("schema") is False for t in (target, second)):
                 raise Conflict("The server refused the required form for " + label + ".")
         if missing:
@@ -431,8 +425,9 @@ class Directory:
                 row.purpose: dict(row._mapping)
                 for row in await s.execute(
                     text("""
-              SELECT purpose,count(*) AS failures,count(*) FILTER(WHERE reason='Timed out') AS timeouts,
-              count(fallback) AS fallbacks FROM nous_system.model_route_events
+              SELECT purpose,count(*) FILTER(WHERE reason NOT LIKE 'Small context%') AS failures,
+              count(*) FILTER(WHERE reason='Timed out') AS timeouts,count(fallback) AS fallbacks,
+              count(*) FILTER(WHERE reason LIKE 'Small context%') AS trimmed FROM nous_system.model_route_events
               WHERE agent_id=:agent AND at>=now()-interval '24 hours' GROUP BY purpose
             """),
                     {"agent": self.agent},
@@ -443,7 +438,7 @@ class Directory:
                 for r in await s.execute(
                     text("""
               SELECT at::text AS at,purpose,model,fallback,reason FROM nous_system.model_route_events
-              WHERE agent_id=:agent ORDER BY at DESC LIMIT 100
+              WHERE agent_id=:agent AND reason NOT LIKE 'Small context%' ORDER BY at DESC LIMIT 100
             """),
                     {"agent": self.agent},
                 )
@@ -460,13 +455,12 @@ class Directory:
                     group=group,
                     label=LABELS.get(job, job.replace("_", " ").capitalize()),
                     model=target,
-                    available=(target == "auto" and self.claude and p.claude)
-                    or (p.available(target, self.claude) and not (job in LOOPS and "/" in target)),
-                    backup=self.fallback(job, target) if job not in LOOPS else None,
+                    available=(target == "auto" and self.claude and p.claude) or p.available(target, self.claude),
+                    backup=self.fallback(job, target),
                     limit=limit,
                     adjustable=job in LIMITS,
                     seconds=seconds,
-                    needsClaude=job in LOOPS,
+                    needsTools=job in TOOL_JOBS,
                     effect=STOPS.get(job, "The job ends without a result."),
                     counts=totals.get(job, {}),
                 )
@@ -474,7 +468,7 @@ class Directory:
         missing = [
             label + " needs " + target
             for label, target in await self.stored()
-            if (not p.available(target, self.claude) or "/" in target)
+            if not p.available(target, self.claude)
             and not (target.startswith("claude-") and "/" not in target and not (self.claude and p.claude))
         ]
         seed = self.seed

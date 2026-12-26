@@ -6,10 +6,20 @@ import asyncio
 import dataclasses
 import time
 import uuid
+from contextlib import aclosing
 
+from nous.llm import chat
 from nous.llm.jobs import JOBS, LOOPS
 from nous.llm.openai_compat import OpenAICompatible, ProviderError, Unsupported
 from nous.observability.model_calls import CallContext, current_fallback
+
+
+def _charged(usage, prior):
+    """Only the caller totals both attempts. The recorder keeps each model's own charge."""
+    result = (usage or {}).copy()
+    for key, value in prior.items():
+        result[key] = (result.get(key) or 0) + value
+    return result
 
 
 def routed(client):
@@ -39,7 +49,7 @@ class Router:
 
     @property
     def supports_deferred_tools(self):
-        """Tool loops run on Claude only, so what its client can do decides."""
+        """The runner also checks the selected model before deferring tools."""
         return getattr(self.claude, "supports_deferred_tools", False) is True
 
     @property
@@ -67,17 +77,126 @@ class Router:
         if "/" in payload["model"] or not self.directory.claude or not self.directory.profile.claude:
             raise ProviderError("This job needs an enabled Claude model")
 
+    def _turns(self, payload, ctx):
+        d = self.directory
+        pinned = ctx.turn_model and ctx.turn_model.backup
+        first = pinned or payload["model"]
+        backup = d.fallback(ctx.job, first) if d.revision and not pinned else None
+        if backup and not ctx.group_id:
+            ctx = dataclasses.replace(ctx, group_id=uuid.uuid4())
+        for index, model in enumerate((first, backup) if backup else (first,)):
+            if d.stays_home(ctx.job) and not d.profile.local(model):
+                raise ProviderError("The job must stay on the home network")
+            sent = payload
+            if index or pinned:
+                ctx = dataclasses.replace(ctx, is_fallback=True, call_id=None if index else ctx.call_id)
+                sent = {**payload, "model": model}
+                if index and "/" not in model:
+                    # A signature belongs to the model that produced it. Keep the tool/result pairs.
+                    sent["messages"] = []
+                    for message in payload["messages"]:
+                        blocks = message["content"]
+                        if message["role"] == "assistant" and isinstance(blocks, list):
+                            blocks = [b for b in blocks if b["type"] not in ("thinking", "redacted_thinking")]
+                            if not blocks:
+                                continue
+                            message = {**message, "content": blocks}
+                        sent["messages"].append(message)
+                if "/" not in model and (sent.get("tool_choice") or {}).get("type") in ("any", "tool"):
+                    sent.pop("thinking", None)
+                if index and ctx.turn_model:
+                    ctx.turn_model.backup = model
+            if ctx.turn_model:
+                ctx.turn_model.name = model
+            yield sent, ctx, None if index else backup
+
     def stream(self, payload, *, call_context=None):
+        ctx = call_context or current_fallback() or CallContext()
+        if ctx.job in LOOPS and self.directory.revision:
+            return self._stream_turn(payload, ctx)
         self._require_claude(payload)
         return self.claude.stream(payload, call_context=call_context)
 
+    async def _stream_turn(self, payload, ctx):
+        visible = False
+        prior = None
+        for sent, current, backup in self._turns(payload, ctx):
+            model = sent["model"]
+            try:
+                if "/" in model:
+                    stream = chat.stream(self.compat, sent, current)
+                else:
+                    self._require_claude(sent)
+                    stream = self.claude.stream(sent, call_context=current)
+                async with aclosing(stream):
+                    async for event in stream:
+                        if event.type == "error":
+                            if backup and not visible:
+                                raise ProviderError("Stream unavailable")
+                            self.directory.note(ctx.job, model, None, "Failed", current.group_id)
+                            yield event
+                            return
+                        if prior and event.type == "done":
+                            event = dataclasses.replace(event, usage=_charged(event.usage, prior))
+                        if event.type in ("text_delta", "thinking_delta", "tool_start", "done", "message_stop"):
+                            visible = True
+                        yield event
+                    return
+            except Exception as exc:
+                prior = exc.usage if isinstance(exc, ProviderError) else None
+                next_model = backup if not visible and not isinstance(exc, Unsupported) else None
+                self.directory.note(
+                    ctx.job,
+                    model,
+                    next_model,
+                    "Timed out" if isinstance(exc, TimeoutError) else "Failed",
+                    current.group_id,
+                )
+                if not next_model:
+                    raise
+
+    async def _turn(self, payload, ctx, kind):
+        prior = None
+        for sent, current, backup in self._turns(payload, ctx):
+            model = sent["model"]
+            try:
+                if "/" in model:
+                    response = await chat.complete_turn(self.compat, sent, current, kind)
+                else:
+                    self._require_claude(sent)
+                    if kind == "aggregated":
+                        response = await self.claude.call_streaming_aggregated(sent, call_context=current)
+                    else:
+                        response = await self.claude.call(sent, call_context=current)
+                if prior:
+                    response = dataclasses.replace(response, usage=_charged(response.usage, prior))
+                return response
+            except Exception as exc:
+                prior = exc.usage if isinstance(exc, ProviderError) else None
+                if isinstance(exc, Unsupported):
+                    backup = None
+                self.directory.note(
+                    ctx.job,
+                    model,
+                    backup,
+                    "Timed out" if isinstance(exc, TimeoutError) else "Failed",
+                    current.group_id,
+                )
+                if not backup:
+                    raise
+
     async def call_streaming_aggregated(self, payload, *, call_context=None):
+        ctx = call_context or current_fallback() or CallContext()
+        if ctx.job in LOOPS and self.directory.revision:
+            return await self._turn(payload, ctx, "aggregated")
         self._require_claude(payload)
         return await self.claude.call_streaming_aggregated(payload, call_context=call_context)
 
     async def call(self, payload, *, call_context=None):
         ctx = call_context or current_fallback() or CallContext()
-        if not self.routes(ctx.purpose):
+        if ctx.job in LOOPS and self.directory.revision:
+            return await self._turn(payload, ctx, "call")
+        if not self.routes(ctx.job):
             self._require_claude(payload)
             return await self.claude.call(payload, call_context=call_context)
         return await self.route(payload, ctx)

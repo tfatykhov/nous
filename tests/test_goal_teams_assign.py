@@ -494,16 +494,31 @@ async def test_roles_off_and_a_frame_that_chooses_the_tools_refuse(runner_env, t
     await refused(w, "a persona and a tool list for a task are off")
 
 
-async def test_only_a_claude_model_is_given_out(runner_env, tmp_path):  # noqa: F811
+async def test_only_configured_models_are_given_out(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_models = ("other-model", "claude-x")
-    await refused(w, "members of a team work with Claude models", model="other-model")
+    await refused(w, "enabled Claude models or a configured server model", model="other-model")
     w.env.settings.background_model = "other-background"
     w.env.settings._worker_models = ("other-model",)  # no Claude model to pick by difficulty
     await refused(w, "the owner's list has no Claude model for members: the owner must enable one")
     w.env.settings._worker_models = ("other-model", "claude-x")
     assert not (await assign(w, model="claude-x"))[1]
     assert (await runs(w))[0].model == (await rows(w))[0].model == "claude-x"
+
+
+async def test_enabled_server_model_must_be_named_for_a_team(runner_env, tmp_path):  # noqa: F811
+    from nous.llm.directory import Directory
+    from tests.test_model_providers import FIRST, profile
+
+    w = await world(runner_env, tmp_path)
+    settings = w.env.settings
+    directory = Directory(settings,None)
+    settings._model_providers = directory
+    directory.publish(1,profile(),{}, {})
+    settings._worker_models = (FIRST,)
+    assert worker_options.model_for(settings,"standard") is None
+    assert not (await assign(w, model=FIRST))[1]
+    assert (await runs(w))[0].model == (await rows(w))[0].model == FIRST
 
 
 async def test_a_goals_allowed_browser_may_be_given_to_a_member(runner_env, tmp_path):  # noqa: F811
