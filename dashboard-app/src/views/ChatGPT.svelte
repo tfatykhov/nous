@@ -167,5 +167,5 @@
   code {overflow-wrap:anywhere;}
   dialog {margin:auto; border:1px solid var(--border); width:min(26rem,92vw); padding:1.5rem; background:var(--surface); color:var(--text); border-radius:var(--card-radius);}
   dialog p {margin-block:1rem;}
-  dialog::backdrop {background:rgb(0 0 0 / .5);}
+  dialog::backdrop {background:color-mix(in srgb, var(--text) 45%, transparent);}
 </style>

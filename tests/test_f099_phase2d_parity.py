@@ -203,8 +203,9 @@ def test_2d_added_no_migration_and_no_setting():  # PIN: changes when a later PR
     # keeps 149, goal review records 150, team task difficulty 151, goal review flow 152, goal review
     # attachments 153, goal review coverage 154, chat messages 160, the chat permission of a device 161, chat
     # steps 162, chat files 163, uploads 164, updates 165, action checks 166, read aloud 167, mail receipts 168,
-    # decision model 169, model providers 170, search generations 171, browser setup 172. No migration in 2d.
-    assert sorted(migrations.glob("*.sql"))[-1].name == "172_browser_setup.sql"
+    # decision model 169, model providers 170, search generations 171, browser setup 172, estimated usage 173.
+    # No migration in 2d.
+    assert sorted(migrations.glob("*.sql"))[-1].name == "173_usage_estimated.sql"
     named = {name for name in Settings.model_fields if "proposal" in name or "owner_action" in name}
     assert named == {"intention_proposal_ttl_hours"}
 
