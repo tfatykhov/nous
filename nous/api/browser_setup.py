@@ -14,6 +14,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 from starlette.applications import Starlette
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Route
@@ -94,8 +95,14 @@ async def inspect_install(settings, files):
                     files.check()
                     external = any(files.root.iterdir()) or not await unused(conn)
             elif not external:
-                if files.read()["installation"] != row.installation:
-                    return None
+                # This database already belongs to a browser owner. File loss
+                # is distinct from an external install and never reopens setup.
+                try:
+                    matches = files.read()["installation"] == row.installation
+                except (OSError, ValueError, KeyError, TypeError):
+                    matches = False
+                if not matches:
+                    return row.installation, "unavailable"
             if external:
                 await conn.execute(text("UPDATE nous_system.browser_setup SET phase='external', seed=NULL"))
                 return None
@@ -116,9 +123,13 @@ def application(settings, build_app):
         return build_app(settings)
     os.environ["NOUS_COMMAND_USER"] = "nous-shell"
     command_start({})  # Fail closed before starting jobs if the image lacks user separation.
-    settings._browser_owner = True
     settings.owner_entry_mode = "enforce"
     settings.mcp_enabled = bool(settings.mcp_server_secret_sha256)
+    if found[1] == "unavailable":
+        # Keep workers running with no enrollment, cookie proof or unguarded chat.
+        log.error("Restore the original owner volume for this browser installation.")
+        return build_app(settings)
+    settings._browser_owner = True
     settings.mcp_client_key_file = str(files.key)
     return BrowserSetup(settings, files, *found, build_app)
 
@@ -228,7 +239,7 @@ class BrowserSetup:
             data.extend(block)
         try:
             secret = json.loads(data)["secret"]
-            if not isinstance(secret, str):
+            if not isinstance(secret, str) or not secret.isascii():
                 raise ValueError()
         except (ValueError, KeyError, TypeError, RecursionError):
             return answer(400, error="Enter the code or password.")
@@ -237,14 +248,21 @@ class BrowserSetup:
             if self.phase == "new":
                 if time.monotonic() >= self.deadline:
                     self.rotate()
-                if hmac.compare_digest(self.code, digest(secret)):
-                    password, session = await self.claim()
+                if self.code and hmac.compare_digest(self.code, digest(secret)):
+                    try:
+                        password, session = await self.claim()
+                    except (OSError, ValueError):
+                        self.code = None
+                        return answer(409, error="Setup changed. Restart Nous and check the owner volume.")
                 else:
                     self.attempts += 1
                     if self.attempts == 5:
                         self.rotate()
             else:
-                session = self.files.sign_in(self.installation, secret)
+                try:
+                    session = self.files.sign_in(self.installation, secret)
+                except (OSError, ValueError, KeyError, TypeError):
+                    return answer(503, error="Sign-in unavailable. Check the owner volume on the host.")
             if not session:
                 await asyncio.sleep(0.5)
                 return answer(403, error="Sign-in refused. Check your password or the latest code.")
@@ -262,6 +280,8 @@ class BrowserSetup:
         async with self.lock:
             if self.phase != "claimed":
                 return answer(409, error="Setup is already complete.")
+            if not self.files.authorized(self.installation, request.cookies.get(COOKIE)):
+                return answer(403, error="Sign in again.")
             d = self.search.directory
             async with d.lock:
                 target = d.profile.default
@@ -300,7 +320,10 @@ class BrowserSetup:
             return await RedirectResponse("/dashboard/v2/")(scope, receive, send)
         if read and path.startswith("/dashboard/v2/") and path not in ("/dashboard/v2/", "/dashboard/v2/index.html"):
             # Only serve the packaged files, never a workspace overlay on the sign-in origin.
-            return await self.assets(dict(scope, path=path.removeprefix("/dashboard/v2")), receive, send)
+            try:
+                return await self.assets(dict(scope, path=path.removeprefix("/dashboard/v2")), receive, send)
+            except HTTPException as exc:
+                return await answer(exc.status_code, error="Dashboard file unavailable.")(scope, receive, send)
         signed = self.phase != "new" and self.files.authorized(self.installation, request.cookies.get(COOKIE))
         if read and path in ("/dashboard/v2/", "/dashboard/v2/index.html"):
             stage = self.phase if signed or self.phase == "new" else "login"
@@ -321,7 +344,11 @@ class BrowserSetup:
             return await answer(403, error="Owner sign-in required.")(scope, receive, send)
         if signed:
             scope["nous.browser_owner"] = True
-        if path.startswith("/owner/") or not self.real:
+        if path.startswith("/owner/"):
+            return await self.shell(scope, receive, send)
+        if not self.real:
+            if self.phase != "claimed":
+                return await answer(503, error="Nous is starting. Try again shortly.")(scope, receive, send)
             return await self.shell(scope, receive, send)
         if path.startswith(("/chat", "/conversation")):
             return await answer(503, error="Chat needs a model with tool streaming.")(scope, receive, send)

@@ -264,7 +264,8 @@
         <h2>Servers and models</h2>
         {#if !saved.canStoreKeys}<p>To save a key here, mount the host credential file and set NOUS_MCP_CLIENT_KEY_FILE. Servers without keys work now.</p>{/if}
         <div class="server">
-          <label class="check"><input type="checkbox" bind:checked={draft.claude} disabled={!saved.claude}/> Claude</label>
+          <label class="check"><input type="checkbox" checked={saved.claude && draft.claude} disabled={!saved.claude}
+            onchange={(event) => { draft.claude = event.currentTarget.checked; }}/> Claude</label>
           <p>{saved.claude ? 'Uses your existing Anthropic sign-in.' : 'Set Anthropic credentials on the server to use Claude. Chat and tool jobs still need Claude.'}</p>
         </div>
         {#each draft.servers as server (server.name)}

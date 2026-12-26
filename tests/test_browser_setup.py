@@ -66,6 +66,7 @@ def test_session_rotation_permissions_and_recovery(files, monkeypatch):
     monkeypatch.setattr(files, "check", lambda: None)
     # Use the actual privilege check in the container. Simulate a root-owned volume here.
     from types import SimpleNamespace
+
     original = Path.lstat
 
     def stat(path):
@@ -91,12 +92,19 @@ async def test_proxy_cannot_take_browser_proof():
 
 
 @pytest.fixture
-async def install(fresh_database, monkeypatch):
+async def install(fresh_database, monkeypatch):  # noqa: F811 - shared PostgreSQL fixture
     monkeypatch.setenv("DB_NAME", fresh_database)
-    for name in ("NOUS_MODEL_SERVER_URL", "NOUS_MODEL_SERVER_KEY", "NOUS_EMBEDDING_SERVER_URL", "NOUS_EMBEDDING_SERVER_KEY"):
+    for name in (
+        "NOUS_MODEL_SERVER_URL",
+        "NOUS_MODEL_SERVER_KEY",
+        "NOUS_EMBEDDING_SERVER_URL",
+        "NOUS_EMBEDDING_SERVER_KEY",
+    ):
         monkeypatch.delenv(name, raising=False)
     s = settings()
-    conn = await asyncpg.connect(user=s.db_user, password=s.db_password, database=s.db_name, host=s.db_host, port=s.db_port)
+    conn = await asyncpg.connect(
+        user=s.db_user, password=s.db_password, database=s.db_name, host=s.db_host, port=s.db_port
+    )
     try:
         yield s, conn
     finally:
@@ -184,10 +192,15 @@ async def test_enrollment_login_and_start(install, files, monkeypatch, capsys):
     async with app.lifespan(app.shell), client(app) as c:
         assert not app.code
         assert (await c.post("/owner/login", json={"secret": password})).status_code == 200
-        monkeypatch.setattr(openai_compat, "probe", AsyncMock(return_value={"seconds": 0.2, "tools": True, "schema": True}))
-        profile = dict(servers=[dict(name="desk", address="http://10.1.2.3/v1")],
-                       models=[dict(server="desk", name="tiny")], default="desk/tiny")
-        res = await c.put("/settings/models", json={"profile": profile, "revision": 0, "keys": {"desk":"invented"}})
+        monkeypatch.setattr(
+            openai_compat, "probe", AsyncMock(return_value={"seconds": 0.2, "tools": True, "schema": True})
+        )
+        profile = dict(
+            servers=[dict(name="desk", address="http://10.1.2.3/v1")],
+            models=[dict(server="desk", name="tiny")],
+            default="desk/tiny",
+        )
+        res = await c.put("/settings/models", json={"profile": profile, "revision": 0, "keys": {"desk": "invented"}})
         assert res.status_code == 200
         assert "invented" not in res.text
         assert (await c.post("/owner/finish", json={})).status_code == 200
@@ -197,5 +210,117 @@ async def test_enrollment_login_and_start(install, files, monkeypatch, capsys):
         assert (await c.get("/private")).status_code == 403
     assert await setup.inspect_install(s, files) == (ident, "ready")
     files.key.unlink()
-    assert not await setup.inspect_install(s, files)
+    assert await setup.inspect_install(s, files) == (ident, "unavailable")
     assert password not in capsys.readouterr().out
+
+
+@pytest.mark.postgres_only
+async def test_codes_rotate_restart_and_cannot_be_replayed(install, files, capsys, monkeypatch):
+    s, conn = install
+    await initialize(conn)
+    ident, phase = await setup.inspect_install(s, files)
+    s._browser_owner = True
+    s.mcp_client_key_file = str(files.key)
+    assets = files.root.parent / "dashboard"
+    assets.mkdir()
+    (assets / "index.html").write_text('<div id="app"></div>')
+    monkeypatch.setattr(setup, "DASHBOARD", assets)
+    old = setup.BrowserSetup(s, files, ident, phase, ordinary)
+    async with old.lifespan(old.shell):
+        first = capsys.readouterr().out.split()[-1]
+    app = setup.BrowserSetup(s, files, ident, phase, ordinary)
+    async with app.lifespan(app.shell), client(app) as c:
+        second = capsys.readouterr().out.split()[-1]
+        assert 'data-owner="new"' in (await c.get("/dashboard/v2/")).text
+        assert first != second
+        assert (await c.get("/dashboard/v2/no-such-file.js")).status_code == 404
+        assert {
+            (method, route.path)
+            for route in app.shell.routes
+            if route.path.startswith("/owner/")
+            for method in route.methods
+        } == {("POST", "/owner/" + action) for action in ("login", "logout", "finish")}
+        for _ in range(5):
+            r = await c.post("/owner/login", json={"secret": first})
+            assert r.status_code == 403 and first not in r.text and second not in r.text
+        third = capsys.readouterr().out.split()[-1]
+        assert third != second
+        app.deadline = 0
+        assert (await c.post("/owner/login", json={"secret": third})).status_code == 403
+        final = capsys.readouterr().out.split()[-1]
+        assert final != third
+        results = await asyncio.gather(*(c.post("/owner/login", json={"secret": final}) for _ in range(2)))
+        assert sorted(r.status_code for r in results) == [200, 403]
+        assert sum(bool(r.json().get("password")) for r in results) == 1
+        assert all(final not in r.text and r.headers["cache-control"] == "no-store" for r in results)
+        assert not app.code
+
+
+@pytest.mark.postgres_only
+async def test_changed_database_between_start_and_claim_blocks_enrollment(install, files, capsys):
+    s, conn = install
+    await initialize(conn)
+    ident, phase = await setup.inspect_install(s, files)
+    app = setup.BrowserSetup(s, files, ident, phase, ordinary)
+    async with app.lifespan(app.shell), client(app) as c:
+        code = capsys.readouterr().out.split()[-1]
+        await conn.execute("UPDATE nous_system.agents SET name='used' WHERE id='nous-default'")
+        r = await c.post("/owner/login", json={"secret": code})
+        assert r.status_code == 409
+        assert not files.login.exists() and not files.key.exists()
+    assert await setup.inspect_install(s, files) is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("kind", ["no-marker", "owner", "proxy", "busy"])
+async def test_normal_entry_and_proxy_unchanged_without_saved_models(install, files, monkeypatch, kind):
+    s, conn = install
+    monkeypatch.setenv(setup.DIRECTORY, str(files.root))
+    if kind != "no-marker":
+        await initialize(conn)
+    supplied = hashlib.sha256(b"example").hexdigest()
+    if kind == "owner":
+        s.owner_route_secret_sha256 = supplied
+    else:
+        s.mcp_client_ui_secret_sha256 = supplied
+    async with conn.transaction():
+        if kind == "busy":
+            await conn.execute("SELECT * FROM nous_system.browser_setup FOR UPDATE")
+        app = await asyncio.to_thread(setup.application, s, ordinary)
+    assert isinstance(app, Starlette)
+    assert not s._browser_owner
+    async with client(app) as c:
+        c.cookies.set(setup.COOKIE, "irrelevant")
+        assert (await c.get("/private")).status_code == 403
+        assert (await c.post("/owner/login", json={"secret": "example"})).status_code == 404
+        name = "X-Nous-Owner-Secret" if kind == "owner" else "X-Nous-Proxy-Secret"
+        assert (await c.post("/private", headers={name: "example"}, json={})).status_code == 200
+    assert not any(files.root.iterdir())
+
+
+async def test_dashboard_distinguishes_paused_heartbeat_from_an_unavailable_runner():
+    from nous.api.rest import create_app
+
+    s = settings(heartbeat_enabled=False)
+    app = create_app(None, None, None, None, None, s)
+    async with client(app) as c:
+        assert (await c.get("/heartbeat/findings")).status_code == 503
+        s._browser_owner = True
+        assert (await c.get("/heartbeat/findings")).json() == {"findings": [], "stats": {}, "paused": True}
+
+
+@pytest.mark.postgres_only
+async def test_missing_browser_volume_starts_normal_app_with_no_enrollment(install, files, monkeypatch):
+    s, conn = install
+    await initialize(conn)
+    await conn.execute("UPDATE nous_system.browser_setup SET phase='ready', seed=NULL")
+    monkeypatch.setenv(setup.DIRECTORY, str(files.root))
+    monkeypatch.setenv("NOUS_COMMAND_USER", "")
+    monkeypatch.setattr(setup, "command_start", lambda env: {})
+    app = await asyncio.to_thread(setup.application, s, ordinary)
+    assert isinstance(app, Starlette)
+    assert not s._browser_owner and s.owner_entry_mode == "enforce" and not s.mcp_enabled
+    assert os.environ["NOUS_COMMAND_USER"] == "nous-shell"
+    async with client(app) as c:
+        assert (await c.post("/owner/login", json={})).status_code == 404
+        assert (await c.get("/private")).status_code == 403
