@@ -141,6 +141,8 @@ class Router:
                 if index and ctx.turn_model:
                     ctx.turn_model.backup = model
             if ctx.turn_model:
+                if not model.startswith("ChatGPT/"):
+                    ctx.turn_model.plan = None
                 ctx.turn_model.name = model
             current = ctx
             # Keep the original references for a possible switch back to native Claude.

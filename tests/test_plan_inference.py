@@ -483,6 +483,9 @@ async def test_plan_gets_only_attached_definitions_and_words_for_references(app)
         ["load_tools", "paint"],
     ]
     assert app.requests[-1]["input"][-1]["output"] == "Loaded: paint."
+    before, after = app.requests
+    assert after["input"][:len(before["input"])] == before["input"]
+    assert after["tools"][0]["tools"][:-1] == before["tools"][0]["tools"]
     assert "tool_reference" not in str(app.requests) and "defer_loading" not in str(app.requests)
 
 

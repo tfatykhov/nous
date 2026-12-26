@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from contextlib import aclosing
 
 import httpx
@@ -28,7 +29,38 @@ def group_for(ctx):
     return group
 
 
-def request_body(data):
+class PlanTurn:
+    """Ephemeral data scoped to one turn, sign-in and model. Never part of the conversation."""
+
+    def __init__(self, binding):
+        self.binding = binding
+        self.state = ""
+        self.uncached = False
+
+
+def _cache_id(vault, directory, ctx, ref):
+    # The random host namespace survives restarts. Neither local identifiers nor account labels go on the wire.
+    conversation = ctx.session_id or ctx.subtask_id or ctx.turn_id
+    if not conversation:
+        return None
+    name = json.dumps([ref, directory.agent, str(conversation), str(ctx.subtask_id or "")])
+    return str(uuid.uuid5(uuid.UUID(vault.data["host"]), name))
+
+
+class CacheRefused(PlanError):
+    pass
+
+
+def _check_cache(error):
+    # Recognize only a specific refusal. A general model or permission error must not cause another attempt.
+    problem = error.get("error", error) if isinstance(error, dict) else None
+    if isinstance(problem, dict):
+        text = " ".join(str(problem.get(k, "")) for k in ("param", "message", "code")).lower()
+        if any(name in text for name in ("session-id", "thread-id", "prompt_cache_key", "x-codex-turn-state")):
+            raise CacheRefused("ChatGPT refused cache settings.")
+
+
+def request_body(data, rules=()):
     items = []
     body = dict(model=data["model"], store=False, stream=True, input=items)
     if "reasoning_effort" in data:
@@ -36,7 +68,16 @@ def request_body(data):
     for message in data["messages"]:
         role, content = message["role"], message["content"]
         if role == "system":
-            body["instructions"] = content
+            # Only trusted, still-present sections can move. Do not parse headings in text from a tool or memory.
+            fixed = []
+            for rule in rules:
+                if rule in content:
+                    fixed.append(rule)
+                    content = content.replace(rule, "", 1)
+            if fixed:
+                items.append(dict(role="developer", content="\n\n".join(fixed)))
+            if content.strip():
+                body["instructions"] = content.strip()
         elif role == "tool":
             items.append(dict(type="function_call_output", call_id=message["tool_call_id"], output=content))
         else:
@@ -119,11 +160,13 @@ def completed(response, sent, limit):
     )
 
 
-async def read(response, ref, generation, key, limit, effort=False):
+async def read(response, ref, generation, key, limit, effort=False, cache=False):
     if response.status_code != 200:
         await response.aread()
         try:
             check_context(response.json())
+            if cache and response.status_code in (400, 422):
+                _check_cache(response.json())
         except ValueError:
             pass
         if effort and response.status_code in (400, 422):
@@ -132,6 +175,7 @@ async def read(response, ref, generation, key, limit, effort=False):
     sent = ""
     pending = ""
     size = 0
+    started = False
     async for line in response.aiter_lines():
         if not line.startswith("data:"):
             continue
@@ -139,9 +183,13 @@ async def read(response, ref, generation, key, limit, effort=False):
         if key in json.dumps(event, ensure_ascii=False):
             raise PlanError("Invalid ChatGPT reply.")
         kind = event["type"]
+        if kind.startswith(("response.output_", "response.function_call_", "response.reasoning")):
+            started = True
         if kind in ("error", "response.failed", "response.incomplete"):
             check_context(event.get("response", event))
-            if effort and size == 0:
+            if cache and not started:
+                _check_cache(event.get("response", event))
+            if effort and not started:
                 check_effort(event.get("response", event))
             await session.rejected(ref, generation, session.failure(event.get("response", event)))
         if kind in ("response.output_text.delta", "response.function_call_arguments.delta"):
@@ -171,8 +219,19 @@ async def read(response, ref, generation, key, limit, effort=False):
     raise PlanError("ChatGPT did not finish this answer.")
 
 
-# About four bytes of text are one token.
 async def chunks(directory, ctx, data, log):
+    for cached in (True, False):
+        async with aclosing(_attempt(directory, ctx, data, log, cached)) as events:
+            try:
+                async for event in events:
+                    yield event
+                return
+            except CacheRefused:
+                if ctx.turn_model and ctx.turn_model.plan:
+                    ctx.turn_model.plan.uncached = True
+
+
+async def _attempt(directory, ctx, data, log, cached):
     # Keep recording preflight failures, but log only attempts actually sent.
     scope = log.scope
     start = time.monotonic()
@@ -181,7 +240,8 @@ async def chunks(directory, ctx, data, log):
     group = group_for(ctx)
     if not directory.profile.chatgpt:
         raise PlanError("ChatGPT is off in Models.")
-    body = request_body(data)
+    turn = ctx.turn_model
+    body = request_body(data, turn.plan_rules if turn else ())
     try:
         async with guarded_client(
             frozenset(), 8 * 1024 * 1024, timeout=httpx.Timeout(60, read=300), origin=RESOURCE
@@ -197,21 +257,37 @@ async def chunks(directory, ctx, data, log):
                     raise PlanError("The job must stay on the home network.")
                 ref, generation = vault.data["active"], account["generation"]
                 key = account["tokens"]["access_token"]
-                req = client.build_request(
-                    "POST", RESOURCE + "/responses", headers={"Authorization": "Bearer " + key}, json=body
-                )
+                cache_id = _cache_id(vault, directory, ctx, ref)
+                binding = (ref, generation, data["model"], cache_id, ctx.turn_id)
+                if turn and (turn.plan is None or turn.plan.binding != binding):
+                    turn.plan = PlanTurn(binding)
+                plan = turn.plan if turn else None
+                headers = {"Authorization": "Bearer " + key}
+                if cached and cache_id and not (plan and plan.uncached):
+                    headers["session-id"] = headers["thread-id"] = body["prompt_cache_key"] = cache_id
+                    if plan and plan.state:
+                        headers["x-codex-turn-state"] = plan.state
+                req = client.build_request("POST", RESOURCE + "/responses", headers=headers, json=body)
                 scope = log
                 with quiet_requests():
                     response = await client.send(req, stream=True)
             try:
                 status = response.status_code
                 limit = 4 * data.get("max_tokens", 8192)
-                async with aclosing(read(response, ref, generation, key, limit, "reasoning" in body)) as events:
+                cache = "prompt_cache_key" in body
+                if plan and cache and status == 200 and "x-codex-turn-state" in response.headers:
+                    states = response.headers.get_list("x-codex-turn-state")
+                    state = states[0] if len(states) == 1 else ""
+                    plan.state = state if len(state) <= 4096 and state.isascii() and state.isprintable() else ""
+                async with aclosing(read(response, ref, generation, key, limit, "reasoning" in body, cache)) as events:
                     async for event in events:
                         yield event
                 reason = None
             finally:
                 await response.aclose()
+    except CacheRefused:
+        reason = "Server refused request"
+        raise
     except ContextFull:
         reason = "Context limit exceeded"
         raise

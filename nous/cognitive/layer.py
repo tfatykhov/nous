@@ -1446,6 +1446,7 @@ class CognitiveLayer:
             diagnostic_nudges=_diagnostic_nudges,
             censor_injected_context=censor_injected,
             sections_by_tier=sections_by_tier,
+            fixed_rules=build_result.fixed_rules() if build_result else (),
             critic_verdict=_critic_verdict,
             critic_frame=_critic_frame,
             entity_profiles=entity_profile_record,  # F119 PR 3

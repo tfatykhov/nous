@@ -2821,6 +2821,7 @@ class AgentRunner:
                     ledger=ledger,
                     corrections=corrections,
                 )
+                turn_model.plan_rules = getattr(turn_context, "fixed_rules", ())
                 # F036: Handle system_prompt_prefix for both str and dict paths
                 if system_prompt_prefix:
                     if isinstance(system_prompt, dict):
@@ -4011,6 +4012,7 @@ class AgentRunner:
                 ledger=ledger,
                 corrections=corrections,
             )
+            _ctx.turn_model.plan_rules = getattr(turn_context, "fixed_rules", ())
             # F036: Handle system_prompt_prefix for both str and dict paths
             if system_prompt_prefix:
                 if isinstance(system_prompt, dict):

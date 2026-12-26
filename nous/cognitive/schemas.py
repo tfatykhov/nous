@@ -217,12 +217,28 @@ class BuildResult(BaseModel):
     # cannot claim a delivery it never made. Excluded from serialization.
     retrieval_trace: Any = Field(default=None, exclude=True, repr=False)
 
+    def fixed_rules(self) -> tuple[str, ...]:
+        """Select at the source. Even the static cache tier can contain learned procedure descriptions."""
+        trusted = {
+            "Identity",
+            "Context Safety",
+            "Recall Before Clarifying",
+            "Tools Outrank Memory",
+            "Procedure Awareness",
+        }
+        return tuple(
+            f"## {s.label}\n\n{s.content}"
+            for s in sorted(self.sections, key=lambda section: section.priority)
+            if s.tier == "static" and s.label in trusted
+        )
+
 
 class TurnContext(BaseModel):
     """Output of pre_turn -- everything the agent needs."""
 
     system_prompt: str
     frame: FrameSelection
+    fixed_rules: tuple[str, ...] = Field(default=(), exclude=True, repr=False)
     decision_id: str | None = None  # Set if frame is 'decision' or 'task'
     active_censors: list[str] = Field(default_factory=list)
     censor_blocked: bool = False  # F078: set if an `abort` censor matched user input (hard cut)
