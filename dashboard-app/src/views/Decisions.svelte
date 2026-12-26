@@ -265,7 +265,7 @@
   {#if d.model_stats && Object.keys(d.model_stats).length}
     <section class="chart-card">
       <h2>Calibration by model</h2>
-      <p class="subtitle">All reviewed predictions. Scores appear after 20 reviews. Lower Brier scores are better.</p>
+      <p class="subtitle">How often each model's reviewed decisions turned out well. Nous sets the confidence of most of them itself, so this does not show how well a model judges its own work. Scores appear after 20 reviews. Lower Brier scores are better.</p>
       <div class="model-table">
         <table aria-label="Calibration by model">
           <thead>
