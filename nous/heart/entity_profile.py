@@ -197,8 +197,8 @@ class _ReplySeen:
     def supports_call_context(self) -> bool:
         return getattr(self._client, "supports_call_context", False) is True
 
-    async def call(self, payload: dict[str, Any], **kwargs: Any) -> Any:
-        response = await self._client.call(payload, **kwargs)
+    async def call(self, payload: dict[str, Any], *, via: LLMClient | None = None, **kwargs: Any) -> Any:
+        response = await (via or self._client).call(payload, **kwargs)
         self.replied = True
         return response
 

@@ -140,9 +140,9 @@ class _LastReply:
     def supports_call_context(self) -> bool:
         return getattr(self._client, "supports_call_context", False) is True
 
-    async def call(self, payload: dict[str, Any], **kwargs: Any) -> Any:
+    async def call(self, payload: dict[str, Any], *, via: LLMClient | None = None, **kwargs: Any) -> Any:
         self.as_json = "output_config" in payload
-        self.reply = await self._client.call(payload, **kwargs)
+        self.reply = await (via or self._client).call(payload, **kwargs)
         return self.reply
 
 

@@ -201,6 +201,9 @@ class OpenAICompatible:
     async def call(self, payload, *, call_context=None):
         target = payload["model"]
         server, model = self.directory.lookup(target)
+        # At the last moment before sending: a job may send twice, and the address may have changed in between.
+        if call_context and self.directory.stays_home(call_context.purpose) and not home(server.address):
+            raise ProviderError("The job must stay on the home network")
         data, tool = translate(payload, model.name, model.output)
         with open_scope(self.recorder, payload, call_context, "call") as scope:
             result = await complete(server.address, self.directory.key(server), data, scope)

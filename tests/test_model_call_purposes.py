@@ -396,12 +396,17 @@ _NO_PURPOSE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "not a model call: the body of an incoming request to the second judge's settings routes (F118 PR 3), read "
         "from Starlette's stream and refused past 4096 bytes",
     ),
-    ("nous/heart/entity_profile.py", "_ReplySeen.call", "self._client.call"): (
+    ("nous/heart/entity_profile.py", "_ReplySeen.call", "(via or self._client).call"): (
         1,
         "passes on the request of call_background_llm_structured(purpose='entity_profile') with the call_context it "
         "was given, and only notes that a reply came back (F119: a call with no reply is retried after a day)",
     ),
-    ("nous/judge/brief_judge.py", "_LastReply.call", "self._client.call"): (
+    ("nous/judge/model_judge.py", "_ModelAsked.call", "(via or self._client).call"): (
+        1,
+        "passes on the request of call_background_llm_structured(purpose='outside_judge') with the call_context it was "
+        "given, and only notes the model",
+    ),
+    ("nous/judge/brief_judge.py", "_LastReply.call", "(via or self._client).call"): (
         1,
         "passes on the request of call_background_llm_structured(purpose='brief_judge') with the call_context it was "
         "given, and only keeps the reply (the brief judge reads its blocks and stop reason)",

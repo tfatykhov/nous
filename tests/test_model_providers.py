@@ -287,7 +287,11 @@ async def fresh_database():
         port=defaults.db_port,
         database=defaults.db_name,
     )
-    await server.execute(f'CREATE DATABASE "{name}"')
+    try:
+        await server.execute(f'CREATE DATABASE "{name}"')
+    except asyncpg.InsufficientPrivilegeError:
+        await server.close()
+        pytest.skip("the application role may not create a database")
     try:
         conn = await asyncpg.connect(
             user=defaults.db_user,
@@ -480,6 +484,93 @@ async def test_schema_failure_uses_one_shared_request_budget(fake, budget):
     assert usage["requests"] == budget
     assert answer == ({"color": "blue"} if budget == 2 else None)
     assert d.note.call_args.args[2] == (SECOND if budget == 2 else None)
+
+
+@pytest.mark.parametrize("can", [True, False])
+def test_the_router_defers_tools_as_its_claude_client_does(can):
+    assert Router(Directory(settings(), None), MagicMock(supports_deferred_tools=can)).supports_deferred_tools is can
+    assert Router(Directory(settings(), None), object()).supports_deferred_tools is False
+
+
+@pytest.mark.parametrize("budget", [1, 2])
+async def test_a_wrapped_client_shares_the_budget_and_sees_the_reply(fake, budget):
+    from nous.judge.brief_judge import _LastReply
+
+    _, install = fake
+    sent = []
+
+    async def handler(req):
+        sent.append(req.url.host)
+        return reply('{"color":"blue"}' if req.url.host == "10.4.0.3" else "{}")
+
+    install(handler)
+    d = Directory(settings(), None)
+    p = profile()
+    p.choices["brief_judge"] = Choice(model=FIRST, fallback=SECOND)
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+    kept, usage = _LastReply(Router(d, None)), {}
+    answer = await call_background_llm_structured(
+        kept,
+        "claude-old",
+        "pick",
+        "blue",
+        "select",
+        "pick one",
+        SCHEMA,
+        purpose="brief_judge",
+        usage_out=usage,
+        max_requests=budget,
+    )
+    assert sent == ["192.168.1.4", "10.4.0.3"][:budget]
+    assert usage["requests"] == budget
+    assert answer == ({"color": "blue"} if budget == 2 else None)
+    assert (kept.reply is not None) is (budget == 2)
+
+
+async def test_the_outside_judge_records_the_model_that_answered(fake, monkeypatch):
+    from nous.judge import model_judge
+
+    _, install = fake
+
+    async def handler(req):
+        return httpx.Response(500) if req.url.host == "192.168.1.4" else reply("{}")
+
+    install(handler)
+    d = Directory(settings(), None)
+    p = profile()
+    p.choices["outside_judge"] = Choice(model=FIRST, fallback=SECOND)
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+    monkeypatch.setattr(model_judge, "render_record", lambda record: "record")
+    out = await model_judge.BackgroundModelJudge(Router(d, None), "claude-old").grade(
+        MagicMock(subject_id="1"), timeout=5
+    )
+    assert out.model == SECOND
+
+
+async def test_a_home_job_stays_home_when_the_fallback_moves_during_the_first_call(fake):
+    _, install = fake
+    sent = []
+    d = Directory(settings(), None)
+    p = profile()
+    p.choices["episode_summarizer"] = Choice(model=FIRST, fallback=SECOND, local_only=True)
+    d.publish(1, p, {}, {})
+    d.note = MagicMock()
+
+    async def handler(req):
+        sent.append(req.url.host)
+        moved = p.model_copy(deep=True)
+        moved.servers[1].address = "https://models.example.com/v1"
+        d.publish(2, moved, {}, {})
+        return httpx.Response(500)
+
+    install(handler)
+    with pytest.raises(compat.ProviderError, match="home network"):
+        await Router(d, None).call(SAMPLE, call_context=CTX)
+    with pytest.raises(compat.ProviderError, match="home network"):
+        await compat.OpenAICompatible(d).call({**SAMPLE, "model": SECOND}, call_context=CTX)
+    assert sent == ["192.168.1.4"]
 
 
 def test_only_strict_when_every_object_is_closed_and_required():

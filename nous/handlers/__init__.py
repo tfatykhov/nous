@@ -11,6 +11,8 @@ import json
 import logging
 import re
 import uuid
+from functools import partial
+from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
 
 import jsonschema
@@ -19,7 +21,7 @@ from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.api.strict_schema import report_format
 from nous.config import Settings
 from nous.events import Event, EventBus
-from nous.llm.router import Router, job_model
+from nous.llm.router import job_model, routed
 from nous.observability.model_calls import CallContext, context_kwargs
 
 logger = logging.getLogger(__name__)
@@ -274,7 +276,8 @@ async def call_with_tool_choice(
     ``max_requests`` leaves room: no call sends more than two requests.
     """
     forced = CallContext(purpose=purpose, group_id=uuid.uuid4())
-    if isinstance(client, Router) and client.routes(purpose):
+    router = routed(client)
+    if router and router.routes(purpose):
         counts = usage_out if usage_out is not None else {}
         before = counts.get("requests", 0)
         bound = min(2, max_requests) if max_requests is not None else 2
@@ -283,9 +286,11 @@ async def call_with_tool_choice(
             return bound - (counts.get("requests", 0) - before)
 
         async def structured(provider, request, context):
+            if client is not router:  # the wrapper sees each reply of the server that was chosen
+                provider = SimpleNamespace(call=partial(client.call, via=provider), supports_call_context=True)
             return await _request_tool(provider, request, context, counts, remaining())
 
-        return await client.route(payload, forced, structured=structured, has_room=lambda n: remaining() >= n)
+        return await router.route(payload, forced, structured=structured, has_room=lambda n: remaining() >= n)
     return await _request_tool(client, payload, forced, usage_out, max_requests)
 
 

@@ -12,10 +12,19 @@ from nous.llm.openai_compat import OpenAICompatible, ProviderError, Unsupported
 from nous.observability.model_calls import CallContext, current_fallback
 
 
+def routed(client):
+    """The router itself, or the one beneath a wrapper that watches its replies. None for any other client."""
+    for candidate in (client, getattr(client, "_client", None)):
+        if isinstance(candidate, Router):
+            return candidate
+    return None
+
+
 def job_model(client, job, requested):
     """For jobs that share a setting or have captured the setting during startup."""
-    if isinstance(client, Router) and client.directory.revision and job in JOBS:
-        return client.directory.selected(job)
+    router = routed(client)
+    if router and router.directory.revision and job in JOBS:
+        return router.directory.selected(job)
     return requested
 
 
@@ -27,6 +36,11 @@ class Router:
         self.claude = claude
         self.compat = OpenAICompatible(directory, recorder)
         self.started = False
+
+    @property
+    def supports_deferred_tools(self):
+        """Tool loops run on Claude only, so what its client can do decides."""
+        return getattr(self.claude, "supports_deferred_tools", False) is True
 
     @property
     def records_calls(self):
@@ -76,16 +90,15 @@ class Router:
         d = self.directory
         job = ctx.purpose
         target = payload["model"]
-        choice = d.profile.choice(job)
-        group = d.profile.choice(JOBS[job])
-        if (choice.local_only or group.local_only) and not d.profile.local(target):
-            raise ProviderError("The job must stay on the home network")
         backup = d.fallback(job, target) if has_room is None or has_room(2) else None
         if backup and not ctx.group_id:
             ctx = dataclasses.replace(ctx, group_id=uuid.uuid4())
         limit = d.limit(job)
         deadline = time.monotonic() + limit * 0.97 if limit else None
         for number, model in enumerate([target, backup] if backup else [target]):
+            # Asked again for the fallback: the owner may have changed the server while the first model answered.
+            if d.stays_home(job) and not d.profile.local(model):
+                raise ProviderError("The job must stay on the home network")
             sent = payload
             if number:
                 sent = {**payload, "model": model}

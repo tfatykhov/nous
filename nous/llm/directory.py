@@ -159,6 +159,10 @@ class Directory:
         for job, field in LIMITS.items():
             setattr(self.settings, field, self.limit(job) * (1000 if job == "critic" else 1))
 
+    def stays_home(self, job, profile=None):
+        p = profile or self.profile
+        return p.choice(job).local_only or p.choice(JOBS.get(job, "")).local_only
+
     def lookup(self, target):
         model = self.profile.model(target)
         if not model or not self.profile.available(target, self.claude):
@@ -253,7 +257,7 @@ class Directory:
         backup = c.fallback or group.fallback or ((p.default or self.selected("chat", p)) if "/" in target else "")
         if not backup or backup in ("stop", target) or not p.available(backup, self.claude):
             return None
-        if (c.local_only or group.local_only) and not p.local(backup):
+        if self.stays_home(job, p) and not p.local(backup):
             return None
         limit = self.limit(job, p)
         if limit and sum(probes.get(t, {}).get("seconds") or 0 for t in (target, backup)) >= limit:
