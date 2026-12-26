@@ -30,14 +30,16 @@ docker compose up -d
 docker compose logs nous
 ```
 
-1. Open [Set up Nous](http://localhost:8000/dashboard/v2/) or substitute the server’s address. Enter the latest one-time code from the container log. A restart, five wrong tries or an hour replaces it. Until setup finishes, the dashboard reports **No model chosen yet** and work waits.
-2. Save your owner password when it appears. Nous shows it once. The owner volume holds the credential key and the password and session digests. Back it up privately together with the database. Signing in ends the previous session. **Sign out** ends the current one.
+1. Open [Set up Nous](http://localhost:8000/dashboard/v2/) or substitute the server’s address. Enter the latest one-time code from the container log. The code changes on restart and after one hour. Until setup finishes, the dashboard reports **No model chosen yet** and work waits.
+2. Save your owner password when it appears. Nous shows it once. The owner volume holds the credential key and the password and session digests. Back it up privately together with the database. A session has no time limit. Signing in ends the previous session. **Sign out** ends the current one.
 3. Add the server and select or type a model. Choose **Save and test**, select the default model, then **Save models** and **Finish setup**. You can configure memory search now or later. Chat and enabled workers start when you finish setup. If the server refuses streaming, replies appear all at once.
 4. If you lose your password, run the following command on the Docker host and save the new password. It ends every browser session. It requires the original owner volume. Losing that volume requires restoring its backup.
 
 ```bash
 docker compose exec nous python -m nous.owner_login reset
 ```
+
+If first setup stops after writing the owner files but before the database records the claim, Nous treats that installation as externally managed and closes enrollment. For a fresh installation with no data to keep, stop Compose, remove only that project's `pgdata` and `nous-owner` volumes, then start Compose again.
 
 An upgrade, a used database or an installation with existing owner or provider credentials keeps its normal startup and access rules. Deleting a key or a variable does not reopen setup. The browser session grants owner access to the dashboard only on a browser-managed installation. It grants no MCP access.
 

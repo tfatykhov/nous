@@ -213,6 +213,8 @@ async def test_enrollment_login_and_start(install, files, monkeypatch, capsys):
         assert (await c.post("/private", json={}, headers={"Origin": "http://bad"})).status_code == 403
         assert (await c.post("/owner/logout", json={})).status_code == 200
         assert (await c.get("/private")).status_code == 403
+    # A Telegram secret added later leaves the existing dashboard installation in place.
+    s.owner_route_secret_sha256 = hashlib.sha256(b"telegram").hexdigest()
     assert await setup.inspect_install(s, files) == (ident, "ready")
     files.key.unlink()
     assert await setup.inspect_install(s, files) == (ident, "unavailable")
@@ -245,15 +247,23 @@ async def test_codes_rotate_restart_and_cannot_be_replayed(install, files, capsy
             if route.path.startswith("/owner/")
             for method in route.methods
         } == {("POST", "/owner/" + action) for action in ("login", "logout", "finish")}
+        sleep = asyncio.sleep
+
+        async def delay(seconds):
+            if seconds == 0.5:
+                assert not app.lock.locked()
+                return
+            await sleep(seconds)
+
+        monkeypatch.setattr(setup.asyncio, "sleep", delay)
         for _ in range(5):
             r = await c.post("/owner/login", json={"secret": first})
             assert r.status_code == 403 and first not in r.text and second not in r.text
-        third = capsys.readouterr().out.split()[-1]
-        assert third != second
+        assert app.code == setup.digest(second) and not capsys.readouterr().out
         app.deadline = 0
-        assert (await c.post("/owner/login", json={"secret": third})).status_code == 403
+        assert (await c.post("/owner/login", json={"secret": second})).status_code == 403
         final = capsys.readouterr().out.split()[-1]
-        assert final != third
+        assert final != second
         results = await asyncio.gather(*(c.post("/owner/login", json={"secret": final}) for _ in range(2)))
         assert sorted(r.status_code for r in results) == [200, 403]
         assert sum(bool(r.json().get("password")) for r in results) == 1
@@ -329,3 +339,73 @@ async def test_missing_browser_volume_starts_normal_app_with_no_enrollment(insta
     async with client(app) as c:
         assert (await c.post("/owner/login", json={})).status_code == 404
         assert (await c.get("/private")).status_code == 403
+
+
+@pytest.mark.postgres_only
+async def test_browser_install_service_proofs_are_separate(db, files):
+    from types import SimpleNamespace
+
+    from starlette.routing import Mount, Route
+
+    from nous.api.rest import create_app
+
+    s = settings(
+        owner_entry_mode="enforce",
+        owner_route_secret_sha256=setup.digest("telegram"),
+        mcp_server_secret_sha256=setup.digest("mcp"),
+        mcp_enabled=True,
+        a2ui_enabled=True,
+        companion_chat_enabled=True,
+        companion_proof_required=False,
+    )
+    s._browser_owner = True
+    _, session = files.claim("test")
+    app = setup.BrowserSetup(s, files, "test", "ready", ordinary)
+    stub = SimpleNamespace()
+    app.real = create_app(stub, stub, SimpleNamespace(schedules=None), stub, db, s)
+
+    async def ok(request):
+        return JSONResponse({"ok": True})
+
+    async def mcp(scope, receive, send):
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    app.real.routes.append(Mount("/mcp", app=app.real.state.entry_gate.asgi(mcp, name="/mcp")))
+    app.real.routes.append(Route("/conversation/unguarded", ok))
+    app.real.routes.append(Route("/a2ui/unguarded", ok))
+    telegram = {"X-Nous-Owner-Secret": "telegram"}
+    async with (
+        client(app) as owner,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as service,
+    ):
+        owner.cookies.set(setup.COOKIE, session)
+        assert (await owner.post("/mcp/", json={})).status_code == 403
+        assert (await service.post("/mcp/", json={}, headers=telegram)).status_code == 403
+        for header in ({"Authorization": "Bearer mcp"}, {"X-Nous-Mcp-Secret": "mcp"}):
+            assert (await service.post("/mcp/", json={}, headers=header)).status_code == 200
+            assert (await service.get("/conversation/messages", headers=header)).status_code == 403
+        assert (
+            await service.post("/chat", json={}, headers=telegram)
+        ).status_code == 400  # reached chat, missing message
+        assert (await service.post("/chat", json={}, headers={"X-Nous-Owner-Secret": "bad"})).status_code == 403
+        opened = await owner.post("/a2ui/devices/pairings", json={})
+        assert opened.status_code == 200
+        redeemed = await service.post(
+            "/a2ui/devices/redeem", json={"code": opened.json()["code"], "installation_id": "test-home"}
+        )
+        assert redeemed.status_code == 200
+        device = redeemed.json()
+        phone = {"X-Nous-Device-Token": device["token"]}
+        try:
+            assert (await service.get("/conversation/messages", headers=phone)).status_code == 403
+            assert (
+                await owner.put("/a2ui/devices/" + device["device_id"] + "/chat", json={"allowed": True})
+            ).status_code == 200
+            assert (await service.get("/conversation/messages", headers=phone)).status_code == 200
+            for path in ("/conversation/unguarded", "/a2ui/unguarded", "/settings/models", "/a2ui/devices"):
+                assert (await service.get(path, headers=phone)).status_code == 403
+            assert (await service.post("/chat", json={}, headers=phone)).status_code == 403
+            assert (await service.get("/a2ui/surfaces", headers={"X-Nous-Device-Token": "bad"})).status_code == 403
+        finally:
+            assert (await service.post("/a2ui/devices/unpair", headers=phone)).status_code == 200
+        assert (await service.get("/conversation/messages", headers=phone)).status_code == 403

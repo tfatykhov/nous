@@ -168,7 +168,7 @@ class OwnerGuard:
     ) -> None:
         self._owner = secret_digest(getattr(settings, "owner_route_secret_sha256", ""))
         self._proxy = secret_digest(getattr(settings, "mcp_client_ui_secret_sha256", ""))
-        self._browser = getattr(settings, "_browser_owner", False) is True and not (self._owner or self._proxy)
+        self._browser = getattr(settings, "_browser_owner", False) is True and not self._proxy
         self._devices = devices
         self._clock = clock
         self._chat_logged: dict[tuple[str, str, str, str], float] = {}
