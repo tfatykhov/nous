@@ -1,0 +1,201 @@
+"""First-boot and proxy isolation using an invented database and server."""
+
+import asyncio
+import hashlib
+import os
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import asyncpg
+import httpx
+import pytest
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from test_model_providers import fresh_database  # noqa: F401
+
+from nous.api import browser_setup as setup
+from nous.api.owner_guard import OwnerGuard
+from nous.config import Settings
+from nous.llm import openai_compat
+from nous.owner_login import OwnerFiles
+from nous.storage.database import Database
+from nous.storage.migrator import run_migrations
+
+BASE = "https://desk.example"
+ROOT = Path(__file__).parents[1] / "sql"
+
+
+@pytest.fixture
+def files(tmp_path):
+    folder = tmp_path / "owner"
+    folder.mkdir(mode=0o700)
+    return OwnerFiles(folder)
+
+
+def settings(**kw):
+    return Settings(_env_file=None, ANTHROPIC_API_KEY="", ANTHROPIC_AUTH_TOKEN="", OPENAI_API_KEY="", **kw)
+
+
+def ordinary(s):
+    async def check(request):
+        return JSONResponse({"caller": guard.proof(request)})
+
+    guard = OwnerGuard(s)
+    return Starlette(routes=[guard.route("/private", check, methods=["GET", "POST"])])
+
+
+def client(app):
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE, headers={"Origin": BASE})
+
+
+def test_session_rotation_permissions_and_recovery(files, monkeypatch):
+    password, cookie = files.claim("first")
+    assert password not in files.login.read_text() and cookie not in files.login.read_text()
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in (files.key, files.login))
+    assert not files.authorized("other", cookie)
+    assert files.authorized("first", cookie)
+    assert files.sign_in("first", "no") is None
+    second = files.sign_in("first", password)
+    assert second and not files.authorized("first", cookie)
+    key = files.key.read_bytes()
+    monkeypatch.setattr(os, "geteuid", lambda: 1010)
+    with pytest.raises(PermissionError):
+        files.reset()
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(files, "check", lambda: None)
+    # Use the actual privilege check in the container. Simulate a root-owned volume here.
+    from types import SimpleNamespace
+    original = Path.lstat
+
+    def stat(path):
+        if path in (files.login, files.key):
+            return SimpleNamespace(st_mode=original(path).st_mode, st_uid=0)
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", stat)
+    replacement = files.reset()
+    assert files.key.read_bytes() == key and not files.authorized("first", second)
+    assert files.sign_in("first", password) is None
+    assert files.sign_in("first", replacement)
+
+
+async def test_proxy_cannot_take_browser_proof():
+    s = settings(mcp_client_ui_secret_sha256=hashlib.sha256(b"fake").hexdigest())
+    s._browser_owner = True
+    guard = OwnerGuard(s)
+    scope = {"type": "http", "headers": [], "nous.browser_owner": True}
+    assert not guard.proof(Request(scope))
+    scope["headers"] = [(b"x-nous-proxy-secret", b"fake")]
+    assert guard.proof(Request(scope)) == "proxy"
+
+
+@pytest.fixture
+async def install(fresh_database, monkeypatch):
+    monkeypatch.setenv("DB_NAME", fresh_database)
+    for name in ("NOUS_MODEL_SERVER_URL", "NOUS_MODEL_SERVER_KEY", "NOUS_EMBEDDING_SERVER_URL", "NOUS_EMBEDDING_SERVER_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    s = settings()
+    conn = await asyncpg.connect(user=s.db_user, password=s.db_password, database=s.db_name, host=s.db_host, port=s.db_port)
+    try:
+        yield s, conn
+    finally:
+        await conn.close()
+
+
+async def initialize(conn):
+    for name in ("migrations/010_subtasks.sql", "migrations/172_browser_setup.sql", "first_boot.sql"):
+        await conn.execute((ROOT / name).read_text())
+
+
+@pytest.mark.postgres_only
+async def test_old_empty_database_or_failed_check_starts_as_usual(install, files):
+    s, conn = install
+    assert not await setup.inspect_install(s, files)
+    async with Database(s) as db:
+        await run_migrations(db.engine)
+    assert not await setup.inspect_install(s, files)
+    assert not await conn.fetchval("SELECT count(*) FROM nous_system.browser_setup")
+    await conn.execute((ROOT / "first_boot.sql").read_text())
+    async with conn.transaction():
+        await conn.execute("SELECT * FROM nous_system.browser_setup FOR UPDATE")
+        assert not await asyncio.wait_for(setup.inspect_install(s, files), 1)
+    assert not await setup.inspect_install(s, files)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("existing", ["proxy", "owner", "memory", "decision", "model", "volume"])
+async def test_use_permanently_closes_enrollment(install, files, existing):
+    s, conn = install
+    await initialize(conn)
+    assert await setup.inspect_install(s, files)
+    if existing == "owner":
+        s.owner_route_secret_sha256 = "a" * 64
+    elif existing == "proxy":
+        s.mcp_client_ui_secret_sha256 = "b" * 64
+    elif existing == "model":
+        s.anthropic_api_key = "invented"
+    elif existing == "volume":
+        files.key.touch()
+    elif existing == "memory":
+        await conn.execute("INSERT INTO heart.facts(agent_id,content) VALUES('nous-default','blue')")
+    else:
+        await conn.execute("""INSERT INTO brain.decisions(agent_id,description,confidence,category,stakes)
+                           VALUES('nous-default','blue',.5,'process','low')""")
+    assert not await setup.inspect_install(s, files)
+    assert await conn.fetchval("SELECT phase FROM nous_system.browser_setup") == "external"
+    files.key.unlink(missing_ok=True)
+    assert not await setup.inspect_install(settings(), files)
+
+
+@pytest.mark.postgres_only
+async def test_enrollment_login_and_start(install, files, monkeypatch, capsys):
+    s, conn = install
+    await initialize(conn)
+    ident, phase = await setup.inspect_install(s, files)
+    s._browser_owner = True
+    s.mcp_client_key_file = str(files.key)
+    app = setup.BrowserSetup(s, files, ident, phase, ordinary)
+    async with app.lifespan(app.shell), client(app) as c:
+        code = capsys.readouterr().out.split()[-1]
+        assert code not in (await c.get("/health")).text
+        assert not (await c.get("/health")).json()["ready"]
+        for path in ("/private", "/mcp", "/settings/models", "/owner/finish", "/chat"):
+            assert (await c.post(path, json={})).status_code == 403
+        data = {"secret": code}
+        for origin in ("null", "https://other.example"):
+            assert (await c.post("/owner/login", json=data, headers={"Origin": origin})).status_code == 403
+        assert (await c.post("/owner/login", data=data)).status_code == 415
+        response = await c.post("/owner/login", json=data)
+        assert response.status_code == 200
+        cookie = response.headers["set-cookie"].lower()
+        assert all(word in cookie for word in ("httponly", "secure", "samesite=strict"))
+        password = response.json()["password"]
+        assert not app.code
+        assert (await c.post("/owner/login", json=data)).status_code == 403
+        assert (await c.post("/owner/finish", json={})).status_code == 409
+        assert (await c.get("/private")).status_code == 404
+        assert (await c.get("/settings/models")).json()["canStoreKeys"]
+        await c.post("/owner/logout", json={})
+        assert (await c.get("/settings/models")).status_code == 403
+
+    assert await setup.inspect_install(s, files) == (ident, "claimed")
+    app = setup.BrowserSetup(s, files, ident, "claimed", ordinary)
+    async with app.lifespan(app.shell), client(app) as c:
+        assert not app.code
+        assert (await c.post("/owner/login", json={"secret": password})).status_code == 200
+        monkeypatch.setattr(openai_compat, "probe", AsyncMock(return_value={"seconds": 0.2, "tools": True, "schema": True}))
+        profile = dict(servers=[dict(name="desk", address="http://10.1.2.3/v1")],
+                       models=[dict(server="desk", name="tiny")], default="desk/tiny")
+        res = await c.put("/settings/models", json={"profile": profile, "revision": 0, "keys": {"desk":"invented"}})
+        assert res.status_code == 200
+        assert "invented" not in res.text
+        assert (await c.post("/owner/finish", json={})).status_code == 200
+        assert (await c.get("/private")).json()["caller"] == "proxy"
+        assert (await c.post("/private", json={}, headers={"Origin": "http://bad"})).status_code == 403
+        assert (await c.post("/owner/logout", json={})).status_code == 200
+        assert (await c.get("/private")).status_code == 403
+    assert await setup.inspect_install(s, files) == (ident, "ready")
+    files.key.unlink()
+    assert not await setup.inspect_install(s, files)
+    assert password not in capsys.readouterr().out

@@ -5,9 +5,10 @@
   import { Button } from '$lib/ui/button';
   import { readModels, saveModels, discover, presets, empty, id, result, price, seconds,
     type Profile, type Server, type Model, type Answer, type Job } from '$lib/providers';
-  import type { ApiAnswerError } from '$lib/api';
+  import { apiRequest, type ApiAnswerError } from '$lib/api';
   import SearchModel from './SearchModel.svelte';
 
+  let { setup = false }: { setup?: boolean } = $props();
   let saved = $state<Answer>();
   let draft = $state<Profile>({ servers: [], models: [], choices: {}, default: '', claude: true });
   let keys = $state<Record<string,string>>({});
@@ -225,8 +226,21 @@
 {/snippet}
 
 <div class="models">
-  <a href={routeHref('settings')}>Settings</a>
-  <h1 class="page-h1">Models</h1>
+  {#if setup}
+    <p>Add a server, test a model and save it as the default text model. Search can wait until later.</p>
+    {#if saved?.profile.default && saved.probes[saved.profile.default]?.seconds}
+      <p>{saved.profile.default} passed its test. Chat and jobs with tools will stay paused until tool streaming is available.</p>
+      <Button class="min-h-11" disabled={busy || dirty} onclick={() => run('jobs', async () => {
+        await apiRequest('/owner/finish', 'POST');
+        location.reload();
+      })}>{busy ? 'Working…' : 'Finish setup'}</Button>
+    {:else}
+      <p role="status">No model chosen yet. Work is paused.</p>
+    {/if}
+  {:else}
+    <a href={routeHref('settings')}>Settings</a>
+    <h1 class="page-h1">Models</h1>
+  {/if}
   <p>Choose where Nous sends text. Jobs can include your profile, chat, memories, email and information remembered from mail.</p>
   {#if !saved}
     {#if error === forbidden}

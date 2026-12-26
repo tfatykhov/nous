@@ -1530,6 +1530,7 @@ class Settings(BaseSettings):
     # Empty or unusable: no credential can be stored, and a server with a stored one is skipped.
     mcp_client_key_file: str = ""
     _model_providers: Any = PrivateAttr(default=None)
+    _browser_owner: bool = PrivateAttr(default=False)
     action_gating_timeout_seconds: float = Field(default=5, gt=0, le=600)
     # F112: the public https address of Nous's client ID metadata document (its client id at an OAuth provider that
     # takes one, used before dynamic registration). Nous serves the document at
