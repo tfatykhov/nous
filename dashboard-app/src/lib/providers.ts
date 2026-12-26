@@ -10,7 +10,8 @@ export type Profile = { servers: Server[]; models: Model[]; claude: boolean | nu
 export type Job = {
   id: string; group: string; label: string; model: string; available: boolean; limit: number | null;
   standard: string; sources: string[]; planGroup: string | null; requires: ('tools' | 'images' | 'schema')[];
-  backup: string | null; adjustable: boolean; needsTools: boolean; effect: string;
+  planGroups?: string[]; inherits?: string | null;
+  explicitBackup?: boolean; backup: string | null; adjustable: boolean; needsTools: boolean; effect: string;
   counts: { timeouts?: number; failures?: number; fallbacks?: number; trimmed?: number };
 };
 export type Probe = { seconds: number | null; tools: boolean | null; schema: boolean | null; images?: boolean | null; stream?: boolean | null };

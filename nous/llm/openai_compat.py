@@ -8,6 +8,7 @@ import json
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import aclosing
 from urllib.parse import urlsplit
 
 import httpx
@@ -16,6 +17,7 @@ from referencing import Registry
 
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.llm import provider_log
+from nous.llm.capabilities import effort
 from nous.observability.model_calls import open_scope
 from nous.security.guarded_http import guarded_client, quiet_requests, url_problem
 
@@ -71,6 +73,23 @@ def check_context(body):
             return value if type(value) is int and 0 < value <= 100_000_000 else None
 
         raise ContextFull(count("n_prompt_tokens"), count("n_ctx"))
+
+
+class EffortRefused(ProviderError):
+    """An explicit refusal before any output, safe to retry without effort."""
+
+
+def check_effort(body):
+    if not isinstance(body, dict):
+        return
+    error = body.get("error", body)
+    if not isinstance(error, dict):
+        return
+    message = str(error.get("message", "")).lower()
+    if error.get("param") in ("reasoning_effort", "reasoning.effort", "reasoning") or any(
+        field in message for field in ("reasoning_effort", "reasoning.effort")
+    ):
+        raise EffortRefused("Server refused reasoning effort")
 
 
 class CompletionLimitRequired(ProviderError):
@@ -145,6 +164,8 @@ def check_limit(status, response, data, reason):
         except ValueError:
             return
         check_context(body)
+        if status in (400, 422) and "reasoning_effort" in data:
+            check_effort(body)
         error = body.get("error") if isinstance(body, dict) else None
         if status != 400 or "max_tokens" not in data or not isinstance(error, dict):
             return
@@ -199,7 +220,7 @@ async def request(address, key, path, data=None, scope=None):
     except ContextFull:
         reason = "Context limit exceeded"
         raise
-    except (CompletionLimitRequired, InputTooLong):
+    except (CompletionLimitRequired, InputTooLong, EffortRefused):
         raise
     except (httpx.TimeoutException, TimeoutError):
         reason = "Timed out"
@@ -321,12 +342,28 @@ class OpenAICompatible:
         self.recorder = recorder
         # Opaque provider state stays out of tool blocks, transcripts and call logs.
         self._google_signatures: OrderedDict[str, str] = OrderedDict()
+        self._refused_effort = set()
+
+    async def responses(self, payload, data, address, send):
+        key = (address, data["model"])
+        level = effort(payload, data, address, self.directory.settings.thinking_mode)
+        if level and key not in self._refused_effort:
+            data["reasoning_effort"] = level
+        try:
+            async with aclosing(send()) as events:
+                async for event in events:
+                    yield event
+        except EffortRefused:
+            if not data.pop("reasoning_effort", None):
+                raise
+            self._refused_effort.add(key)
+            async with aclosing(send()) as events:
+                async for event in events:
+                    yield event
 
     async def call(self, payload, *, call_context=None):
         target = payload["model"]
         if target.startswith("ChatGPT/"):
-            from contextlib import aclosing
-
             from nous.llm import chat, plan_inference
 
             model = plan_inference.prepare(payload)
@@ -336,7 +373,10 @@ class OpenAICompatible:
                 open_scope(self.recorder, payload, call_context, "call") as scope,
                 provider_log.Call(scope, call_context, target) as log,
             ):
-                async with aclosing(plan_inference.chunks(self.directory, call_context, data, log)) as events:
+                def send_plan():
+                    return plan_inference.chunks(self.directory, call_context, data, log)
+
+                async with aclosing(self.responses(payload, data, None, send_plan)) as events:
                     async for chunk in events:
                         answer.add(chunk)
                 log.usage = answer.usage.copy()
@@ -352,15 +392,21 @@ class OpenAICompatible:
                     scope.finish(response)
                 return response
         server, model = self.directory.lookup(target)
-        # At the last moment before sending: a job may send twice, and the address may have changed in between.
-        if call_context and self.directory.stays_home(call_context.purpose) and not home(server.address):
-            raise ProviderError("The job must stay on the home network")
+        server, model = server.model_copy(), model.model_copy()
         data, tool = translate(payload, model.name, model.output)
         with (
             open_scope(self.recorder, payload, call_context, "call") as scope,
             provider_log.Call(scope, call_context, target) as log,
         ):
-            result = await complete(server.address, self.directory.key(server), data, log)
+            async def send():
+                if self.directory.lookup(target) != (server, model):
+                    raise ProviderError("Model settings changed")
+                if call_context and self.directory.stays_home(call_context.purpose) and not home(server.address):
+                    raise ProviderError("The job must stay on the home network")
+                yield await complete(server.address, self.directory.key(server), data, log)
+
+            async with aclosing(self.responses(payload, data, server.address, send)) as events:
+                result = await anext(events)
             response = parse(result, data, tool, log)
             response.usage = response.usage or {}
             budget_usage(response.usage, data, response.content, scope)

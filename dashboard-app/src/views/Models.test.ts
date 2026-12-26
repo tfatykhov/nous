@@ -157,6 +157,16 @@ describe('Editing models', () => {
     expect(screen.queryByText(/covers the replies only/)).toBeNull();
   });
 
+  it('explains missing backups and the local plan limit', async () => {
+    render(Models);
+    await fireEvent.click(await screen.findByText(/Choose by job/));
+    expect(screen.getByText(/Both calls would exceed the time limit/)).toBeTruthy();
+    await fireEvent.click(screen.getByLabelText('Keep this job at home even on failure'));
+    expect(screen.getByText(/No automatic backup. This job must stay at home/)).toBeTruthy();
+    await fireEvent.click(screen.getByText('How model settings apply'));
+    expect(screen.getByText(/checks the answer limit locally/)).toBeTruthy();
+  });
+
   it('counts requests that left out tools apart from failures', async () => {
     fetcher.mockResolvedValueOnce(Response.json({ ...data, jobs: [{ ...gate, counts: { failures: 0, trimmed: 3 } }] }));
     render(Models);
@@ -258,6 +268,24 @@ describe('ChatGPT plan', () => {
   const job = { model: '', fallback: '', timeout: null, local_only: false };
   const menu = (label: string) => screen.getByLabelText(label) as HTMLSelectElement;
   const change = (label: string, value: string) => fireEvent.change(menu(label), { target: { value } });
+
+  it('points to all three readers without changing their choices', async () => {
+    const compaction = { ...reflection, id: 'compaction', label: 'Compaction' };
+    const workflow = { ...reflection, id: 'dag_summary', label: 'Workflow summary', group: 'Work' };
+    fetcher.mockResolvedValueOnce(Response.json({ ...info, jobs: [chat, reflection, compaction, workflow],
+      profile: { ...data.profile, choices: { chat: { ...job, model: 'desk/tiny', local_only: true } } } }));
+    render(Models);
+    await fireEvent.click(await screen.findByText('Choose by job (3)'));
+    expect(screen.getByText(/Reflection, Compaction and Workflow summary/)).toBeTruthy();
+    for (const label of ['Reflection', 'Compaction', 'Workflow summary']) {
+      await fireEvent.click(screen.getByRole('button', { name: 'Set ' + label }));
+      expect(document.activeElement).toBe(menu('Model for ' + label));
+      expect(menu('Model for ' + label).value).toBe('');
+    }
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await change('Model for Reflection', 'ChatGPT/zeta');
+    expect(screen.getByText(/ChatGPT needs an explicit backup/)).toBeTruthy();
+  });
 
   it('groups every menu by enabled provider and skips ineligible and home jobs', async () => {
     const kept = { ...chat, id: 'compaction', label: 'Compaction', planGroup: 'memory' };
@@ -365,11 +393,42 @@ describe('ChatGPT plan', () => {
     expect(screen.getByText(/short test to your ChatGPT plan/)).toBeTruthy();
   });
 
+  it('names every worker permission and only the ones needed for reviews', async () => {
+    const worker = {...chat, group:'Work', id:'subtask', label:'Workers', planGroup:'scheduled',
+      planGroups:['scheduled','team','checks']};
+    const review = {...worker, id:'goal_review', label:'Reviews', planGroups:['scheduled','team']};
+    fetcher.mockResolvedValueOnce(Response.json({...info, jobs:[worker, review]}));
+    render(Models);
+    await screen.findByText('Providers');
+    await change('Model for work', 'ChatGPT/zeta');
+    expect(screen.getAllByText(/Needed for Workers, Reviews/)).toHaveLength(2);
+    expect(screen.getByText(/Companion actions use the worker model/)).toBeTruthy();
+    expect(screen.getByText('Let ChatGPT run background checks')).toBeTruthy();
+    await change('Model for Workers', 'desk/tiny');
+    expect(screen.queryByText('Let ChatGPT run background checks')).toBeNull();
+    expect(screen.getByText('Let ChatGPT work with your team')).toBeTruthy();
+  });
+
+  it('applies an inherited network limit only while the job follows the parent', async () => {
+    const parent = {...chat, group:'Work', id:'heartbeat', label:'Heartbeat'};
+    const child = {...chat, group:'Reading', id:'email_classify', label:'Email', inherits:'heartbeat',
+      sources:['email_classify','Reading','heartbeat','default']};
+    fetcher.mockResolvedValueOnce(Response.json({...info, jobs:[parent, child],
+      profile:{...data.profile, choices:{heartbeat:{...job,model:'desk/tiny',local_only:true}}}}));
+    render(Models);
+    await screen.findByText('Providers');
+    expect(screen.getByText('Kept at home by Heartbeat.')).toBeTruthy();
+    expect(menu('If this fails for Email').options[0].textContent).toBe('No backup available');
+    await change('Model for Email', 'ChatGPT/zeta');
+    expect(screen.queryByText('Kept at home by Heartbeat.')).toBeNull();
+  });
+
   it('names a missing team permission beside the job and allows returning to Claude', async () => {
     const lead = {...chat, group:'Work', id:'team_lead', label:'Team lead', planGroup:'team'};
     fetcher.mockResolvedValueOnce(Response.json({...info, jobs:[lead]}));
     render(Models);
     await screen.findByText('Providers');
+    expect(screen.getByText(/Running sessions keep their model/)).toBeTruthy();
     await change('Model for Team lead', 'ChatGPT/zeta');
     expect(screen.getByText('Let ChatGPT work with your team')).toBeTruthy();
     await change('Model for Team lead','claude-example');

@@ -9,6 +9,7 @@ import uuid
 from contextlib import aclosing
 
 from nous.llm import chat, provider_log
+from nous.llm.capabilities import native_loading, portable
 from nous.llm.jobs import JOBS, LOOPS
 from nous.llm.openai_compat import ContextFull, OpenAICompatible, ProviderError, Unsupported
 from nous.observability.model_calls import CallContext, current_fallback
@@ -122,9 +123,7 @@ class Router:
                 ctx.turn_model.name = model
             current = ctx
             # Keep the original references for a possible switch back to native Claude.
-            if "/" in model or (
-                ctx.tool_window and (not self.supports_deferred_tools or model not in tool_loading.DEFERRING_MODELS)
-            ):
+            if portable(model) or (ctx.tool_window and not native_loading(model, self.supports_deferred_tools)):
                 sent = {**sent, "messages": tool_loading.references_outside(sent["messages"], None)}
                 if ctx.tool_window and sent.get("tools"):
                     tools = ctx.tool_window.portable_tools(sent["tools"])

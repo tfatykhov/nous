@@ -471,3 +471,29 @@ async def test_home_context_discovery_preserves_owner_entry(mock_server):
     assert (await d.discover("desk"))[0]["context"] == 131072
     d.profile.model(FIRST).context = 8192
     assert (await d.discover("desk"))[0]["context"] == 8192
+
+
+def test_backup_changed_after_a_native_turn_started(mock_server):
+    from nous.api.tool_loading import ToolLoadingConfig, open_window
+
+    api, _ = mock_server(lambda req: pytest.fail("unexpected request"))
+    api.directory.claude = True
+    api.claude.supports_deferred_tools = True
+    native = "claude-sonnet-5-6"
+    profile = api.directory.profile
+    profile.choices["chat"] = Choice(model=native, fallback="stop")
+    tools = [{"name": name, "input_schema": {"type": "object"}} for name in ("bash", "paint", "canvas")]
+    window = open_window(ToolLoadingConfig(mode="on"), "chat", tools)
+    ctx = CallContext(purpose="chat", tool_window=window)
+    sent = {**SAMPLE, "model": native, "tools": window.request_tools()}
+    [(first, _, _)] = api._turns(sent, ctx)
+    assert first is sent
+    loaded = window.answer("load_tools", {"names": ["paint"]})
+    sent["messages"] = [{"role": "user", "content": [loaded.result("t")]}]
+    sent["tools"] = window.request_tools()
+    for target in (FIRST, "claude-unverified"):
+        profile.choices["chat"] = Choice(model=native, fallback=target)
+        (_, _, _), (backup, _, _) = api._turns(sent, ctx)
+        assert [t["name"] for t in backup["tools"]] == ["bash", "load_tools", "paint"]
+        assert "defer_loading" not in str(backup) and "tool_reference" not in str(backup)
+        assert "tool_reference" in str(sent)

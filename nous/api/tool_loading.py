@@ -36,6 +36,8 @@ from nous.api.execution_context import ExecutionContext
 from nous.api.tool_classes import MCP_TOOL_PREFIX
 from nous.autonomy.tool_guard import HARNESS_TOOLS
 from nous.brain.intentions import AUTHORITY_INTERNAL
+from nous.llm.capabilities import DEFERRING_MODELS as DEFERRING_MODELS
+from nous.llm.capabilities import native_loading, portable
 
 MODE_OFF = "off"
 MODE_WATCH = "watch"
@@ -165,13 +167,6 @@ LOADER_SCHEMA: Mapping[str, Any] = MappingProxyType(
     }
 )
 
-# On. The model ids a request may send deferred tools to. Each passed scripts/ops/tool_loading_smoke.py in production
-# through the SDK client (deferred definitions, the loader's references, adaptive thinking, streaming and the
-# aggregated stream): claude-sonnet-5-5 and claude-opus-5-5 the checks it holds, claude-fable-5-2, claude-opus-5-6 and
-# claude-sonnet-5-6 the whole script. An id is added here only after the smoke script passes on it.
-DEFERRING_MODELS: frozenset[str] = frozenset(
-    {"claude-fable-5-2", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6"}
-)
 # The loader's calls and not-loaded answers of a turn that are not counted as tool calls; each later one is.
 FREE_LOADS_PER_TURN = 8
 # The characters of a name the model sent that an answer repeats.
@@ -452,11 +447,8 @@ def why_not(
     cannot (only the SDK client was tested), the model is not in ``DEFERRING_MODELS``, a tool is already named like
     the loader (a request may not name two tools alike), or every tool is kept."""
     # Other providers receive ordinary definitions only, assembled by the router.
-    if "/" not in (model or ""):
-        if not deferring_client:
-            return WHY_CLIENT
-        if model not in DEFERRING_MODELS:
-            return WHY_MODEL
+    if not portable(model) and not native_loading(model, deferring_client):
+        return WHY_MODEL if deferring_client else WHY_CLIENT
     if any(tool.get("name") == LOADER_NAME for tool in tools or ()):
         return WHY_NAME
     kept = config.kept()

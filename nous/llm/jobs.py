@@ -29,6 +29,8 @@ STRUCTURED = set(
     "dag_fix job_fix sleep_merge sleep_contradiction strategy_card sleep_reflection "
     "profile_card entity_profile enumerative_extractor".split()
 )
+# These checks can receive private records. Only an explicit job or group backup may see them.
+EXPLICIT_BACKUP = {"promise_gate_classifier", "promise_repeat_check", "promise_backing_check", "outside_judge"}
 SETTING = {
     "goal_review": "goal_review_model",
     "chat": "model",
@@ -150,6 +152,16 @@ def plan_group(job, origin=None):
     if JOBS[job] == "Work":
         return "scheduled"
     return "checks" if origin == "agent_action" else "memory"
+
+
+def plan_groups(job):
+    """Show every grant this job can require. The runtime still checks just the current origin."""
+    groups = [plan_group(job)]
+    if job in ("subtask", "goal_review"):
+        groups.append(plan_group("subtask", "team"))
+    if job == "subtask":
+        groups.append(plan_group("chat", "agent_action"))
+    return [group for group in groups if group]
 
 
 def requirements(job):

@@ -10,7 +10,7 @@ import httpx
 
 from nous.llm import plan_session as session
 from nous.llm.jobs import Model, plan_group
-from nous.llm.openai_compat import ContextFull, check_context
+from nous.llm.openai_compat import ContextFull, EffortRefused, check_context, check_effort
 from nous.llm.plan_session import RESOURCE, PlanError
 from nous.security.guarded_http import guarded_client, quiet_requests
 
@@ -31,6 +31,8 @@ def group_for(ctx):
 def request_body(data):
     items = []
     body = dict(model=data["model"], store=False, stream=True, input=items)
+    if "reasoning_effort" in data:
+        body["reasoning"] = {"effort": data["reasoning_effort"]}
     for message in data["messages"]:
         role, content = message["role"], message["content"]
         if role == "system":
@@ -113,11 +115,13 @@ def completed(response, sent, limit):
     )
 
 
-async def read(response, ref, generation, key, limit):
+async def read(response, ref, generation, key, limit, effort=False):
     if response.status_code != 200:
         await response.aread()
         try:
             check_context(response.json())
+            if effort and response.status_code in (400, 422):
+                check_effort(response.json())
         except ValueError:
             pass
         await session.rejected(ref, generation, session.response_code(response), response.status_code)
@@ -133,6 +137,8 @@ async def read(response, ref, generation, key, limit):
         kind = event["type"]
         if kind in ("error", "response.failed", "response.incomplete"):
             check_context(event.get("response", event))
+            if effort and size == 0:
+                check_effort(event.get("response", event))
             await session.rejected(ref, generation, session.failure(event.get("response", event)))
         if kind in ("response.output_text.delta", "response.function_call_arguments.delta"):
             # No server-side cap on this route: stop here, also inside partial tool arguments.
@@ -195,7 +201,8 @@ async def chunks(directory, ctx, data, log):
                     response = await client.send(req, stream=True)
             try:
                 status = response.status_code
-                async with aclosing(read(response, ref, generation, key, 4 * data.get("max_tokens", 8192))) as events:
+                limit = 4 * data.get("max_tokens", 8192)
+                async with aclosing(read(response, ref, generation, key, limit, "reasoning" in body)) as events:
                     async for event in events:
                         yield event
                 reason = None
@@ -204,7 +211,7 @@ async def chunks(directory, ctx, data, log):
     except ContextFull:
         reason = "Context limit exceeded"
         raise
-    except PlanError:
+    except (PlanError, EffortRefused):
         raise
     except Exception:
         raise PlanError(session.UNAVAILABLE) from None

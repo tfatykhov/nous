@@ -325,7 +325,7 @@ async def test_plan_default_skips_incompatible_jobs_and_never_becomes_implicit_b
 
 
 @pytest.mark.parametrize("shape", ["empty", "chat", "work", "conversation", "default", "claude_off"])
-async def test_existing_profiles_keep_their_primary_and_backup_for_every_previous_job(app, shape):
+async def test_existing_profiles_keep_routes_except_implicit_external_review(app, shape):
     d = app.directory
     d.claude = True
     raw = profile().model_dump(exclude={"chatgpt"})
@@ -355,7 +355,7 @@ async def test_existing_profiles_keep_their_primary_and_backup_for_every_previou
         if shape == "chat" and job == "chat":
             expected = PLAN
         if shape == "work" and (job == "dag_fix" or job not in small | {"chat", "mcp", "reflection", "critic"}):
-            expected, backup = FIRST, "claude-sonnet-4-6"
+            expected, backup = FIRST, None if job == "outside_judge" else "claude-sonnet-4-6"
         assert (d.selected(job), d.fallback(job, expected)) == (expected, backup), job
 
 
@@ -491,3 +491,72 @@ async def test_plan_context_error_is_explained_once_without_provider_text(app):
     [event] = [e async for e in app.stream(PAYLOAD, call_context=CHAT)]
     assert event.failure == "context" and "Models" in event.text and "private" not in event.text
     assert len(app.requests) == 1
+
+
+@pytest.mark.parametrize("stream_error", [False, True])
+async def test_plan_effort_is_nested_and_only_negotiated_once(app, issuer, monkeypatch, stream_error):  # noqa: F811
+    issuer.models.append({"slug": "gpt-6.3-astra", "visibility": "list", "display_name": "Astra"})
+    await manage("models")
+    sent = []
+
+    def respond(req):
+        sent.append(json.loads(req.content))
+        if len(sent) == 1:
+            if stream_error:
+                return sse({"type": "error", "param": "reasoning.effort"})
+            return httpx.Response(400, json={"error": {"param": "reasoning.effort"}})
+        return sse(done("OK"))
+
+    monkeypatch.setattr(
+        plan_inference, "guarded_client", lambda *a, **kw: httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    )
+    payload = {**PAYLOAD, "model": "ChatGPT/gpt-6.3-astra", "output_config": {"effort": "medium"}}
+    for _ in range(2):
+        await app.call(payload, call_context=CHAT)
+    assert [r.get("reasoning") for r in sent] == [{"effort": "medium"}, None, None]
+    assert all("max_output_tokens" not in r and "reasoning_effort" not in r for r in sent)
+
+
+def test_plan_permissions_include_actual_origins():
+    from nous.llm.jobs import plan_groups
+
+    assert plan_groups("subtask") == ["scheduled", "team", "checks"]
+    assert plan_groups("goal_review") == ["scheduled", "team"]
+    assert plan_groups("team_lead") == ["team"]
+    assert not plan_groups("mcp")
+    for ctx in (
+        CallContext(purpose="chat", plan_origin="agent_action"),
+        CallContext(purpose="subtask", plan_origin="team", review=True),
+        CallContext(purpose="subtask", plan_origin="team"),
+        CallContext(purpose="continuation", plan_origin="team"),
+    ):
+        assert plan_inference.group_for(ctx) in plan_groups(ctx.job)
+
+
+@pytest.mark.parametrize(
+    ("job", "parent"),
+    [
+        ("email_classify", "heartbeat"),
+        ("background_check", "heartbeat"),
+        ("fact_dedup", "contradiction"),
+        ("promise_repeat_check", "promise_gate_classifier"),
+        ("promise_backing_check", "promise_gate_classifier"),
+    ],
+)
+async def test_inherit_network_policy_for_primary_and_fallback(app, job, parent):
+    d = app.directory
+    p = profile()
+    p.servers[1].address = "https://remote.example.org/v1"
+    p.default = SECOND
+    p.choices[parent] = Choice(model=FIRST, local_only=True)
+    d.publish(2, p, {}, {})
+    assert d.selected(job) == FIRST
+    assert d.stays_home(job)
+    assert d.fallback(job, FIRST) is None
+    p.choices[JOBS[job]] = Choice(fallback=SECOND)
+    assert d.fallback(job, FIRST) is None
+    p.choices[job] = Choice(model=SECOND)
+    assert d.selected(job) == SECOND and not d.stays_home(job)
+    p.choices[job] = Choice()
+    p.choices[JOBS[job]] = Choice(model=SECOND)
+    assert d.selected(job) == SECOND and not d.stays_home(job)

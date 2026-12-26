@@ -246,6 +246,7 @@ async def _sse(address, key, data, scope):
                     compat.check_limit(status, response, data, reason)
                     raise ProviderError(reason)
                 reason = "Stream interrupted"
+                first = True
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -255,6 +256,10 @@ async def _sse(address, key, data, scope):
                     chunk = json.loads(body)
                     if not isinstance(chunk, dict) or key and key in json.dumps(chunk, ensure_ascii=False):
                         raise ProviderError("Invalid stream")
+                    if first and "error" in chunk and "reasoning_effort" in data:
+                        compat.check_context(chunk)
+                        compat.check_effort(chunk)
+                    first = False
                     yield chunk
                 reason = None
             finally:
@@ -410,7 +415,12 @@ async def _run(client, payload, ctx, kind, scope):
     with provider_log.Call(scope, ctx, target) as log:
         log.usage = answer.usage
         try:
-            source = plan_inference.chunks(d, ctx, data, log) if plan else chunks(server.address, key, data, log, check)
+            def send():
+                if plan:
+                    return plan_inference.chunks(d, ctx, data, log)
+                return chunks(server.address, key, data, log, check)
+
+            source = client.responses(payload, data, None if plan else server.address, send)
             async with aclosing(source) as events:
                 async for chunk in events:
                     text = answer.add(chunk)

@@ -953,7 +953,7 @@ async def test_the_free_loads_do_not_move_the_forced_reports_threshold(monkeypat
     """With thinking off a subtask forces its report once it has made max_tool_calls - 2 tool calls: 8 loads first move
     nothing, so the 3rd tool call after them is the one that brings the forced choice."""
     # Simulate deferred tools on a model that permits forcing the final report.
-    monkeypatch.setattr(tool_loading, "DEFERRING_MODELS", {"claude-haiku-5-5"})
+    monkeypatch.setattr("nous.llm.capabilities.DEFERRING_MODELS", {"claude-haiku-5-5"})
     _on()
 
     async def report(**_kwargs: Any) -> tuple[str, bool]:
