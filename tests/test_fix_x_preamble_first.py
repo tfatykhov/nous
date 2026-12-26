@@ -211,7 +211,7 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "builds its own payload with the preamble at block 0",
     ),
     ("nous/brain/rebuild.py", "Rebuild.preview", "s.stream"): (1, "SQLAlchemy source rows for length checks"),
-    ("nous/api/browser_setup.py", "BrowserSetup.finish", "OpenAICompatible(d).call"): (
+    ("nous/api/browser_setup.py", "BrowserSetup.finish", "probe.call"): (
         1, "fixed ChatGPT Responses test during setup, never sent to Claude"
     ),
     ("nous/api/browser_setup.py", "BrowserSetup.login", "request.stream"): (1, "incoming browser sign-in body"),
