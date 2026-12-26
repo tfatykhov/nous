@@ -88,6 +88,12 @@ describe('Settings: the list', () => {
     expect(within(byDefault).queryByText(/^From /)).toBeNull();
   });
 
+  it('leads to the Models page with a button, also while the settings cannot be read', async () => {
+    handlers['GET /autonomy/settings'] = () => [200, { enabled: false }];
+    render(Settings);
+    expect((await screen.findByRole('link', { name: 'Choose models' })).getAttribute('href')).toBe('#/settings/models');
+  });
+
   it('says the store is off, or could not be read, as the Limits screen does', async () => {
     handlers['GET /autonomy/settings'] = () => [200, { enabled: false }];
     render(Settings);
