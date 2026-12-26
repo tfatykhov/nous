@@ -267,7 +267,8 @@ class BrowserSetup:
                 await asyncio.sleep(0.5)
                 return answer(403, error="Sign-in refused. Check your password or the latest code.")
             result = answer(password=password)
-            result.set_cookie(COOKIE, session, httponly=True, secure=request.url.scheme == "https", samesite="strict")
+            secure = request.headers.get("origin", "").startswith("https:")
+            result.set_cookie(COOKIE, session, httponly=True, secure=secure, samesite="strict")
             return result
 
     async def logout(self, request):
@@ -332,9 +333,10 @@ class BrowserSetup:
             return await HTMLResponse(html, headers=NO_CACHE)(scope, receive, send)
 
         if not read:
-            origin = f"{request.url.scheme}://{request.url.netloc}"
+            # A proxy that ends HTTPS passes plain HTTP on, so only the host is compared.
             if (
-                request.headers.getlist("origin") != [origin]
+                request.headers.getlist("origin")
+                not in ([f"{scheme}://{request.url.netloc}"] for scheme in ("http", "https"))
                 or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"
             ):
                 return await answer(403, error="Open the dashboard on this server.")(scope, receive, send)

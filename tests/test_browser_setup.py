@@ -174,7 +174,8 @@ async def test_enrollment_login_and_start(install, files, monkeypatch, capsys):
         for origin in ("null", "https://other.example"):
             assert (await c.post("/owner/login", json=data, headers={"Origin": origin})).status_code == 403
         assert (await c.post("/owner/login", data=data)).status_code == 415
-        response = await c.post("/owner/login", json=data)
+        # As a proxy that ends HTTPS passes it on: plain HTTP, the browser's HTTPS origin.
+        response = await c.post("http://desk.example/owner/login", json=data)
         assert response.status_code == 200
         cookie = response.headers["set-cookie"].lower()
         assert all(word in cookie for word in ("httponly", "secure", "samesite=strict"))
