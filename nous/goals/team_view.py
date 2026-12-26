@@ -19,6 +19,7 @@ from nous.brain import continuation, intentions
 from nous.goals import review_flow, spend, team_log
 from nous.goals import team as goal_team
 from nous.goals.team_work import BLOCKED, WAITING, TaskView, never_done, task_files, tasks_of, waits_on
+from nous.llm.jobs import override
 from nous.storage.models import (
     Goal,
     GoalSession,
@@ -221,7 +222,7 @@ async def _session(
         "turns": turns,
     }
     coordinator = {
-        "model": settings.model,
+        "model": (first and first.model) or override(settings, "team_lead", settings.model),
         "phase": await _phase(s, row, views, first),
         "planning_started_at": None if first is None else _iso(first.started_at),
         "planning_completed_at": None if first is None else _iso(first.completed_at),

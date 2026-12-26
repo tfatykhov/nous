@@ -1,7 +1,7 @@
 """Exercise the real model router with synthetic Responses event streams."""
 
 import json
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -12,10 +12,10 @@ from nous.api.model_routes import model_routes
 from nous.api.owner_guard import OwnerGuard
 from nous.llm import openai_compat, plan_inference, plan_session
 from nous.llm.directory import Conflict, Directory
-from nous.llm.jobs import Choice
+from nous.llm.jobs import JOBS, Choice, Profile, plan_group
 from nous.llm.router import Router
 from nous.observability.model_calls import CallContext
-from tests.test_model_providers import FIRST, SAMPLE, SCHEMA, USER_SECRET, profile, settings
+from tests.test_model_providers import FIRST, SAMPLE, SCHEMA, SECOND, USER_SECRET, profile, settings
 from tests.test_model_tools import sse
 from tests.test_plan_session import TOKEN, issuer, manage  # noqa: F401
 
@@ -206,6 +206,7 @@ async def test_chat_grant_is_not_background_or_guest_access(app, ctx):
 @pytest.mark.parametrize(
     "purpose,origin,group",
     [
+        ("chat", "agent_action", "checks"),
         ("subtask", "scheduled", "scheduled"),
         ("subtask", "team", "team"),
         ("heartbeat", "heartbeat_triage", "checks"),
@@ -241,17 +242,148 @@ async def test_structured_memory_and_backup_policy(app, monkeypatch):
     assert len(app.requests) == 1
 
 
-async def test_the_plan_for_chat_does_not_move_the_jobs_that_follow_chat(app):
+@pytest.mark.parametrize("target", [PLAN, SECOND, "claude-other"])
+@pytest.mark.parametrize("default", ["", FIRST])
+async def test_chat_only_changes_chat(app, target, default):
+    from nous import worker_options
+
     d = app.directory
-    followers = ("mcp", "reflection", "dag_summary")
-    before = d.defaults["chat"]
+    d.settings._model_providers = d
     d.claude = True
-    assert d.selected("chat") == PLAN and [d.selected(job) for job in followers] == [before] * 3
-    d.profile.choices["chat"] = Choice(model=FIRST)
-    assert [d.selected(job) for job in followers] == [FIRST] * 3
-    d.profile.choices["chat"] = Choice(model=PLAN)
-    d.claude = False  # Nothing else is left to answer.
-    assert [d.selected(job) for job in followers] == [PLAN] * 3
+    p = d.profile
+    p.choices.clear()
+    p.default = default
+    d.publish(2, p, {}, {})
+    before = {job: (d.selected(job), d.fallback(job, SECOND)) for job in JOBS if job != "chat"}
+    workers = worker_options.model_list(d.settings)
+    p.choices["chat"] = Choice(model=target)
+    d.publish(3, p, {}, {})
+    assert d.settings.model == target
+    assert {job: (d.selected(job), d.fallback(job, SECOND)) for job in before} == before
+    assert d.selected("team_lead") == (default or d.defaults["chat"])
+    assert worker_options.model_list(d.settings) == workers
+
+
+@pytest.mark.parametrize(
+    "group,blocked", [("Conversation", ["mcp"]), ("Reading", ["file_analysis", "pdf_transcription"])]
+)
+async def test_group_skips_incapable_jobs_for_both_choices(app, group, blocked):
+    d = app.directory
+    d.stored = AsyncMock(return_value=[])
+    p = profile()
+    p.choices[group] = Choice(model=PLAN, fallback="ChatGPT/alpha")
+    await d.validate(p, {})
+    d.publish(2, p, {}, {})
+    for job in blocked:
+        assert plan_group(job) is None
+        assert d.selected(job) == FIRST
+        assert d.fallback(job, FIRST) is None
+    if group == "Reading":
+        assert d.settings.file_analysis_model == d.settings.attachments_pdf_transcription_model == FIRST
+    eligible = "reflection" if group == "Conversation" else "date_window"
+    assert d.selected(eligible) == PLAN and d.fallback(eligible, PLAN) == "ChatGPT/alpha"
+    assert not plan_session.summary()["accounts"][0]["grants"]
+
+
+async def test_work_group_skips_home_and_respects_job_and_team_backup(app):
+    d = app.directory
+    d.stored = AsyncMock(return_value=[])
+    p = profile()
+    p.choices.update(
+        Work=Choice(model=PLAN, fallback="ChatGPT/alpha"),
+        heartbeat=Choice(local_only=True),
+        continuation=Choice(model=SECOND, fallback="stop"),
+        team_lead=Choice(fallback=FIRST),
+    )
+    await d.validate(p, {})
+    d.publish(2, p, {}, {})
+    assert d.settings.heartbeat_model == FIRST and d.fallback("heartbeat", FIRST) is None
+    assert d.selected("continuation") == SECOND and not d.fallback("continuation", SECOND)
+    ctx = CallContext(purpose="continuation", plan_origin="team")
+    assert ctx.job == "team_lead" and plan_inference.group_for(ctx) == "team"
+    assert d.selected(ctx.job) == PLAN and d.fallback(ctx.job, PLAN) == FIRST
+
+
+async def test_plan_default_skips_incompatible_jobs_and_never_becomes_implicit_backup(app):
+    d = app.directory
+    d.stored = AsyncMock(return_value=[])
+    p = profile()
+    p.default = PLAN
+    p.choices["reflection"] = Choice(model=SECOND)
+    await d.validate(p, {})
+    d.publish(2, p, {}, {})
+    assert d.selected("chat") == PLAN and d.selected("team_lead") == PLAN
+    assert d.fallback("reflection", SECOND) is None
+    for job in ("mcp", "file_analysis", "pdf_transcription"):
+        assert d.selected(job) == d.standard(job, p) != PLAN
+    p.chatgpt = False
+    with pytest.raises(Conflict, match="Default"):
+        await d.validate(p, {})
+    with pytest.raises(plan_session.PlanError, match="off"):
+        await app.call(PAYLOAD, call_context=CHAT)
+    assert not app.requests
+
+
+@pytest.mark.parametrize("shape", ["empty", "chat", "work", "conversation", "default", "claude_off"])
+async def test_existing_profiles_keep_their_primary_and_backup_for_every_previous_job(app, shape):
+    d = app.directory
+    d.claude = True
+    raw = profile().model_dump(exclude={"chatgpt"})
+    raw["default"] = FIRST if shape == "default" else ""
+    raw["claude"] = shape != "claude_off"
+    if shape in ("work", "conversation"):
+        raw["choices"] = {shape.title(): {"model": FIRST}}
+    if shape == "chat":
+        raw["choices"] = {"chat": {"model": PLAN}}
+    d.publish(2, Profile.model_validate(raw), {}, {})
+    assert d.profile.chatgpt
+    # Snapshot of primary and backup ids before the team lead had its own choice.
+    small = set(
+        (
+            "dag_fix action_gate epistemic_gate promise_gate_classifier promise_repeat_check promise_backing_check "
+            "brief_judge outcome_detector contradiction fact_dedup actionability query_expansion date_window "
+            "file_analysis pdf_transcription"
+        ).split()
+    )
+    for job in JOBS.keys() - {"team_lead"}:
+        expected = "claude-haiku-5-5" if job in small else "claude-sonnet-4-6"
+        backup = None
+        if job == "goal_review":
+            expected = "auto"
+        if shape == "default" or (shape == "conversation" and (JOBS[job] == "Conversation" or job == "dag_summary")):
+            expected = FIRST
+        if shape == "chat" and job == "chat":
+            expected = PLAN
+        if shape == "work" and (job == "dag_fix" or job not in small | {"chat", "mcp", "reflection", "critic"}):
+            expected, backup = FIRST, "claude-sonnet-4-6"
+        assert (d.selected(job), d.fallback(job, expected)) == (expected, backup), job
+
+
+async def test_known_limitations_skip_group_and_default_but_unknown_support_is_allowed(app):
+    d = app.directory
+    d.stored = AsyncMock(return_value=[])
+    p = profile()
+    p.choices.update(Reading=Choice(model=SECOND), Conversation=Choice(model=SECOND), Checks=Choice(model=SECOND))
+    probes = {SECOND: {"images": False, "tools": False, "schema": False}, FIRST: {"images": None}}
+    await d.validate(p, probes)
+    d.publish(2, p, {}, probes)
+    assert d.settings.file_analysis_model == d.settings.attachments_pdf_transcription_model == FIRST
+    assert d.settings.model == d.selected("epistemic_gate") == FIRST
+    assert d.selected("reflection") == SECOND
+    p.default = SECOND
+    assert d.selected("file_analysis") == d.defaults["file_analysis"]
+    assert d.selected("chat") == d.defaults["chat"]
+
+
+async def test_chat_without_another_provider_does_not_opt_other_jobs_into_the_plan(app):
+    d = app.directory
+    d.publish(2, Profile(choices={"chat": Choice(model=PLAN, fallback="ChatGPT/alpha")}), {}, {})
+    assert d.selected("chat") == PLAN
+    for job in JOBS.keys() - {"chat"}:
+        assert not d.selected(job).startswith("ChatGPT/")
+        assert not d.fallback(job, d.selected(job))
+    action = CallContext(purpose="chat", plan_origin="agent_action")
+    assert action.job == "subtask" and plan_inference.group_for(action) == "checks"
 
 
 async def test_keep_at_home_media_and_made_up_slug(app):

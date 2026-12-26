@@ -154,7 +154,7 @@ def summary():
                 dict(id=ref, label=a["label"], status=status(a), grants=a["grants"], welcome=a["welcome"])
                 for ref, a in vault.accounts.items()
             ],
-            models=vault.current()["models"] if vault.accounts else [],
+            models=vault.current()["models"] if vault.data["active"] else [],
         )
     except Exception:
         return {"available": False, "accounts": []}
@@ -406,13 +406,20 @@ async def manage(data):
         ref = data["account"]
         account = vault.accounts[ref]
         action = data["action"]
-        if action == "disconnect":
+        if action in ("disconnect", "remove"):
             try:
                 if account.get("tokens") and not await revoke(account):
                     warning = "Remote revocation was not confirmed. Disconnect the app in ChatGPT settings."
             finally:
                 vault.data["pending"] = {k: v for k, v in vault.data["pending"].items() if v["ref"] != ref}
-                invalidate(vault, account)
+                if action == "remove":
+                    del vault.accounts[ref]
+                    if ref == vault.data["active"]:
+                        # Never start charging another signed-in account without a selection.
+                        vault.data["active"] = None
+                    vault.save()
+                else:
+                    invalidate(vault, account)
             return warning
         if action == "select":
             vault.data["active"] = ref

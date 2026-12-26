@@ -3,14 +3,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import Models from './Models.svelte';
 
 const gate = {
-  id: 'action_gate', label: 'Action safety check', group: 'Checks', model: 'desk/tiny', available: true,
+  id: 'action_gate', planGroup: 'checks', requires: ['schema'], label: 'Action safety check', group: 'Checks', model: 'desk/tiny', available: true,
   limit: 5, adjustable: true, needsTools: false, effect: 'If this check fails, the action goes ahead.',
   counts: { timeouts: 2, failures: 2, fallbacks: 1 },
 };
 const home = { name: 'desk', address: 'http://192.168.1.4:8000/v1', enabled: true, free: true };
 const model = { server: 'desk', name: 'tiny', context: 4096, output: 512, enabled: true, input_price: null, output_price: null };
 const data = {
-  revision: 7, keys: ['desk'], canStoreKeys: true, textOnly: true, ignored: true, claude: true,
+  standard: 'claude-example', homeServers: ['desk'], revision: 7, keys: ['desk'], canStoreKeys: true, textOnly: true, ignored: true, claude: true,
   claudeModels: ['claude-example'], jobs: [gate], missing: ['Schedule 123 needs old/small'], events: [],
   probes: { 'desk/tiny': { seconds: 9, tools: true, schema: null } },
   profile: { servers: [home], models: [model], claude: true, default: '', choices: {} },
@@ -66,7 +66,7 @@ describe('Model settings', () => {
     await fireEvent.click(await screen.findByText('Choose by job (1)'));
     expect(screen.getByText(/usually time out/)).toBeTruthy();
     expect(screen.getByText(/2 timeouts/)).toBeTruthy();
-    const options = screen.getByLabelText('If this fails') as HTMLSelectElement;
+    const options = screen.getByLabelText('If this fails for Action safety check') as HTMLSelectElement;
     expect(options.options.length).toBe(2);
     await fireEvent.input(screen.getByLabelText('Time limit in seconds'), { target: { value: '20' } });
     expect(options.options.length).toBe(3);
@@ -84,7 +84,8 @@ describe('Model settings', () => {
 
   it('loads offered models and fills the server address without sending any pending key', async () => {
     render(Models);
-    await screen.findByText('List models');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Open desk' }));
+    await fireEvent.click(screen.getByText('Add a provider'));
     await fireEvent.change(screen.getByLabelText('Provider'), {target: {value:'Google Gemini'}});
     expect((screen.getByLabelText('API address') as HTMLInputElement).value).toBe('https://generativelanguage.googleapis.com/v1beta/openai');
     fetcher.mockResolvedValueOnce(Response.json({models: [{ ...model, name: 'other' }]}));
@@ -180,7 +181,7 @@ describe('Editing models', () => {
     fetcher.mockResolvedValueOnce(Response.json({...data,jobs:[{...gate,counts:{},model:'claude-example'}]}));
     render(Models);
     await fireEvent.click(await screen.findByText('Choose by job (1)'));
-    expect(screen.queryByLabelText('If this fails')).toBeNull();
+    expect(screen.getByLabelText('If this fails for Action safety check')).toBeTruthy();
     await fireEvent.change(screen.getByLabelText('Model for Action safety check'),{target:{value:'claude-example'}});
     await fireEvent.click(screen.getByLabelText(/Keep this job at home/));
     expect(screen.getByText(/Choose a home model/)).toBeTruthy();
@@ -191,7 +192,7 @@ it('requires a saved and tested default before offering to finish browser setup'
   const read = vi.fn().mockImplementation(async () => Response.json(data));
   vi.stubGlobal('fetch', read);
   const { unmount } = render(Models, { props: { setup: true } });
-  await screen.findByText('Servers and models');
+  await screen.findByText('Providers');
   expect(screen.queryByText('Finish setup')).toBeNull();
   await unmount();
   read.mockImplementation(async () => Response.json({ ...data, profile: { ...data.profile, default: 'desk/tiny' } }));
@@ -201,15 +202,18 @@ it('requires a saved and tested default before offering to finish browser setup'
 });
 
 describe('ChatGPT plan', () => {
-  const chat = { ...gate, id: 'chat', group: 'Conversation', label: 'Chat', needsTools: true };
+  const chat = { ...gate, id: 'chat', group: 'Conversation', label: 'Your chat', needsTools: true, planGroup: 'chat', limit: null, adjustable: false };
   const active = { id: 'a', label: 'Owner · a', status: 'ready', grants: [], welcome: false };
   const plan = { available: true, active: 'a', revision: 3, accounts: [active], models: [{ slug: 'zeta', name: 'Zeta' }] };
   const info = { ...data, plan, jobs: [chat, gate] };
   it('shows what leaves the home and starts the PC helper without accepting credentials', async () => {
     fetcher.mockResolvedValueOnce(Response.json({ ...info, plan: { available: true, accounts: [] } }));
     render(Models);
+    await fireEvent.click(await screen.findByText('Add a provider'));
+    await fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'ChatGPT plan' } });
     await screen.findByText(/do not say whether content is used for training/);
     await fireEvent.click(screen.getByText('Continue with ChatGPT'));
+    expect(document.activeElement?.textContent).toBe('Connect from a PC');
     const link = screen.getByText('download the sign-in helper');
     expect(link.getAttribute('href')).toBe('/settings/models/chatgpt/helper.py');
     expect(screen.getByText('python3 nous-chatgpt.py user@server')).toBeTruthy();
@@ -218,8 +222,12 @@ describe('ChatGPT plan', () => {
   it('saves just chat and asks once per permission, separate from model choices', async () => {
     fetcher.mockResolvedValueOnce(Response.json(info));
     render(Models);
-    await fireEvent.change(await screen.findByLabelText('Chat model'), {target:{value:'ChatGPT/zeta'}});
-    expect(screen.getAllByText(/Using ChatGPT plan/).length).toBeGreaterThan(0);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Open ChatGPT plan' }));
+    expect(screen.queryByLabelText('Chat model')).toBeNull();
+    expect(screen.getByText('Sign in again')).toBeTruthy();
+    await fireEvent.change(screen.getByLabelText('Model for Your chat'), {target:{value:'ChatGPT/zeta'}});
+    expect(screen.queryByText(/Let ChatGPT/)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
     fetcher.mockResolvedValueOnce(Response.json({ plan: {...plan,revision:4,accounts:[{...active,grants:['team']}]},warning:'' }));
     await fireEvent.click(screen.getByLabelText('Team work'));
     await waitFor(() => expect((screen.getByLabelText('Team work') as HTMLInputElement).checked).toBe(true));
@@ -241,7 +249,132 @@ describe('ChatGPT plan', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     fetcher.mockResolvedValueOnce(Response.json({plan,warning:''}));
     await fireEvent.click(screen.getByText('Resume requests'));
-    await screen.findByLabelText('Chat model');
+    await screen.findByText('Sign in again');
     expect(JSON.parse(fetcher.mock.calls[1][1].body).action).toBe('resume');
+  });
+
+  const reflection = { ...chat, id: 'reflection', label: 'Reflection', planGroup: 'memory', requires: [] };
+  const mcp = { ...chat, id: 'mcp', label: 'Connected tools', planGroup: null };
+  const job = { model: '', fallback: '', timeout: null, local_only: false };
+  const menu = (label: string) => screen.getByLabelText(label) as HTMLSelectElement;
+  const change = (label: string, value: string) => fireEvent.change(menu(label), { target: { value } });
+
+  it('groups every menu by enabled provider and skips ineligible and home jobs', async () => {
+    const kept = { ...chat, id: 'compaction', label: 'Compaction', planGroup: 'memory' };
+    fetcher.mockResolvedValueOnce(Response.json({ ...info, jobs: [chat, mcp, reflection, kept],
+      profile: { ...data.profile, choices: { compaction: { ...job, local_only: true } } } }));
+    render(Models);
+    await screen.findByText('Providers');
+    for (const label of ['Default model', 'Model for conversation', 'Backup for Conversation',
+      'Model for Your chat', 'If this fails for Your chat']) {
+      expect(Array.from(menu(label).querySelectorAll('optgroup'), g => g.label)).toEqual(['Claude', 'ChatGPT plan', 'desk']);
+    }
+    await change('Model for conversation', 'ChatGPT/zeta');
+    expect(screen.getByText(/Connected tools cannot use ChatGPT/)).toBeTruthy();
+    expect(screen.getByText(/Compaction must stay at home/)).toBeTruthy();
+    expect(menu('Model for Connected tools').options[0].textContent).toContain('desk/tiny');
+    expect(menu('Model for Reflection').options[0].textContent).toContain('Conversation: ChatGPT plan / Zeta');
+    expect(screen.getByText(/Needed for Reflection\./)).toBeTruthy();
+    await change('Model for Reflection', 'desk/tiny');
+    expect(screen.getByText('Own choice: Reflection')).toBeTruthy();
+    expect(screen.queryByText(/Let ChatGPT/)).toBeNull();
+    await change('Model for conversation', '');
+    await change('Backup for Conversation', 'ChatGPT/zeta');
+    expect(screen.getByText(/Connected tools cannot use ChatGPT/)).toBeTruthy();
+    expect(screen.getByText(/Needed for Reflection\./)).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByLabelText('Enable ChatGPT plan'));
+    expect(screen.getByText(/Turning off ChatGPT plan affects Your chat, Reflection/)).toBeTruthy();
+    expect(menu('Default model').querySelector('optgroup[label="ChatGPT plan"]')).toBeNull();
+  });
+
+  it('authorizes a default or job backup only after a separate yes and retains draft choices', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ ...info, jobs: [chat, reflection] }));
+    render(Models);
+    await screen.findByText('Providers');
+    await change('Default model', 'ChatGPT/zeta');
+    expect(screen.getByText('Let ChatGPT do memory work')).toBeTruthy();
+    await change('Default model', 'claude-example');
+    await change('If this fails for Reflection', 'ChatGPT/zeta');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    fetcher.mockResolvedValueOnce(Response.json({plan:{...plan,revision:4,accounts:[{...active,grants:['memory']}]},warning:''}));
+    await fireEvent.click(screen.getByLabelText('Let ChatGPT do memory work'));
+    await waitFor(() => expect(screen.queryByText('Let ChatGPT do memory work')).toBeNull());
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({revision:3,account:'a',action:'consent',group:'memory',allow:true});
+    expect(menu('If this fails for Reflection').value).toBe('ChatGPT/zeta');
+    await fireEvent.click(await screen.findByText('Save models'));
+    await screen.findByText(/Saved. The next call/);
+    expect(JSON.parse(fetcher.mock.calls[2][1].body).profile.choices.reflection.fallback).toBe('ChatGPT/zeta');
+  });
+
+  it('skips known image failures and warns when the backup has no image test', async () => {
+    const imageJob = { ...mcp, id: 'file_analysis', group: 'Reading', label: 'File analysis',
+      requires: ['images'], standard: 'claude-example', model: 'claude-example' };
+    fetcher.mockResolvedValueOnce(Response.json({...info,jobs:[imageJob],probes:{'desk/tiny':{images:false}},
+      profile:{...data.profile,models:[model,{...model,name:'other'}]}}));
+    render(Models);
+    await screen.findByText('Providers');
+    await change('Model for reading','desk/tiny');
+    expect(screen.getByText(/File analysis needs image support/)).toBeTruthy();
+    expect(menu('Model for File analysis').options[0].textContent).toContain('claude-example');
+    await change('Backup for Reading','desk/other');
+    expect(screen.getByText(/desk.*other has not been tested for images/)).toBeTruthy();
+  });
+
+  it('detaches and restores Claude and shows the effects of disabling a server', async () => {
+    fetcher.mockResolvedValueOnce(Response.json(info));
+    render(Models);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Open Claude' }));
+    await fireEvent.click(screen.getByText('Remove Claude'));
+    expect(menu('Default model').querySelector('optgroup[label="Claude"]')).toBeNull();
+    await fireEvent.click(screen.getByText('Add a provider'));
+    await change('Provider', 'Claude');
+    await fireEvent.click(screen.getByText('Use existing sign-in'));
+    expect(menu('Default model').querySelector('optgroup[label="Claude"]')).toBeTruthy();
+    await fireEvent.click(screen.getByLabelText('Enable desk'));
+    expect(screen.getByText(/Turning off desk affects Your chat, Action safety check/)).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers account removal after sign out and requires explicit confirmation', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({...info,plan:{...plan,accounts:[{...active,status:'offline'}],models:[]}}));
+    render(Models);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Open ChatGPT plan' }));
+    expect(screen.getByText('Continue with ChatGPT')).toBeTruthy();
+    await fireEvent.click(screen.getByText('Remove account'));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    fetcher.mockResolvedValueOnce(Response.json({plan:{available:true,accounts:[]},warning:''}));
+    await fireEvent.click(screen.getByText('Remove now'));
+    await waitFor(() => expect(screen.queryByText('Remove account')).toBeNull());
+    expect(JSON.parse(fetcher.mock.calls[1][1].body).action).toBe('remove');
+    expect((screen.getByText('Add a provider') as HTMLButtonElement).matches(':disabled')).toBe(false);
+  });
+
+  it('offers every connection method at first setup and accepts a saved ChatGPT default', async () => {
+    const start = {...info, claude:false, plan:{available:true,accounts:[]},
+      profile:{...data.profile,servers:[],models:[]}};
+    fetcher.mockResolvedValueOnce(Response.json(start));
+    const {unmount} = render(Models, {props:{setup:true}});
+    await fireEvent.click(await screen.findByText('Add a provider'));
+    expect(Array.from(menu('Provider').options,o=>o.textContent)).toEqual(expect.arrayContaining(['Claude','ChatGPT plan','Google Gemini']));
+    expect(screen.queryByText('Finish setup')).toBeNull();
+    await unmount();
+    fetcher.mockResolvedValueOnce(Response.json({...info,profile:{...info.profile,default:'ChatGPT/zeta'}}));
+    render(Models, {props:{setup:true}});
+    expect(await screen.findByText('Finish setup')).toBeTruthy();
+    expect(screen.getByText(/short test to your ChatGPT plan/)).toBeTruthy();
+  });
+
+  it('names a missing team permission beside the job and allows returning to Claude', async () => {
+    const lead = {...chat, group:'Work', id:'team_lead', label:'Team lead', planGroup:'team'};
+    fetcher.mockResolvedValueOnce(Response.json({...info, jobs:[lead]}));
+    render(Models);
+    await screen.findByText('Providers');
+    await change('Model for Team lead', 'ChatGPT/zeta');
+    expect(screen.getByText('Let ChatGPT work with your team')).toBeTruthy();
+    await change('Model for Team lead','claude-example');
+    expect(screen.queryByText(/Let ChatGPT/)).toBeNull();
+    expect(menu('Model for Team lead').value).toBe('claude-example');
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

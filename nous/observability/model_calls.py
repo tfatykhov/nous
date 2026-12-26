@@ -453,7 +453,11 @@ class CallContext:
 
     @property
     def job(self) -> str:
-        """Reviews run as subtasks but have their own model, fallback and network policy."""
+        """Keep the recorded purpose while applying the job's own routing policy."""
+        if self.purpose == "chat" and self.plan_origin == "agent_action":
+            return "subtask"  # Companion actions run as workers, even though recorded as chat.
+        if self.purpose == "continuation" and self.plan_origin == "team":
+            return "team_lead"
         return "goal_review" if self.review and self.purpose == "subtask" else self.purpose
 
     private_mail: bool = False  # counts only, even when model text retention is on

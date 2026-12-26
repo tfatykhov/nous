@@ -412,7 +412,8 @@ async def test_browser_install_service_proofs_are_separate(db, files):
 
 
 @pytest.mark.postgres_only
-async def test_chatgpt_only_setup_needs_a_real_test_before_starting(install, files, monkeypatch, capsys):
+@pytest.mark.parametrize("source", ["chat", "Conversation", "default"])
+async def test_chatgpt_only_setup_needs_a_real_test_before_starting(install, files, monkeypatch, capsys, source):
     from nous.llm import plan_inference, plan_session
     from tests.test_model_tools import sse
     from tests.test_plan_session import Issuer, manage
@@ -446,10 +447,11 @@ async def test_chatgpt_only_setup_needs_a_real_test_before_starting(install, fil
         assert (await c.get("/settings/models/chatgpt/helper.py")).status_code == 200
         await fake.register()
         await manage("models")
-        profile = {"choices": {"chat": {"model": "ChatGPT/zeta"}}}
+        target = "ChatGPT/zeta"
+        profile = {"default": target} if source == "default" else {"choices": {source: {"model": target}}}
         result = await c.put("/settings/models", json={"profile": profile, "revision": 0})
         assert result.status_code == 200
-        assert not result.json()["profile"]["default"]
+        assert bool(result.json()["profile"]["default"]) == (source == "default")
         assert (await c.post("/owner/finish", json={})).status_code == 409
         ok = True
         assert (await c.post("/owner/finish", json={})).status_code == 200

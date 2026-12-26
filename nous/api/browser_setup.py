@@ -287,10 +287,8 @@ class BrowserSetup:
             d = self.search.directory
             async with d.lock:
                 target = d.profile.default
-                chat_model = d.profile.choice("chat").model
-                if not target and chat_model.startswith("ChatGPT/"):
-                    # A ChatGPT-only install starts with chat. Never opt the
-                    # other jobs into a broad default just to finish setup.
+                chat_model = target or d.selected("chat")
+                if chat_model.startswith("ChatGPT/"):
                     from nous.llm.openai_compat import OpenAICompatible, ProviderError
                     from nous.observability.model_calls import CallContext, context_kwargs
 

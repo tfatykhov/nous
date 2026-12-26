@@ -8,7 +8,7 @@ from nous.llm.openai_compat import home, validate_address
 
 GROUPS = {
     "Conversation": "chat mcp reflection compaction a2ui_compose",
-    "Work": "subtask goal_review continuation heartbeat background_check dag_summary dag_fix job_fix",
+    "Work": "subtask team_lead goal_review continuation heartbeat background_check dag_summary dag_fix job_fix",
     "Checks": "action_gate critic epistemic_gate promise_gate_classifier promise_repeat_check promise_backing_check "
     "outside_judge brief_judge outcome_detector",
     "Memory": "admission_utility contradiction fact_dedup actionability profile_card entity_profile episode_summarizer "
@@ -18,10 +18,11 @@ GROUPS = {
 }
 JOBS = {job: group for group, jobs in GROUPS.items() for job in jobs.split()}
 LOOPS = set(
-    "chat mcp subtask goal_review continuation heartbeat background_check "
+    "chat mcp subtask team_lead goal_review continuation heartbeat background_check "
     "dag_summary file_analysis pdf_transcription".split()
 )
-TOOL_JOBS = LOOPS - {"file_analysis", "pdf_transcription", "dag_summary"}
+MEDIA_JOBS = {"file_analysis", "pdf_transcription"}
+TOOL_JOBS = LOOPS - MEDIA_JOBS - {"dag_summary"}
 STRUCTURED = set(
     "epistemic_gate promise_gate_classifier promise_repeat_check promise_backing_check "
     "outside_judge brief_judge query_expansion date_window actionability contradiction fact_dedup "
@@ -56,9 +57,6 @@ INHERIT = {
     "fact_dedup": "contradiction",
     "email_classify": "heartbeat",
     "background_check": "heartbeat",
-    "dag_summary": "chat",
-    "reflection": "chat",
-    "mcp": "chat",
 }
 LIMITS = {
     "action_gate": "action_gating_timeout_seconds",
@@ -73,6 +71,7 @@ LIMITS = {
 STOPS = {
     "chat": "The reply stops. Tools that already ran stay completed.",
     "mcp": "The connected client receives no answer.",
+    "team_lead": "The team cannot decide its next step.",
     "subtask": "The worker cannot finish the task.",
     "goal_review": "The goal goes without a review.",
     "heartbeat": "The check stops until its next run.",
@@ -131,10 +130,36 @@ LABELS = {
     "admission_utility": "Memory usefulness",
     "outcome_detector": "Decision outcomes",
     "subtask": "Workers and background default",
-    "chat": "Chat and default",
+    "chat": "Your chat",
+    "team_lead": "Team lead",
     "brief_judge": "Team instructions check",
     "sleep_contradiction": "Conflicting memories",
 }
+
+
+def plan_group(job, origin=None):
+    """Required plan access for a job. None means the plan cannot run it."""
+    if job not in JOBS or job == "mcp" or job in MEDIA_JOBS:
+        return None
+    if origin == "team" or job in ("team_lead", "brief_judge", "outside_judge"):
+        return "team"
+    if job == "chat" and origin != "agent_action":
+        return "chat"
+    if job in ("heartbeat", "background_check", "email_classify") or JOBS[job] == "Checks":
+        return "checks"
+    if JOBS[job] == "Work":
+        return "scheduled"
+    return "checks" if origin == "agent_action" else "memory"
+
+
+def requirements(job):
+    if job in MEDIA_JOBS:
+        return ("images",)
+    if job in TOOL_JOBS:
+        return ("tools",)
+    if job in STRUCTURED:
+        return ("schema",)
+    return ()
 
 
 class Entry(BaseModel):
@@ -178,7 +203,8 @@ class Profile(Entry):
     # Loaded only from the owner's protected, server-listed catalog.
     _plan: tuple[str, ...] = PrivateAttr(default=())
     default: str = ""
-    claude: bool = True
+    claude: bool | None = True  # None detaches the host sign-in from the page.
+    chatgpt: bool = True
     servers: list[Server] = Field(default_factory=list, max_length=32)
     models: list[Model] = Field(default_factory=list, max_length=256)
     choices: dict[str, Choice] = {}
@@ -194,8 +220,8 @@ class Profile(Entry):
         return bool(server and home(server.address))
 
     def available(self, target, claude):
-        if target in self._plan:
-            return True
+        if target.startswith("ChatGPT/"):
+            return self.chatgpt and target in self._plan
         if "/" not in target:
             return bool(claude and self.claude and target.startswith("claude-"))
         model = self.model(target)

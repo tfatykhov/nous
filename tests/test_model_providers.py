@@ -68,7 +68,7 @@ def profile():
 
 
 def test_all_purposes_known():
-    assert set(JOBS) - {"goal_review"} | {"browser_task", "embedding", "rerank", "unlabelled"} == PURPOSES
+    assert set(JOBS) - {"goal_review", "team_lead"} | {"browser_task", "embedding", "rerank", "unlabelled"} == PURPOSES
 
 
 @pytest.mark.parametrize(
@@ -712,6 +712,37 @@ def test_omitted_usage_is_not_a_zero_bill():
     line = Line("other", FIRST, 1, 0, 0, 0, 0, missing_usage=True)
     assert dollars(line, dict(input=1, output=1, cache_write=0, cache_read=0)) is None
     assert dollars(line, dict(input=0, output=0, cache_write=0, cache_read=0)) == 0
+
+
+@pytest.mark.postgres_only
+async def test_an_untouched_switch_is_not_saved_so_an_older_version_still_reads_the_row(db):
+    config = settings()
+    d = Directory(config, db)
+    await d.load()
+    p = profile()
+    p.choices["critic"] = Choice(model=FIRST)
+    await d.save(0, p, {}, test_new=False)
+    async with db.session() as s:
+        query = text("SELECT profile FROM nous_system.model_providers WHERE agent_id=:agent")
+        stored = (await s.execute(query, dict(agent=config.agent_id))).scalar()
+    assert "chatgpt" not in stored and "claude" not in stored
+    again = Directory(config, db)
+    await again.load()
+    assert again.profile.model_dump() == d.profile.model_dump() and not again.invalid
+
+
+def test_a_home_job_does_not_follow_workers_that_left_home():
+    config = settings()
+    d = Directory(config, None)
+    p = profile()
+    p.default, p.servers[1].address = "", "https://example.org/v1"
+    d.defaults["subtask"], d.defaults["heartbeat"] = FIRST, ""
+    d.publish(1, p, {}, {})
+    assert config.heartbeat_model == ""  # Empty: as the workers.
+    p.choices["Work"] = Choice(model=SECOND)
+    p.choices["heartbeat"] = Choice(local_only=True)
+    d.publish(2, p, {}, {})
+    assert config.background_model == SECOND and config.heartbeat_model == FIRST
 
 
 @pytest.mark.postgres_only
