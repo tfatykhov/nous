@@ -531,14 +531,18 @@ DECLARE
 BEGIN
     FOR t IN
         SELECT * FROM (VALUES
--- Rerun after migration 169 to include brain.decisions.model in the generated column grants.
+-- Rerun after migration 169 to include brain.decisions.model in the generated column grants, and after a change of this list.
 -- reader tables begin
+            ('brain.commitments', ARRAY['promise_text', 'what', 'trigger_spec', 'action_spec', 'evidence', 'close_reason']),
             ('brain.decisions', ARRAY[]::text[]),
             ('brain.intention_arrivals', ARRAY['claim_token']),
             ('brain.intention_proposals', ARRAY['claim_token']),
             ('brain.intentions', ARRAY['claim_token']),
+            ('heart.censors', ARRAY['trigger_pattern', 'trigger_action', 'action_instruction', 'unblock_pattern']),
             ('heart.episodes', ARRAY['detail', 'transcript', 'structured_summary', 'encoded_censors', 'participants', 'user_display_name', 'user_id']),
             ('heart.facts', ARRAY[]::text[]),
+            ('heart.outcome_signals', ARRAY['evidence', 'self_improvement_scores']),
+            ('heart.procedures', ARRAY['encoded_censors']),
             ('heart.schedules', ARRAY[]::text[]),
             ('heart.subtasks', ARRAY[]::text[]),
             ('nous_system.dag_edges', ARRAY[]::text[]),
@@ -559,6 +563,11 @@ BEGIN
         SELECT c.oid, n.nspname, c.relname, c.relkind INTO rel, nsp, tbl, kind
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = split_part(t.relname, '.', 1) AND c.relname = split_part(t.relname, '.', 2);
+        -- CI runs this script once before migration 107, which creates brain.commitments
+        IF rel IS NULL AND t.relname = 'brain.commitments'
+           AND NOT EXISTS (SELECT 1 FROM nous_system.schema_migrations WHERE version = '107') THEN
+            CONTINUE;
+        END IF;
         IF rel IS NULL THEN
             RAISE EXCEPTION 'db_roles.sql: %, a table the reader reads, does not exist', t.relname;
         END IF;

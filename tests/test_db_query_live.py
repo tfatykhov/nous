@@ -55,6 +55,10 @@ SPEC_TABLES = {
     "nous_system.agent_turn_log",
     "nous_system.model_call_log",
     "nous_system.model_call_attempt",
+    "brain.commitments",
+    "heart.censors",
+    "heart.outcome_signals",
+    "heart.procedures",
 }
 
 
