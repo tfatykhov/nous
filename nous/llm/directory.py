@@ -22,11 +22,12 @@ from nous.llm.jobs import (
     LIMITS,
     SETTING,
     STOPS,
-    STRUCTURED,
     TOOL_JOBS,
     Model,
     Profile,
     Server,
+    plan_group,
+    requirements,
 )
 from nous.security.credential_cipher import KeyFile, SecretUnavailable, aad_fields
 from nous.storage.models import AutonomySettingLog, DAGNode, ExecutionDAG, Schedule, Subtask
@@ -120,33 +121,55 @@ class Directory:
         parent = "promise_gate_classifier" if job.startswith("promise_") else job
         return p.choice(parent).timeout or self.limits.get(parent)
 
+    def sources(self, job):
+        """Ordered keys in the profile. Only explicit parent jobs outrank a page default."""
+        yield job
+        yield JOBS[job]
+        parent = INHERIT.get(job)
+        if parent:
+            yield parent
+        yield "default"
+        if job == "dag_summary":
+            yield "Conversation"  # Existing group selections also cover workflow summaries.
+        if parent and JOBS[parent] != JOBS[job]:
+            yield JOBS[parent]
+        if not self.standard_job(job):
+            yield "subtask"
+            if JOBS[job] != "Work" and JOBS.get(parent) != "Work":
+                yield "Work"
+
+    def standard_job(self, job):
+        if job in ("team_lead", "reflection", "dag_summary", "mcp"):
+            return "chat"
+        job = INHERIT.get(job, job)
+        return job if self.defaults.get(job) else None
+
+    def standard(self, job, p):
+        key = self.standard_job(job) or "subtask"
+        current = self.defaults[key]
+        if key == "subtask" and not p.available(current or "", self.claude):
+            return self.defaults["chat"]
+        return current
+
+    def incompatible(self, job, target, p, probes):
+        if target.startswith("ChatGPT/") and not plan_group(job):
+            return "use ChatGPT"
+        if self.stays_home(job, p) and not p.local(target):
+            return "stay at home"
+        for feature in requirements(job):
+            if probes.get(target, {}).get(feature) is False:
+                return {"tools": "call tools", "images": "read images", "schema": "use the required form"}[feature]
+        return None
+
+    def resolve(self, job, p, probes):
+        for key in self.sources(job):
+            target = p.default if key == "default" else p.choice(key).model
+            if target and not self.incompatible(job, target, p, probes):
+                return target, key
+        return self.standard(job, p), "standard"
+
     def selected(self, job, profile=None):
-        p = profile or self.profile
-        choice = p.choice(job)
-        if choice.model:
-            return choice.model
-        group = p.choice(JOBS.get(job, "")).model
-        if group:
-            return group
-        if p.default and not p.choice(INHERIT.get(job, "")).model:
-            return p.default
-        if job == "goal_review" and self.defaults[job] == "auto":
-            return "auto"
-        if job in INHERIT:
-            target = self.selected(INHERIT[job], p)
-            own = self.defaults.get("chat")
-            if INHERIT[job] == "chat" and target.startswith("ChatGPT/") and p.available(own or "", self.claude):
-                # The owner chose the plan for their own chat only. These jobs need a grant or cannot use it at all.
-                return own
-            return target
-        current = self.defaults.get(job)
-        if job == "chat":
-            return p.default or current
-        if job == "subtask":
-            return current if current and p.available(current, self.claude) else self.selected("chat", p)
-        if current and (p.available(current, self.claude) or not p.default):
-            return current
-        return self.selected("subtask", p)
+        return self.resolve(job, profile or self.profile, self.probes)[0]
 
     def plan(self, profile):
         plan = plan_session.summary()
@@ -157,8 +180,8 @@ class Directory:
         self.plan(profile)
         self.profile, self.revision, self.sealed, self.probes = profile, revision, sealed, probes
         for job, field in SETTING.items():
-            value = self.selected(job)
-            if not profile.choice(job).model and not profile.choice(JOBS[job]).model and not profile.default:
+            value, source = self.resolve(job, profile, probes)
+            if source == "standard":
                 value = self.defaults[job]
             setattr(
                 self.settings,
@@ -264,13 +287,16 @@ class Directory:
         c = p.choice(job)
         group = p.choice(JOBS.get(job, ""))
         backup = c.fallback or group.fallback
+        if backup and backup != "stop" and self.incompatible(job, backup, p, probes):
+            backup = ""
         if not backup and "/" in target and not target.startswith("ChatGPT/"):
-            backup = p.default or self.selected("chat", p)
-            if backup.startswith("ChatGPT/"):
-                return None
+            # The plan is never an implicit backup, even when it is the page default.
+            for candidate in (p.default, p.choice("Conversation").model, self.defaults["chat"]):
+                if not candidate or candidate.startswith("ChatGPT/") or self.incompatible(job, candidate, p, probes):
+                    continue
+                backup = candidate
+                break
         if not backup or backup in ("stop", target) or not p.available(backup, self.claude):
-            return None
-        if self.stays_home(job, p) and not p.local(backup):
             return None
         limit = self.limit(job, p)
         if limit and sum(probes.get(t, {}).get("seconds") or 0 for t in (target, backup)) >= limit:
@@ -279,8 +305,6 @@ class Directory:
 
     async def validate(self, p, probes):
         self.plan(p)
-        if p.default.startswith("ChatGPT/"):
-            raise Conflict("Choose ChatGPT for individual jobs, starting with Chat.")
         if len({s.name for s in p.servers}) != len(p.servers) or len({m.id for m in p.models}) != len(p.models):
             raise Conflict("Use a different name for each server and each model on it.")
         for server in p.servers:
@@ -303,10 +327,10 @@ class Directory:
             if c.model == "stop" or job not in JOBS and job not in GROUPS or c.timeout and job not in LIMITS:
                 raise Conflict("Unknown job or time limit.")
             for target in (c.model, c.fallback):
-                if target.startswith("ChatGPT/") and (
-                    job in GROUPS or job in ("mcp", "file_analysis", "pdf_transcription") or self.stays_home(job, p)
-                ):
-                    raise Conflict("Use ChatGPT for individual text jobs that can send data outside the home.")
+                if job in JOBS and target and target != "stop":
+                    reason = self.incompatible(job, target, p, probes)
+                    if reason:
+                        raise Conflict(f"Choose a model that can {reason} for {LABELS.get(job, job)}.")
                 if target and target != "stop" and not p.available(target, self.claude):
                     raise Conflict("Choose an available model for " + LABELS.get(job, job.replace("_", " ")) + ".")
         missing = []
@@ -317,8 +341,8 @@ class Directory:
                 missing.append(label)
         if p.default and not p.available(p.default, self.claude):
             missing.append("Default")
-        for job, group in JOBS.items():
-            target = self.selected(job, p)
+        for job in JOBS:
+            target, _ = self.resolve(job, p, probes)
             label = LABELS.get(job, job.replace("_", " "))
             c = p.choice(job)
             if (
@@ -335,17 +359,11 @@ class Directory:
                 and c.model not in self.settings.worker_models
             ):
                 raise Conflict("Choose a model on the permitted worker list for goal review.")
-            if (c.local_only or p.choice(group).local_only) and not p.local(target):
+            if self.stays_home(job, p) and not p.local(target):
                 raise Conflict("Choose a home model for " + label + ".")
             second = self.fallback(job, target, p, probes)
             if c.fallback and c.fallback != "stop" and not second:
                 raise Conflict("Choose a different backup within the time and network limits for " + label + ".")
-            if job in TOOL_JOBS and any(probes.get(t, {}).get("tools") is False for t in (target, second)):
-                raise Conflict("Choose a model that can call tools for " + label + ".")
-            if job == "file_analysis" and any(probes.get(t, {}).get("images") is False for t in (c.model, c.fallback)):
-                raise Conflict("Choose a model that can read images for file analysis.")
-            if job in STRUCTURED and any(probes.get(t, {}).get("schema") is False for t in (target, second)):
-                raise Conflict("The server refused the required form for " + label + ".")
         if missing:
             raise Conflict("Choose replacements first for " + ", ".join(missing) + ".")
 
@@ -393,7 +411,7 @@ class Directory:
                     old = self.profile
                     changed = [
                         field
-                        for field in ("default", "claude", "servers", "models")
+                        for field in ("default", "claude", "chatgpt", "servers", "models")
                         if getattr(old, field) != getattr(p, field)
                     ]
                     changed += [
@@ -484,6 +502,10 @@ class Directory:
                     group=group,
                     label=LABELS.get(job, job.replace("_", " ").capitalize()),
                     model=target,
+                    standard=self.standard(job, p),
+                    sources=list(self.sources(job)),
+                    planGroup=plan_group(job),
+                    requires=requirements(job),
                     available=(target == "auto" and self.claude and p.claude) or p.available(target, self.claude),
                     backup=self.fallback(job, target),
                     limit=limit,
@@ -516,6 +538,8 @@ class Directory:
             invalid=self.invalid,
             profile=p.model_dump(),
             keys=list(self.sealed),
+            standard=self.defaults["chat"],
+            homeServers=[s.name for s in p.servers if compat.home(s.address)],
             canStoreKeys=bool(self.key_file.box()),
             probes=self.probes,
             claude=self.claude,

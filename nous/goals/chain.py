@@ -41,7 +41,7 @@ from nous.goals.team_work import check_artifact_sources
 from nous.goals.team_tools import TeamTools, make_team_tools
 from nous.goals.tools import Executor, GoalSessionRef, delivery_step_ids, make_goal_tools
 from nous.storage.database import Database
-from nous.storage.models import Goal, GoalSession, Intention, IntentionArrival
+from nous.storage.models import Goal, GoalSession, Intention, IntentionArrival, Subtask
 
 if TYPE_CHECKING:
     from nous.goals.grants import GoalToolGrants
@@ -62,6 +62,7 @@ class GoalTurn:
     outside: OutsideMark = field(default_factory=OutsideMark)
     outside_runs: frozenset[UUID] = frozenset()  # the runs of the goal's tasks whose tools go online
     team_tools: TeamTools | None = None  # whose ``ask_owner`` the runner binds to the turn's claim
+    lead_model: str | None = None
 
 
 def _session_of_root(agent_id: str, root_id: UUID) -> Any:
@@ -298,7 +299,13 @@ class GoalChain:
             refs = await evidence.citeable(s, scope, limit=charter.REFS_SHOWN)
             ended = row.ended_at is not None
             arrival_n = 0
+            lead_model = None
             if row.team:  # the number this turn's arrival gets: the same on every try of it
+                lead_model = await s.scalar(
+                    select(Subtask.model).where(
+                        Subtask.agent_id == self._agent_id, Subtask.id == row.first_subtask_id
+                    )
+                )
                 last = select(func.max(IntentionArrival.n)).where(IntentionArrival.root_id == root_id)
                 arrival_n = int(await s.scalar(last) or 0) + 1
             # Before the rows are read: a start they do not show yet finds the mark when it commits.
@@ -381,6 +388,7 @@ class GoalChain:
             outside=outside,
             outside_runs=outside_runs,
             team_tools=team_tools,
+            lead_model=lead_model,
         )
 
     async def start_task(self, root_id: UUID, intention_id: UUID, arguments: Mapping[str, Any]) -> tuple[str, bool]:

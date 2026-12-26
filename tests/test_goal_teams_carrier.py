@@ -108,10 +108,24 @@ async def test_a_decision_turn_of_a_teams_session_is_a_coordinators(runner_env, 
     assert turn.model == w.env.settings.model != w.env.settings.background_model
 
 
-async def test_the_turn_after_the_owners_answer_is_a_coordinators(runner_env, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("lead", [None, "claude-lead"])
+async def test_the_turn_after_the_owners_answer_is_a_coordinators(runner_env, monkeypatch, lead):  # noqa: F811
+    from nous.llm.directory import Directory
+    from nous.llm.jobs import Choice, Profile
+
     w = await team_world(runner_env, [ASK], [DROP])
+    settings = w.env.settings
+    expected = lead or settings.model
+    d = Directory(settings, w.db)
+    settings._model_providers = d
+    if lead:
+        choices = {"chat": Choice(model="claude-chat"), "team_lead": Choice(model=lead)}
+        d.publish(1, Profile(choices=choices), {}, {})
     _goal, root, _row = await team_session(w)
     seen = watch(w, monkeypatch)
+    choices = {"team_lead": Choice(model="claude-new"), "continuation": Choice(model="claude-other")}
+    d.publish(2, Profile(choices=choices), {}, {})
+    restart(w)
     await first_result(w, root)
     await w.cont.run_arrival(root.id)
     async with w.db.session() as s:
@@ -120,6 +134,7 @@ async def test_the_turn_after_the_owners_answer_is_a_coordinators(runner_env, mo
     await w.cont.answer_question(question, text="The second one", actor="owner")
     await w.cont.run_arrival(root.id)
     assert [turn.context.coordinator for turn in seen] == [True, True]
+    assert [turn.model for turn in seen] == [expected, expected]
 
 
 async def test_a_turn_of_a_goal_without_a_team_and_of_other_work_is_not_a_coordinators(

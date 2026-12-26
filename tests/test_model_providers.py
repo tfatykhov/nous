@@ -68,7 +68,7 @@ def profile():
 
 
 def test_all_purposes_known():
-    assert set(JOBS) - {"goal_review"} | {"browser_task", "embedding", "rerank", "unlabelled"} == PURPOSES
+    assert set(JOBS) - {"goal_review", "team_lead"} | {"browser_task", "embedding", "rerank", "unlabelled"} == PURPOSES
 
 
 @pytest.mark.parametrize(

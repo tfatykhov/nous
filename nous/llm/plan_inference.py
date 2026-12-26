@@ -9,7 +9,7 @@ from contextlib import aclosing
 import httpx
 
 from nous.llm import plan_session as session
-from nous.llm.jobs import JOBS, Model
+from nous.llm.jobs import Model, plan_group
 from nous.llm.plan_session import RESOURCE, PlanError
 from nous.security.guarded_http import guarded_client, quiet_requests
 
@@ -17,24 +17,14 @@ from nous.security.guarded_http import guarded_client, quiet_requests
 def group_for(ctx):
     if session.owner_request.get() is False or not ctx:
         raise PlanError("This request cannot use a ChatGPT plan.")
-    job = ctx.job
     origin = ctx.plan_origin
-    if origin in ("guest", "mcp") or job not in JOBS or job in ("mcp", "file_analysis", "pdf_transcription"):
+    # A companion action uses worker routing but keeps its background-check grant.
+    group = plan_group(ctx.purpose, origin)
+    if origin in ("guest", "mcp") or not group:
         raise PlanError("This job cannot use a ChatGPT plan.")
-    if origin == "team" or job in ("brief_judge", "outside_judge"):
-        return "team"
-    if job == "chat":
-        if origin == "chat" or (origin == "interactive" and session.owner_request.get()):
-            return "chat"
-        if origin != "agent_action":
-            raise PlanError("ChatGPT needs a verified owner chat.")
-    if job in ("heartbeat", "background_check", "email_classify") or JOBS[job] == "Checks":
-        return "checks"
-    if JOBS[job] == "Work":
-        return "scheduled"
-    if origin == "agent_action":
-        return "checks"
-    return "memory"
+    if group == "chat" and not (origin == "chat" or (origin == "interactive" and session.owner_request.get())):
+        raise PlanError("ChatGPT needs a verified owner chat.")
+    return group
 
 
 def request_body(data):
@@ -173,6 +163,8 @@ async def chunks(directory, ctx, data, log):
     status = None
     reason = "ChatGPT unavailable"
     group = group_for(ctx)
+    if not directory.profile.chatgpt:
+        raise PlanError("ChatGPT is off in Models.")
     body = request_body(data)
     try:
         async with guarded_client(
@@ -183,6 +175,8 @@ async def chunks(directory, ctx, data, log):
                 session.check(account, group, data["model"])
                 await session.refresh(vault, account)
                 session.check(account, group, data["model"])
+                if not directory.profile.chatgpt:
+                    raise PlanError("ChatGPT is off in Models.")
                 if directory.stays_home(ctx.job):
                     raise PlanError("The job must stay on the home network.")
                 ref, generation = vault.data["active"], account["generation"]

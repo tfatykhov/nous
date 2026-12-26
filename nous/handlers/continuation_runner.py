@@ -207,6 +207,7 @@ class ArrivalState:
     tokens_in: int = 0
     tokens_out: int = 0
     coordination: str | None = None
+    lead_model: str | None = None
 
     @property
     def has_proposals(self) -> bool:
@@ -1586,6 +1587,8 @@ class ContinuationRunner:
         # F114: a goal session's root sees its goal, and gets the goal tools (extra tools, below).
         goal_turn = await self._goal_turn(claim.root_id, observed) if self._goal_turns is not None else None
         team = goal_turn is not None and goal_turn.team
+        if team:
+            state.lead_model = goal_turn.lead_model
         if team and limits.own is not None:
             try:
                 skill = await worker_options.team_skill(self._heart, settings, "team-coordination")
@@ -1771,7 +1774,10 @@ class ContinuationRunner:
         from nous.llm.jobs import override
 
         turn_model = TurnModel()
-        model = settings.model if context.coordinator else settings.background_model
+        if context.coordinator:
+            model = state.lead_model or override(settings, "team_lead", settings.model)
+        else:
+            model = override(settings, "continuation", settings.background_model)
         spent = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
         try:
             text, _turn_context, _used = await self._runner.run_turn(
@@ -1782,8 +1788,7 @@ class ContinuationRunner:
                 is_subtask=False,
                 is_background=True,
                 max_tool_calls=settings.subtask_tool_call_limit,
-                # A team's decisions run on the main model.
-                model_override=override(settings, "continuation", model),
+                model_override=model,
                 turn_model_out=turn_model,
                 extra_tools=extra_tools,
                 force_tool_on_penultimate=None,  # 5.5-generation models reject a forced tool_choice (spec 4.4)

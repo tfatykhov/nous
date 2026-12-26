@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nous import team_task, worker_options
 from nous.brain import intentions
 from nous.brain.intentions import IntentionSpec
+from nous.llm.jobs import override
 from nous.storage.models import Subtask
 
 # The worker stamp of the first task of a goal with a team. The task runs no model (subtask_executor ends it with a
@@ -61,7 +62,7 @@ async def create_session_root(
         task=task,
         timeout=timeout,
         notify=False,
-        model=settings.model if with_team else settings.background_model,
+        model=override(settings, "team_lead", settings.model) if with_team else settings.background_model,
         metadata={"goal_id": str(goal.id), "goal_session": session_n, **team},
         subtask_id=subtask_id,
         intention=spec,

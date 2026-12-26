@@ -212,6 +212,24 @@ async def test_disconnect_stops_local_access_and_retains_issued_id(issuer, statu
     assert plan.summary()["accounts"][0]["status"] == "offline"
 
 
+async def test_remove_cancels_pending_sign_in_without_activating_another_account(issuer):
+    await issuer.register()
+    first = plan.summary()["active"]
+    await issuer.register("another-client")
+    await manage("disconnect")
+    pending = await plan.command(dict(action="prepare", nonce=secrets.token_urlsafe(32), account=first))
+    await manage("remove")
+    remaining = plan.summary()
+    assert remaining["active"] is None and not remaining["models"]
+    [other] = remaining["accounts"]
+    async with plan.locked() as vault:
+        assert pending["ticket"] not in vault.data["pending"] and first not in vault.accounts
+    await manage("select", account=other["id"])
+    assert plan.summary()["models"]
+    await manage("remove")
+    assert plan.summary()["accounts"] == [] and len(issuer.revoked) == 2
+
+
 async def test_expired_rotating_credentials_and_interrupted_replacement(issuer, monkeypatch):
     await issuer.register(expires_in=30)
     files = plan.volume()
