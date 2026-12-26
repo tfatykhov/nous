@@ -133,7 +133,12 @@ class Directory:
         if job == "goal_review" and self.defaults[job] == "auto":
             return "auto"
         if job in INHERIT:
-            return self.selected(INHERIT[job], p)
+            target = self.selected(INHERIT[job], p)
+            own = self.defaults.get("chat")
+            if INHERIT[job] == "chat" and target.startswith("ChatGPT/") and p.available(own or "", self.claude):
+                # The owner chose the plan for their own chat only. These jobs need a grant or cannot use it at all.
+                return own
+            return target
         current = self.defaults.get(job)
         if job == "chat":
             return p.default or current

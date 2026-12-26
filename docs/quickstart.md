@@ -47,7 +47,7 @@ An upgrade, a used database or an installation with existing owner or provider c
 
 #### Use your ChatGPT plan
 
-Use this preview only on a machine you control yourself. Hosted services are outside its scope. Browser setup already separates the API and agent command users. On an externally configured installation, set `NOUS_COMMAND_USER=nous-shell` and recreate the API container before connecting. Retain this separation and keep the owner volume private.
+Use this preview only on a machine you control yourself. Hosted services are outside its scope. Browser setup already separates the API and agent command users. On an externally configured installation, set `NOUS_COMMAND_USER=nous-shell` and recreate the API container before connecting. Retain this separation and keep the owner volume private. Its key and its sign-in lie side by side, so leave it out of unencrypted backups.
 
 1. Open **Settings → Models → Continue with ChatGPT** on a PC with Python 3 and SSH access to the server. Verify the server’s SSH host key first. Your SSH account must be able to run Docker commands.
 2. Download the helper. In the download directory run the command shown on the page, replacing `user@server` with your SSH destination. The helper listens on a temporary loopback port, opens your browser, then hands the sign-in to the API container over SSH. Never paste the callback or a token into chat.

@@ -1,6 +1,6 @@
 """Sign in on this PC and hand the session directly to your Nous container over SSH.
 
-Run python3 nous-chatgpt.py user@server. Requires Python 3 and a verified SSH host.
+Run python3 nous-chatgpt.py user@server (on Windows py instead of python3). Requires Python 3 and a verified SSH host.
 This file is standalone. It does not read or write any credentials on the PC.
 """
 

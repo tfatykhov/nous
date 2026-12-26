@@ -233,6 +233,19 @@ async def test_structured_memory_and_backup_policy(app, monkeypatch):
     assert len(app.requests) == 1
 
 
+async def test_the_plan_for_chat_does_not_move_the_jobs_that_follow_chat(app):
+    d = app.directory
+    followers = ("mcp", "reflection", "dag_summary")
+    before = d.defaults["chat"]
+    d.claude = True
+    assert d.selected("chat") == PLAN and [d.selected(job) for job in followers] == [before] * 3
+    d.profile.choices["chat"] = Choice(model=FIRST)
+    assert [d.selected(job) for job in followers] == [FIRST] * 3
+    d.profile.choices["chat"] = Choice(model=PLAN)
+    d.claude = False  # Nothing else is left to answer.
+    assert [d.selected(job) for job in followers] == [PLAN] * 3
+
+
 async def test_keep_at_home_media_and_made_up_slug(app):
     d = app.directory
     d.profile.choices["chat"].local_only = True

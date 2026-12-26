@@ -7,6 +7,8 @@
     plan: Plan; changed: (value: Plan) => void; selected: string; choose: (model: string) => void;
   } = $props();
   const usage = 'https://chatgpt.com/settings/usage';
+  // On Windows python3 opens the Microsoft Store.
+  const python = navigator.userAgent.includes('Windows') ? 'py' : 'python3';
   const groups = [
     ['scheduled', 'Scheduled work and goals'], ['team', 'Team work'],
     ['checks', 'Background checks'], ['memory', 'Memory jobs'],
@@ -129,7 +131,7 @@
           <h3>{connecting ? 'Sign in again' : 'Connect from a PC'}</h3>
           <p>On a PC with Python 3 and verified SSH access to your server, <a href="/settings/models/chatgpt/helper.py" download="nous-chatgpt.py">download the sign-in helper</a>. If you are on a phone or tablet, open this page on that PC.</p>
           <p>In the download folder, run this command with your own SSH destination in place of user@server. Your browser will open. The helper sends the sign-in to Nous over SSH.</p>
-          <code>python3 nous-chatgpt.py user@server{connecting ? ' --account ' + connecting : ''}</code>
+          <code>{python} nous-chatgpt.py user@server{connecting ? ' --account ' + connecting : ''}</code>
           <Button class="min-h-11" onclick={() => change('reload')}>Check sign-in</Button>
         </div>
       {/if}
