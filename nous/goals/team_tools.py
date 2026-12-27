@@ -907,6 +907,13 @@ def review_reserve(settings: Any, goal: Goal) -> int:
     )
 
 
+GUIDED = "\n\n"  # between a correction and the guidance a rule adds to it
+
+
+def _queued(text: str, queued: list[str]) -> bool:
+    return any(item == text or item.startswith(text + GUIDED) for item in queued)
+
+
 def _day_room(goal: Goal, day_left: int, reserve: int) -> int:
     """A day smaller than a session is for building: a review short of the day goes on by itself on the next one."""
     return day_left - (reserve if goal.day_budget >= goal.session_budget else 0)
@@ -1069,15 +1076,16 @@ class TeamTools:
             if not run or run.status not in ("pending", "running"):
                 raise _Refused("The task has ended. Use continues to give the answer")
             previous = corrections(run)
-            if text in previous:
+            if _queued(text, previous):
                 return f"Already queued for task {number}."
             if len(previous) >= 4:
                 raise _Refused("This run already has four corrections")
             run_id, original = task.run_id, task.text_hash
+            known = (run.metadata_ or {}).get(team_task.GUIDANCE_KEY)
         try:
             asked = await self._stood(task)
             amended = replace(asked, brief="\n".join([asked.brief, *previous, text]), approved=False)
-            await self._gated(amended)
+            amended = await self._gated(amended)
             if amended.out:
                 digest = "correction:" + self._digest(goal, amended, [])
                 verdict = await self._checked(goal, amended, (), digest, 1)
@@ -1094,9 +1102,11 @@ class TeamTools:
                     or run.agent_id != self._agent_id or run.status not in ("pending", "running")):
                 raise _Refused("The task changed or ended. Check team_status")
             pending = corrections(run)
-            if text in pending:
+            if _queued(text, pending):
                 return f"Already queued for task {number}."
-            if not queue_correction(run, previous, text):
+            # Guidance of a rule that the run was not given at its start goes with the correction that brought it.
+            fresh = amended.guidance if amended.guidance != known else ""
+            if not queue_correction(run, previous, f"{text}{GUIDED}{fresh}" if fresh else text):
                 raise _Refused("The brief changed. Check the latest correction first")
             s.add(TeamMessage(
                 agent_id=self._agent_id, goal_id=goal.id, session_id=row.id, task_id=task.id,

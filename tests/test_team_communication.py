@@ -56,6 +56,22 @@ async def test_correction_arrives_on_next_call_once_and_is_bound_to_the_run(runn
         assert [m.body for m in messages] == [correction["text"]]
 
 
+async def test_correction_carries_the_guidance_of_a_rule(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    from nous.goals import team_tools
+    from nous.heart.subtasks import corrections
+
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w))[1]
+
+    async def steer(_heart, text):
+        return None, text + "\n\nUse only the public list."
+
+    monkeypatch.setattr(team_tools, "gate_subtask_task", steer)
+    for expected in ("Queued", "Already queued"):
+        assert (await tools(w).correct(1, "Compare both packages.")).startswith(expected)
+    assert corrections((await runs(w))[0]) == ["Compare both packages.\n\nUse only the public list."]
+
+
 async def test_online_correction_cannot_skip_the_brief_check(runner_env, tmp_path, monkeypatch):  # noqa: F811
     w = await world(runner_env, tmp_path)
     assert not (await assign(w, OUT))[1]
