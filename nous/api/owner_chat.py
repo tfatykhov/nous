@@ -574,7 +574,7 @@ class OwnerChat:
                 self._note_change()
 
         if turn.origin == "telegram":
-            return ChatDelivery(False, save)
+            return ChatDelivery(False, save, owner_turn=turn.id)
 
         def place(previous: str | None) -> str | None:
             run = turn.steps.computer(previous)
@@ -588,7 +588,7 @@ class OwnerChat:
             turn.pending_preview = await self.previews.picture(url)
             return turn.pending_preview is not None
 
-        return ChatDelivery(True, save, view, screens, picture)
+        return ChatDelivery(True, save, view, screens, picture, owner_turn=turn.id)
 
     def telegram_tools(self, turn: Turn, *, streaming: bool) -> dict[str, tuple[dict, Any]]:
         """Only an admitted chat turn supplies these tools. POST /chat has no event stream to follow."""
@@ -632,6 +632,10 @@ class OwnerChat:
             return (chat_media.lines(media) if telegram else "Shown."), False
 
         extra = {}
+        if self.enabled and not turn.suggested and getattr(self._settings, "subtask_hardening_enabled", False):
+            from nous.api.helper_messages import message_tool
+
+            extra["message_helper"] = message_tool(self._db, self._settings, self._runner, turn)
         if (self.enabled and getattr(self._settings, "goals_enabled", False) and not turn.suggested
                 and (self._surfaces if not telegram else self._owner_id and self._settings.telegram_bot_token)):
             from nous.goals import chat_drafts

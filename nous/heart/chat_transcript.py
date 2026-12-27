@@ -15,6 +15,32 @@ from sqlalchemy import func, or_, select, update
 
 from nous.storage.models import ChatMessage, Episode
 
+
+async def current_message(s, agent_id, offer):
+    """Lock the live reply and verify its owner message belongs to this same chat."""
+    session = offer["session"]
+    reply = await s.scalar(
+        select(ChatMessage).where(
+            ChatMessage.agent_id == agent_id,
+            ChatMessage.id == offer["turn"],
+            ChatMessage.session_id == session,
+            ChatMessage.origin == offer["origin"],
+            ChatMessage.role == "assistant",
+            ChatMessage.status == "running",
+        ).with_for_update()
+    )
+    owner = await s.get(ChatMessage, reply.reply_to) if reply and reply.reply_to else None
+    if (
+        not owner
+        or owner.role != "user"
+        or owner.session_id != session
+        or owner.agent_id != agent_id
+        or owner.origin != offer["origin"]
+    ):
+        return None
+    return owner
+
+
 # The index is (agent_id, id), so a session is looked for in the newest rows only, not in a year of them.
 SCAN_ROWS = 5000
 OPEN_SESSIONS_MAX = 10  # each costs a reflection and a summary when it ends; the sleep recovers any beyond

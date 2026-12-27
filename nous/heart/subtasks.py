@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -202,6 +203,38 @@ class SubtaskManager:
                 task[:80],
             )
             return subtask
+
+    async def resume_helper(self, s, run, brief, settings, intention):
+        """Caller holds the blocked row and checked the answer. Publish its one successor atomically."""
+        if (run.agent_id != self._agent_id or run.status != "completed" or run.final_outcome != "incomplete_blocked"
+                or run.dag_node_id or not run.started_at or not run.completed_at):
+            raise ValueError("This helper cannot be continued.")
+        meta = run.metadata_ or {}
+        source = meta.get("helper")
+        if not source or meta.get("answered_by"):
+            raise ValueError("This helper has already been answered.")
+        elapsed = max(1, math.ceil((run.completed_at - run.started_at).total_seconds()))
+        seconds = min(settings.subtask_max_timeout, run.timeout_seconds - elapsed)
+        calls = min(settings.subtask_tool_call_limit, source["calls"] - run.tool_calls_made)
+        rounds = min(settings.max_turns, source["rounds"] - max(1, meta.get("helper_rounds", run.attempts)))
+        attempts = min(settings.subtask_max_attempts, source["attempts"] - max(1, run.attempts))
+        if min(seconds, calls, rounds, attempts) < 1:
+            raise ValueError("This helper has used its limit. Start a new task if more work is needed.")
+        remaining = {
+            **source, "previous": str(run.id), "calls": calls, "rounds": rounds, "attempts": attempts,
+            "spent": source.get("spent", 0) + run.tokens_in + run.tokens_out,
+        }
+        # Only copy the worker's approved tool and persona stamp. Lineage and run-local flags are never copied.
+        worker = {"worker": meta["worker"]} if "worker" in meta else {}
+        follow = await self.create(
+            brief, parent_session_id=run.parent_session_id, parent_channel=run.parent_channel,
+            priority=next(k for k, v in _PRIORITY_MAP.items() if v == run.priority),
+            timeout=seconds, notify=run.notify, metadata={**worker, "helper": remaining},
+            model=run.model, frame_type=run.frame_type, output_format=run.output_format,
+            success_criteria=run.success_criteria, payload_schema=run.payload_schema, intention=intention, session=s,
+        )
+        run.metadata_ = {**meta, "answered_by": str(follow.id)}
+        return follow
 
     async def dequeue(self, worker_id: str) -> Subtask | None:
         """Atomically dequeue the highest-priority pending subtask."""

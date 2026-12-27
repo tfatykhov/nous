@@ -115,6 +115,7 @@ class ChatDelivery:
     # Keeps the pictures of a computer that Nous uses through a connected service. None: none are taken.
     screens: Screens | None = field(default=None, repr=False, compare=False)
     picture: Callable[[str], Awaitable[bool]] | None = field(default=None, repr=False, compare=False)
+    owner_turn: int | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass

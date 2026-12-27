@@ -17,7 +17,8 @@ from nous.cognitive.ledger_store import secret_matches
 from nous.goals import commands, server_work, team
 from nous.goals.assistance import Target
 from nous.goals.store import JOURNAL_MAX_CHARS, GoalRefused, GoalStore, format_short_id
-from nous.storage.models import ChatMessage, Goal
+from nous.heart.chat_transcript import current_message
+from nous.storage.models import Goal
 
 PREFIX = "goal-draft:"
 BUTTONS = {"start": "Start", "change": "Change", "later": "Not now"}
@@ -50,25 +51,8 @@ SCHEMA = {
 
 
 async def current_owner(s, agent_id, offer):
-    session = offer["session"]
-    reply = await s.scalar(
-        select(ChatMessage).where(
-            ChatMessage.agent_id == agent_id,
-            ChatMessage.id == offer["turn"],
-            ChatMessage.session_id == session,
-            ChatMessage.origin == offer["origin"],
-            ChatMessage.role == "assistant",
-            ChatMessage.status == "running",
-        ).with_for_update()
-    )
-    owner = await s.get(ChatMessage, reply.reply_to) if reply and reply.reply_to else None
-    if (
-        not owner
-        or owner.role != "user"
-        or owner.session_id != session
-        or owner.agent_id != agent_id
-        or owner.origin != offer["origin"]
-    ):
+    owner = await current_message(s, agent_id, offer)
+    if owner is None:
         raise GoalRefused("Use this only during the owner's own chat.")
     return owner
 
