@@ -422,3 +422,33 @@ async def test_two_different_open_cards_survive_the_first_approval(runner_env, t
         result = await w.cont.decide_proposal(card.id, approve=True, actor="owner", standing=True)
         assert result.state == "executed", result
     assert len((await w.store.get(w.goal.id)).targets) == len(await runs(w)) == 2
+
+
+@pytest.mark.parametrize("helper", [False, True])
+async def test_standing_browser_and_revocation(runner_env, tmp_path, helper):  # noqa: F811
+    from test_goal_teams_assign import OUT, assign, set_goal
+
+    from nous.storage.models import TeamTask
+
+    w = await allowed(runner_env, tmp_path)
+    w.env.settings._goal_resource_mode = "on"
+    await set_goal(w, mode="contained", standing_resources=True, mix_private_web=False)
+    name = "browser_task"
+    message, failed = await assign(w, OUT, tools=[name])
+    assert not failed, message
+    [run] = await runs(w)
+    ctx = ExecutionContext.for_subtask(run, "browser")
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.id == run.id).values(status="running"))
+        if helper:
+            need = GoalNeed(agent_id=w.agent, goal_id=w.goal.id, session_id=w.row.id, fingerprint="browser",
+                            category=1, spec={"tool": name}, state="started")
+            s.add(need)
+            await s.flush()
+            await s.execute(update(TeamTask).where(TeamTask.run_id == run.id).values(help_id=need.id))
+        await s.commit()
+    await helpdesk.check_service(w.db, w.env.settings, ctx, name, {})
+    await w.store.grant_tool(w.goal.id, name, None, actor="owner", proof="owner")
+    await w.store.revoke_tool(w.goal.id, name, actor="owner", proof="owner")
+    with pytest.raises(GoalRefused, match="browser"):
+        await helpdesk.check_service(w.db, w.env.settings, ctx, name, {})

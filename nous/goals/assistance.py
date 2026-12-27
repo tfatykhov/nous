@@ -638,7 +638,7 @@ def check_targets(approved, arguments, *, exact=False):
 
 
 async def check_service(db, settings, ctx, name, args):
-    from nous.goals.grants import connected_tokens, identity_token
+    from nous.goals.grants import connected_tokens, identity_token, standing_grants
     from nous.storage.models import Goal, GoalSession
 
     async with db.session() as s:
@@ -665,6 +665,9 @@ async def check_service(db, settings, ctx, name, args):
         explicit = await store._active_grant(s, goal.id, name)
         if requires_exact_approval(name, args) and (not explicit or explicit.granted_by == "goal_help"):
             raise GoalRefused("Propose the exact purchase or trade for owner approval.")
+        browser = name == "browser_task" and (
+            explicit is not None or any(g.tool == name for g in await standing_grants(s, settings, goal))
+        )
         if targets:
             applies = actions(name, args)
             named = await s.scalars(select(GoalNeed.spec).where(
@@ -679,7 +682,7 @@ async def check_service(db, settings, ctx, name, args):
                 identity = mcp_tool_identity(name)
                 if not identity or not allowed or allowed.get(name) != identity_token(identity):
                     raise GoalRefused("This service is no longer approved.")
-            if task and name == "browser_task" and not explicit:
+            if task and name == "browser_task" and not browser:
                 raise GoalRefused("This browser is not approved for the goal.")
             check_targets(targets, args)
             return
@@ -704,7 +707,7 @@ async def check_service(db, settings, ctx, name, args):
             tokens = await connected_tokens(s, settings.agent_id, goal.id, [name], settings, task=task)
             if not identity or not tokens or tokens.get(name) != identity_token(identity):
                 raise GoalRefused("This service is no longer approved.")
-        if name == "browser_task" and not explicit and item.spec.get("once") != "browser":
+        if name == "browser_task" and not browser and item.spec.get("once") != "browser":
             raise GoalRefused("This browser is no longer approved.")
         raw = item.spec.get("target")
         check_targets([raw] if raw else targets, args, exact=bool(raw))
