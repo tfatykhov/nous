@@ -285,7 +285,7 @@ def test_the_active_card_shows_a_teams_own_budgets():
 ANSWER = "Team fixed. Retry"
 
 
-async def _asked(w, *, given: int, per_session: int = 2):
+async def _asked(w, *, given: int, per_session: int = 2, pause=False):
     """A team's session that gave out ``given`` tasks of ``per_session`` and asked the owner, with the goal driver bound
     to the runner as main.py binds it: the goal, the root, the session row and the question's id."""
     from goals_support import set_goal
@@ -297,6 +297,8 @@ async def _asked(w, *, given: int, per_session: int = 2):
         s.add_all([team_task(w, goal, row, None, n, not_started="found") for n in range(1, given + 1)])
         await s.commit()
     await first_result(w, root)
+    if pause:
+        await w.store.pause(goal.id, actor="owner")
     asked = await commit_ask(w.env, await claim(w.env, root.id), "The team is down. Retry once it is fixed?")
     w.cont.set_goals(w.driver)
     async with w.db.session() as s:
@@ -622,3 +624,77 @@ async def test_an_answer_takes_the_session_and_goal_before_the_root_so_a_task_st
     assert recorded.woke_arrival is False
     sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id, order=GoalSession.n)
     assert [(r.n, r.trigger) for r in sessions] == [(1, "timer"), (2, "run_now")]
+
+
+async def _question(w, goal):
+    from nous.goals.awaiting import waiting_items
+
+    async with w.db.session() as s:
+        current = await s.get(Goal, goal.id)
+        now = await s.scalar(select(func.now()))
+        items = await waiting_items(s, w.agent, current, settings=w.env.settings, now=now)
+        return items["questions"][0]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("given", [0, 2])
+async def test_answer_and_resume_uses_the_pause_shown_and_wakes_the_right_session(runner_env, given):  # noqa: F811
+    w = await team_world(runner_env)
+    goal, root, row, qid = await _asked(w, given=given, pause=True)
+    pause = uuid.UUID((await _question(w, goal))["resume_pause"])
+    from test_f099_phase2d_routes import _app, _call
+
+    app = _app(w.env, w.cont)
+    path = f"/intentions/questions/{qid}/answer"
+    bad = await _call(app, "POST", path, json={"text": ANSWER, "resume_pause": True})
+    assert bad.status_code == 400
+    result = await _call(app, "POST", path, json={"text": ANSWER, "actor": "dashboard", "resume_pause": str(pause)})
+    assert result.status_code == 200, result.text
+    assert result.json()["resumed"] and result.json()["woke"] == (given == 0)
+    assert (await _rows(w, Goal, Goal.id == goal.id))[0].state == "active"
+    sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id, order=GoalSession.n)
+    assert len(sessions) == (2 if given else 1)
+    assert sessions[-1].ended_at is None
+    if given:
+        first = (await _rows(w, Subtask, Subtask.id == sessions[-1].first_subtask_id))[0]
+        assert ANSWER in first.task
+    with pytest.raises(continuation.AnswerRefused):
+        await w.cont.answer_question(qid, text=ANSWER, actor="dashboard", resume_pause=pause)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("change", ["plain", "again", "stop", "other"])
+async def test_only_an_explicit_answer_to_the_current_pause_can_resume(runner_env, change):  # noqa: F811
+    w = await team_world(runner_env)
+    goal, root, row, qid = await _asked(w, given=0, pause=True)
+    pause = uuid.UUID((await _question(w, goal))["resume_pause"])
+    if change == "again":
+        await w.store.resume(goal.id, actor="owner")
+        await w.store.pause(goal.id, actor="owner")
+    elif change == "stop":
+        await w.store.stop(goal.id, actor="owner")
+    elif change == "other":
+        pause = uuid.uuid4()
+    else:
+        pause = None
+    if change in ("again", "stop"):
+        assert "resume_pause" not in await _question(w, goal)
+    recorded = await w.cont.answer_question(qid, text=ANSWER, actor="dashboard", resume_pause=pause)
+    assert not recorded.resumed
+    current = (await _rows(w, Goal, Goal.id == goal.id))[0]
+    assert current.state == "paused" and current.pause_reason == "owner"
+    assert (current.pending_request == "stop") == (change == "stop")
+
+
+@pytest.mark.postgres_only
+async def test_an_independent_result_wakes_the_lead_while_the_question_still_waits(runner_env):  # noqa: F811
+    w = await team_world(runner_env)
+    goal, root, row = await team_session(w)
+    await first_result(w, root)
+    turn = await claim(w.env, root.id)
+    other = await make_child(w.env, root)
+    await commit_ask(w.env, turn, "Which year should the chart cover?")
+    await record(w.env, other, body="The totals are ready.")
+    next_turn = await claim(w.env, root.id)
+    assert [i.id for i in next_turn.intentions] == [other.id]
+    assert (await _question(w, goal))["text"] == "Which year should the chart cover?"

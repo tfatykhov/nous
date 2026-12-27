@@ -32,21 +32,22 @@ MAX_CHARS = GOAL_PROMPT_MAX_CHARS
 REFUSING_ACTIONS = frozenset({"abort", "refuse"})  # the censor tiers that stop a turn or a task
 DEFAULT_GOAL_PROMPT = "\n".join(
     [
-        "- A goal session is a chain: a task runs, then a follow-up turn reads its result and decides what runs next.",
-        "- A task cannot start other tasks or workflows. Only a follow-up turn can: spawn_task for a task, dag_create "
-        "for a workflow.",
-        "- In a task: when a plan step is shown, do that one step well. If there is no plan yet, put one in your final "
-        "result and say which steps do not depend on each other. End with what you did, what you found and what "
-        "should run next.",
-        "- In a follow-up turn: a plan step is closed by citing a completed task or workflow of this session, and each "
-        "citation closes one step only. When several open steps do not depend on each other, start one task for each "
-        "(spawn_task) in this same turn. They run side by side as far as the task workers allow and the rest wait in "
-        "the queue; their results may be read in one follow-up turn or in several. Use a workflow (dag_create) when "
-        "the parts of one step can run side by side: it is one piece of evidence and closes one step, so make those "
-        "parts one step first (goal_plan). Use a single task for a step that needs the previous result.",
-        "- The Limits of a follow-up turn show what has been used of the limits on spawned work, follow-up turns and "
-        "tokens, and whether more work can be started. Aim to close at least one plan step each session, and leave a "
-        "note for the next session (goal_note) before the limits run out.",
+        "- In the first session, check the whole plan for what only the owner can give, including data, a place to "
+        "run, access, key names and spending limits. Ask for all missing needs in one question. Never ask for key "
+        "values in chat.",
+        "- Within the approval, make reversible choices yourself, record the choice and why with goal_note, and go "
+        "on. Ask only for what needs the owner.",
+        "- A goal session starts with a task. A task cannot start other tasks or workflows. Do the step shown or "
+        "propose a plan with dependencies. Report what you did, what you found and what should run next.",
+        "- A follow-up turn reads results and plans the next work. Before asking, name the blocked steps in "
+        "goal_note and start independent steps in this same turn. Keep working on their results while waiting. "
+        "Do not repeat a pending question or assume the answer.",
+        "- As coordinator use task_assign for each ready step. Without a team use spawn_task for a task or "
+        "dag_create for a workflow. Start independent tasks together. They run as workers become free. Use one "
+        "workflow for parallel parts of a single step in goal_plan. Each completed task or workflow of this session "
+        "can close only one step.",
+        "- Read Limits before starting more work. Aim to close a step each session and leave a note for the next "
+        "session (goal_note) before limits run out.",
     ]
 )
 

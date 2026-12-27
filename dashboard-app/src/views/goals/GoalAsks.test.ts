@@ -256,6 +256,25 @@ describe('answering', () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['Answer only', false, 'Answer recorded.'],
+    ['Answer and resume', true, 'Answer recorded. Goal resumed.'],
+    ['Answer and resume', false, 'Answer recorded. Check the current goal status before resuming.'],
+  ] as const)('%s with resumed %s', async (action, resumed, message) => {
+    const resume_pause = '00000000-0000-4000-8000-0000000000dd';
+    reply = () => [200, { ...RECORDED, resumed }];
+    render(GoalAsks, props(awaiting({ proposals: [], questions: [{ ...Q, resume_pause }] })));
+    expect(button('Answer and resume').disabled).toBe(true);
+    expect(button('Answer only').disabled).toBe(true);
+    await fireEvent.input(field(), { target: { value: 'The blue one.' } });
+    await fireEvent.click(button(action));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(posts()).toEqual([{ url: ANSWER, method: 'POST', body: {
+      text: 'The blue one.', actor: 'dashboard', ...(action === 'Answer only' ? {} : { resume_pause }),
+    } }]);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
   const EXPIRED = 'That proposal expired before it was decided, so it did not run.';
   it.each([
     ['409 expired', 409, { error: EXPIRED, state: 'expired', refusal: 'expired' }, EXPIRED, true],

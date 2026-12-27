@@ -138,11 +138,13 @@ def build_intention_routes(*, database: Any, settings: Any, continuation_runner:
             }
         )
 
-    async def _record(question_id: UUID, text: str, actor: str) -> JSONResponse:
+    async def _record(question_id: UUID, text: str, actor: str, resume_pause: UUID | None = None) -> JSONResponse:
         if not continuation_runner:
             return _error(503, NOT_RUNNING)
         try:
-            recorded = await continuation_runner.answer_question(question_id, text=text, actor=actor)
+            recorded = await continuation_runner.answer_question(
+                question_id, text=text, actor=actor, resume_pause=resume_pause
+            )
         except continuation.QuestionNotFound:
             return _error(404, "no such question")
         except continuation.AnswerRefused as refused:
@@ -157,6 +159,7 @@ def build_intention_routes(*, database: Any, settings: Any, continuation_runner:
                 "question_id": str(recorded.question_id),
                 "arrival_id": str(recorded.arrival_id),
                 "woke": recorded.woke_arrival,
+                **({"resumed": recorded.resumed} if resume_pause is not None else {}),
             }
         )
 
@@ -181,7 +184,13 @@ def build_intention_routes(*, database: Any, settings: Any, continuation_runner:
             return _error(400, "that id matches more than one question: use more characters")
         if question_id is None:
             return _error(404, "no such question")
-        return await _record(question_id, text, _actor(body))
+        resume_pause = None
+        if "resume_pause" in body:
+            try:
+                resume_pause = UUID(str(body["resume_pause"]))
+            except ValueError:
+                return _error(400, "resume_pause must be a pause id")
+        return await _record(question_id, text, _actor(body), resume_pause)
 
     async def answer_by_message(request: Request) -> JSONResponse:
         """POST /intentions/questions/answer: a Telegram reply, resolved by the message it replies to."""

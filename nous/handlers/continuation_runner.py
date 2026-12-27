@@ -2442,14 +2442,18 @@ class ContinuationRunner:
             self.wake()
         return outcome
 
-    async def answer_question(self, question_id: UUID, *, text: str, actor: str) -> continuation.AnswerRecorded:
+    async def answer_question(
+        self, question_id: UUID, *, text: str, actor: str, resume_pause: UUID | None = None
+    ) -> continuation.AnswerRecorded:
         """The owner's answer to a question, recorded as the next result of every intention of the asking arrival.
         Raises ``continuation.QuestionNotFound`` or ``continuation.AnswerRefused`` (answered, expired or ended:
-        nothing written). A goal session's question whose session has no room left is the goal driver's to record
-        (``GoalDriver.answer_to_spent_session``): the old chain is ended without being woken, and a fresh session takes
+        nothing written). A request to resume or a session with no room left is the goal driver's to record
+        (``GoalDriver.answer_to_session``): the old chain is ended without being woken, and a fresh session takes
         the answer, now or at the goal's next start."""
         if self._goals is not None:
-            taken = await self._goals.answer_to_spent_session(question_id, text=text, actor=actor)
+            taken = await self._goals.answer_to_session(
+                question_id, text=text, actor=actor, resume_pause=resume_pause
+            )
             if taken is not None:
                 return taken
         async with self._db.session() as session:

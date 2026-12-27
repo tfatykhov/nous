@@ -23,8 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation
-from nous.goals.store import LIVE_STATES
-from nous.storage.models import Goal, GoalSession, Intention
+from nous.goals.store import LIVE_STATES, PAUSED_TEXT, RESUMED_TEXT
+from nous.storage.models import Goal, GoalJournal, GoalSession, Intention, IntentionArrival, ResultInbox
 
 
 async def waiting_ids(
@@ -73,6 +73,52 @@ async def waiting_counts(
     return {goal_id: sum(map(len, found.get(goal_id, ([], [])))) for goal_id in goal_ids}
 
 
+async def resume_offers(session: AsyncSession, goal: Goal, question_ids: list[UUID], now: datetime) -> dict[UUID, UUID]:
+    """Bind a question to the owner's current Pause. Check again under the goal lock when answering.
+    Stop now and cancellation also set pause_reason to owner, but never offer to resume them here."""
+    if (
+        not question_ids
+        or goal.state != "paused"
+        or goal.pause_reason != "owner"
+        or goal.pending_request
+        or (goal.deadline_at is not None and goal.deadline_at <= now)
+    ):
+        return {}
+    pause = await session.scalar(
+        select(GoalJournal)
+        .where(
+            GoalJournal.agent_id == goal.agent_id,
+            GoalJournal.goal_id == goal.id,
+            GoalJournal.kind == "state",
+            GoalJournal.actor == "owner",
+            GoalJournal.text.startswith(PAUSED_TEXT)
+            | GoalJournal.text.startswith("Stop asked.")
+            | GoalJournal.text.startswith(RESUMED_TEXT),
+        )
+        .order_by(GoalJournal.seq.desc())
+        .limit(1)
+    )
+    if pause is None or pause.text != PAUSED_TEXT:
+        return {}
+    eligible = await session.scalars(
+        select(ResultInbox.source_id)
+        .join(IntentionArrival, IntentionArrival.id == ResultInbox.arrival_id)
+        .join(GoalSession, GoalSession.root_id == IntentionArrival.root_id)
+        .where(
+            GoalSession.goal_id == goal.id,
+            GoalSession.agent_id == goal.agent_id,
+            GoalSession.ended_at.is_(None),
+            IntentionArrival.agent_id == goal.agent_id,
+            ResultInbox.agent_id == goal.agent_id,
+            ResultInbox.source_kind == continuation.SOURCE_INTENTION_REPORT,
+            ResultInbox.msg_type == continuation.MSG_QUESTION,
+            ResultInbox.source_id.in_(question_ids),
+            ResultInbox.created_at > pause.created_at,
+        )
+    )
+    return {qid: pause.id for qid in eligible}
+
+
 async def waiting_items(
     session: AsyncSession, agent_id: str, goal: Goal, *, settings: Any, now: datetime
 ) -> dict[str, list[dict[str, Any]]]:
@@ -84,6 +130,10 @@ async def waiting_items(
     found = await waiting_ids(session, agent_id, [goal.id], settings=settings, now=now)
     proposal_ids, question_ids = found.get(goal.id, ([], []))
     items = await continuation.awaiting_items(session, agent_id, proposal_ids, question_ids, settings=settings)
+    offers = await resume_offers(session, goal, [UUID(q) for q in question_ids], now)
+    for question in items["questions"]:
+        if pause := offers.get(UUID(question["id"])):
+            question["resume_pause"] = str(pause)
     for proposal in items["proposals"]:
         proposal["label"] = tool_label(proposal["tool"])
     return items
