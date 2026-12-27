@@ -43,6 +43,7 @@ NAMES = [
     if name
     not in (
         "task_assign",
+        "ask_nous",
         "team_status",
         "ready_for_review",
         "task_drop",

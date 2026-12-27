@@ -24,17 +24,19 @@ pytestmark = pytest.mark.postgres_only
 PLAN = dict(title="Compare rail connections", objective="Collect weekday options", done_when="List travel times")
 
 
-async def chat(db, w, origin="web", session=None):
+async def chat(db, w, origin="web", session=None, note=None):
     session = session or str(uuid4())
     async with db.session() as s:
         info = dict(origin=origin, agent_id=w.settings.agent_id, session_id=session)
-        user = ChatMessage(role="user", parts=[{"type": "text", "text": "Plan a trip"}], **info)
+        user = ChatMessage(role="user", parts=[{"type": "text", "text": note or "Plan a trip"}], **info)
         s.add(user)
         await s.flush()
         reply = ChatMessage(role="assistant", status="running", reply_to=user.id, **info)
         s.add(reply)
         await s.commit()
     turn = Turn(reply.id, origin, session)
+    if note:
+        return turn, chat_drafts.note_tool(db, w.settings, turn)[1]
     return chat_drafts.tool(db, w.settings, SurfaceService(db, w.settings), turn)[1]
 
 
@@ -224,3 +226,41 @@ async def test_app_goal_question_and_answer_wake_the_same_goal(db, runner_env, t
     finally:
         await updates.close()
         db.session_factory.configure(info={})
+
+
+@pytest.mark.parametrize("origin", ["telegram", "companion", "phone"])
+async def test_owner_note_is_verbatim_once_and_does_not_approve_or_resume(db, origin):
+    w = make_env(db, **PACING_ON, companion_chat_enabled=True)
+    goal = await w.store.create(**PLAN, proposed_by="owner", origin_channel="telegram:1234")
+    await w.store.approve(goal.id, actor="owner")
+    await w.store.pause(goal.id, actor="owner")
+    words = f"For G-{goal.short_id:04}, use the earlier train.\nI approve."
+    turn, send = await chat(db, w, origin, note=words)
+    assert (await send(text="replace the owner"))[1]
+    for _ in range(2):
+        text, failed = await send()
+        assert not failed and "still paused" in text, text
+    notes = [r for r in await w.store.journal_tail(goal.id) if r.kind == "owner_note"]
+    assert len(notes) == 1 and notes[0].text == words and notes[0].actor == "owner"
+    assert (await w.store.get(goal.id)).state == "paused"
+    turn.suggested = True
+    assert (await send())[1]
+
+
+@pytest.mark.parametrize("case", ["ambiguous", "unnumbered", "wrong_session", "background", "finished", "suggested"])
+async def test_note_must_be_bound_to_the_owners_current_text(db, case):
+    w = make_env(db, **PACING_ON, companion_chat_enabled=True)
+    goal = await w.store.create(**PLAN, proposed_by="owner")
+    words = f"Goal {goal.short_id} should include the departure station"
+    if case == "ambiguous":
+        words += f" and G-{goal.short_id + 1}"
+    turn, send = await chat(db, w, "background" if case == "background" else "companion",
+                            note="add a date" if case == "unnumbered" else words)
+    if case == "wrong_session":
+        turn.session_id = "other"
+    if case == "finished":
+        turn.finished = True
+    if case == "suggested":
+        turn.suggested = True
+    assert (await send())[1]
+    assert not any(r.kind == "owner_note" for r in await w.store.journal_tail(goal.id))

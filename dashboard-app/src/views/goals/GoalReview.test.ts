@@ -127,6 +127,15 @@ describe('GoalReview', () => {
     expect(screen.queryByRole('button', { name: 'Restart fixing' })).toBeNull();
   });
 
+  it('confirms the exact total before resuming a review', async () => {
+    show({ ...HELD, held_reason: 'no_capacity', required_total: 2190000 });
+    await fireEvent.click(screen.getByRole('button', { name: 'Raise total and continue' }));
+    expect(calls).toEqual([]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, raise the total' }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(calls[0].body).toEqual({ n: 1, version: 3, required_total: 2190000 });
+  });
+
   it('asks first, then sends the cycle and version shown, and reads the goal again', async () => {
     show();
     await fireEvent.click(screen.getByRole('button', { name: 'Restart fixing' }));

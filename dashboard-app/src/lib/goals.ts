@@ -204,6 +204,7 @@ export interface ReviewCycle {
   held_reason: HeldReason | null;
   /** The harness's words for a hold of its own (why the reviewer could not run); the server always sends it. */
   held_why?: string | null;
+  required_total?: number | null;
   findings: string[];
   findings_total: number;
   notes?: string[];
@@ -214,8 +215,8 @@ export interface ReviewCycle {
 }
 export interface GoalReview { enabled: boolean; model: string; cycle: ReviewCycle | null }
 
-export const restartFixing = (ref: string, cycle: Pick<ReviewCycle, 'n' | 'version'>) =>
-  timed((signal) => apiRequest<{ n: number }>(`${goalPath(ref)}/review/restart`, 'POST', { n: cycle.n, version: cycle.version }, signal));
+export const restartFixing = (ref: string, cycle: Pick<ReviewCycle, 'n' | 'version' | 'required_total'>) =>
+  timed((signal) => apiRequest<{ n: number }>(`${goalPath(ref)}/review/restart`, 'POST', { n: cycle.n, version: cycle.version, required_total: cycle.required_total }, signal));
 
 export const REVIEW_TITLE = "Review of the team's work";
 /** The policy in force, one of the two: review on, or off. */

@@ -1373,6 +1373,9 @@ class GoalDriver:
             .values(root_id=root_id)
             .execution_options(synchronize_session=False)
         )
+        if result.rowcount == 1:
+            session = await s.get(GoalSession, session_id)
+            await review_runs.resume_deferred(s, self._settings, session)
         return result.rowcount == 1
 
     async def _failed_start(
@@ -2531,6 +2534,13 @@ class GoalDriver:
         else:
             interval = timedelta(seconds=goal.min_interval_seconds * (1 if outcome == "step_closed" else 2))
             wake = now + interval
+            if row.team and review_flow.enabled(self._settings):
+                cycle = await review_flow.current_cycle(s, self._agent_id, goal.id)
+                latest = await review_flow.latest_review(s, cycle) if cycle else None
+                decision = latest.verdict or {} if latest else {}
+                if (decision.get("outcome") == "deferred" and decision.get("reason") == "daily budget"
+                        and decision["session"] == row.n):
+                    wake = max(wake, now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
             tz = self._pace_zone(goal)
             # A goal paced once a day: not before the time of the day after the session's day, unless its team's
             # work of the day still goes on (fixing, no PASS yet): then again today, at the interval, before midnight.

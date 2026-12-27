@@ -267,6 +267,7 @@ class GoalTools:
     ) -> None:
         self._db = database
         self._client = client
+        self.correct = None
         self._settings = settings
         self._store = store
         self._tool_grants = tool_grants
@@ -335,6 +336,20 @@ class GoalTools:
         if not isinstance(text, str) or not _plain(text).strip():
             raise _Refused("text is required: what this work did or found, or why the goal is done")
         body = _plain(text).strip()
+        page = kwargs.get("page")
+        source = kwargs.get("from_online_task")
+        if any(key in kwargs for key in ("page", "from_online_task", "correct_task")):
+            if not self._ref.team or kind != "progress":
+                raise _Refused("Only a team lead can send these progress notes.")
+            if "correct_task" in kwargs:
+                if self.correct is None or page is not None or source is not None:
+                    raise _Refused("Send the correction separately to one running task.")
+                return await self.correct(kwargs["correct_task"], body)
+            from nous.goals.team_tools import secret_found
+            from nous.goals.team_work import PAGE_SECTIONS, shares
+
+            if page not in PAGE_SECTIONS or len(body) > 240 or secret_found(body):
+                raise _Refused("Choose a page section and send up to 240 characters without keys or passwords.")
         clipped = len(body) > JOURNAL_MAX_CHARS
         async with self._db.session() as s:
             row, goal = await self._locked(s)
@@ -397,6 +412,27 @@ class GoalTools:
                     # The day the PASS was checked for, checked again with a fresh clock before the commit.
                     day = review_flow.applicable_day(self._settings, goal, row, row.started_at)
                     self._store.publish_needs(s, off=False, day=day)
+            if page:
+                if ended or not row.team or state != "active" or goal.pending_request:
+                    raise _Refused("Update the page in an active team session.")
+                audience, origin = "private", ""
+                if source is not None:
+                    if (type(source) is not int or not 0 < source <= 10000
+                            or self._settings.team_online_shared_mode != "on"):
+                        raise _Refused("Online sharing requires a source task and the owner's sharing setting.")
+                    found = (await s.execute(
+                        select(TeamTask, Subtask.result).join(Subtask, Subtask.id == TeamTask.run_id)
+                        .where(TeamTask.agent_id == self._agent_id, TeamTask.goal_id == goal.id,
+                               TeamTask.session_id == row.id, TeamTask.n == source,
+                               TeamTask.purpose != "review", Subtask.agent_id == self._agent_id,
+                               Subtask.status == "completed", Subtask.final_outcome == "completed")
+                    )).first()
+                    if (not found or not shares(found[0].side, found[0].tools) or found[0].server_run
+                            or secret_found(found[1] or "") or body not in (found[1] or "")):
+                        raise _Refused("Quote the summary of a finished, shareable online task in this session.")
+                    audience, origin = "online", f" from task {source}"
+                reviewed = [f"page:{audience}:{page}"]
+                body = f"[{audience} {page}{origin}] {body}"
             claim = self._store.add_journal_row(s, goal.id, kind, body, actor="chain", session_n=n, evidence=reviewed)
             if unreviewed:
                 self._store.add_journal_row(
@@ -1222,11 +1258,13 @@ def make_goal_tools(
     *,
     tool_grants: GoalToolGrants | None = None,
     client: Any = None,
+    correct=None,
 ) -> dict[str, tuple[dict[str, Any], Executor]]:
     """The turn's goal tools in the ``extra_tools`` shape: ``{name: (schema, executor)}``. The F108 ``reason`` the
     runner adds to the offered schema is removed before the call; an executor ignores any argument it does not
     know."""
     tools = GoalTools(database, settings, store, ref, tool_grants=tool_grants, client=client)
+    tools.correct = correct
     plan_schema = GOAL_PLAN_SCHEMA
     if ref.may_request_team and not ref.team:
         plan_schema = deepcopy(GOAL_PLAN_SCHEMA)
@@ -1242,7 +1280,18 @@ def make_goal_tools(
     note_schema = GOAL_NOTE_SCHEMA
     if ref.team:
         check = f"{TEAM_DONE_CHECK} {TEAM_REVIEW_ORDER}" if review_flow.enabled(settings) else TEAM_DONE_CHECK
-        note_schema = {**GOAL_NOTE_SCHEMA, "description": f"{GOAL_NOTE_SCHEMA['description']} {check}"}
+        from nous.goals.team_work import PAGE_SECTIONS
+
+        note_schema = deepcopy(GOAL_NOTE_SCHEMA)
+        note_schema["description"] += f" {check}"
+        note_schema["input_schema"]["properties"].update({
+            "page": {"type": "string", "enum": list(PAGE_SECTIONS),
+                     "description": "Progress only. Replace this goal page section (240 chars). Private by default."},
+            "from_online_task": {"type": "integer", "description": "Share a verbatim part of this online task's "
+                                 "summary on the online page, only when sharing is on."},
+            "correct_task": {"type": "integer", "description": "Progress only. Send a correction to this running "
+                             "task on its next call (500 chars), instead of a journal entry."},
+        })
         plan_schema = deepcopy(GOAL_PLAN_SCHEMA)
         plan_schema["input_schema"]["properties"]["steps"]["items"]["properties"]["waits_for"] = {
             "type": "array",

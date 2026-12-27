@@ -239,7 +239,7 @@ CLOSING_REPORT_NOTE = (
 )
 CAP_WARNING_NOTE = (
     "80% of this task's tokens are used. Write your state to a file (STATUS.md) and keep it "
-    "with box_keep if you work in the sandbox, then finish, or say in your report what is left."
+    "with box_keep if you work in the sandbox. Record work done, files and what is open. Report partial if needed."
 )
 # What a team's run is told, once, when it ends its turn with words and no report (_tool_loop): only the tool delivers.
 TEXT_END_NOTE = (
@@ -3420,7 +3420,9 @@ class AgentRunner:
         # is cached_messages, a copy: a replaced entry is a new dict, so the caller's messages stay as they were.
         if tail_notes:
             for index, note in tail_notes:
-                if "thinking" in payload and note not in (CAP_WARNING_NOTE, CLOSING_REPORT_NOTE):
+                if "thinking" in payload and not note.startswith(
+                    (CAP_WARNING_NOTE, CLOSING_REPORT_NOTE, "Correction from the team lead:")
+                ):
                     continue
                 if 0 <= index < len(cached_messages) and cached_messages[index].get("role") == "user":
                     if cached_messages[index].get("content"):  # an empty content was not marked: nothing to follow
@@ -5855,6 +5857,20 @@ class AgentRunner:
                     raise team_task.ReviewRunEnded(f"the model refused the request as too long: {e}") from e
                 raise
 
+        def keep_member_text(text: str, reason: str) -> None:
+            # A prose answer after the report prompts (or a cut answer). Never promote a
+            # refusal, broken structured result, review or cap exit to completed work.
+            if (team_report and not ctx.review and reason in ("end_turn", "max_tokens")
+                    and text.strip() and not text.lstrip().startswith(("{", "["))
+                    and total_usage["input_tokens"] + total_usage["output_tokens"] < token_cap):
+                evidence.plain_answer = text.replace("\x00", "")
+
+        def add_corrections() -> None:
+            if evidence.corrections and not ctx.review:
+                text = "\n".join(evidence.corrections)
+                sent_notes.append((len(messages) - 1, "Correction from the team lead:\n" + text))
+                evidence.corrections.clear()
+
         async def closing_report() -> str:
             """The closing call of a team's run: the same tools, the words to send the report now, and of its calls
             only the first accepted final report is executed. The text the turn ends with. Not made once the row was
@@ -5862,6 +5878,7 @@ class AgentRunner:
             if stop_check is not None and await stop_check():
                 logger.info("A team's run was stopped before its closing call (session=%s)", session_id)
                 return "Stopped."
+            add_corrections()
             kwargs: dict[str, Any] = {
                 "system_prompt": system_prompt,
                 "messages": messages,
@@ -5949,9 +5966,11 @@ class AgentRunner:
             if stop_check is not None and await stop_check():
                 logger.info("A team's run was stopped before its next model call (session=%s)", session_id)
                 return "Stopped.", all_tool_results, total_usage, all_thinking_blocks
+            add_corrections()
             spent = total_usage["input_tokens"] + total_usage["output_tokens"]
             if token_cap is not None and not ctx.review and not cap_warned and spent * 5 >= token_cap * 4:
-                sent_notes.append((len(messages) - 1, CAP_WARNING_NOTE))
+                remaining = max(0, token_cap - spent)
+                sent_notes.append((len(messages) - 1, f"{CAP_WARNING_NOTE} {remaining:,} tokens left."))
                 cap_warned = True
             if token_cap is not None and spent >= token_cap:
                 logger.info("A team's run reached its token cap (session=%s)", session_id)
@@ -6122,6 +6141,7 @@ class AgentRunner:
                 except ValueError:
                     report = None
                 if not isinstance(report, dict) or api_response.stop_reason != "end_turn":  # a refusal is no report
+                    keep_member_text(ended_with, api_response.stop_reason)
                     return ended_with, all_tool_results, total_usage, all_thinking_blocks
                 call = {"type": "tool_use", "id": f"toolu_json_{uuid4().hex[:12]}", "name": FINAL_REPORT}
                 kept = [b for b in api_response.content if b.get("type") not in ("text", "tool_use")]
@@ -6151,6 +6171,7 @@ class AgentRunner:
                     messages.append({"role": "user", "content": TEXT_END_NOTE})
                     turns += 1
                     continue
+                keep_member_text(said, api_response.stop_reason)
                 response_text = said
                 logger.debug(
                     "tool-loop terminal: stop=%s blocks=%s text_len=%d thinking=%d turns=%d toolcalls=%d",

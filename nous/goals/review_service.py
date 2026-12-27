@@ -93,6 +93,19 @@ def phase_of(cycle: GoalReviewCycle, latest: GoalReview | None) -> str:
     return "building"  # fixes, or a candidate that went stale
 
 
+def _top_up(goal, cycle, latest):
+    if (not goal or not goal.team or goal.state not in ("active", "paused") or goal.pending_request
+            or cycle.state != "held" or cycle.hold_reason != "no_capacity" or not latest
+            or latest.state != "failed" or latest.rev != cycle.rev):
+        return None
+    verdict = latest.verdict or {}
+    total = verdict.get("required_total")
+    if (goal.total_budget == verdict.get("original_total") and type(total) is int
+            and goal.total_budget < total <= 1_000_000_000):
+        return total
+    return None
+
+
 class GoalReviewService:
     """``view`` and ``restart_fixing`` over the review cycles. The settings are read at each call."""
 
@@ -135,6 +148,7 @@ class GoalReviewService:
                 round=int(failed),
                 sched_date=cycle.sched_date.isoformat() if cycle.sched_date is not None else None,
                 held_reason=held,  # type: ignore[typeddict-item]
+                required_total=_top_up(goal, cycle, latest) if enabled else None,
                 held_why=lead_text(why, 2000) if isinstance(why, str) and why else None,
                 findings=[*carried, *_finding_texts(shown)],
                 notes=_finding_texts(latest if phase == "passed" else shown, notes=True),
@@ -143,7 +157,8 @@ class GoalReviewService:
             ),
         )
 
-    async def restart_fixing(self, agent_id: str, goal_id: str, *, n: int, version: int, actor: str) -> RestartResult:
+    async def restart_fixing(self, agent_id: str, goal_id: str, *, n: int, version: int, actor: str,
+                             required_total: int | None = None) -> RestartResult:
         """Under the session's, the goal's and the cycle's locks: compare ``n`` and ``version``, check that the
         cycle may restart (``restart_refusal``), carry its findings and its build tasks into cycle n+1 (the work stays
         the work: its outputs, and its tasks that did not finish), tell the lead the findings in the journal and
@@ -164,6 +179,27 @@ class GoalReviewService:
             cycle = await review_flow.current_cycle(s, agent_id, gid)
             if goal is None or cycle is None or (cycle.n, cycle.version) != (n, version):
                 raise ReviewActionRefused("stale", "the review changed since it was shown: look again")
+            if required_total is not None:
+                latest = await review_flow.latest_review(s, cycle)
+                if (actor != "owner" or not review_flow.enabled(self._settings) or type(required_total) is not int
+                        or required_total != _top_up(goal, cycle, latest)):
+                    raise ReviewActionRefused("stale", "The review or budget changed. Check the goal again.")
+                now = await s.scalar(select(func.clock_timestamp()))
+                old = goal.total_budget
+                goal.total_budget, goal.updated_at = required_total, now
+                if goal.state == "paused" and goal.pause_reason == "waiting_for_owner":
+                    goal.state, goal.pause_reason = "active", None
+                if goal.state == "active":
+                    goal.next_wake_at = now
+                cycle.state, cycle.hold_reason, cycle.notice_key = "open", None, None
+                cycle.version += 1
+                cycle.updated_at = now
+                latest.state, latest.updated_at = "invalid", now
+                latest.verdict = {"outcome": "deferred", "session": latest.verdict["session"], "reason": "total"}
+                self._store.add_journal_row(s, gid, "state", f"Owner raised total from {old:,} to "
+                                            f"{required_total:,} tokens to resume review {n}.", actor=actor)
+                await s.commit()
+                return RestartResult(n=n)
             if (why := restart_refusal(goal, cycle, await restart_used(s, cycle))) is not None:
                 raise ReviewActionRefused("ineligible", why)
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()

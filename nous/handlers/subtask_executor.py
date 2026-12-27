@@ -33,7 +33,7 @@ import referencing
 import referencing.exceptions
 
 from nous import judge as outside_judge  # F118: the running judge's accessor only (nous/judge/__init__.py)
-from nous import team_task, worker_options
+from nous import team_handoff, team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.subtask_tools import (
     SubtaskReportCollector,
@@ -232,6 +232,10 @@ async def execute_hardened(
             ),
         ),
     }
+    member = run_context.team_task is not None and not run_context.review and not typed_fix
+    if member:
+        team_handoff.schema(extra_tools["submit_final_report"][0])
+    member_details = {}
     output_format = subtask.output_format or (_FIX_OUTPUT_FORMAT if typed_fix else None)
     success_criteria = subtask.success_criteria
     # F062: pass caller-supplied payload_schema only when the flag is on.
@@ -419,6 +423,13 @@ async def execute_hardened(
             state.tool_calls_made = total_calls
 
             last_payload = collector.get()
+            prose = False
+            if member:
+                last_payload, member_details = team_handoff.collect(last_payload)
+                evidence = team_run.get("cap_evidence")
+                if last_payload is None and evidence and evidence.plain_answer and not _payload_property_enabled:
+                    prose = True
+                    last_payload = {"summary": evidence.plain_answer}
             state.last_payload = last_payload
             # F062: payload field is only accepted when BOTH the global
             # flag is on AND the row was spawned with a payload_schema.
@@ -431,7 +442,7 @@ async def execute_hardened(
             )
             last_result = validate_report(
                 last_payload,
-                min_summary_chars=min_summary,
+                min_summary_chars=1 if prose else min_summary,
                 payload_accepted=_f062_payload_accepted or typed_fix,
                 review_accepted=typed_review,
             )
@@ -543,12 +554,23 @@ async def execute_hardened(
             if outputs is not None:
                 await team_task.finish_box(outputs, subtask.id)
             evidence = team_run.get("cap_evidence")
+            if (evidence and evidence.stopped_at is not None and last_result.outcome == "incomplete_blocked"
+                    and member_details.get("status") != "question" and last_result.report):
+                member_details["status"] = "partial"
+                partial_cap = True
+                last_result = ValidationResult.incomplete(team_task.PARTIAL_CAP, last_result.report)
             if (evidence and evidence.stopped_at is not None and not last_result.ok
                     and last_result.outcome != "incomplete_blocked"):
                 task = context.team_task
                 files = await asyncio.to_thread(team_task.task_files, settings.workspace_dir, task.root_id, task.n)
                 last_payload = evidence.report(total_in + total_out, files)
-                last_result = ValidationResult.failed("incomplete_no_terminal", team_task.PARTIAL_CAP)
+                last_result = ValidationResult.incomplete(
+                    team_task.PARTIAL_CAP,
+                    SubtaskReport(
+                        summary=last_payload["summary"], incomplete=True, blocked_reason=team_task.PARTIAL_CAP
+                    ),
+                )
+                member_details = {**last_payload, "status": "partial"}
                 partial_cap = True
                 state.last_payload = last_payload
         except asyncio.CancelledError:
@@ -589,6 +611,7 @@ async def execute_hardened(
                     finish_patch=finish_patch,
                     synthetic=synthetic,
                     partial_cap=partial_cap,
+                    member_details=member_details,
                 ))
             except asyncio.CancelledError:
                 # F061 PR-3 silent-failure review P1.1: CancelledError
@@ -729,13 +752,24 @@ def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]
     if task is None:
         return {}
 
+    evidence = team_task.CapEvidence()
+    seen = 0
+
     async def stopped() -> bool:
+        nonlocal seen
         try:
             row = await heart.subtasks.get(subtask.id)
         except Exception as exc:  # a row that cannot be read is not an end
             logger.warning("Subtask %s: its row was not read (%s)", subtask.id.hex[:8], type(exc).__name__)
             return False
-        return row is not None and row.status not in ("pending", "running")
+        if row is not None and row.status not in ("pending", "running"):
+            return True
+        from nous.heart.subtasks import corrections
+
+        notes = corrections(row)
+        evidence.corrections.extend(notes[seen:])
+        seen = len(notes)
+        return False
 
     async def extend(current: int, evidence: team_task.CapEvidence) -> int | None:
         try:
@@ -744,7 +778,7 @@ def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]
             logger.exception("Could not check the extension for task %s", task.task_id)
             return None
 
-    return {"token_cap": task.cap, "stop_check": stopped, "extend_cap": extend, "cap_evidence": team_task.CapEvidence()}
+    return {"token_cap": task.cap, "stop_check": stopped, "extend_cap": extend, "cap_evidence": evidence}
 
 
 def _report_check_mode(settings) -> str | None:
@@ -967,6 +1001,7 @@ async def _persist_outcome(
     finish_patch: dict | None = None,
     synthetic: bool = False,
     partial_cap: bool = False,
+    member_details: dict | None = None,
 ) -> None:
     """Map ValidationResult onto a heart.subtasks row update.
 
@@ -982,6 +1017,8 @@ async def _persist_outcome(
         report_jsonb=_normalized_report_payload(last_result, last_payload),
         payload_schema_valid=payload_schema_valid,
     )
+    if member_details and last_result.report is not None:
+        common["report_jsonb"].update(member_details)
     # The links the stored report repeats: the coordinator's turns and the team log mask them in their own copies.
     links = links_in([common["report_jsonb"], last_result.reason])
     patch: dict = {"resource_links": links} if links else {}
@@ -1000,8 +1037,9 @@ async def _persist_outcome(
         return
 
     if partial_cap and last_payload is not None:
-        common["result"] = last_payload["summary"]
-        common["metadata_patch"] = {**patch, "partial_cap": True, "synthesized": True}
+        patch["partial_cap"] = True
+        if last_payload.get("synthesized"):
+            patch["synthesized"] = True
 
     if last_result.outcome == "incomplete_blocked":
         # status='completed' (per spec mechanism 6) but final_outcome surfaces

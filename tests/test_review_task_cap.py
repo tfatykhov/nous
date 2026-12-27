@@ -23,14 +23,9 @@ def test_a_review_run_takes_the_smaller_of_the_goals_cap_and_the_owners_review_c
 
 
 def test_the_hold_names_the_budget_that_ran_out():
-    # mutant: one number with no budget named, which the lead read as a daily reset
     goal = _goal(500_000)
-    assert review_runs.no_capacity_why(436_834, 900_000, goal, 200_000) == (
-        "436,834 of this session's 2,000,000 tokens left, 200,000 needed"
+    assert review_runs.no_capacity_why(120_000, goal, 200_000) == (
+        "The next review run needs 200,000 tokens. Raise the total by 80,000 to 6,080,000 tokens to continue."
     )
-    assert review_runs.no_capacity_why(900_000, 120_000, goal, 200_000) == (
-        "120,000 of the goal's 6,000,000 tokens left, 200,000 needed"
-    )
-    assert review_runs.no_capacity_why(-5, 10, goal, 200_000).startswith("0 of this session's")
-    words = review_runs.HOLD_WORDS["no_capacity"]
-    assert "session" in words and "not a daily limit" in words
+    assert "200,005" in review_runs.no_capacity_why(-5, goal, 200_000)
+    assert "total token budget" in review_runs.HOLD_WORDS["no_capacity"]

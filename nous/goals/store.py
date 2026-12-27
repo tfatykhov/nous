@@ -1882,12 +1882,21 @@ class GoalStore:
         if not body:
             raise GoalRefused("a note needs some text")
         async with self._locked(ref) as (s, goal, now):
-            if goal.state not in LIVE_STATES:
-                raise GoalRefused(f"{describe(goal)}: a note can only be added to a draft, active or paused goal")
-            self.add_journal_row(s, goal.id, "owner_note", body, actor=actor)
-            if goal.state == "active" and await self._open_session(s, goal.id) is None:
-                await self._wake(s, goal.id, now)
-            return await self._commit_read(s, goal)
+            return await self._write_owner_note(s, goal, now, body, actor=actor)
+
+    async def _write_owner_note(self, s, goal, now, body, *, actor, source=None):
+        """The caller verified the owner and holds the goal lock. Replays never wake the goal twice."""
+        if goal.state not in LIVE_STATES:
+            raise GoalRefused(f"{describe(goal)}: a note can only be added to a draft, active or paused goal")
+        if source and await s.scalar(select(GoalJournal.id).where(
+            GoalJournal.agent_id == self.agent_id, GoalJournal.goal_id == goal.id,
+            GoalJournal.kind == "owner_note", GoalJournal.evidence.contains([source]),
+        )):
+            return goal
+        self.add_journal_row(s, goal.id, "owner_note", body, actor=actor, evidence=[source] if source else [])
+        if goal.state == "active" and await self._open_session(s, goal.id) is None:
+            await self._wake(s, goal.id, now)
+        return await self._commit_read(s, goal)
 
     # ---- the tools a goal may use without asking -----------------------------------------------------------
 

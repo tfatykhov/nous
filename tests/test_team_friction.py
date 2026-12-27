@@ -336,10 +336,11 @@ async def test_a_retry_of_a_task_without_a_member_keeps_its_member(runner_env, t
 
 
 @pg
-async def test_a_title_left_out_says_what_a_title_is(runner_env, tmp_path):  # noqa: F811
+async def test_a_title_left_out_is_inferred_from_the_brief(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
-    await refused(w, f"title is required, as text: one line of at most {team_tools.TITLE_MAX}", title=None)
-    assert "title" in team_tools.TASK_ASSIGN_SCHEMA["input_schema"]["required"]
+    assert not (await assign(w, title=None))[1]
+    assert (await rows(w))[0].title == PRIVATE["brief"]
+    assert "title" not in team_tools.TASK_ASSIGN_SCHEMA["input_schema"]["required"]
 
 
 @pg
@@ -371,11 +372,11 @@ async def test_a_brief_of_12000_characters_is_given_and_one_more_refused(runner_
 
 
 @pg
-async def test_a_brief_that_names_a_tool_the_member_lacks_starts_with_a_note(runner_env, tmp_path):  # noqa: F811
+async def test_a_local_tool_is_repaired_but_a_connected_tool_is_only_noted(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     text, error = await assign(w, OUT, brief=f"{OUT['brief']} Save the price with write_file.")
     assert not error and text.startswith("Task 1 was given"), text
-    assert text.endswith("Note: the brief names write_file, which this member was not given.")
+    assert "Added write_file" in text and "write_file" in (await rows(w))[0].tools
     text, error = await assign(w, OUT, on=tools(w, arrival_n=2), member="Bo", brief="Call mcp__mail__send then.")
     assert not error and "Note: the brief names mcp__mail__send, which this member was not given." in text, text
 

@@ -56,6 +56,7 @@ TOOL_LABELS: Mapping[str, str] = MappingProxyType(
         "show_chart": "Draw a chart",
         "submit_final_report": "Report the result",
         "task_assign": "Give a member a task",
+        "ask_nous": "Ask Nous for help",
         "team_status": "Read how the team's tasks stand",
         "web_fetch": "Read a web page",
         "web_search": "Search the web",

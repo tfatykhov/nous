@@ -16,7 +16,7 @@ from nous.a2ui.builders.approval import approval_gate
 from nous.cognitive.ledger_store import secret_matches
 from nous.goals import commands, server_work, team
 from nous.goals.assistance import Target
-from nous.goals.store import GoalRefused, GoalStore, format_short_id
+from nous.goals.store import JOURNAL_MAX_CHARS, GoalRefused, GoalStore, format_short_id
 from nous.storage.models import ChatMessage, Goal
 
 PREFIX = "goal-draft:"
@@ -49,11 +49,8 @@ SCHEMA = {
 }
 
 
-async def previous(s, agent_id, offer):
-    """Serialize competing suggestions. A later turn may revise a draft only after Change."""
+async def current_owner(s, agent_id, offer):
     session = offer["session"]
-    lock = func.hashtextextended(f"goal-chat:{agent_id}:{session}", 0)
-    await s.execute(select(func.pg_advisory_xact_lock(lock)))
     reply = await s.scalar(
         select(ChatMessage).where(
             ChatMessage.agent_id == agent_id,
@@ -62,7 +59,7 @@ async def previous(s, agent_id, offer):
             ChatMessage.origin == offer["origin"],
             ChatMessage.role == "assistant",
             ChatMessage.status == "running",
-        )
+        ).with_for_update()
     )
     owner = await s.get(ChatMessage, reply.reply_to) if reply and reply.reply_to else None
     if (
@@ -72,7 +69,64 @@ async def previous(s, agent_id, offer):
         or owner.agent_id != agent_id
         or owner.origin != offer["origin"]
     ):
-        raise GoalRefused("Prepare a goal only during the owner's own chat.")
+        raise GoalRefused("Use this only during the owner's own chat.")
+    return owner
+
+
+NOTE_SCHEMA = {
+    "name": "pass_goal_note",
+    "description": (
+        "When the owner gives instructions or information for one numbered goal in this message, pass their "
+        "exact message to that goal and confirm where it went. Never for a status question or an approval. "
+        "If unclear, ask the owner to restate the note with its goal number."
+    ),
+    "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+}
+_GOAL = re.compile(r"\b(?:g-?|goal\s+#?)([0-9]{1,12})\b", re.I)
+
+
+def note_tool(db, settings, turn):
+    async def pass_goal_note(**kwargs):
+        if kwargs or turn.origin not in ("companion", "phone", "telegram", "web"):
+            return "Only the owner's current chat message can be sent.", True
+        try:
+            store = GoalStore(db, settings.agent_id, settings)
+            async with db.session() as s:
+                owner = await current_owner(s, settings.agent_id, {
+                    "session": turn.session_id, "turn": turn.id, "origin": turn.origin,
+                })
+                words = [p["text"] for p in owner.parts if p.get("type") == "text"]
+                if len(words) != 1 or owner.status != "done":
+                    raise GoalRefused("Send a single text message with the note and goal number.")
+                text = words[0]
+                ids = {int(n) for n in _GOAL.findall(text)}
+                if len(ids) != 1 or 0 in ids:
+                    raise GoalRefused("Please repeat the note with one goal number, for example G-0007.")
+                if len(text) > JOURNAL_MAX_CHARS or secret_matches(text):
+                    raise GoalRefused("Send a shorter note without credentials.")
+                goal = await store._find(s, ids.pop(), lock=True)
+                if not goal:
+                    raise GoalRefused("Check the goal number and repeat the note.")
+                if turn.stopped or turn.finished or turn.cut or turn.suggested:
+                    raise GoalRefused("Send a fresh owner message.")
+                now = await s.scalar(select(func.clock_timestamp()))
+                saved = await store._write_owner_note(s, goal, now, text, actor="owner", source=f"chat:{owner.id}")
+                confirmation = f"Added your words to {format_short_id(saved.short_id)} as an owner note."
+                if saved.state == "paused":
+                    confirmation += " The goal is still paused."
+                return confirmation + " No permissions changed.", False
+        except GoalRefused as exc:
+            return str(exc), True
+
+    return NOTE_SCHEMA, pass_goal_note
+
+
+async def previous(s, agent_id, offer):
+    """Serialize competing suggestions. A later turn may revise a draft only after Change."""
+    session = offer["session"]
+    lock = func.hashtextextended(f"goal-chat:{agent_id}:{session}", 0)
+    await s.execute(select(func.pg_advisory_xact_lock(lock)))
+    await current_owner(s, agent_id, offer)
     old = await s.scalar(
         select(Goal)
         .where(

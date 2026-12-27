@@ -637,6 +637,7 @@ class OwnerChat:
             from nous.goals import chat_drafts
 
             extra["prepare_goal"] = chat_drafts.tool(self._db, self._settings, self._surfaces, turn)
+            extra["pass_goal_note"] = chat_drafts.note_tool(self._db, self._settings, turn)
         return {
             **extra,
             "show_web_media": (chat_media.SCHEMA, show_web_media),

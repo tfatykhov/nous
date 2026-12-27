@@ -45,6 +45,22 @@ def _merge_metadata(patch: dict):
     return current.op("||")(cast(patch, JSONB))
 
 
+def corrections(run) -> list[str]:
+    """Corrections accepted for this run, in delivery order. Never inherited by a new run."""
+    notes = (getattr(run, "metadata_", None) or {}).get("lead_corrections", [])
+    return notes if isinstance(notes, list) else []
+
+
+def queue_correction(run: Subtask, previous: list[str], text: str) -> bool:
+    """Append under the caller's row lock, only to the exact brief it checked."""
+    if run.status not in ("pending", "running") or previous != corrections(run) or len(previous) >= 4:
+        return False
+    if not text or len(text) > 500 or text in previous:
+        return False
+    run.metadata_ = {**(run.metadata_ or {}), "lead_corrections": [*previous, text]}
+    return True
+
+
 class SubtaskQueueFull(ValueError):
     """Raised when the pending-subtask limit is reached.
 

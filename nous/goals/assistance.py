@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 
 from nous.api.tool_classes import MCP_TOOL_PREFIX, mcp_tool_identity
 from nous.cognitive.ledger_store import redact_output, secret_matches
-from nous.goals import server_work, spend
+from nous.goals import server_work
 from nous.goals.store import GoalRefused, GoalStore
 from nous.storage.models import GoalNeed, Subtask, TeamMessage, TeamTask
 
@@ -277,15 +277,11 @@ async def ask(tools, values):
         consulting = path == "consult"
         if consulting:
             count = await s.scalar(select(func.count()).where(GoalNeed.session_id == row.id, GoalNeed.consulted))
-            spent = (await spend.session_spent(s, tools._agent_id, [row.root_id])).get(row.root_id, 0)
-            _, today = await spend.goal_spent(s, tools._agent_id, goal.id)
-            from nous.goals.team_tools import _budgets
+            from nous.goals.team_tools import _budgets, review_reserve
             from nous.goals.team_work import tasks_of
 
             views = await tasks_of(s, tools._agent_id, row.id)
-            session_room, goal_room = await _budgets(s, row, goal, views)
-            uncounted = max(0, spent - row.spent)
-            remaining = min(session_room, goal_room, goal.day_budget - today - uncounted)
+            remaining = min(await _budgets(s, row, goal, views)) - review_reserve(tools._settings, goal)
             if count >= LIMIT or remaining < RESERVE or tools._deadline - tools._clock() < 2:
                 return "No more consultations this session. Continue independent work.", False
         item = GoalNeed(

@@ -275,6 +275,7 @@ class RestartFixing(_Body):
 
     n: StrictInt = Field(ge=1)
     version: StrictInt = Field(ge=0)
+    required_total: StrictInt | None = Field(None, ge=1, le=1_000_000_000)
 
 
 class TelegramIntake(_Body):
@@ -929,6 +930,7 @@ _CYCLE_FIELDS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "generation": (lambda v: _whole(v, 0), "a whole number of at least 0"),
     "round": (lambda v: _whole(v, 0, 2), "0, 1 or 2"),
     "sched_date": (lambda v: v is None or _iso_day(v), "an ISO date or null"),
+    "required_total": (lambda v: v is None or _whole(v, 1, 1_000_000_000), "a positive total or null"),
     "held_why": (lambda v: v is None or type(v) is str, "a text or null"),
     "findings": (_texts, "a list of texts"),
     "notes": (_texts, "a list of texts"),
@@ -993,6 +995,7 @@ def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
     keep = ("n", "version", "phase", "generation", "round", "sched_date", "held_reason", "can_restart")
     return {
         **{name: cycle[name] for name in keep},
+        "required_total": cycle["required_total"],
         "held_why": None if cycle["held_why"] is None else clip(cycle["held_why"], REVIEW_TEXT_CHARS),
         "findings": [clip(text, REVIEW_TEXT_CHARS) for text in cycle["findings"][:REVIEW_FINDINGS_SHOWN]],
         "findings_total": len(cycle["findings"]),
@@ -2110,7 +2113,10 @@ def build_goal_routes(
                 return _no_goal(ref)
             if not review:
                 return _refused(ReviewActionRefused("not_available", REVIEW_UNAVAILABLE))
-            result = await review.restart_fixing(agent_id, str(goal.id), n=body.n, version=body.version, actor=ACTOR)
+            result = await review.restart_fixing(
+                agent_id, str(goal.id), n=body.n, version=body.version, actor=ACTOR,
+                **({"required_total": body.required_total} if body.required_total is not None else {}),
+            )
         except ReviewActionRefused as exc:
             return _refused(exc)
         except Exception as exc:

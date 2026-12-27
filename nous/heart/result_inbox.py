@@ -103,6 +103,12 @@ def subtask_envelope(subtask: Any, body_max: int) -> Envelope | None:
     if subtask.status != "completed" or report.get("guard_skipped") is True:
         return None  # F107: a run its schedule's guard skipped did nothing
 
+    if report.get("status") in ("done", "question", "partial"):
+        from nous.team_handoff import summary as handoff
+
+        kind = "BLOCKED" if outcome == "incomplete_blocked" else "INFORM"
+        return Envelope(kind, title, _cap(handoff(report), body_max, hint))
+
     if outcome == "incomplete_blocked":
         lines = [f"Blocked: {report.get('blocked_reason') or 'no_reason_given'}"]
         partial = report.get("summary") or result
