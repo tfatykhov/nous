@@ -353,6 +353,11 @@ async def execute_hardened(
             # timeout that fires during the run still sees attempt=N.
             state.attempts = attempt
             collector.reset()
+            if attempt > 1 and (evidence := team_run.get("cap_evidence")):
+                # A retry starts a fresh conversation. Replay the current corrections once.
+                evidence.corrections.clear()
+                evidence.corrections_seen = 0
+                evidence.plain_answer = ""
             # F062 (Codex round-6 P2): reset per-attempt so a False from
             # the prior attempt cannot leak into a later non-schema
             # terminal outcome (e.g. attempt 1 schema-mismatch, attempt 2
@@ -446,6 +451,12 @@ async def execute_hardened(
                 payload_accepted=_f062_payload_accepted or typed_fix,
                 review_accepted=typed_review,
             )
+
+            if prose and last_result.ok:
+                reason = "The member sent text without a final report. Check the partial work."
+                last_payload.update(incomplete=True, blocked_reason=reason)
+                member_details = {"status": "partial"}
+                last_result = ValidationResult.incomplete(reason, SubtaskReport(**last_payload))
 
             # F062: post-structural-validation JSON Schema check on the
             # optional `payload` field of the report. Fires only when
@@ -753,10 +764,8 @@ def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]
         return {}
 
     evidence = team_task.CapEvidence()
-    seen = 0
 
     async def stopped() -> bool:
-        nonlocal seen
         try:
             row = await heart.subtasks.get(subtask.id)
         except Exception as exc:  # a row that cannot be read is not an end
@@ -767,8 +776,8 @@ def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]
         from nous.heart.subtasks import corrections
 
         notes = corrections(row)
-        evidence.corrections.extend(notes[seen:])
-        seen = len(notes)
+        evidence.corrections.extend(notes[evidence.corrections_seen:])
+        evidence.corrections_seen = len(notes)
         return False
 
     async def extend(current: int, evidence: team_task.CapEvidence) -> int | None:

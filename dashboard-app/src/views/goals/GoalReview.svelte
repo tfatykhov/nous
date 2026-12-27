@@ -80,7 +80,7 @@
         <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => { asked = null; }}>Cancel</Button>
       {:else}
         <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={false} onclick={() => { asked = { ref, n: cycle.n, version: cycle.version, required_total: topUp }; result = null; }}>
-          {topUp ? 'Raise total and continue' : RESTART_LABEL}
+          {topUp ? `Raise total to ${topUp.toLocaleString()}` : RESTART_LABEL}
         </Button>
       {/if}
     </div>

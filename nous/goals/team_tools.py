@@ -885,12 +885,26 @@ class _NextSession(_Refused):
     """A valid assignment would have too little room to do useful work."""
 
 
+class _NextDay(_NextSession):
+    """The daily allowance must reset before the task can run."""
+
+
+class _TotalShort(_Refused):
+    """Only a change to the total or the assignment can make this fit."""
+
+
 def review_reserve(settings: Any, goal: Goal) -> int:
     if not review_flow.enabled(settings):
         return 0
     # One reviewer and one critic. On small sessions keep at least half for building.
     share = max(int(goal.session_budget * COORDINATOR_SHARE), COORDINATOR_MIN)
-    return min(2 * review_runs.review_task_cap(goal, settings), max(0, goal.session_budget - share) // 2, goal.day_budget // 2)
+    useful = max(20_000, (goal.task_token_cap + 1) // 2)
+    return min(
+        2 * review_runs.review_task_cap(goal, settings),
+        max(0, goal.session_budget - share) // 2,
+        goal.day_budget // 2,
+        max(0, goal.day_budget - useful),
+    )
 
 
 async def _budgets(s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView]) -> tuple[int, int, int]:
@@ -1060,7 +1074,8 @@ class TeamTools:
             amended = replace(asked, brief="\n".join([asked.brief, *previous, text]), approved=False)
             await self._gated(amended)
             if amended.out:
-                verdict = await self._checked(goal, amended, (), self._digest(goal, amended, []), 1)
+                digest = "correction:" + self._digest(goal, amended, [])
+                verdict = await self._checked(goal, amended, (), digest, 1)
                 if verdict and verdict.blocks:
                     raise _Refused("The online check refused this correction. Remove private or unnecessary details")
         except _REFUSALS as exc:
@@ -1113,34 +1128,84 @@ class TeamTools:
                 task = await self._task(s, n)
                 if not task or not task.run_id or task.help_id or task.purpose == "review":
                     raise _Refused(f"task {n} cannot be resumed here")
-            goal, asked, files = await self._judged(task, resume_run=task.run_id)
-            return await self._start(goal, await self._gated(asked), files, task.text_hash, checked=False)
+                run = await s.get(Subtask, task.run_id)
+                if run and (run.metadata_ or {}).get("resume_key") == self._key:
+                    return self._say_repeated(task, n, True)
+            try:
+                goal, asked, files = await self._judged(task, resume_run=task.run_id)
+                return await self._start(goal, await self._gated(asked), files, task.text_hash, checked=False)
+            except (_NextSession, _TotalShort) as short:
+                return await self._plan_next(task, short)
         asked = await self._asked(kwargs)
         if isinstance(asked, str):  # the answer to a replay
             return asked
         try:
             answer = await self._assigned(asked)
         except _NextSession as short:
-            # Session-local numbers and grants cannot be replayed as authority in a new session.
-            # Plan the work for its lead, who will issue a fresh, fully checked assignment.
-            async with self._db.session() as s:
-                row, goal = await self._locked(s)
-                _runs(row, goal)
-                marker = f"next-task:{self._key}"
-                if not await s.scalar(select(GoalJournal.seq).where(
-                    GoalJournal.agent_id == goal.agent_id, GoalJournal.goal_id == goal.id,
-                    GoalJournal.session_n == row.n, GoalJournal.evidence.contains([marker]),
-                )):
-                    self._store.add_journal_row(
-                        s, goal.id, "progress",
-                        f"First task next session: {asked.title}. {asked.brief[:1800]}\n"
-                        f"Done when: {asked.done_when[:600]}",
-                        actor="chain", session_n=row.n, evidence=[marker],
-                    )
-                    await s.commit()
-            self._position += 1
-            return f"{short}. Planned first next session. No run started. End this session after outstanding work."
+            return await self._plan_next(asked, short)
         return f"{answer}\n{asked.note}" if asked.note else answer
+
+    async def _plan_next(self, work: Asked | TeamTask, short: _Refused) -> str:
+        # Session-local numbers and grants cannot be replayed as authority in a new session.
+        # Keep the plan as data. Each assignment still goes through the full set of checks.
+        resume = isinstance(work, TeamTask)
+        marker = f"next-task:{self._key}" + (f":resume:{work.n}" if resume else "")
+        daily = isinstance(short, _NextDay)
+        async with self._db.session() as s:
+            row, goal = await self._locked(s)
+            _runs(row, goal)
+            if await s.scalar(select(GoalJournal.seq).where(
+                GoalJournal.agent_id == goal.agent_id, GoalJournal.goal_id == goal.id,
+                GoalJournal.session_n == row.n, GoalJournal.evidence.contains([marker]),
+            )):
+                return "Already planned for next session. No run started."
+            plan = [work]
+            location = ""
+            if resume:
+                views = await tasks_of(s, self._agent_id, row.id)
+                source = next((v for v in views if v.task.id == work.id), None)
+                if (not source or not source.partial_cap or source.task.run_id != work.run_id
+                        or source.run.status != "completed" or review_flow.dropped(source.task)):
+                    raise _Refused(f"task {work.n} is no longer paused at its cap")
+                now = await s.scalar(select(func.clock_timestamp()))
+                plan = [source.task]
+                affected = {work.n}
+                # Tasks are ordered by number and can depend only on earlier tasks.
+                for view in views:
+                    task = view.task
+                    if task.not_started == WAITING and affected.intersection(task.after):
+                        task.not_started = DROPPED
+                        affected.add(task.n)
+                        plan.append(task)
+                for task in plan:
+                    task.dropped_at = task.updated_at = now
+                    task.dropped_why = f"Cannot resume task {work.n}: {short}. Planned for next session."
+                if review_flow.enabled(self._settings):
+                    cycle = await review_flow.current_cycle(s, self._agent_id, goal.id)
+                    if cycle and any(t.purpose == "build" and t.cycle_n == cycle.n for t in plan):
+                        await review_flow.bump_rev(s, cycle, now)
+                folder = team_task.task_folder(row.root_id, work.n).path
+                location = f"Continue from {folder}/ and the report of run {work.run_id} (task {work.n}).\n"
+            for index, task in enumerate(plan):
+                evidence = [marker]
+                if daily:
+                    evidence.append("wait-for-day")
+                title = "First task next session" if not index else f"After {task.after} of session {row.n}"
+                self._store.add_journal_row(
+                    s, goal.id, "progress",
+                    f"{title}: {task.title}. {task.brief[:1800]}\n"
+                    f"{location if not index else ''}Done when: {task.done_when[:600]}",
+                    actor="chain", session_n=row.n, evidence=evidence,
+                )
+            await s.commit()
+        if not resume:
+            self._position += 1
+        reason = f"Cannot resume task {work.n}. Ended {len(plan) - 1} dependent waits. " if resume else ""
+        when = " after the UTC day resets" if daily else ""
+        return (
+            f"{reason}{short}. Planned first next session{when}. No run started. "
+            "End this session after outstanding work."
+        )
 
     async def _assigned(self, asked: Asked) -> str:
         async with self._db.session() as s:
@@ -1807,14 +1872,22 @@ class TeamTools:
         if asked.retry is None and n.tasks >= goal.tasks_per_session:
             raise _Refused(f"{n.tasks} of {goal.tasks_per_session} tasks of this session are given out")
         reserve = n.review if asked.purpose == "build" else 0
+        useful = max(20_000, (n.needed + 1) // 2)
+        if not n.tasks and goal.day_budget - reserve <= useful:
+            # On a small day leave space even after the lead's first turn and the brief check.
+            reserve = min(reserve, max(0, n.day_left - useful))
         cap = min(n.needed, n.left - reserve, n.day_left - reserve, n.goal_left - reserve)
-        if cap < n.needed and (cap < max(20_000, (n.needed + 1) // 2) or asked.waited or asked.approved):
-            if n.goal_left - reserve < n.needed:
-                raise _Refused(
+        minimum = n.needed if asked.waited or asked.approved else useful
+        if cap < minimum:
+            if asked.waited and cap >= useful:
+                raise _Busy("too few tokens remain for the agreed allowance. Wait for another result")
+            if n.goal_left - reserve < minimum:
+                raise _TotalShort(
                     f"{max(0, n.goal_left):,} of {goal.total_budget:,} tokens of the goal are left, {n.needed:,} needed"
                     f" plus {reserve:,} for review"
                 )
-            raise _NextSession(
+            shortage = _NextDay if n.day_left - reserve < minimum else _NextSession
+            raise shortage(
                 f"{max(0, n.left):,} of {goal.session_budget:,} tokens of this session are left, {n.needed:,} needed"
                 f" ({max(0, n.day_left):,} left today, {reserve:,} kept for review)"
             )
@@ -2004,6 +2077,7 @@ class TeamTools:
             TeamCheck.agent_id == self._agent_id,
             TeamCheck.session_id == self._ref.session_id,
             TeamCheck.result == "found",
+            ~TeamCheck.text_hash.startswith("correction:"),
         )
         # Only a finding allows another round. Each recorded retry therefore replaces one earlier finding,
         # whether the new verdict was clean or found. An interrupted retry earns no credit.
@@ -2281,6 +2355,7 @@ class TeamTools:
                 task = self._task_row(views, asked, digest, digests, goal)
                 carry = {}
                 if asked.resume_run:
+                    carry["resume_key"] = self._key
                     previous = next(v for v in views if v.task.id == task.id)
                     if task.side == "private" and previous.read_private:
                         carry[team_task.PRIVATE_READ_KEY] = True
@@ -2906,8 +2981,9 @@ class TeamTools:
             view = by_n[d]
             if d not in after:
                 report = view.run.report_jsonb or {}
-                partial = team_handoff.summary(report) if report.get("status") else view.run.result or ""
-                text = f"Prior work on task {d}: {view.task.brief[:600]}\n{partial[:1500]}"
+                limit = min(chars, self._settings.result_inbox_body_max_chars)
+                partial = team_handoff.summary(report, limit) if report.get("status") else view.run.result or ""
+                text = f"Prior work on task {d}: {view.task.brief[:600]}\n{partial[:limit]}"
                 if secret_found(text) is None:
                     handed += [(d, file) for file in team_task.handed_files(text, d, chars, lines)]
                 continue

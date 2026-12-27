@@ -50,11 +50,18 @@ def summary(report, limit=1500):
     files = report.get("files")
     if isinstance(files, list):
         files = ", ".join(str(name) for name in files[:8])
-    fields = [("Status", report["status"]), ("Question", report.get("questions") or report.get("blocked_reason")),
-              ("Result", report.get("summary")), ("Files", files),
-              ("Unchecked", report.get("unchecked")), ("Handoff", report.get("handoff"))]
-    for key, label in (("findings", "Findings"), ("next_actions", "Next")):
+    fields = [
+        ("Status", report["status"]),
+        ("Question", report.get("questions") or report.get("blocked_reason")),
+        ("Files", files),
+        ("Unchecked", report.get("unchecked")),
+        ("Handoff", report.get("handoff")),
+    ]
+    lines = [f"{label}: {text[:190]}" for label, text in fields if isinstance(text, str) and text]
+    if report.get("summary"):
+        lines.append(f"Result: {report['summary']}")
+    for key, label, count in (("findings", "Findings", 5), ("next_actions", "Next", 3)):
         values = report.get(key)
-        if isinstance(values, list):
-            fields.append((label, " ".join(str(v) for v in values[:3])))
-    return "\n".join(f"{label}: {text[:190]}" for label, text in fields if isinstance(text, str) and text)[:limit]
+        if isinstance(values, list) and values:
+            lines.append(f"{label}: " + " ".join(str(v) for v in values[:count]))
+    return "\n".join(lines)[:limit]

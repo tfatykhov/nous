@@ -251,6 +251,7 @@ class CapEvidence:
     text: str = ""
     stopped_at: int | None = None
     plain_answer: str = ""
+    corrections_seen: int = 0
     corrections: list[str] = field(default_factory=list)
     box_inputs: set[str] = field(default_factory=set)
 

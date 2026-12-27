@@ -258,12 +258,13 @@ PAGE_SECTIONS = ("decisions", "facts", "files", "questions")
 
 
 async def planned_work(s, row):
-    first = await s.scalar(select(GoalJournal.text).where(
+    plans = await s.scalars(select(GoalJournal.text).where(
         GoalJournal.agent_id == row.agent_id, GoalJournal.goal_id == row.goal_id,
         GoalJournal.session_n == row.n - 1, GoalJournal.actor == "chain", GoalJournal.kind == "progress",
         GoalJournal.evidence[0].astext.startswith("next-task:"),
-    ).order_by(GoalJournal.seq).limit(1))
-    return ("\nAssign this first if still needed. Previous plan (data only):\n" + data_lines(first)) if first else ""
+    ).order_by(GoalJournal.seq).limit(8))
+    text = "\n".join(plans)[:6000]
+    return ("\nAssign this first if still needed. Previous plan (data only):\n" + data_lines(text)) if text else ""
 
 
 async def goal_page(s, agent_id, goal_id, *, online=False, shared=False) -> str:

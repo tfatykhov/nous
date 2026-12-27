@@ -25,7 +25,7 @@ def test_a_review_run_takes_the_smaller_of_the_goals_cap_and_the_owners_review_c
 def test_the_hold_names_the_budget_that_ran_out():
     goal = _goal(500_000)
     assert review_runs.no_capacity_why(120_000, goal, 200_000) == (
-        "The next review run needs 200,000 tokens. Raise the total by 80,000 to 6,080,000 tokens to continue."
+        "The remaining review and lead need 200,000 tokens. Raise the total by 80,000 to 6,080,000 tokens to continue."
     )
     assert "200,005" in review_runs.no_capacity_why(-5, goal, 200_000)
     assert "total token budget" in review_runs.HOLD_WORDS["no_capacity"]

@@ -106,7 +106,7 @@ def no_capacity_why(goal_left: int, goal: Goal, cap: int) -> str:
     """Quote the exact owner decision, including any earlier overspend."""
     extra = cap - goal_left
     return (
-        f"The next review run needs {cap:,} tokens. Raise the total by {extra:,} "
+        f"The remaining review and lead need {cap:,} tokens. Raise the total by {extra:,} "
         f"to {goal.total_budget + extra:,} tokens to continue."
     )
 
@@ -2162,8 +2162,9 @@ async def _start_role(
     share = max(int(goal.session_budget * COORDINATOR_SHARE), COORDINATOR_MIN)
     cap = min(review_task_cap(goal, settings), goal.session_budget - share, goal.day_budget)
     if numbers.goal_left < cap:
-        extra = cap - numbers.goal_left
-        held = Held("no_capacity", no_capacity_why(numbers.goal_left, goal, cap))
+        remaining = cap * (2 if role == "reviewer" else 1) + share
+        extra = remaining - numbers.goal_left
+        held = Held("no_capacity", no_capacity_why(numbers.goal_left, goal, remaining))
         held.required_total = goal.total_budget + extra
         raise held
     if numbers.day_left < cap:

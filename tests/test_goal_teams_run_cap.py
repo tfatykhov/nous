@@ -294,14 +294,17 @@ async def test_words_at_the_token_cap_get_a_closing_call_but_not_at_the_round_li
         assert len(w.model.calls) == calls + 1 and note_in(w.model.calls[-1])
         assert result.ok and _text == SUMMARY
     else:
-        assert result.ok and _text == WORDS[calls - 1][0]["text"] and len(w.model.calls) == calls
+        assert result.outcome == "incomplete_blocked"
+        assert _text == WORDS[calls - 1][0]["text"] and len(w.model.calls) == calls
     assert not any("output_format" in c for c in w.model.calls)
 
 
-async def test_plain_final_answer_still_finishes_the_task(runner_env):  # noqa: F811
+async def test_plain_final_answer_keeps_the_text_as_partial_work(runner_env):  # noqa: F811
     w, root = await world(runner_env, *WORDS, [say(SUMMARY)])
-    text, result = await go(w, await run_of(w, root, cap=1_000_000))
-    assert result.ok and text == SUMMARY
+    run = await run_of(w, root, cap=1_000_000)
+    text, result = await go(w, run)
+    assert result.outcome == "incomplete_blocked" and text == SUMMARY
+    assert (await w.env.heart.subtasks.get(run.id)).report_jsonb["status"] == "partial"
 
 
 @pytest.mark.parametrize("status", ["done", "partial", "question"])
@@ -586,3 +589,15 @@ async def test_closing_command_is_recorded_and_never_executed(runner_env):  # no
     assert row.report_jsonb["calls"][-1] == {"tool": "box_run", "outcome": "error"}
     assert w.model.calls[-1]["system_prompt"] == w.model.calls[0]["system_prompt"]
     assert "80% of this task" in str(w.model.calls[-1]["tail_notes"])
+
+
+async def test_correction_is_replayed_in_a_new_attempt(runner_env, monkeypatch):  # noqa: F811
+    # The executor supports retries, but a real team assignment is pinned to a single attempt.
+    monkeypatch.setattr(team_task, "run_block", AsyncMock(return_value=""))
+    note = "Check the second package."
+    w, root = await world(runner_env, [use("submit_final_report", summary="Done.")], [REPORT],
+                          subtask_max_attempts=2)
+    run = await run_of(w, root, cap=1_000_000, max_attempts=2, lead_corrections=[note])
+    _, result = await go(w, run)
+    assert result.ok and len(w.model.calls) == 2
+    assert all(str(call["tail_notes"]).count(note) == 1 for call in w.model.calls)

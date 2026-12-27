@@ -28,7 +28,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -2534,13 +2534,22 @@ class GoalDriver:
         else:
             interval = timedelta(seconds=goal.min_interval_seconds * (1 if outcome == "step_closed" else 2))
             wake = now + interval
+            midnight = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            wait_for_day = row.team and await s.scalar(select(GoalJournal.seq).where(
+                GoalJournal.agent_id == self._agent_id, GoalJournal.goal_id == goal.id,
+                GoalJournal.session_n == row.n, GoalJournal.actor == "chain", GoalJournal.kind == "progress",
+                GoalJournal.created_at >= midnight, GoalJournal.evidence.contains(["wait-for-day"]),
+            ).limit(1))
             if row.team and review_flow.enabled(self._settings):
                 cycle = await review_flow.current_cycle(s, self._agent_id, goal.id)
                 latest = await review_flow.latest_review(s, cycle) if cycle else None
                 decision = latest.verdict or {} if latest else {}
                 if (decision.get("outcome") == "deferred" and decision.get("reason") == "daily budget"
                         and decision["session"] == row.n):
-                    wake = max(wake, now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
+                    wait_for_day = True
+            if wait_for_day:
+                wake = max(wake, midnight + timedelta(days=1))
+                evidence = [*evidence, "wait-for-day"]
             tz = self._pace_zone(goal)
             # A goal paced once a day: not before the time of the day after the session's day, unless its team's
             # work of the day still goes on (fixing, no PASS yet): then again today, at the interval, before midnight.
@@ -2952,7 +2961,10 @@ class GoalDriver:
                     GoalJournal.session_n == GoalSession.n,
                     GoalJournal.kind == "state",
                     GoalJournal.actor == "harness",
-                    GoalJournal.evidence.contains(func.jsonb_build_array(func.concat(WAITING_REF, GoalSession.n))),
+                    or_(
+                        GoalJournal.evidence.contains(func.jsonb_build_array(func.concat(WAITING_REF, GoalSession.n))),
+                        GoalJournal.evidence.contains(["wait-for-day"]),
+                    ),
                 )
             )
         return int(await s.scalar(select(func.count()).where(*counted)) or 0)

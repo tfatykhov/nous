@@ -129,7 +129,7 @@ describe('GoalReview', () => {
 
   it('confirms the exact total before resuming a review', async () => {
     show({ ...HELD, held_reason: 'no_capacity', required_total: 2190000 });
-    await fireEvent.click(screen.getByRole('button', { name: 'Raise total and continue' }));
+    await fireEvent.click(screen.getByRole('button', { name: `Raise total to ${(2190000).toLocaleString()}` }));
     expect(calls).toEqual([]);
     await fireEvent.click(screen.getByRole('button', { name: 'Yes, raise the total' }));
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
